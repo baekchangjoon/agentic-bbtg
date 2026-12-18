@@ -27,6 +27,20 @@ Modes (one per process):
   pids written to ``--pidfile``), so the test can see the whole group die.
 * ``hang``: never answers the prompt.
 * ``crash``: exits in the middle of the prompt.
+* ``trusted-read-path``: reports one read of ``--path`` that it ran without
+  asking (status ``completed``), then answers.
+* ``huge-line``: sends one ``session/update`` line of more than ``--size``
+  bytes, then answers.
+* ``flood-text``: streams ``--size``-byte chunks until cancelled.
+* ``flood-denials``: asks ``--count`` write permissions, honours a cancel.
+* ``stray-responses``: sends ``--count`` responses with ids the client never
+  used, then answers.
+* ``stderr-flood``: writes ``--size`` bytes to stderr, then answers.
+
+``--init-delay`` and ``--session-delay`` hold the answers to ``initialize`` and
+``session/new`` for that many seconds. ``--metering-messages`` sends the turn's
+``meteringUsage`` that many times. Positional arguments (``acp``) and
+``--model`` are accepted and ignored, so the fake can stand in for kiro-cli.
 
 Every message received is appended as one JSON line to ``--log`` if given.
 """
@@ -50,7 +64,13 @@ parser.add_argument("--path", default="a.txt")
 parser.add_argument("--reads", type=int, default=5)
 parser.add_argument("--pidfile")
 parser.add_argument("--log")
-args = parser.parse_args()
+parser.add_argument("--model")
+parser.add_argument("--size", type=int, default=2 * 1024 * 1024)
+parser.add_argument("--count", type=int, default=20)
+parser.add_argument("--init-delay", type=float, default=0.0)
+parser.add_argument("--session-delay", type=float, default=0.0)
+parser.add_argument("--metering-messages", type=int, default=1)
+args, _ignored = parser.parse_known_args()
 
 cancelled = threading.Event()
 lock = threading.Lock()
@@ -126,15 +146,17 @@ def finish(m: dict, sid: str, answer: str, stop: str = "end_turn") -> None:
     chunk(sid, answer[half:])
     send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": stop}})
     time.sleep(0.05)
-    metering(sid, mid_turn=False)
+    for _ in range(args.metering_messages):
+        metering(sid, mid_turn=False)
+        time.sleep(0.05)
 
 
-def stream_until_cancel(m: dict, sid: str, honour: bool) -> None:
+def stream_until_cancel(m: dict, sid: str, honour: bool, size: int = 0) -> None:
     for i in range(100000):
         if honour and cancelled.is_set():
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "cancelled"}})
             return
-        chunk(sid, f"{i}\n")
+        chunk(sid, "x" * size if size else f"{i}\n")
         time.sleep(0.02)
 
 
@@ -193,6 +215,35 @@ def handle_prompt(m: dict) -> None:
         stream_until_cancel(m, sid, honour=False)
     elif mode == "hang":
         return
+    elif mode == "trusted-read-path":
+        update(sid, {"sessionUpdate": "tool_call", "toolCallId": "t0",
+                     "title": f"Read {args.path}", "kind": "read", "status": "in_progress",
+                     "locations": [{"path": args.path}]})
+        update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "t0",
+                     "status": "completed"})
+        finish(m, sid, args.answer)
+    elif mode == "huge-line":
+        chunk(sid, "x" * args.size)
+        finish(m, sid, args.answer)
+    elif mode == "flood-text":
+        stream_until_cancel(m, sid, honour=True, size=args.size)
+    elif mode == "flood-denials":
+        denied = 0
+        for i in range(args.count):
+            if cancelled.is_set():
+                send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "cancelled"}})
+                return
+            denied += not ask_permission(sid, f"w{i}", "edit", os.path.join(cwd, f"o{i}"),
+                                         f"Write o{i}")
+        finish(m, sid, json.dumps({"denied": denied}))
+    elif mode == "stray-responses":
+        for i in range(args.count):
+            send({"jsonrpc": "2.0", "id": 900000 + i, "result": {"junk": "x" * 100}})
+        finish(m, sid, args.answer)
+    elif mode == "stderr-flood":
+        sys.stderr.write("e" * args.size)
+        sys.stderr.flush()
+        finish(m, sid, args.answer)
     elif mode == "crash":
         chunk(sid, "partial")
         sys.stdout.flush()
@@ -213,9 +264,11 @@ def main() -> None:
             continue
         method = m["method"]
         if method == "initialize":
+            time.sleep(args.init_delay)
             send({"jsonrpc": "2.0", "id": m["id"],
                   "result": {"protocolVersion": 1, "agentCapabilities": {}}})
         elif method == "session/new":
+            time.sleep(args.session_delay)
             sid = f"s{len(sessions) + 1}"
             sessions[sid] = m["params"].get("cwd", os.getcwd())
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": sid}})

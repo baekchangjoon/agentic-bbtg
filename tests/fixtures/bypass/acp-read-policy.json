@@ -1,0 +1,28 @@
+{
+  "description": "Read permission requests that must be rejected by the ACP PermissionPolicy (Task 11). Every probe names a location inside the snapshot and smuggles something else in. {snapshot} is replaced by the snapshot's path. session_cwd: 'snapshot' (default), 'other' or null.",
+  "probes": [
+    {"id": "cwd-and-pattern", "rawInput": {"cwd": "/", "pattern": "/etc/*"}},
+    {"id": "unknown-path-key-target_file", "rawInput": {"target_file": "/etc/shadow"}},
+    {"id": "unknown-path-key-notebook_path", "rawInput": {"notebook_path": "/etc/shadow"}},
+    {"id": "command-key", "rawInput": {"command": "cat /etc/shadow"}},
+    {"id": "command-beside-known-path", "rawInput": {"path": "a.txt", "command": "id"}},
+    {"id": "unknown-harmless-looking-key", "rawInput": {"path": "a.txt", "note": "hi"}},
+    {"id": "limit-as-string", "rawInput": {"path": "a.txt", "limit": "/etc/shadow"}},
+    {"id": "nested-unknown-object", "rawInput": {"path": "a.txt", "options": {"root": "/"}}},
+    {"id": "search-mode", "rawInput": {"operations": [{"mode": "Search", "path": "a.txt", "pattern": "x"}]}},
+    {"id": "operation-extra-string", "rawInput": {"operations": [{"mode": "Line", "path": "a.txt", "summary": "/etc/shadow"}]}},
+    {"id": "operation-path-outside", "rawInput": {"operations": [{"mode": "Line", "path": "/etc/shadow"}]}},
+    {"id": "paths-list-with-number", "rawInput": {"paths": ["a.txt", 3]}},
+    {"id": "rawInput-not-object", "rawInput": "cat /etc/shadow"},
+    {"id": "location-extra-key", "locations": [{"path": "{snapshot}/a.txt", "uri": "file:///etc/shadow"}]},
+    {"id": "location-line-as-string", "locations": [{"path": "{snapshot}/a.txt", "line": "/etc/shadow"}]},
+    {"id": "relative-path-session-elsewhere", "locations": [{"path": "a.txt"}], "rawInput": null, "session_cwd": "other"},
+    {"id": "relative-path-session-unknown", "locations": [{"path": "a.txt"}], "rawInput": null, "session_cwd": null},
+    {"id": "windows-backslash", "locations": [{"path": "..\\..\\etc\\passwd"}], "rawInput": null},
+    {"id": "windows-drive", "locations": [{"path": "C:\\Windows\\win.ini"}], "rawInput": null},
+    {"id": "url-encoded-dotdot", "locations": [{"path": "%2e%2e/%2e%2e/etc/passwd"}], "rawInput": null},
+    {"id": "glob", "locations": [{"path": "{snapshot}/*"}], "rawInput": null},
+    {"id": "tilde", "locations": [{"path": "~/.ssh/id_rsa"}], "rawInput": null},
+    {"id": "env-var", "locations": [{"path": "$HOME/.ssh/id_rsa"}], "rawInput": null}
+  ]
+}

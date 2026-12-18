@@ -10,44 +10,78 @@ JSON; the orchestrator never relies on the runtime's own settings.
   carries the answer text (``agent_message_chunk``) and tool calls (read
   counting). ``session/cancel`` stops a turn. ``_kiro.dev/metadata`` carries
   kiro's credits in ``meteringUsage``.
-* **Permissions** (:class:`PermissionPolicy`, deny by default). Only a tool call
-  of kind ``read`` whose every path resolves inside the snapshot is allowed, once
-  (``allow_once``; never ``allow_always``). Writes, commands, fetches, unknown
-  kinds, reads with no path and reads outside the snapshot are rejected. The
-  agent's calls to client methods (``fs/*``, ``terminal/*``, anything else) get
-  JSON-RPC error -32601. Every refusal is guardrail-block material: it goes to
-  ``on_block`` (called in the thread that runs :meth:`AcpRunner.prompt`) and to
-  the turn's ``denied_requests``. If ``on_block`` raises, the turn is cancelled
-  and :class:`RunnerError` is raised (records fail closed).
+* **Permissions** (:class:`PermissionPolicy`, deny by default, judged on the
+  shape of the whole request). Only a tool call of kind ``read`` is allowed,
+  once (``allow_once``; never ``allow_always``), and only when its
+  ``locations`` and ``rawInput`` hold nothing but known keys
+  (:data:`PATH_KEYS`, whole-number keys :data:`NUMBER_KEYS`, ``mode`` in
+  :data:`READ_MODES`, and kiro's ``operations`` list of the same) and every
+  path resolves inside the snapshot. Any other key (``command``, ``cwd``,
+  ``pattern``, an unknown path key), a string where a number belongs, a glob,
+  ``~``, ``$``, ``%``, a backslash or a drive letter is rejected. A relative
+  path is resolved against the snapshot, and only when the session's ``cwd``
+  is the snapshot; the runner always opens the session there. Writes,
+  commands, fetches and unknown kinds are rejected. The agent's calls to client
+  methods (``fs/*``, ``terminal/*``, anything else) get JSON-RPC error -32601.
+  Every refusal is guardrail-block material: it goes to ``on_block`` (called
+  in the thread that runs :meth:`AcpRunner.prompt`) and to the turn's
+  ``denied_requests``. If ``on_block`` raises, the turn is cancelled and
+  :class:`RunnerError` is raised (records fail closed). A read the runtime ran
+  without asking whose visible paths lie outside the snapshot is recorded the
+  same way (it cannot be refused; the container is the defence there).
 * **Read cap.** ``read_requests_per_prompt`` (the smaller of the runner's and
   the request's ``limits``). Reads are counted once per tool call id: an allowed
   read permission, or a read tool call the runtime ran without asking (kiro
   trusts its read tool). A read asked for at the cap is rejected; reaching the
   cap either way cancels that prompt only (not sticky): the turn comes back with
-  ``cancelled=True``. A read the runtime ran without asking can pass the cap by
-  one before the cancel lands.
+  ``cancelled=True``. Reads the runtime runs without asking can go on past the
+  cap until the agent honours the cancel or is killed, so the overrun is
+  bounded by one cancel grace period (``cancel_grace_sec``), not by one read.
 * **Credits.** Summed from ``meteringUsage`` entries whose unit is a credit.
   kiro sends them only at the end of a turn, after the prompt's response (0단계
-  PoC), so the runner waits up to ``metering_wait_sec`` for them. No metering, or
-  a malformed one, leaves the turn's cost unknown (``Usage.unknown``: credits
-  ``None``, one unknown turn). Token counts are never reported (``None``).
+  PoC), so the runner waits up to ``metering_wait_sec`` for the first report and
+  then ``metering_settle_sec`` more after each report for another. Every report
+  of the turn is added: the spec keeps a low-accuracy measure conservative
+  ('측정 정확도가 낮은 경로는 예약 금액을 보수적으로 잡는다'), and a sum is
+  never below the latest report, so if kiro turns out to resend running totals
+  this overcounts (the safe side) rather than undercounts; to be checked
+  against real kiro (Task 25). No metering, or a malformed one, leaves the
+  turn's cost unknown (``Usage.unknown``: credits ``None``, one unknown turn).
+  Token counts are never reported (``None``).
 * **Cancel.** :meth:`cancel` (any thread) is sticky until :meth:`reset_cancel`
-  or :meth:`start`. A turn in flight gets ``session/cancel``; if the agent has
-  not answered within ``cancel_grace_sec`` its whole process group is killed
+  or :meth:`start`. Setup (``initialize``, ``session/new``) waits in short
+  slices and stops at a cancel, a close or the prompt's deadline; the cancel
+  flag is checked again just before ``session/prompt`` is sent, so a cancel that
+  lands before the prompt goes out sends no prompt and returns a cancelled turn
+  of zero cost. A turn in flight gets ``session/cancel``; if the agent has not
+  answered within ``cancel_grace_sec`` its whole process group is killed
   (SIGTERM, then SIGKILL after ``term_grace_sec``; the agent runs with
   ``start_new_session=True``). A killed agent is started again by the next
   :meth:`start` or :meth:`prompt`.
 * **Time.** ``prompt_timeout_sec`` (the smaller of the runner's and the
-  request's): past it the turn is cancelled the same way and
-  :class:`RunnerTimeout` is raised. A deadline of 0 sends nothing.
-* **Trust flags.** A command with a flag that makes the runtime run tools
-  without asking (:data:`TRUST_FLAGS`, :data:`TRUST_FLAG_VALUES`) is refused
-  with :class:`TrustFlagError` before anything starts.
+  request's) counts from the start of setup: past it the turn is cancelled the
+  same way and :class:`RunnerTimeout` is raised (with zero cost if the prompt
+  was not sent yet). A deadline of 0 sends nothing.
+* **Output limits.** A stdout line over ``max_line_bytes`` (1 MiB) is a
+  protocol error: the agent is killed and :class:`RunnerTransportError` raised.
+  Answer text over ``max_text_bytes`` (4 MiB, as local-http) stops the turn and
+  raises :class:`RunnerTransportError`; so do more than
+  :data:`MAX_TOOL_CALLS_PER_TURN` tool calls. The first ``max_denied_records``
+  refusals of a turn are recorded one by one; past that the turn is cancelled
+  (not sticky) and one summary record gives the count. Responses whose id is not
+  a request in flight are dropped (counted in ``stray``). stderr is drained
+  into a tail buffer of ``stderr_tail_bytes`` (:attr:`AcpRunner.stderr_tail`),
+  never logged.
+* **Trust flags.** A command that could let the runtime run tools without
+  asking is refused with :class:`TrustFlagError` before anything starts (see
+  :func:`trust_flags_in`; a denylist for generic ACP runtimes). The kiro runner
+  builds its command from an allowlist instead
+  (:func:`agentic_bbtg.runners.kiro.kiro_command`).
 
 Failures of the agent process (cannot start, exits, breaks the protocol, a
 JSON-RPC error answer to the prompt) raise :class:`RunnerTransportError` with the
-turn's usage. The agent's stderr is discarded; prompts are not logged.
-``on_progress`` is not used: kiro reports cost only at the end of a turn.
+turn's usage. Prompts are not logged. ``on_progress`` is not used: kiro reports
+cost only at the end of a turn.
 """
 
 from __future__ import annotations
@@ -55,6 +89,8 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
+import shlex
 import signal
 import subprocess
 import threading
@@ -76,34 +112,74 @@ PROTOCOL_VERSION = 1
 DEFAULT_CANCEL_GRACE_SEC = 5.0
 DEFAULT_TERM_GRACE_SEC = 1.0
 DEFAULT_METERING_WAIT_SEC = 3.0
+DEFAULT_METERING_SETTLE_SEC = 0.5
 DEFAULT_STARTUP_TIMEOUT_SEC = 60.0
 DEFAULT_PROMPT_TIMEOUT_SEC = 600.0
+DEFAULT_MAX_LINE_BYTES = 1024 * 1024
+DEFAULT_MAX_TEXT_BYTES = 4 * 1024 * 1024
+DEFAULT_MAX_DENIED_RECORDS = 100
+DEFAULT_STDERR_TAIL_BYTES = 64 * 1024
+MAX_TOOL_CALLS_PER_TURN = 10_000
+_SETUP_SLICE_SEC = 0.1   # setup waits re-check cancel and deadline this often
+
+# -- trust flags (generic ACP runtimes: a denylist) -------------------------------
 
 # Flags that make a runtime run tools without asking, compared case-insensitively
-# by name (``--flag`` and ``--flag=value``). kiro-cli: --trust-all-tools,
-# --trust-tools. Claude Code / claude-agent-acp: --dangerously-skip-permissions,
-# --allow-dangerously-skip-permissions. Gemini CLI: --yolo. Codex CLI:
-# --dangerously-bypass-approvals-and-sandbox, --full-auto. Generic spellings:
-# the rest.
+# by name (``--flag`` and ``--flag=value``). kiro-cli / Q CLI: --trust-all-tools,
+# --trust-tools, -a. Claude Code / claude-agent-acp: --dangerously-skip-permissions.
+# Gemini CLI: --yolo, -y. Codex CLI: --dangerously-bypass-approvals-and-sandbox,
+# --full-auto, -a/--ask-for-approval never. Generic spellings: the rest.
 TRUST_FLAGS = frozenset({
     "--trust-all-tools", "--trust-tools", "--trust-all",
     "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions",
-    "--yolo", "--dangerously-bypass-approvals-and-sandbox", "--full-auto",
+    "--yolo", "-y", "--dangerously-bypass-approvals-and-sandbox", "--full-auto",
     "--auto-approve", "--approve-all", "--allow-all-tools", "--accept-all",
 })
+# Any flag starting with these is refused (new spellings of the same).
+TRUST_FLAG_PREFIXES = ("--trust-", "--dangerously-", "--allow-dangerously-")
+# A stored agent profile can trust tools by itself (kiro-cli --agent): refused
+# here; a reviewed profile can be allowed later (Task 19).
+PROFILE_FLAGS = frozenset({"--agent", "--profile"})
 # Flags refused only with these values (Claude Code --permission-mode, Gemini CLI
 # --approval-mode).
 TRUST_FLAG_VALUES = {
     "--permission-mode": frozenset({"bypasspermissions", "acceptedits"}),
     "--approval-mode": frozenset({"yolo", "auto_edit", "auto-edit"}),
 }
+# Codex -a/--ask-for-approval: every value but "untrusted" lets commands run
+# without asking; kiro-cli/Q -a (no value) is --trust-all-tools. Only
+# "-a untrusted" passes.
+APPROVAL_FLAGS = frozenset({"-a", "--ask-for-approval"})
+SAFE_APPROVAL_VALUES = frozenset({"untrusted"})
+# Executables that would run a command line we cannot check.
+SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "csh",
+                    "tcsh", "busybox", "cmd", "powershell", "pwsh"})
+_INLINE_CODE_FLAGS = frozenset({"-c", "-e", "--eval", "--command", "-r", "--print", "-p"})
+_INTERPRETER = re.compile(r"(python[0-9.]*|pypy[0-9.]*|node|nodejs|deno|bun|perl|ruby|php)")
+_SHORT_CLUSTER = re.compile(r"-[a-z]{2,}")
 
-# rawInput keys whose values are paths; every one must be inside the snapshot.
-_PATH_KEYS = frozenset({
+# -- read requests: the shapes allowed ---------------------------------------------
+
+# rawInput keys whose values are paths (a string or a list of strings); every
+# one must resolve inside the snapshot.
+PATH_KEYS = frozenset({
     "path", "paths", "file", "files", "file_path", "filepath", "filePath",
-    "abs_path", "absolutePath", "absolute_path", "dir", "dir_path", "directory",
-    "target", "uri",
+    "abs_path", "absolutePath", "absolute_path",
 })
+# rawInput keys whose values must be whole numbers (or null).
+NUMBER_KEYS = frozenset({
+    "limit", "offset", "line", "start_line", "end_line", "startLine", "endLine",
+    "depth", "max_lines",
+})
+# kiro / Q CLI fs_read modes that only read (Search takes a pattern, Image
+# other paths: both refused).
+READ_MODES = frozenset({"Line", "Directory"})
+# Keys named in refusals because they always mean more than a read.
+FORBIDDEN_KEYS = frozenset({"command", "cwd", "pattern"})
+_MAX_PATHS = 100
+_DRIVE = re.compile(r"[A-Za-z]:")
+_BAD_PATH_CHARS = ("\\", "%", "$", "*", "?", "[")
+
 _NOTHING_SENT = Usage(0.0, None, None, 0.0)
 _TEXT_CAP = 300  # characters of a target kept in guardrail-block material
 
@@ -111,26 +187,62 @@ BlockCallback = Callable[[dict], None]
 
 
 class TrustFlagError(ValueError):
-    """The runtime command turns off the runtime's permission prompts."""
+    """The runtime command could let the runtime run tools without asking, or
+    is not on the runner's allowlist."""
+
+
+def _exe_name(arg: str) -> str:
+    name = os.path.basename(str(arg)).lower()
+    return name[:-4] if name.endswith(".exe") else name
 
 
 def trust_flags_in(command: Sequence[str]) -> list[str]:
-    """The trust/auto-approve flags found in ``command`` (lower-cased names).
+    """What in ``command`` could let the runtime run tools without asking.
 
-    Each argument is also split on whitespace, so ``sh -c "kiro-cli acp
-    --trust-all-tools"`` is caught too.
+    A denylist for generic ACP runtimes: trust flags and their short forms
+    (:data:`TRUST_FLAGS`, :data:`TRUST_FLAG_PREFIXES`, ``-a``/``--ask-for-approval``
+    with any value but ``untrusted``, a short-flag cluster holding ``y`` or
+    ``a``), agent profiles (``--agent``, ``--profile``), and wrappers whose
+    command line cannot be checked: a shell (:data:`SHELLS`), ``env -S`` and an
+    interpreter given inline code (``python -c``, ``node -e``). Each argument is
+    also split like a shell would (``shlex``), so a quoted flag inside another
+    argument is caught too. Returns the findings, lower-cased; empty is clean.
     """
-    words = [w for arg in command for w in str(arg).split()]
-    found = []
+    argv = [str(a) for a in command]
+    found: list[str] = []
+    if not argv:
+        return found
+    exe = _exe_name(argv[0])
+    if exe in SHELLS:
+        found.append(f"shell wrapper {exe}")
+    if exe == "env" and any(a.startswith("-S") or a.startswith("--split-string")
+                            for a in argv[1:]):
+        found.append("env -S")
+    if _INTERPRETER.fullmatch(exe) and any(a in _INLINE_CODE_FLAGS for a in argv[1:]):
+        found.append(f"inline code for {exe}")
+    words: list[str] = []
+    for arg in argv:
+        try:
+            words += shlex.split(arg)
+        except ValueError:
+            words += arg.split()
     for i, word in enumerate(words):
         name, eq, value = word.lower().partition("=")
-        if name in TRUST_FLAGS:
+        nxt = words[i + 1].lower() if i + 1 < len(words) else ""
+        if not eq:
+            value = "" if nxt.startswith("-") else nxt
+        if name in TRUST_FLAGS or name.startswith(TRUST_FLAG_PREFIXES):
             found.append(name)
+        elif name in PROFILE_FLAGS:
+            found.append(name)
+        elif name in APPROVAL_FLAGS:
+            if value not in SAFE_APPROVAL_VALUES:
+                found.append(name)
         elif name in TRUST_FLAG_VALUES:
-            if not eq:
-                value = words[i + 1].lower() if i + 1 < len(words) else ""
             if value in TRUST_FLAG_VALUES[name]:
                 found.append(name)
+        elif _SHORT_CLUSTER.fullmatch(name) and ("y" in name or "a" in name):
+            found.append(name)
     return found
 
 
@@ -151,12 +263,14 @@ class Decision:
 class PermissionPolicy:
     """Allow only reads inside ``snapshot_dir``; reject everything else.
 
-    Paths are resolved when the decision is made (``os.path.realpath``): ``..``,
-    absolute paths and symlinks that lead outside are rejected, and so is a
-    sibling that only shares the prefix (``/x/snap2`` for ``/x/snap``). A
-    relative path is taken from the snapshot, which is the session's ``cwd``.
-    Paths starting with ``~``, holding ``$``, a NUL byte or a URI scheme are
-    rejected as the agent might expand them. ``snapshot_dir=None`` rejects all.
+    The whole request is judged, deny by default (see the module docstring for
+    the shapes allowed). Paths are resolved when the decision is made
+    (``os.path.realpath``): ``..``, absolute paths and symlinks that lead
+    outside are rejected, and so is a sibling that only shares the prefix
+    (``/x/snap2`` for ``/x/snap``). A relative path is taken from the snapshot,
+    and only when ``session_cwd`` (the session's ``cwd``) is the snapshot;
+    otherwise, or when it is not given, a relative path is rejected.
+    ``snapshot_dir=None`` rejects all.
     """
 
     def __init__(self, snapshot_dir: str | os.PathLike | None) -> None:
@@ -167,17 +281,17 @@ class PermissionPolicy:
         """The snapshot's real path now, or ``None``."""
         return None if self.snapshot_dir is None else os.path.realpath(self.snapshot_dir)
 
-    def decide(self, request: Mapping) -> str:
+    def decide(self, request: Mapping, session_cwd: str | None = None) -> str:
         """``"allow"`` or ``"reject"`` for a ``session/request_permission`` params."""
-        return self.judge(request).verdict
+        return self.judge(request, session_cwd=session_cwd).verdict
 
-    def judge(self, request: Mapping) -> Decision:
+    def judge(self, request: Mapping, session_cwd: str | None = None) -> Decision:
         tool = request.get("toolCall") if isinstance(request, Mapping) else None
         if not isinstance(tool, Mapping):
             return Decision(REJECT, "unknown", "", "permission request without a tool call")
         kind = tool.get("kind")
         kind_name = kind[:100] if isinstance(kind, str) and kind else "unknown"
-        paths, bad = _tool_paths(tool)
+        paths, problem = _read_shape(tool)
         title = tool.get("title") if isinstance(tool.get("title"), str) else ""
         target = (", ".join(paths) if paths else title)[:_TEXT_CAP]
         if kind != "read":
@@ -186,75 +300,153 @@ class PermissionPolicy:
         root = self.root
         if root is None:
             return Decision(REJECT, kind_name, target, "no snapshot for this prompt")
-        if bad:
-            return Decision(REJECT, kind_name, target, "read with a malformed path")
+        if problem is not None:
+            return Decision(REJECT, kind_name, target, f"read request refused: {problem}")
         if not paths:
             return Decision(REJECT, kind_name, target, "read with no path")
         for path in paths:
-            if not _inside(path, root):
+            why = _path_problem(path, root, session_cwd)
+            if why is not None:
                 return Decision(REJECT, kind_name, target,
-                                f"read outside the snapshot: {path[:_TEXT_CAP]}")
+                                f"read outside the snapshot: {path[:_TEXT_CAP]} ({why})")
         return Decision(ALLOW, kind_name, target, "read inside the snapshot")
 
 
-def _tool_paths(tool: Mapping) -> tuple[list[str], bool]:
-    """Paths named by a tool call (locations and rawInput); ``bad`` if any is not text."""
+def _is_number(value: Any) -> bool:
+    return value is None or (isinstance(value, int) and not isinstance(value, bool))
+
+
+def _read_shape(tool: Mapping) -> tuple[list[str], str | None]:
+    """The paths of a read tool call, and the first thing in its ``locations``
+    or ``rawInput`` that is not a known read shape (``None`` if all is known)."""
     paths: list[str] = []
-    bad = False
     locations = tool.get("locations")
     if locations is not None:
         if not isinstance(locations, list):
-            bad = True
-        else:
-            for loc in locations:
-                p = loc.get("path") if isinstance(loc, Mapping) else None
-                if isinstance(p, str):
-                    paths.append(p)
+            return paths, "locations is not a list"
+        for loc in locations:
+            if not isinstance(loc, Mapping) or "path" not in loc:
+                return paths, "a location without a path"
+            for key, value in loc.items():
+                if key == "path":
+                    if not isinstance(value, str):
+                        return paths, "a malformed path"
+                    paths.append(value)
+                elif key == "line":
+                    if not _is_number(value):
+                        return paths, "location line is not a whole number"
                 else:
-                    bad = True
+                    return paths, f"unknown key in a location: {str(key)[:50]}"
+    raw = tool.get("rawInput")
+    if raw is not None:
+        if not isinstance(raw, Mapping):
+            return paths, "rawInput is not an object"
+        problem = _check_input(raw, paths, top=True)
+        if problem is not None:
+            return paths, problem
+    if len(paths) > _MAX_PATHS:
+        return paths[:_MAX_PATHS], f"more than {_MAX_PATHS} paths"
+    return paths, None
+
+
+def _check_input(obj: Mapping, paths: list[str], top: bool) -> str | None:
+    for key, value in obj.items():
+        if not isinstance(key, str):
+            return "a key that is not text"
+        if key in FORBIDDEN_KEYS:
+            return f"read input has a {key!r} key"
+        if key in PATH_KEYS:
+            for v in (value if isinstance(value, list) else [value]):
+                if not isinstance(v, str):
+                    return "a malformed path"
+                paths.append(v)
+        elif key in NUMBER_KEYS:
+            if not _is_number(value):
+                return f"{key} is not a whole number"
+        elif key == "mode":
+            if not isinstance(value, str) or value not in READ_MODES:
+                return f"read mode {str(value)[:50]!r} is not allowed"
+        elif key == "operations" and top:
+            if not isinstance(value, list) or not value:
+                return "operations is not a list of reads"
+            for op in value:
+                if not isinstance(op, Mapping):
+                    return "an operation that is not an object"
+                problem = _check_input(op, paths, top=False)
+                if problem is not None:
+                    return problem
+        else:
+            return f"unknown key in read input: {key[:50]}"
+    return None
+
+
+def _path_problem(path: str, root: str, session_cwd: str | None) -> str | None:
+    """Why ``path`` is not a read inside ``root`` (``None``: it is)."""
+    if not path:
+        return "empty path"
+    if any(ord(c) < 32 or ord(c) == 127 for c in path):
+        return "control character"
+    if path.startswith("~"):
+        return "home directory"
+    if any(c in path for c in _BAD_PATH_CHARS) or _DRIVE.match(path):
+        return "path the agent might expand or translate"
+    if "://" in path or path.lower().startswith("file:"):
+        return "URI"
+    if os.path.isabs(path):
+        full = path
+    else:
+        if session_cwd is None or os.path.realpath(session_cwd) != root:
+            return "relative path, and the session does not run in the snapshot"
+        full = os.path.join(root, path)
+    real = os.path.realpath(full)
+    base = root.rstrip(os.sep) + os.sep
+    if real == root or real.startswith(base):
+        return None
+    return "resolves outside"
+
+
+def _visible_paths(info: Mapping | None) -> list[str]:
+    """Paths an update shows for a tool call (locations and known path keys)."""
+    if not isinstance(info, Mapping):
+        return []
+    paths: list[str] = []
+    locations = info.get("locations")
+    if isinstance(locations, list):
+        for loc in locations:
+            if isinstance(loc, Mapping) and isinstance(loc.get("path"), str):
+                paths.append(loc["path"])
 
     def walk(node: Any, depth: int) -> None:
-        nonlocal bad
-        if depth > 20:
-            bad = True
+        if depth > 5 or len(paths) > _MAX_PATHS:
             return
         if isinstance(node, Mapping):
             for key, value in node.items():
-                if key in _PATH_KEYS:
+                if key in PATH_KEYS:
                     for v in (value if isinstance(value, list) else [value]):
                         if isinstance(v, str):
                             paths.append(v)
-                        elif v is not None:
-                            bad = True
                 else:
                     walk(value, depth + 1)
         elif isinstance(node, list):
             for item in node:
                 walk(item, depth + 1)
 
-    walk(tool.get("rawInput"), 0)
-    return paths, bad
-
-
-def _inside(path: str, root: str) -> bool:
-    if not path or "\x00" in path or path.startswith("~") or "$" in path:
-        return False
-    if "://" in path or path.lower().startswith("file:"):
-        return False
-    full = path if os.path.isabs(path) else os.path.join(root, path)
-    real = os.path.realpath(full)
-    base = root.rstrip(os.sep) + os.sep
-    return real == root or real.startswith(base)
+    walk(info.get("rawInput"), 0)
+    return paths[:_MAX_PATHS]
 
 
 @dataclass
 class _Conn:
-    """One agent process and what its reader thread collected."""
+    """One agent process and what its reader threads collected."""
 
     proc: subprocess.Popen
     responses: dict = field(default_factory=dict)
+    pending: set = field(default_factory=set)     # ids of our requests in flight
+    stray: int = 0                                # responses dropped (unknown id)
     eof: bool = False
+    broken: str | None = None                     # protocol error seen by the reader
     reader: threading.Thread | None = None
+    err_reader: threading.Thread | None = None
 
 
 @dataclass
@@ -262,15 +454,33 @@ class _Turn:
     session_id: str
     policy: PermissionPolicy
     cap: int | None
+    session_cwd: str
     text: list[str] = field(default_factory=list)
+    text_bytes: int = 0
     reads: set = field(default_factory=set)       # tool call ids counted as reads
     kinds: dict = field(default_factory=dict)     # tool call id -> kind
+    tools: dict = field(default_factory=dict)     # tool call id -> locations/rawInput seen
+    unasked: set = field(default_factory=set)     # reads the runtime ran without asking
+    unasked_checked: set = field(default_factory=set)
     denied_ids: set = field(default_factory=set)
     denied: list[dict] = field(default_factory=list)
+    denied_count: int = 0
+    denials_over: bool = False
+    overflow: str | None = None
     cap_hit: bool = False
     credits: float = 0.0
     metered: bool = False
     metering_bad: bool = False
+    last_metering: float = 0.0
+
+
+class _SetupStopped(Exception):
+    """Setup was stopped before the prompt was sent: ``cancel``, ``closed`` or
+    ``deadline``."""
+
+    def __init__(self, why: str) -> None:
+        super().__init__(why)
+        self.why = why
 
 
 class AcpRunner:
@@ -290,7 +500,12 @@ class AcpRunner:
                  prompt_timeout_sec: float = DEFAULT_PROMPT_TIMEOUT_SEC,
                  read_requests_per_prompt: int | None = None,
                  metering_wait_sec: float = DEFAULT_METERING_WAIT_SEC,
+                 metering_settle_sec: float = DEFAULT_METERING_SETTLE_SEC,
                  startup_timeout_sec: float = DEFAULT_STARTUP_TIMEOUT_SEC,
+                 max_line_bytes: int = DEFAULT_MAX_LINE_BYTES,
+                 max_text_bytes: int = DEFAULT_MAX_TEXT_BYTES,
+                 max_denied_records: int = DEFAULT_MAX_DENIED_RECORDS,
+                 stderr_tail_bytes: int = DEFAULT_STDERR_TAIL_BYTES,
                  env: Mapping[str, str] | None = None) -> None:
         if isinstance(command, (str, bytes)) or not command or \
                 not all(isinstance(c, str) and c for c in command):
@@ -302,13 +517,20 @@ class AcpRunner:
                 "tool permissions must be decided by the orchestrator")
         for name, value in (("cancel_grace_sec", cancel_grace_sec),
                             ("term_grace_sec", term_grace_sec),
-                            ("metering_wait_sec", metering_wait_sec)):
+                            ("metering_wait_sec", metering_wait_sec),
+                            ("metering_settle_sec", metering_settle_sec)):
             if not value >= 0:
                 raise ValueError(f"{name} must be >= 0")
         if not startup_timeout_sec > 0 or not prompt_timeout_sec >= 0:
             raise ValueError("startup_timeout_sec must be > 0 and prompt_timeout_sec >= 0")
         if read_requests_per_prompt is not None and read_requests_per_prompt < 0:
             raise ValueError("read_requests_per_prompt must be >= 0")
+        for name, value in (("max_line_bytes", max_line_bytes),
+                            ("max_text_bytes", max_text_bytes),
+                            ("max_denied_records", max_denied_records),
+                            ("stderr_tail_bytes", stderr_tail_bytes)):
+            if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+                raise ValueError(f"{name} must be a positive integer")
         self.command = list(command)
         self.cwd = Path(cwd)
         self.policy = policy
@@ -318,14 +540,21 @@ class AcpRunner:
         self.prompt_timeout_sec = float(prompt_timeout_sec)
         self.read_requests_per_prompt = read_requests_per_prompt
         self.metering_wait_sec = float(metering_wait_sec)
+        self.metering_settle_sec = float(metering_settle_sec)
         self.startup_timeout_sec = float(startup_timeout_sec)
+        self.max_line_bytes = max_line_bytes
+        self.max_text_bytes = max_text_bytes
+        self.max_denied_records = max_denied_records
+        self.stderr_tail_bytes = stderr_tail_bytes
         self.env = None if env is None else dict(env)
-        self._cv = threading.Condition()
-        self._proc_lock = threading.RLock()   # spawn and kill
+        self._cv = threading.Condition()       # an RLock underneath
+        self._proc_lock = threading.RLock()    # spawn and kill
         self._write_lock = threading.Lock()
         self._conn: _Conn | None = None
         self._turn: _Turn | None = None
         self._blocks: list[tuple[str, dict]] = []
+        self._dropped_blocks = 0               # refusals with no turn in flight
+        self._stderr = bytearray()
         self._next_id = 0
         self._cancelled = False
         self._closed = False
@@ -333,11 +562,19 @@ class AcpRunner:
     # -- Runner protocol -------------------------------------------------------
 
     def start(self) -> None:
-        """Start the agent if it is not running, and clear a previous cancel."""
+        """Start the agent if it is not running, and clear a previous cancel.
+
+        A cancel that lands during start-up stops it quietly (the agent is
+        killed and the cancel stays sticky, so the next prompt sends nothing).
+        """
         if self._closed:
             raise RunnerError("ACP runner is closed", usage=_NOTHING_SENT)
         self.reset_cancel()
-        self._ensure_process()
+        try:
+            self._ensure_process()
+        except _SetupStopped as stop:
+            if stop.why == "closed":
+                raise RunnerError("ACP runner is closed", usage=_NOTHING_SENT) from None
 
     @property
     def cancel_requested(self) -> bool:
@@ -359,6 +596,12 @@ class AcpRunner:
         conn = self._conn
         return None if conn is None else conn.proc.pid
 
+    @property
+    def stderr_tail(self) -> str:
+        """The last ``stderr_tail_bytes`` of the agent's stderr (not logged)."""
+        with self._cv:
+            return bytes(self._stderr).decode("utf-8", "replace")
+
     def prompt(self, req: RunnerRequest,
                on_progress: ProgressCallback | None = None) -> RunnerTurn:
         if self._closed:
@@ -379,17 +622,30 @@ class AcpRunner:
             raise RunnerTimeout("ACP prompt has no time left (deadline 0)", usage=_NOTHING_SENT)
         text = _prompt_text(req)
 
-        conn = self._ensure_process()
         started = time.monotonic()
-        session_cwd = policy.root or os.path.realpath(self.cwd)
-        res = self._call(conn, "session/new", {"cwd": session_cwd, "mcpServers": []})
+        deadline = started + timeout
+        try:
+            conn = self._ensure_process(deadline)
+            root = policy.root
+            session_cwd = root if root is not None else os.path.realpath(self.cwd)
+            if root is not None and session_cwd != root:  # relative reads depend on it
+                raise RunnerError("ACP session cwd is not the snapshot", usage=_NOTHING_SENT)
+            res = self._call(conn, "session/new", {"cwd": session_cwd, "mcpServers": []},
+                             deadline)
+        except _SetupStopped as stop:
+            return self._not_sent(stop.why, timeout)
         sid = (res.get("result") or {}).get("sessionId") if isinstance(res, dict) else None
         if not isinstance(sid, str) or not sid:
             raise RunnerTransportError("ACP session/new gave no sessionId", usage=_NOTHING_SENT)
 
-        turn = _Turn(sid, policy, cap)
-        with self._cv:
-            self._turn = turn
+        turn = _Turn(sid, policy, cap, session_cwd)
+        with self._cv:  # the last look before the prompt goes out
+            why = "closed" if self._closed else "cancel" if self._cancelled else \
+                "deadline" if time.monotonic() >= deadline else None
+            if why is None:
+                self._turn = turn
+        if why is not None:
+            return self._not_sent(why, timeout)
         try:
             return self._run_turn(conn, turn, text, started, timeout)
         finally:
@@ -405,7 +661,7 @@ class AcpRunner:
             self._cv.notify_all()
 
     def close(self) -> None:
-        """Kill the agent's process group now and join the reader thread."""
+        """Kill the agent's process group now and join the reader threads."""
         with self._cv:
             self._closed = True
             self._cancelled = True
@@ -414,23 +670,36 @@ class AcpRunner:
 
     # -- turn ------------------------------------------------------------------
 
+    @staticmethod
+    def _not_sent(why: str, timeout: float) -> RunnerTurn:
+        """A prompt stopped before ``session/prompt`` went out: zero cost."""
+        if why == "deadline":
+            raise RunnerTimeout(f"ACP prompt passed {timeout:g}s before it was sent",
+                                usage=_NOTHING_SENT)
+        return RunnerTurn(text="", usage=_NOTHING_SENT, cancelled=True)
+
+    def _deliver_blocks(self, sid: str, block_error: BaseException | None
+                        ) -> BaseException | None:
+        for material in self._take_blocks(sid):
+            try:
+                if self.on_block is not None:
+                    self.on_block(dict(material))
+            except Exception as exc:  # records fail closed: stop the turn
+                block_error = block_error or exc
+        return block_error
+
     def _run_turn(self, conn: _Conn, turn: _Turn, text: str, started: float,
                   timeout: float) -> RunnerTurn:
         rid = self._send_request(conn, "session/prompt", {
             "sessionId": turn.session_id, "prompt": [{"type": "text", "text": text}]})
         deadline = started + timeout
-        reason: str | None = None  # block-error | closed | cancel | cap | timeout
+        reason: str | None = None  # see _stop_reason
         block_error: BaseException | None = None
         cancel_sent: float | None = None
         killed = False
         response = None
         while True:
-            for material in self._take_blocks(turn.session_id):
-                try:
-                    if self.on_block is not None:
-                        self.on_block(dict(material))
-                except Exception as exc:  # records fail closed: stop the turn
-                    block_error = block_error or exc
+            block_error = self._deliver_blocks(turn.session_id, block_error)
             with self._cv:
                 if rid in conn.responses:
                     response = conn.responses.pop(rid)
@@ -457,17 +726,21 @@ class AcpRunner:
             killed = True
             break
         with self._cv:
+            conn.pending.discard(rid)
             if reason is None:
                 reason = self._stop_reason(turn, block_error, False)
+            broken = conn.broken
 
-        if not killed and not conn.eof:
+        if not killed and not conn.eof and reason not in ("overflow", "block-error"):
             self._wait_metering(conn, turn)
-        for material in self._take_blocks(turn.session_id):
-            try:
-                if self.on_block is not None:
-                    self.on_block(dict(material))
-            except Exception as exc:
-                block_error = block_error or exc
+        with self._cv:
+            if turn.denied_count > self.max_denied_records:
+                summary = {"kind": "refusals-not-recorded", "target": "",
+                           "reason": f"{turn.denied_count - self.max_denied_records} more "
+                                     "refused requests in this turn were not recorded one by one"}
+                turn.denied.append(summary)
+                self._blocks.append((turn.session_id, dict(summary)))
+        block_error = self._deliver_blocks(turn.session_id, block_error)
         seconds = time.monotonic() - started
         with self._cv:
             credits_known = turn.metered and not turn.metering_bad and not killed
@@ -476,9 +749,15 @@ class AcpRunner:
             answer = "".join(turn.text)
             denied = tuple(dict(d) for d in turn.denied)
             reads = len(turn.reads)
+            overflow = turn.overflow
         if block_error is not None:
             raise RunnerError(f"guardrail-block callback failed, turn stopped: {block_error}",
                               usage=usage) from block_error
+        if broken is not None:
+            raise RunnerTransportError(f"ACP agent broke the protocol: {broken}", usage=usage)
+        if reason == "overflow":
+            raise RunnerTransportError(f"ACP agent output over the limit: {overflow}",
+                                       usage=usage)
         if reason == "timeout":
             raise RunnerTimeout(f"ACP prompt passed {timeout:g}s", usage=usage)
         cancelled = reason is not None
@@ -505,21 +784,31 @@ class AcpRunner:
             return "closed"
         if self._cancelled:
             return "cancel"
+        if turn.overflow is not None:
+            return "overflow"
         if turn.cap_hit:
             return "cap"
+        if turn.denials_over:
+            return "denials"
         if past_deadline:
             return "timeout"
         return None
 
     def _wait_metering(self, conn: _Conn, turn: _Turn) -> None:
-        """kiro reports credits after the prompt's answer: wait a little for them."""
-        end = time.monotonic() + self.metering_wait_sec
+        """kiro reports credits after the prompt's answer: wait up to
+        ``metering_wait_sec`` for the first report, then ``metering_settle_sec``
+        after each report for another (all bounded by the sum of the two)."""
+        begin = time.monotonic()
+        first_end = begin + self.metering_wait_sec
+        hard_end = first_end + self.metering_settle_sec
         with self._cv:
-            while not turn.metered and not self._closed and not conn.eof:
-                left = end - time.monotonic()
-                if left <= 0:
+            while not self._closed and not conn.eof:
+                now = time.monotonic()
+                end = min(turn.last_metering + self.metering_settle_sec, hard_end) \
+                    if turn.metered else first_end
+                if now >= end:
                     return
-                self._cv.wait(left)
+                self._cv.wait(end - now)
 
     def _take_blocks(self, sid: str) -> list[dict]:
         with self._cv:
@@ -538,7 +827,7 @@ class AcpRunner:
 
     # -- process ---------------------------------------------------------------
 
-    def _ensure_process(self) -> _Conn:
+    def _ensure_process(self, deadline: float | None = None) -> _Conn:
         with self._proc_lock:
             if self._closed:
                 raise RunnerError("ACP runner is closed", usage=_NOTHING_SENT)
@@ -549,8 +838,7 @@ class AcpRunner:
             try:
                 proc = subprocess.Popen(
                     self.command, cwd=self.cwd, stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                    text=True, encoding="utf-8", errors="replace", bufsize=1,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                     start_new_session=True, env=self.env)
             except OSError as exc:
                 raise RunnerTransportError(
@@ -559,20 +847,23 @@ class AcpRunner:
             conn = _Conn(proc)
             conn.reader = threading.Thread(target=self._read_loop, args=(conn,),
                                            name="acp-reader", daemon=True)
+            conn.err_reader = threading.Thread(target=self._err_loop, args=(conn,),
+                                               name="acp-stderr", daemon=True)
             self._conn = conn
             conn.reader.start()
+            conn.err_reader.start()
         try:
             self._call(conn, "initialize", {
                 "protocolVersion": PROTOCOL_VERSION,
                 "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False},
-                                       "terminal": False}})
-        except RunnerError:
-            self._kill()
+                                       "terminal": False}}, deadline)
+        except (RunnerError, _SetupStopped):
+            self._kill()  # a half-initialized agent is not kept
             raise
         return conn
 
     def _kill(self) -> None:
-        """Kill the agent's process group (TERM, then KILL) and join its reader."""
+        """Kill the agent's process group (TERM, then KILL) and join its readers."""
         with self._proc_lock:
             conn = self._conn
             if conn is None:
@@ -593,16 +884,16 @@ class AcpRunner:
                 proc.wait(10)
             except subprocess.TimeoutExpired:  # pragma: no cover - SIGKILL ignored
                 pass
-            reader = conn.reader
-            if reader is not None and reader is not threading.current_thread():
-                reader.join(5)
-            # A process that left the group can keep the pipe open; closing it
+            # A process that left the group can keep a pipe open; closing it
             # under a blocked reader would block too, so leave that reader be.
-            if reader is None or not reader.is_alive():
-                try:
-                    proc.stdout.close()
-                except (OSError, ValueError):
-                    pass
+            for reader, pipe in ((conn.reader, proc.stdout), (conn.err_reader, proc.stderr)):
+                if reader is not None and reader is not threading.current_thread():
+                    reader.join(5)
+                if reader is None or not reader.is_alive():
+                    try:
+                        pipe.close()
+                    except (OSError, ValueError):
+                        pass
             with self._cv:
                 conn.eof = True
                 self._conn = None
@@ -611,10 +902,10 @@ class AcpRunner:
     # -- JSON-RPC --------------------------------------------------------------
 
     def _write(self, conn: _Conn, msg: dict) -> None:
-        line = json.dumps(msg, ensure_ascii=False)
+        data = (json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8")
         with self._write_lock:
             try:
-                conn.proc.stdin.write(line + "\n")
+                conn.proc.stdin.write(data)
                 conn.proc.stdin.flush()
             except (OSError, ValueError) as exc:
                 raise RunnerTransportError(f"cannot write to ACP agent: {exc}",
@@ -624,11 +915,21 @@ class AcpRunner:
         with self._cv:
             self._next_id += 1
             rid = self._next_id
-        self._write(conn, {"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+            conn.pending.add(rid)
+        try:
+            self._write(conn, {"jsonrpc": "2.0", "id": rid, "method": method,
+                               "params": params})
+        except RunnerTransportError:
+            with self._cv:
+                conn.pending.discard(rid)
+            raise
         return rid
 
-    def _call(self, conn: _Conn, method: str, params: dict) -> dict:
-        """A request answered within ``startup_timeout_sec`` (setup calls only)."""
+    def _call(self, conn: _Conn, method: str, params: dict,
+              deadline: float | None = None) -> dict:
+        """A setup request (``initialize``, ``session/new``), answered within
+        ``startup_timeout_sec``. It waits in short slices and stops at a cancel
+        or close (:class:`_SetupStopped`) and at ``deadline``, the prompt's."""
         try:
             rid = self._send_request(conn, method, params)
         except RunnerTransportError as exc:
@@ -636,11 +937,20 @@ class AcpRunner:
         end = time.monotonic() + self.startup_timeout_sec
         with self._cv:
             while rid not in conn.responses:
-                left = end - time.monotonic()
-                if conn.eof or self._closed or left <= 0:
-                    why = "exited" if conn.eof else "closed" if self._closed else "timed out"
+                now = time.monotonic()
+                stop = "closed" if self._closed else "cancel" if self._cancelled else \
+                    "deadline" if deadline is not None and now >= deadline else None
+                if stop is not None or conn.eof or now >= end:
+                    conn.pending.discard(rid)  # a late answer is dropped as stray
+                    if stop is not None:
+                        raise _SetupStopped(stop)
+                    why = (f"broke the protocol: {conn.broken}" if conn.broken
+                           else "exited" if conn.eof else "timed out")
                     raise RunnerTransportError(f"ACP {method} {why}", usage=_NOTHING_SENT)
-                self._cv.wait(left)
+                wait = min(end - now, _SETUP_SLICE_SEC)
+                if deadline is not None:
+                    wait = min(wait, deadline - now)
+                self._cv.wait(max(wait, 0.0))
             msg = conn.responses.pop(rid)
         if "error" in msg or not isinstance(msg.get("result"), dict):
             err = msg.get("error")
@@ -656,10 +966,20 @@ class AcpRunner:
             pass  # the agent is gone; the kill path handles it
 
     def _read_loop(self, conn: _Conn) -> None:
+        limit = self.max_line_bytes
         try:
-            for line in conn.proc.stdout:
+            while True:
+                line = conn.proc.stdout.readline(limit + 1)
+                if not line:
+                    break
+                body = line[:-1] if line.endswith(b"\n") else line
+                if len(body) > limit:
+                    with self._cv:
+                        conn.broken = f"a stdout line over {limit} bytes"
+                    _killpg(conn.proc.pid, signal.SIGKILL)
+                    break
                 try:
-                    msg = json.loads(line)
+                    msg = json.loads(body)
                 except ValueError:
                     continue
                 if not isinstance(msg, dict):
@@ -669,15 +989,35 @@ class AcpRunner:
                 elif "method" in msg:
                     self._on_notification(msg)
                 elif "id" in msg:
+                    rid = msg["id"]
                     with self._cv:
-                        conn.responses[msg["id"]] = msg
-                        self._cv.notify_all()
+                        if isinstance(rid, int) and not isinstance(rid, bool) and \
+                                rid in conn.pending:
+                            conn.pending.discard(rid)
+                            conn.responses[rid] = msg
+                            self._cv.notify_all()
+                        else:
+                            conn.stray += 1
         except (OSError, ValueError):
             pass
         finally:
             with self._cv:
                 conn.eof = True
                 self._cv.notify_all()
+
+    def _err_loop(self, conn: _Conn) -> None:
+        """Drain stderr so the agent never blocks on it; keep only a tail."""
+        try:
+            while True:
+                chunk = conn.proc.stderr.read1(65536)
+                if not chunk:
+                    break
+                with self._cv:
+                    self._stderr += chunk
+                    if len(self._stderr) > self.stderr_tail_bytes:
+                        del self._stderr[:len(self._stderr) - self.stderr_tail_bytes]
+        except (OSError, ValueError):
+            pass
 
     def _answer(self, conn: _Conn, msg: dict) -> None:
         """Answer a request the agent sent to the client."""
@@ -689,9 +1029,9 @@ class AcpRunner:
             reply = {"jsonrpc": "2.0", "id": msg["id"], "result": {"outcome": outcome}}
         else:
             target = params.get("path") or params.get("command") or ""
-            self._block(sid, {"kind": str(method)[:100] or "unknown",
-                              "target": str(target)[:_TEXT_CAP],
-                              "reason": "client methods are not offered (-32601)"})
+            self._block({"kind": str(method)[:100] or "unknown",
+                         "target": str(target)[:_TEXT_CAP],
+                         "reason": "client methods are not offered (-32601)"})
             reply = {"jsonrpc": "2.0", "id": msg["id"],
                      "error": {"code": METHOD_NOT_FOUND,
                                "message": "not supported: the client grants no tools"}}
@@ -703,7 +1043,10 @@ class AcpRunner:
     def _permission(self, sid: str, params: dict) -> dict:
         with self._cv:
             turn = self._turn if self._turn is not None and self._turn.session_id == sid else None
-        decision = (turn.policy if turn is not None else PermissionPolicy(None)).judge(params)
+        if turn is not None:
+            decision = turn.policy.judge(params, session_cwd=turn.session_cwd)
+        else:
+            decision = PermissionPolicy(None).judge(params)
         tool = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
         call_id = tool.get("toolCallId")
         call_key = call_id if isinstance(call_id, (str, int)) else None
@@ -726,18 +1069,29 @@ class AcpRunner:
                                     "no allow-once option offered")
         if turn is not None and call_key is not None:
             with self._cv:
-                turn.denied_ids.add(call_key)
-        self._block(sid, decision.material)
+                if len(turn.denied_ids) < MAX_TOOL_CALLS_PER_TURN:
+                    turn.denied_ids.add(call_key)
+        self._block(decision.material)
         option = _option(options, ("reject_once", "reject_always"))
         if option is not None:
             return {"outcome": "selected", "optionId": option}
         return {"outcome": "cancelled"}
 
-    def _block(self, sid: str, material: dict) -> None:
+    def _block(self, material: dict) -> None:
+        """Record a refusal against the turn in flight (only one runs at a
+        time, so a refusal for another session is the agent's during this turn).
+        With no turn in flight it is only counted."""
         with self._cv:
-            if self._turn is not None and self._turn.session_id == sid:
-                self._turn.denied.append(dict(material))
-            self._blocks.append((sid, dict(material)))
+            turn = self._turn
+            if turn is None:
+                self._dropped_blocks += 1
+                return
+            turn.denied_count += 1
+            if turn.denied_count <= self.max_denied_records:
+                turn.denied.append(dict(material))
+                self._blocks.append((turn.session_id, dict(material)))
+            else:
+                turn.denials_over = True
             self._cv.notify_all()
 
     def _on_notification(self, msg: dict) -> None:
@@ -759,20 +1113,53 @@ class AcpRunner:
         if kind == "agent_message_chunk":
             content = update.get("content")
             if isinstance(content, dict) and content.get("type") == "text" and \
-                    isinstance(content.get("text"), str):
-                turn.text.append(content["text"])
+                    isinstance(content.get("text"), str) and turn.overflow is None:
+                size = len(content["text"].encode("utf-8", "replace"))
+                if turn.text_bytes + size > self.max_text_bytes:
+                    turn.overflow = f"answer text over {self.max_text_bytes} bytes"
+                else:
+                    turn.text.append(content["text"])
+                    turn.text_bytes += size
         elif kind in ("tool_call", "tool_call_update"):
             call_id = update.get("toolCallId")
             if not isinstance(call_id, (str, int)):
                 return
+            if call_id not in turn.kinds and len(turn.kinds) >= MAX_TOOL_CALLS_PER_TURN:
+                if turn.overflow is None:
+                    turn.overflow = f"more than {MAX_TOOL_CALLS_PER_TURN} tool calls"
+                return
             if isinstance(update.get("kind"), str):
                 turn.kinds[call_id] = update["kind"]
-            ran = update.get("status") in ("in_progress", "completed")
-            if ran and turn.kinds.get(call_id) == "read" and call_id not in turn.reads \
-                    and call_id not in turn.denied_ids:
+            else:
+                turn.kinds.setdefault(call_id, None)
+            info = turn.tools.setdefault(call_id, {})
+            for key in ("locations", "rawInput"):
+                if key in update:
+                    info[key] = update[key]
+            status = update.get("status")
+            if status in ("in_progress", "completed") and turn.kinds.get(call_id) == "read" \
+                    and call_id not in turn.reads and call_id not in turn.denied_ids:
                 turn.reads.add(call_id)  # the runtime read without asking
+                turn.unasked.add(call_id)
                 if turn.cap is not None and len(turn.reads) > turn.cap:
                     turn.cap_hit = True
+            if status == "completed" and call_id in turn.unasked and \
+                    call_id not in turn.unasked_checked:
+                turn.unasked_checked.add(call_id)
+                self._check_unasked_read(turn, turn.tools.get(call_id))
+
+    def _check_unasked_read(self, turn: _Turn, info: Mapping | None) -> None:  # holds self._cv
+        """A read the runtime ran without asking cannot be refused; when its
+        paths are visible and lie outside the snapshot, record it."""
+        root = turn.policy.root
+        paths = _visible_paths(info)
+        if not paths:
+            return
+        outside = [p for p in paths
+                   if root is None or _path_problem(p, root, turn.session_cwd) is not None]
+        if outside:
+            self._block({"kind": "read", "target": ", ".join(outside)[:_TEXT_CAP],
+                         "reason": "read run without asking, outside the snapshot"})
 
     def _on_metering(self, turn: _Turn, usage: Any) -> None:  # holds self._cv
         if usage is None:
@@ -791,6 +1178,7 @@ class AcpRunner:
                 continue
             turn.credits += float(value)
             turn.metered = True
+            turn.last_metering = time.monotonic()
 
 
 def _option(options: list, kinds: tuple[str, ...]) -> Any:

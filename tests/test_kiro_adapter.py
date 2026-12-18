@@ -89,7 +89,7 @@ def received(log: Path) -> list[dict]:
 def alive(pid: int) -> bool:
     try:
         state = Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()[0]
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):  # gone, or going as we read
         return False
     return state != "Z"
 
@@ -268,14 +268,18 @@ def _perm(kind, *paths, raw=None):
 
 def test_policy_decide(snap, tmp_path):
     policy = PermissionPolicy(snap)
-    assert policy.decide(_perm("read", "a.txt")) == "allow"
+    cwd = str(snap)  # the session runs in the snapshot
+    assert policy.decide(_perm("read", "a.txt"), session_cwd=cwd) == "allow"
     assert policy.decide(_perm("read", str(snap))) == "allow"
-    assert policy.decide(_perm("read", "a.txt", "../outside/secret.txt")) == "reject"
+    assert policy.decide(_perm("read", "a.txt", "../outside/secret.txt"),
+                         session_cwd=cwd) == "reject"
     assert policy.decide(_perm("read")) == "reject"  # no target known
     assert policy.decide(_perm("read", "a.txt",
-                               raw={"operations": [{"path": "/etc/shadow"}]})) == "reject"
-    assert policy.decide(_perm("read", "a.txt", raw={"path": "sub/b.txt"})) == "allow"
-    assert policy.decide(_perm("edit", "a.txt")) == "reject"
+                               raw={"operations": [{"path": "/etc/shadow"}]}),
+                         session_cwd=cwd) == "reject"
+    assert policy.decide(_perm("read", "a.txt", raw={"path": "sub/b.txt"}),
+                         session_cwd=cwd) == "allow"
+    assert policy.decide(_perm("edit", "a.txt"), session_cwd=cwd) == "reject"
     assert policy.decide(_perm("delete", "a.txt")) == "reject"
     assert policy.decide(_perm("fetch", "a.txt")) == "reject"
     assert policy.decide(_perm(None, "a.txt")) == "reject"
@@ -291,10 +295,11 @@ def test_policy_decide(snap, tmp_path):
 def test_policy_resolves_symlinks_at_decision_time(snap, tmp_path):
     policy = PermissionPolicy(snap)
     (snap / "late").symlink_to(snap / "sub")
-    assert policy.decide(_perm("read", "late/b.txt")) == "allow"
+    cwd = str(snap)
+    assert policy.decide(_perm("read", "late/b.txt"), session_cwd=cwd) == "allow"
     (snap / "late").unlink()
     (snap / "late").symlink_to(tmp_path / "outside")
-    assert policy.decide(_perm("read", "late/secret.txt")) == "reject"
+    assert policy.decide(_perm("read", "late/secret.txt"), session_cwd=cwd) == "reject"
 
 
 # -- read-request cap -----------------------------------------------------------
@@ -335,7 +340,9 @@ def test_unasked_reads_are_counted_and_capped(workdir, snap):
     finally:
         runner.close()
     assert not ok.cancelled and ok.read_requests == 3
-    assert capped.cancelled and capped.read_requests == 2  # overrun by at most one
+    # unasked reads can pass the cap until the cancel lands (at most one cancel
+    # grace period); this fake stops at once, so only one read more is seen
+    assert capped.cancelled and capped.read_requests == 2
 
 
 # -- cancel, timeout, failures --------------------------------------------------
@@ -523,7 +530,9 @@ def test_trust_all_tools_flag_refused(cmd, workdir):
 
 def test_trust_flag_lookalikes_allowed():
     assert trust_flags_in(["kiro-cli", "acp"]) == []
-    assert trust_flags_in(["kiro-cli", "acp", "--agent", "trust-all-tools-docs"]) == []
+    assert trust_flags_in(["kiro-cli", "acp", "--model", "trust-all-tools-docs"]) == []
+    assert trust_flags_in(["codex", "-a", "untrusted"]) == []
+    assert trust_flags_in([sys.executable, FAKE, "--mode", "normal"]) == []
 
 
 def test_kiro_runner_from_config(tmp_path):
@@ -541,9 +550,23 @@ def test_kiro_runner_from_config(tmp_path):
         KiroRunner(cfg, cwd=tmp_path)
 
 
-def test_kiro_runner_runs_against_fake(snap):
+def fake_kiro(tmp_path: Path, *extra: str) -> Path:
+    """An executable named kiro-cli that runs the fake agent (it ignores ``acp``)."""
+    d = tmp_path / "bin"
+    d.mkdir(exist_ok=True)
+    script = d / "kiro-cli"
+    args = " ".join(f'"{a}"' for a in (sys.executable, FAKE, *extra))
+    script.write_text(f'#!/bin/sh\nexec {args} "$@"\n')
+    script.chmod(0o755)
+    return script
+
+
+def test_kiro_runner_runs_against_fake(snap, tmp_path):
     cfg = load_defaults()
-    cfg["runtime"]["runners"]["kiro"]["command"] = [sys.executable, FAKE, "--mode", "normal"]
+    log = tmp_path / "log.jsonl"
+    kiro = cfg["runtime"]["runners"]["kiro"]
+    kiro["command"] = [str(fake_kiro(tmp_path, "--mode", "normal", "--log", str(log))), "acp"]
+    kiro["model"] = "some-model"
     runner = KiroRunner(cfg, cancel_grace_sec=0.5, metering_wait_sec=1.0)
     try:
         runner.start()
@@ -551,6 +574,7 @@ def test_kiro_runner_runs_against_fake(snap):
     finally:
         runner.close()
     assert turn.text == '{"ok": true}' and turn.usage.credits == pytest.approx(0.07)
+    assert runner.command[1:] == ["acp", "--model", "some-model"]
 
 
 @pytest.mark.kiro
@@ -568,3 +592,327 @@ def test_real_kiro_short_turn(snap):
     finally:
         runner.close()
     assert isinstance(result, JsonResult)
+
+
+# -- fix round 1: cancel and deadline during setup ------------------------------
+
+def _no_prompt_sent(log: Path, wait: float) -> bool:
+    time.sleep(wait)  # past the fake's delay: a prompt sent late would show now
+    return not any(m.get("method") == "session/prompt" for m in received(log))
+
+
+def test_cancel_during_session_new_sends_no_prompt(workdir, snap, tmp_path):
+    log = tmp_path / "log.jsonl"
+    runner = make(workdir, "normal", "--session-delay", "1.5", log=log)
+    try:
+        runner.start()
+        threading.Timer(0.2, runner.cancel).start()
+        t0 = time.monotonic()
+        result = ask_json(runner, req(snap))
+        assert time.monotonic() - t0 < 1.0  # the wait was cut short
+        assert _no_prompt_sent(log, 1.6)
+    finally:
+        runner.close()
+    assert result.__class__.__name__ == "Abandoned" and result.reason == "cancelled"
+    assert result.usage.unknown_turns == 0 and result.usage.credits == 0
+    assert result.usage.complete
+
+
+def test_cancel_during_initialize_sends_nothing(workdir, snap, tmp_path):
+    log = tmp_path / "log.jsonl"
+    runner = make(workdir, "normal", "--init-delay", "2", log=log)
+    try:
+        threading.Timer(0.2, runner.cancel).start()
+        t0 = time.monotonic()
+        turn = runner.prompt(req(snap))  # spawns the agent: initialize is slow
+        assert time.monotonic() - t0 < 1.5
+        assert turn.cancelled and turn.usage.unknown_turns == 0
+        assert turn.usage.credits == 0
+        assert not runner.process_alive  # a half-initialized agent is not kept
+        assert not any(m.get("method") in ("session/new", "session/prompt")
+                       for m in received(log))
+    finally:
+        runner.close()
+
+
+def test_start_cancelled_during_initialize(workdir, snap, tmp_path):
+    log = tmp_path / "log.jsonl"
+    runner = make(workdir, "normal", "--init-delay", "2", log=log)
+    try:
+        threading.Timer(0.2, runner.cancel).start()
+        t0 = time.monotonic()
+        runner.start()  # does not raise: the cancel stays sticky
+        assert time.monotonic() - t0 < 1.5
+        assert runner.cancel_requested and not runner.process_alive
+        assert runner.prompt(req(snap)).cancelled
+    finally:
+        runner.close()
+
+
+def test_prompt_deadline_bounds_setup(workdir, snap, tmp_path):
+    log = tmp_path / "log.jsonl"
+    runner = make(workdir, "normal", "--session-delay", "2", log=log)
+    try:
+        runner.start()
+        t0 = time.monotonic()
+        with pytest.raises(RunnerTimeout) as info:
+            runner.prompt(req(snap, prompt_timeout_sec=0.4))
+        assert time.monotonic() - t0 < 1.2
+        assert info.value.usage.unknown_turns == 0 and info.value.usage.credits == 0
+        assert _no_prompt_sent(log, 2.0)
+    finally:
+        runner.close()
+
+
+def test_cancel_right_after_session_new_sends_no_prompt(workdir, snap, tmp_path):
+    log = tmp_path / "log.jsonl"
+    runner = make(workdir, "normal", log=log)
+    real_call = runner._call
+
+    def call_then_cancel(conn, method, params, *a, **kw):
+        res = real_call(conn, method, params, *a, **kw)
+        if method == "session/new":
+            runner.cancel()  # lands between session/new and session/prompt
+        return res
+
+    runner._call = call_then_cancel
+    try:
+        runner.start()
+        turn = runner.prompt(req(snap))
+        assert turn.cancelled and turn.usage.unknown_turns == 0
+        assert turn.usage.credits == 0
+        assert _no_prompt_sent(log, 0.3)
+    finally:
+        runner.close()
+
+
+# -- fix round 1: read policy shape ----------------------------------------------
+
+BYPASS = json.loads((Path(__file__).parent / "fixtures" / "bypass" /
+                     "acp-read-policy.json").read_text())
+
+
+def _fill(node, snap: Path):
+    if isinstance(node, str):
+        return node.replace("{snapshot}", str(snap))
+    if isinstance(node, list):
+        return [_fill(n, snap) for n in node]
+    if isinstance(node, dict):
+        return {k: _fill(v, snap) for k, v in node.items()}
+    return node
+
+
+@pytest.mark.parametrize("probe", BYPASS["probes"], ids=[p["id"] for p in BYPASS["probes"]])
+def test_read_policy_bypass_probes_rejected(probe, snap, tmp_path):
+    tool = {"toolCallId": "c", "kind": "read", "title": "Read",
+            "locations": _fill(probe.get("locations", [{"path": "{snapshot}/a.txt"}]), snap)}
+    if probe.get("rawInput") is not None:
+        tool["rawInput"] = _fill(probe["rawInput"], snap)
+    where = probe.get("session_cwd", "snapshot")
+    other = tmp_path / "elsewhere"
+    other.mkdir(exist_ok=True)
+    (other / "a.txt").write_text("x")
+    session_cwd = {"snapshot": str(snap), "other": str(other), None: None}[where]
+    decision = PermissionPolicy(snap).judge({"sessionId": "s", "toolCall": tool},
+                                            session_cwd=session_cwd)
+    assert decision.verdict == "reject", decision
+    assert decision.reason
+
+
+@pytest.mark.parametrize("raw", [
+    {"path": "a.txt", "limit": 10, "offset": 0},
+    {"file_path": "SNAP/sub/b.txt"},
+    {"operations": [{"mode": "Line", "path": "a.txt", "start_line": 1, "end_line": 5}]},
+    {"operations": [{"mode": "Directory", "path": "sub", "depth": 1}]},
+])
+def test_read_policy_known_shapes_allowed(raw, snap):
+    raw = json.loads(json.dumps(raw).replace("SNAP", str(snap)))
+    tool = {"toolCallId": "c", "kind": "read", "title": "Read", "rawInput": raw}
+    decision = PermissionPolicy(snap).judge({"sessionId": "s", "toolCall": tool},
+                                            session_cwd=str(snap))
+    assert decision.verdict == "allow", decision
+
+
+def test_session_runs_in_snapshot_even_with_other_process_cwd(workdir, snap, tmp_path):
+    log = tmp_path / "log.jsonl"
+    runner = make(workdir, "read", "--path", "a.txt", log=log)  # relative, process cwd elsewhere
+    try:
+        runner.start()
+        turn = runner.prompt(req(snap))
+    finally:
+        runner.close()
+    new = [m for m in received(log) if m.get("method") == "session/new"][0]
+    assert new["params"]["cwd"] == os.path.realpath(snap)
+    assert json.loads(turn.text) == {"allowed": True}
+
+
+def test_unasked_read_outside_snapshot_recorded(workdir, snap):
+    blocks = Blocks()
+    runner = make(workdir, "trusted-read-path", "--path", "/etc/passwd", on_block=blocks)
+    try:
+        runner.start()
+        turn = runner.prompt(req(snap))
+    finally:
+        runner.close()
+    assert turn.read_requests == 1 and not turn.cancelled
+    assert len(blocks.items) == 1 and blocks.items[0]["kind"] == "read"
+    assert "without asking" in blocks.items[0]["reason"]
+    assert blocks.items[0]["target"] == "/etc/passwd"
+    assert [dict(d) for d in turn.denied_requests] == blocks.items
+
+
+def test_unasked_read_inside_snapshot_not_recorded(workdir, snap):
+    blocks = Blocks()
+    runner = make(workdir, "trusted-read-path", "--path", str(snap / "a.txt"), on_block=blocks)
+    try:
+        runner.start()
+        turn = runner.prompt(req(snap))
+    finally:
+        runner.close()
+    assert turn.read_requests == 1 and blocks.items == []
+
+
+# -- fix round 1: trust flags -----------------------------------------------------
+
+@pytest.mark.parametrize("cmd", [
+    ["gemini", "-y"],
+    ["gemini", "-yd"],
+    ["codex", "-a", "never"],
+    ["codex", "-a", "full"],
+    ["codex", "--ask-for-approval", "never"],
+    ["codex", "--ask-for-approval=on-request"],
+    ["kiro-cli", "acp", "-a"],
+    ["kiro-cli", "acp", "--trust-some-new-thing"],
+    ["claude-agent-acp", "--dangerously-anything"],
+    ["kiro-cli", "acp", "--agent", "trusted-profile"],
+    ["kiro-cli", "acp", "--profile=trusted"],
+    ["sh", "-c", "kiro-cli acp '--trust-all-tools'"],
+    ["/bin/bash", "-c", "kiro-cli acp"],
+    ["zsh", "-c", "kiro-cli acp"],
+    ["env", "-S", "kiro-cli acp"],
+    ["/usr/bin/env", "--split-string=kiro-cli acp"],
+    ["python3", "-c", "import os"],
+    ["node", "-e", "1"],
+])
+def test_generic_denylist_catches_short_forms_and_wrappers(cmd, workdir):
+    assert trust_flags_in(cmd), cmd
+    with pytest.raises(TrustFlagError):
+        AcpRunner(cmd, workdir)
+
+
+@pytest.mark.parametrize("command,model", [
+    (["kiro-cli", "acp", "--verbose"], ""),
+    (["kiro-cli", "chat"], ""),
+    (["kiro-cli"], ""),
+    (["other-cli", "acp"], ""),
+    (["kiro-cli", "acp", "--model"], ""),
+    (["kiro-cli", "acp", "--model", "-a"], ""),
+    (["kiro-cli", "acp", "--model=m1"], ""),
+    (["kiro-cli", "acp", "--model", "m1", "--model", "m2"], ""),
+    (["kiro-cli", "acp", "--model", "m1"], "m2"),
+    (["kiro-cli", "acp"], "--trust-all-tools"),
+    (["kiro-cli", "acp"], "m 1"),
+])
+def test_kiro_command_allowlist_refuses(command, model, tmp_path):
+    cfg = load_defaults()
+    cfg["runtime"]["runners"]["kiro"]["command"] = command
+    cfg["runtime"]["runners"]["kiro"]["model"] = model
+    with pytest.raises(TrustFlagError):
+        KiroRunner(cfg, cwd=tmp_path)
+
+
+def test_kiro_command_allowlist_accepts(tmp_path):
+    cfg = load_defaults()
+    kiro = cfg["runtime"]["runners"]["kiro"]
+    kiro["command"] = ["/opt/kiro/bin/kiro-cli", "acp", "--model", "m1.2-x"]
+    assert KiroRunner(cfg, cwd=tmp_path).command == \
+        ["/opt/kiro/bin/kiro-cli", "acp", "--model", "m1.2-x"]
+    kiro["model"] = "m1.2-x"  # the same model twice is not ambiguous
+    assert KiroRunner(cfg, cwd=tmp_path).command[-2:] == ["--model", "m1.2-x"]
+
+
+# -- fix round 1: output limits ----------------------------------------------------
+
+def test_huge_stdout_line_is_protocol_error(workdir, snap):
+    runner = make(workdir, "huge-line", "--size", "300000", max_line_bytes=64 * 1024)
+    try:
+        runner.start()
+        t0 = time.monotonic()
+        with pytest.raises(RunnerTransportError, match="line over") as info:
+            runner.prompt(req(snap))
+        assert time.monotonic() - t0 < 4
+        assert info.value.usage.unknown_turns == 1
+        deadline = time.monotonic() + 3
+        while runner.process_alive and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not runner.process_alive
+    finally:
+        runner.close()
+
+
+def test_answer_text_capped(workdir, snap):
+    runner = make(workdir, "flood-text", "--size", str(64 * 1024),
+                  max_text_bytes=256 * 1024, metering_wait_sec=0.2)
+    try:
+        runner.start()
+        t0 = time.monotonic()
+        with pytest.raises(RunnerTransportError, match="answer text") as info:
+            runner.prompt(req(snap))
+        assert time.monotonic() - t0 < 4
+        assert info.value.usage.unknown_turns == 1
+    finally:
+        runner.close()
+
+
+def test_denial_records_capped_and_turn_stopped(workdir, snap):
+    blocks = Blocks()
+    runner = make(workdir, "flood-denials", "--count", "50", on_block=blocks,
+                  max_denied_records=5, metering_wait_sec=0.2)
+    try:
+        runner.start()
+        turn = runner.prompt(req(snap))
+    finally:
+        runner.close()
+    assert turn.cancelled
+    assert len(turn.denied_requests) == 6 and len(blocks.items) == 6
+    summary = turn.denied_requests[-1]
+    assert summary["kind"] == "refusals-not-recorded"
+    assert "more refused" in summary["reason"]
+    assert [b["kind"] for b in blocks.items[:5]] == ["edit"] * 5
+    turn.to_dict()
+
+
+def test_unknown_response_ids_dropped(workdir, snap):
+    runner = make(workdir, "stray-responses", "--count", "500")
+    try:
+        runner.start()
+        turn = runner.prompt(req(snap))
+        assert turn.text == '{"ok": true}'
+        conn = runner._conn
+        assert conn.responses == {} and conn.pending == set()
+        assert conn.stray >= 500
+    finally:
+        runner.close()
+
+
+def test_stderr_drained_with_bounded_tail(workdir, snap):
+    runner = make(workdir, "stderr-flood", "--size", str(1024 * 1024),
+                  stderr_tail_bytes=4096)
+    try:
+        runner.start()
+        turn = runner.prompt(req(snap))  # a full stderr pipe would hang the agent
+        assert turn.text == '{"ok": true}'
+        tail = runner.stderr_tail
+        assert 0 < len(tail) <= 4096 and set(tail) == {"e"}
+    finally:
+        runner.close()
+
+
+def test_second_metering_message_is_added(workdir, snap):
+    runner = make(workdir, "normal", "--metering-messages", "2", metering_settle_sec=0.3)
+    try:
+        runner.start()
+        turn = runner.prompt(req(snap))
+    finally:
+        runner.close()
+    assert turn.usage.credits == pytest.approx(0.14)
