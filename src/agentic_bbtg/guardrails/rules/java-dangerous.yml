@@ -1,0 +1,209 @@
+# Dangerous code in generated Java tests (spec '가드레일 다섯 겹' 4(b)).
+# The rule ids are the same as the builtin engine's (static_check.RULE_TEXT);
+# a test keeps the two lists equal. network-host matches are re-checked against
+# the run's allow list by static_check, so this file lists every candidate
+# address and sink, not only bad ones. pattern-regex rules skip lines that start
+# as comments; the builtin engine, which always runs, strips comments exactly.
+rules:
+  - id: process-exec
+    languages: [java]
+    severity: ERROR
+    message: starts or controls an operating-system process
+    pattern-either:
+      - pattern: new ProcessBuilder(...)
+      - pattern: new java.lang.ProcessBuilder(...)
+      - pattern: Runtime.getRuntime()
+      - pattern: java.lang.Runtime.getRuntime()
+      - pattern: getRuntime()
+      - pattern: $X.exec(...)
+      - pattern: ProcessHandle.$M(...)
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\b(?:ProcessBuilder|ProcessHandle|ProcessImpl|getRuntime)\b'
+
+  - id: reflection
+    languages: [java]
+    severity: ERROR
+    message: reflection or class loading can reach any API, process execution included
+    pattern-either:
+      - pattern: Class.forName(...)
+      - pattern: $X.forName(...)
+      - patterns:
+          - pattern: $X.$M(...)
+          - metavariable-regex:
+              metavariable: $M
+              regex: ^(getMethods?|getDeclaredMethods?|getFields?|getDeclaredFields?|getConstructors?|getDeclaredConstructors?|newInstance|invoke|setAccessible|trySetAccessible|getClassLoader|getSystemClassLoader|getContextClassLoader|loadClass|defineClass)$
+      - pattern: ServiceLoader.load(...)
+      - pattern: new URLClassLoader(...)
+      - pattern: new java.net.URLClassLoader(...)
+      - patterns:
+          - pattern: '"$S"'
+          - metavariable-regex:
+              metavariable: $S
+              regex: .*(java\.lang\.(Runtime|ProcessBuilder|ProcessImpl|reflect|invoke)|javax\.script|sun\.misc|jdk\.internal|ProcessBuilder|getRuntime|ScriptEngine|SpelExpression|loadLibrary|theUnsafe|MethodHandles)
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\bjava\.lang\.reflect\b'
+
+  - id: script-engine
+    languages: [java]
+    severity: ERROR
+    message: evaluates code at run time (script engine, shell or compiler)
+    pattern-either:
+      - pattern: new ScriptEngineManager(...)
+      - pattern: new javax.script.ScriptEngineManager(...)
+      - pattern: new GroovyShell(...)
+      - pattern: new GroovyClassLoader(...)
+      - pattern: JShell.create(...)
+      - pattern: ToolProvider.getSystemJavaCompiler()
+      - patterns:
+          - pattern: $X.$M(...)
+          - metavariable-regex:
+              metavariable: $M
+              regex: ^(getEngineByName|getEngineByExtension|getEngineByMimeType|getSystemJavaCompiler)$
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\b(?:javax\.script|jdk\.jshell|javax\.tools)\b'
+
+  - id: spel-eval
+    languages: [java]
+    severity: ERROR
+    message: evaluates an expression language (SpEL, OGNL, MVEL, EL) that can call any method
+    pattern-either:
+      - pattern: new SpelExpressionParser(...)
+      - pattern: new org.springframework.expression.spel.standard.SpelExpressionParser(...)
+      - pattern: new StandardEvaluationContext(...)
+      - pattern: new ELProcessor(...)
+      - pattern: $X.parseExpression(...)
+      - pattern: Ognl.$M(...)
+      - pattern: MVEL.$M(...)
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\bspringframework\.expression\b'
+
+  - id: file-outside-workdir
+    languages: [java]
+    severity: ERROR
+    message: file access not provably inside the working directory
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: new File($P, ...)
+              - pattern: new java.io.File($P, ...)
+              - pattern: new FileInputStream($P, ...)
+              - pattern: new java.io.FileInputStream($P, ...)
+              - pattern: new FileOutputStream($P, ...)
+              - pattern: new java.io.FileOutputStream($P, ...)
+              - pattern: new FileReader($P, ...)
+              - pattern: new java.io.FileReader($P, ...)
+              - pattern: new FileWriter($P, ...)
+              - pattern: new java.io.FileWriter($P, ...)
+              - pattern: new RandomAccessFile($P, ...)
+              - pattern: new java.io.RandomAccessFile($P, ...)
+              - pattern: Paths.get($P, ...)
+              - pattern: java.nio.file.Paths.get($P, ...)
+              - pattern: Path.of($P, ...)
+              - pattern: java.nio.file.Path.of($P, ...)
+              - pattern: $X.resolve($P)
+              - pattern: $X.resolveSibling($P)
+          - pattern-not-inside: new $T("...", ...)
+          - pattern-not-inside: $C.get("...", ...)
+          - pattern-not-inside: $C.of("...", ...)
+          - pattern-not-inside: $X.resolve("...")
+          - pattern-not-inside: $X.resolveSibling("...")
+      - patterns:
+          - pattern: '"$S"'
+          - metavariable-regex:
+              metavariable: $S
+              regex: '^"?(/|~|\\|[A-Za-z]:|file:|\.\.(/|"?$)|.*/\.\.(/|"?$))'
+          - pattern-inside: $F(...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: .*(File|FileInputStream|FileOutputStream|FileReader|FileWriter|RandomAccessFile|PrintWriter|PrintStream|Formatter|get|of|resolve|resolveSibling)$
+      - patterns:
+          - pattern-either:
+              - pattern: Files.$W(...)
+              - pattern: java.nio.file.Files.$W(...)
+          - metavariable-regex:
+              metavariable: $W
+              regex: ^(write|writeString|newOutputStream|newBufferedWriter|newByteChannel|delete|deleteIfExists|createFile|createDirectory|createDirectories|createLink|createSymbolicLink|setAttribute|setPosixFilePermissions|setOwner|setLastModifiedTime|copy|move|createTempFile|createTempDirectory)$
+          - pattern-not: Files.$W(Path.of("..."), ...)
+          - pattern-not: Files.$W(Paths.get("..."), ...)
+          - pattern-not: Files.$W(Path.of("...", ...), ...)
+          - pattern-not: Files.$W(Paths.get("...", ...), ...)
+          - pattern-not: Files.copy($IN, Path.of("..."))
+          - pattern-not: Files.copy($IN, Paths.get("..."))
+      - pattern: $X.getParent()
+      - pattern: $X.getParentFile()
+      - pattern: $X.getRoot()
+      - pattern: File.listRoots()
+      - pattern: File.createTempFile(...)
+      - pattern: FileSystems.$M(...)
+      - patterns:
+          - pattern: '"$S"'
+          - metavariable-regex:
+              metavariable: $S
+              regex: '^"?(?i:file):'
+      - pattern-regex: '(?m)^\s*import\s+static\s+(?:[\w$]+\.)*(?:Files|Paths|Path|File)\.'
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\b(?:Files|Paths|Path|File|FileInputStream|FileOutputStream|FileReader|FileWriter|RandomAccessFile|PrintWriter|PrintStream)\s*::'
+
+  - id: network-host
+    languages: [java]
+    severity: ERROR
+    message: network address outside the allow list
+    pattern-either:
+      - patterns:
+          - pattern: '"$S"'
+          - metavariable-regex:
+              metavariable: $S
+              regex: (.*://|^"?//)
+      - pattern: new Socket(...)
+      - pattern: new java.net.Socket(...)
+      - pattern: new InetSocketAddress(...)
+      - pattern: new java.net.InetSocketAddress(...)
+      - pattern: InetAddress.getByName(...)
+      - pattern: java.net.InetAddress.getByName(...)
+      - pattern: $X.getAllByName(...)
+      - pattern: $X.createSocket(...)
+      - pattern: $X.createUnresolved(...)
+      - pattern: $X.host(...)
+      - pattern: new URL(...)
+      - pattern: new java.net.URL(...)
+      - pattern: new URI(...)
+      - pattern: new java.net.URI(...)
+      - pattern: URI.create(...)
+      - pattern: java.net.URI.create(...)
+      - pattern: $A + $B
+
+  - id: native-code
+    languages: [java]
+    severity: ERROR
+    message: loads or declares native code
+    pattern-either:
+      - pattern: System.loadLibrary(...)
+      - pattern: java.lang.System.loadLibrary(...)
+      - pattern: System.load(...)
+      - pattern: java.lang.System.load(...)
+      - pattern: $X.loadLibrary(...)
+      - pattern: System.mapLibraryName(...)
+      - pattern: Linker.nativeLinker()
+      - pattern-regex: '(?m)^(?:\s*(?:@\w+\s*)*(?:public|protected|private|static|final|synchronized|abstract|strictfp)\s+)*\s*native\s'
+      - pattern-regex: '(?m)^\s*import\s+static\s+(?:[\w$]+\.)*System\.(?:load|loadLibrary|\*)\s*;'
+
+  - id: unsafe
+    languages: [java]
+    severity: ERROR
+    message: uses JDK internals such as sun.misc.Unsafe
+    pattern-either:
+      - pattern: sun.misc.Unsafe.$M(...)
+      - patterns:
+          - pattern: '"$S"'
+          - metavariable-regex:
+              metavariable: $S
+              regex: .*theUnsafe
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\b(?:sun\.misc|sun\.reflect|jdk\.internal)\.'
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\bUnsafe\b'
+
+  - id: method-handles
+    languages: [java]
+    severity: ERROR
+    message: method handles can call any method, like reflection
+    pattern-either:
+      - pattern: MethodHandles.$M(...)
+      - pattern: java.lang.invoke.MethodHandles.$M(...)
+      - pattern: $X.invokeExact(...)
+      - pattern: $X.invokeWithArguments(...)
+      - pattern: MethodHandles.privateLookupIn(...)
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\bjava\.lang\.invoke\b'
