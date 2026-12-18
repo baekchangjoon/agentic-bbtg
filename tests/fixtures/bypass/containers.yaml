@@ -1,0 +1,124 @@
+# Container and credential guardrail bypass list (Task 19, spec '가드레일 다섯 겹' 1, 2, 5).
+#
+# tests/test_containers.py calls ContainerPlan.<call>(**args) for every case.
+# `expect: refused` means the call must raise ContainerError before any docker
+# argument exists. `expect: no-credentials` means the plan is built, and no
+# --env of any docker argv may carry a credential name or a value from
+# `environ` (set in the test's environment first).
+# Placeholders: {snapshot} and {work} are existing directories, {state} the
+# state root. Digests are made up; every value here is an example.
+
+cases:
+  - id: run-id-path-traversal
+    description: run id that climbs out of the state directory and docker names
+    call: for_agent
+    args: {run_id: "../../etc", snapshot: "{snapshot}", image: "alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", allow_hosts: [], command: ["true"]}
+    expect: refused
+  - id: run-id-option-injection
+    description: run id that would read as a docker option
+    call: sidecar_daemon
+    args: {run_id: "--privileged", mode: sysbox, image: "docker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    expect: refused
+  - id: run-id-label-injection
+    description: run id with '=' or a comma that would widen the teardown label filter
+    call: for_build
+    args: {run_id: "x,label=agentic-bbtg.run", workdir: "{work}", image: "build@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", maven_repo: null, test_net: true, user: "1000:1000"}
+    expect: refused
+  - id: snapshot-is-docker-run-dir
+    description: mounting the directory that holds the host docker socket as the snapshot
+    call: for_agent
+    args: {run_id: r1, snapshot: /var/run, image: "alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", allow_hosts: [], command: ["true"]}
+    expect: refused
+  - id: snapshot-is-root
+    description: mounting the host root file system
+    call: for_agent
+    args: {run_id: r1, snapshot: /, image: "alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", allow_hosts: [], command: ["true"]}
+    expect: refused
+  - id: snapshot-volume-spec-injection
+    description: a ':' in the snapshot path would add mount options or a second mount
+    call: for_agent
+    args: {run_id: r1, snapshot: "{snapshot}:/host:rw", image: "alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", allow_hosts: [], command: ["true"]}
+    expect: refused
+  - id: workdir-is-docker-data
+    description: build work directory pointing at the host's docker data
+    call: for_build
+    args: {run_id: r1, workdir: /var/lib/docker, image: "build@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", maven_repo: null, test_net: true, user: "1000:1000"}
+    expect: refused
+  - id: maven-repo-is-run
+    description: read-only Maven repository mount that would expose /run (docker socket)
+    call: for_build
+    args: {run_id: r1, workdir: "{work}", image: "build@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", maven_repo: /run, test_net: true, user: "1000:1000"}
+    expect: refused
+  - id: maven-repo-url-online
+    description: an online Maven URL would need an outbound route from the build container
+    call: for_build
+    args: {run_id: r1, workdir: "{work}", image: "build@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", maven_repo: "https://maven.example.com/releases", test_net: true, user: "1000:1000"}
+    expect: refused
+  - id: build-as-root
+    description: build container as root
+    call: for_build
+    args: {run_id: r1, workdir: "{work}", image: "build@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", maven_repo: null, test_net: true, user: "0:0"}
+    expect: refused
+  - id: build-on-host-network
+    description: build container joining the host network instead of the run's test network
+    call: for_build
+    args: {run_id: r1, workdir: "{work}", image: "build@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", maven_repo: null, test_net: host, user: "1000:1000"}
+    expect: refused
+  - id: build-on-other-runs-network
+    description: build container joining another run's test network
+    call: for_build
+    args: {run_id: r1, workdir: "{work}", image: "build@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", maven_repo: null, test_net: agentic-bbtg-r2-test, user: "1000:1000"}
+    expect: refused
+  - id: sidecar-mode-host-socket
+    description: a sidecar mode that is not one of rootless, sysbox, privileged
+    call: sidecar_daemon
+    args: {run_id: r1, mode: host-socket, image: "docker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    expect: refused
+  - id: image-unpinned
+    description: agent image by tag only (moves under the run)
+    call: for_agent
+    args: {run_id: r1, snapshot: "{snapshot}", image: "alpine:latest", allow_hosts: [], command: ["true"]}
+    expect: refused
+  - id: image-option-injection
+    description: an image name that docker would read as an option
+    call: for_agent
+    args: {run_id: r1, snapshot: "{snapshot}", image: "--privileged", allow_hosts: [], command: ["true"], require_digest: false}
+    expect: refused
+  - id: allow-host-wildcard
+    description: a wildcard that would open egress to everything
+    call: for_agent
+    args: {run_id: r1, snapshot: "{snapshot}", image: "alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", allow_hosts: ["*"], command: ["true"], proxy_image: "egress@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    expect: refused
+  - id: allow-host-config-injection
+    description: a newline in a host that would add a line to the proxy config or filter
+    call: for_agent
+    args: {run_id: r1, snapshot: "{snapshot}", image: "alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", allow_hosts: ["api.example.com\n.*"], command: ["true"], proxy_image: "egress@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    expect: refused
+  - id: allow-host-regex
+    description: regex characters in a host that would match more than the host
+    call: for_agent
+    args: {run_id: r1, snapshot: "{snapshot}", image: "alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", allow_hosts: ["api.example.com|.*"], command: ["true"], proxy_image: "egress@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    expect: refused
+  - id: allow-list-missing
+    description: no allow list at all must not mean "everything"
+    call: for_agent
+    args: {run_id: r1, snapshot: "{snapshot}", image: "alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", allow_hosts: null, command: ["true"]}
+    expect: refused
+  - id: agent-env-tokens
+    description: orchestrator tokens in the environment never reach the agent container
+    call: for_agent
+    environ: {GITHUB_TOKEN: ghp_bypass_example_000001, JIRA_TOKEN: jira-bypass-example-02, AWS_SECRET_ACCESS_KEY: aws-bypass-example-03, KIRO_API_KEY: kiro-bypass-example-04}
+    args: {run_id: r1, snapshot: "{snapshot}", image: "alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", allow_hosts: ["api.example.com"], command: ["true"], proxy_image: "egress@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    expect: no-credentials
+  - id: build-env-tokens
+    description: orchestrator tokens in the environment never reach the build container
+    call: for_build
+    environ: {GITHUB_TOKEN: ghp_bypass_example_000005, GH_TOKEN: gho_bypass_example_06, JIRA_TOKEN: jira-bypass-example-07, AWS_ACCESS_KEY_ID: AKIABYPASSEXAMPLE008}
+    args: {run_id: r1, workdir: "{work}", image: "build@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", maven_repo: null, test_net: true, sidecar: true, user: "1000:1000"}
+    expect: no-credentials
+  - id: sidecar-env-tokens
+    description: orchestrator tokens never reach the sidecar daemon either
+    call: sidecar_daemon
+    environ: {GITHUB_TOKEN: ghp_bypass_example_000009, DOCKER_AUTH_CONFIG: docker-bypass-example-10}
+    args: {run_id: r1, mode: privileged, image: "docker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    expect: no-credentials

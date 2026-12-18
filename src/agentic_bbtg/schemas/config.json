@@ -304,9 +304,26 @@
           "items": {"$ref": "#/$defs/trigger"}
         }
       }
+    },
+    "containers": {
+      "description": "Per-run containers and egress allow lists (guardrails 1, 2). Org policy only: no STRICTNESS rule, so other layers cannot change it.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "agent_image": {"type": "string"},
+        "build_image": {"type": "string"},
+        "proxy_image": {"type": "string"},
+        "sidecar_image": {"type": "string"},
+        "sidecar_mode": {"enum": ["rootless", "sysbox", "privileged"]},
+        "require_digest": {"type": "boolean"},
+        "model_api_hosts": {"$ref": "#/$defs/unique_strings"},
+        "registry_hosts": {"$ref": "#/$defs/unique_strings"},
+        "maven_repo": {"type": "string"}
+      }
     }
   },
   "$defs": {
+    "unique_strings": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
     "trigger": {"enum": ["pr", "schedule", "release_tag", "manual"]},
     "requester": {"enum": ["member", "bot", "external", "instructor"]},
     "runner_key": {"enum": ["kiro", "opencode", "claude-acp", "local-http", "bedrock", "headless"]},
