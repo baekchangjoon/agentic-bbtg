@@ -1102,9 +1102,11 @@ def _rest_files(template: Template, slots: Mapping, target: RestTarget, names: _
 def _test_id_baggage_regex(names: _RestNames, case_id: str) -> str:
     """WireMock ``matches`` regex (Java syntax, whole header value) for a W3C
     baggage header holding the member ``test.id=<FQCN>#<case_id>``, possibly
-    among other members or with properties; ``#`` may arrive percent-encoded."""
+    among other members or with properties; ``#`` may arrive percent-encoded.
+    ``test.id`` counts only as a list member (at the start or after ``,``);
+    after ``;`` it would be a property of another member."""
     fqcn = re.escape(names.fqcn)  # identifiers and dots only: escapes are \. alone
-    return rf"(?:.*[,;]\s*)?test\.id={fqcn}(?:#|%23){case_id}(?:\s*[,;].*)?"
+    return rf"(?:.*,)?\s*test\.id={fqcn}(?:#|%23){case_id}\s*(?:[,;].*)?"
 
 
 _KINDS: dict[str, _KindDef] = {
@@ -1391,13 +1393,16 @@ def _preflight(root: int, item: _Item) -> None:
 
 def _find_stale(root: int, plan: Sequence[_Item], places: Sequence[OutputPlace],
                 new: set[str]) -> list[tuple[list[str], frozenset[str]]]:
-    """Generated per-item files (stubs) of the same origins that ``plan`` no longer has."""
+    """Generated per-item files (stubs) of the tests in ``plan`` that ``plan`` no longer has.
+
+    The origins come from every file of the plan, not only its per-item files:
+    a regenerated test with no stubs left still sweeps its old stubs."""
     out = []
+    origins = frozenset(i.origin_id for i in plan if i.origin_id)
+    if not origins:
+        return out
     for place in places:
         if not place.sweep_dir or not place.replaceable:
-            continue
-        origins = frozenset(i.origin_id for i in plan if i.role == place.role and i.origin_id)
-        if not origins:
             continue
         dparts = _split_path(place.sweep_dir)
         try:

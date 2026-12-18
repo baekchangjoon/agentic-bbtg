@@ -342,6 +342,7 @@ def test_slots_must_be_an_object_with_string_keys(tpl, slots):
     {"wiremock_url": "ftp://wiremock"}, {"db_url": "jdbc:mysql://db:3306/x;allowLoadLocalInfile=true"},
     {"commit": "HEAD"}, {"module": "../x"}, {"module": "/abs"}, {"module": ".github"},
     {"base_path": "x"}, {"path": "/9lives"},
+    {"sut_url": "http://sut:99999"}, {"sut_url": "http://sut:0"}, {"wiremock_url": "http://wiremock:65536"},
 ])
 def test_bad_target_refused(tpl, change):
     fields = {**TARGET.__dict__, **change}
@@ -420,6 +421,11 @@ def test_stub_matches_the_pjacoco_test_id_baggage(tpl):
     tid = "org.example.petclinic.blackbox.OwnersOwnerIdGetBlackBoxTest#errorPath_code500_2"
     for ok in (f"test.id={tid}", f"test.id={tid.replace('#', '%23')}", f"a=1, test.id={tid};p=q,b=2",
                f"a=1,test.id={tid}"):
+        assert re.fullmatch(regex, ok), ok
+    # test.id after ';' is a property of another member (pjacoco's BaggageParser drops it)
+    for bad in (f"foo=bar;test.id={tid}", f"foo=bar; test.id={tid}", f"a=1, foo=bar;test.id={tid}, b=2"):
+        assert not re.fullmatch(regex, bad), bad
+    for ok in (f"a=1,  test.id={tid}", f"foo=bar;p=q, test.id={tid};x=y", f" test.id={tid} ", f"test.id={tid} ;p"):
         assert re.fullmatch(regex, ok), ok
     for bad in (f"test.id={tid}0", f"test.id={tid}_1", f"test.id={tid.replace('Owners', 'OwnersX', 1)}",
                 f"xtest.id={tid}", f"test.id=orgXexample.petclinic.blackbox.OwnersOwnerIdGetBlackBoxTest#errorPath_code500_2",
@@ -683,6 +689,41 @@ def test_regenerate_restores_stale_stubs_when_the_last_step_fails(tpl, tmp_path,
     with pytest.raises(WriteError):
         write_generated(render(tpl, SLOTS, TARGET), tmp_path, places)
     assert calls and _tree(tmp_path) == before
+
+
+def test_regenerate_removes_stale_stubs_when_no_stub_is_left(tpl, tmp_path, monkeypatch):
+    places = output_places(tpl, TARGET)
+    write_generated(render(tpl, _two_stub_slots(), TARGET), tmp_path, places)
+    stub_dir = tmp_path / "src/test/resources/wiremock/mappings/OwnersOwnerIdGetBlackBoxTest"
+    (stub_dir / "handwritten-1.json").write_text('{"request": {}}', encoding="utf-8")
+    other = json.loads((stub_dir / "errorPath_code500_2-1.json").read_text(encoding="utf-8"))
+    other["metadata"]["agentic-bbtg-generated"]["origin"] = "rest::org.other.OtherBlackBoxTest"
+    (stub_dir / "other_1-1.json").write_text(json.dumps(other), encoding="utf-8")
+    slots = copy.deepcopy(SLOTS)
+    for case in slots["cases"]:
+        case.pop("stubs", None)
+    second = render(tpl, slots, TARGET)
+    assert not _by_role(second, "stub")
+    write_generated(second, tmp_path, places)
+    assert sorted(p.name for p in stub_dir.iterdir()) == ["handwritten-1.json", "other_1-1.json"]
+    manifest = json.loads(_one(second, "manifest").content)
+    assert not any("/wiremock/" in f for f in manifest["files"])
+
+    # all or nothing: a failed removal puts every stale stub (and replaced file) back
+    write_generated(render(tpl, _two_stub_slots(), TARGET), tmp_path, places)
+    before = _tree(tmp_path)
+    real, calls = render_mod._remove_stale, []
+
+    def flaky(*args, **kwargs):
+        calls.append(1)
+        real(*args, **kwargs)
+        if len(calls) == 2:
+            raise OSError(5, "I/O error")
+
+    monkeypatch.setattr(render_mod, "_remove_stale", flaky)
+    with pytest.raises(WriteError):
+        write_generated(second, tmp_path, places)
+    assert len(calls) == 2 and _tree(tmp_path) == before
 
 
 # ------------------------------------------------------------- injection
