@@ -1,7 +1,7 @@
 """bbtg analysis scripts, run from an external bbtg checkout (see :mod:`.runner`).
 
-bbtg is used as an external dependency at a pinned version (``bbtg.home``,
-``bbtg.expected_version``); no bbtg source is part of this package (NOTICE.md).
+bbtg is used as an external dependency pinned by commit (``bbtg.home``,
+``bbtg.expected_commit``); no bbtg source is part of this package (NOTICE.md).
 """
 
 from agentic_bbtg.bbtg.runner import (  # noqa: F401
@@ -14,10 +14,13 @@ from agentic_bbtg.bbtg.runner import (  # noqa: F401
     BbtgRunFailed,
     BbtgSettings,
     BbtgTreeModified,
+    Checkout,
     Tool,
     check_checkout,
+    checkout_commit,
     checkout_version,
     context_files,
+    context_key,
     load_manifest,
     run,
     save_to_context,

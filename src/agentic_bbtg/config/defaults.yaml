@@ -155,7 +155,9 @@ containers:                     # 실행별 컨테이너와 네트워크 허용 
   state_root: ""                # 프록시 설정·모델 키 파일을 둘 사용자 전용(0700) 디렉터리. 비우면 $XDG_RUNTIME_DIR 또는 /dev/shm
 bbtg:                           # 외부 bbtg 체크아웃에서 분석 스크립트를 부른다(복사하지 않음). 조직 정책에서만 바꾼다
   home: ""                      # bbtg 체크아웃의 절대 경로. 비우면 bbtg 도구를 부르지 않음
-  expected_version: ""          # .claude-plugin/plugin.json의 version과 같아야 함(예: 1.1.6). 비우면 검사하지 않음
-  on_version_mismatch: fail     # fail(실행 거부) | warn(실행하고 manifest에 경고)
+  expected_commit: ""           # 고정 커밋(전체 40자 sha). git rev-parse HEAD와 같아야 함. 비우면 검사하지 않음(경고)
+  expected_version: ""          # 보조 검사: .claude-plugin/plugin.json의 version(예: 1.1.6). 비우면 검사하지 않음
+  on_version_mismatch: fail     # 커밋·버전 불일치 때 fail(실행 거부) | warn(실행하고 manifest에 경고)
+  on_dirty: fail                # 체크아웃에 커밋 안 된 변경이 있을 때 fail | warn
   timeout_sec: 600              # 도구 한 번의 실행 시간 상한(초)
   python: ""                    # 도구를 돌릴 Python. 비우면 오케스트레이터의 Python

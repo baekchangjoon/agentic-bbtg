@@ -5,7 +5,8 @@
   "description": "<out_dir>/bbtg-run.json written by agentic_bbtg.bbtg.run: one run of an analysis script of an external bbtg checkout. Paths in files are relative to out_dir.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "tool", "script", "bbtg_version", "argv", "module_dir",
+  "required": ["schema_version", "tool", "script", "bbtg_version", "bbtg_commit", "bbtg_dirty",
+               "view", "argv", "module_dir",
                "started_at", "finished_at", "timeout_sec", "status", "exit_code",
                "stdout", "stderr", "files", "skipped", "tree_changes", "env_names",
                "warnings", "context"],
@@ -14,9 +15,19 @@
     "tool": {"type": "string", "minLength": 1},
     "script": {"description": "Script path relative to bbtg.home.", "type": "string", "minLength": 1},
     "bbtg_version": {"type": "string", "minLength": 1},
+    "bbtg_commit": {
+      "description": "HEAD of the bbtg checkout (empty when it is not a git checkout).",
+      "anyOf": [{"const": ""}, {"type": "string", "pattern": "^[0-9a-f]{40}$"}]
+    },
+    "bbtg_dirty": {"description": "The checkout had uncommitted changes (bbtg.on_dirty: warn).", "type": "boolean"},
+    "expected_commit": {"type": "string"},
     "expected_version": {"type": "string"},
+    "view": {
+      "description": "copy: the tool ran in a temporary copy of the module (the module itself is not written); in_place: it ran in the module.",
+      "enum": ["copy", "in_place"]
+    },
     "argv": {
-      "description": "Arguments after the script, with values of credential-named flags replaced by ***.",
+      "description": "Arguments after the script as passed (allow-listed options in --name=value form), with values of credential-named options replaced by ***.",
       "type": "array", "items": {"type": "string"}
     },
     "module_dir": {"type": "string", "minLength": 1},
