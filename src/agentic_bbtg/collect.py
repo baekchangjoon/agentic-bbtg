@@ -136,16 +136,25 @@ class CollectInputs:
 
 _GIT_SAFE = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
              "-c", "diff.external=", "-c", "core.quotePath=false")
-# Variables that would point git at another repository or program.
-_GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_EXTERNAL_DIFF",
-                 "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT")
+# The only variables of the orchestrator's environment git sees (an allowlist:
+# no GIT_* variable can point git at another repository, object store, config,
+# attribute source or program, and no secret reaches it). HOME keeps the
+# orchestrator's own global config (e.g. safe.directory); the -c flags above win.
+_GIT_ENV_KEEP = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR",
+                 "USER", "LOGNAME", "SYSTEMROOT")
+_GIT_ENV_SET = {"GIT_OPTIONAL_LOCKS": "0", "GIT_LITERAL_PATHSPECS": "1",
+                "GIT_TERMINAL_PROMPT": "0"}
+
+
+def _git_env() -> dict[str, str]:
+    env = {k: os.environ[k] for k in _GIT_ENV_KEEP if k in os.environ}
+    env.update(_GIT_ENV_SET)
+    return env
 
 
 def _git(repo: Path, *args: str, data: bytes | None = None) -> bytes:
-    env = {k: v for k, v in os.environ.items() if k not in _GIT_ENV_DROP}
-    env.update(GIT_OPTIONAL_LOCKS="0", GIT_LITERAL_PATHSPECS="1", GIT_TERMINAL_PROMPT="0")
     res = subprocess.run(["git", *_GIT_SAFE, "-C", str(repo), *args], input=data,
-                         capture_output=True, env=env)
+                         capture_output=True, env=_git_env())
     if res.returncode != 0:
         raise CollectError(f"git {args[0]} failed: {res.stderr.decode(errors='replace').strip()}")
     return res.stdout

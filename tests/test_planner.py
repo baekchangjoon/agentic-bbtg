@@ -25,7 +25,7 @@ from agentic_bbtg.ledger import Ledger
 from agentic_bbtg.planner import Plan, PlannedAction, PlannerError, plan
 from agentic_bbtg.records import (ConfidencePolicy, RecordWriteError, RecordWriter,
                                   parse_front_matter)
-from agentic_bbtg.rules import allowed_actions
+from agentic_bbtg.rules import BacklogEntry, allowed_actions
 from agentic_bbtg.runners.base import RunnerError, Usage
 from agentic_bbtg.runners.fake import FakeRunner
 
@@ -339,6 +339,9 @@ def test_plan_estimate_is_required(tmp_path):
 
 def test_plan_document_matches_schema(tmp_path):
     ctx, cfg = _scenario("17")
+    # 1.4: the two generates the rules keep (1.0) leave 0.4, room for the plan
+    # prompt (0.1); GET /owners (0.5) still goes to the backlog.
+    ctx["budget"]["remaining"] = 1.4
     allowed = allowed_actions(ctx, cfg)
     env = Env(tmp_path, cfg, ctx)
     runner = FakeRunner([_answer(ctx["run_id"],
@@ -380,3 +383,146 @@ def test_context_without_record_fields_is_refused_before_any_prompt(tmp_path):
     with pytest.raises(PlannerError, match="repo"):
         plan(allowed, ctx, runner, env.budget, records=env.records)
     assert env.budget.prompts == 0
+
+
+# ------------------------------------------------------- review fixes (round 1)
+
+def test_left_out_targets_go_to_the_backlog(tmp_path):
+    """Important 1: what the planner's limit leaves out is backlogged with reason
+    planner-scope (spec 74/76/224, Baek's ruling: left out of scope -> backlog)."""
+    ctx, cfg = _new_targets_ctx()
+    allowed = allowed_actions(ctx, cfg)
+    assert allowed.backlog == []
+    env = Env(tmp_path, cfg, ctx)
+    runner = FakeRunner([_answer(ctx["run_id"],
+                                 {"rank": 2, "kind": "generate", "targets": ["GET /b"], "limit": 1})])
+    p = plan(allowed, ctx, runner, env.budget, records=env.records)
+    assert p.actions[1].targets == ("GET /b",)
+    assert p.left_out == (("generate", "GET /a"), ("generate", "GET /c"))
+    assert p.backlog == (BacklogEntry("GET /a", "generate", "planner-scope"),
+                         BacklogEntry("GET /c", "generate", "planner-scope"))
+    doc = p.to_dict()
+    schemas.validate("plan", doc)
+    assert doc["backlog"] == [{"target": "GET /a", "kind": "generate", "reason": "planner-scope"},
+                              {"target": "GET /c", "kind": "generate", "reason": "planner-scope"}]
+
+
+def test_rule_backlog_comes_before_planner_scope(tmp_path):
+    ctx, cfg = _scenario("15")
+    allowed = allowed_actions(ctx, cfg)
+    env = Env(tmp_path, cfg, ctx)
+    runner = FakeRunner([_answer(ctx["run_id"],
+                                 {"rank": 3, "kind": "generate", "targets": [], "limit": 0})])
+    p = plan(allowed, ctx, runner, env.budget, records=env.records)
+    assert p.backlog == tuple(allowed.backlog) + (
+        BacklogEntry("POST /payments/{id}/capture", "generate", "planner-scope"),)
+    schemas.validate("plan", p.to_dict())
+
+
+@pytest.mark.parametrize("scenario, origin", [("09", "input-combo"), ("07", "drop")])
+def test_limit_zero_on_augment_keeps_its_origin(tmp_path, scenario, origin):
+    ctx, cfg = _scenario(scenario)
+    allowed = allowed_actions(ctx, cfg)
+    (aug,) = [r for r in allowed.ranks if r.kind == "augment"]
+    env = Env(tmp_path, cfg, ctx)
+    runner = FakeRunner([_answer(ctx["run_id"],
+                                 {"rank": aug.rank, "kind": "augment", "targets": [], "limit": 0})])
+    p = plan(allowed, ctx, runner, env.budget, records=env.records)
+    assert [a.targets for a in p.actions if a.kind == "augment"] == [()]
+    assert p.backlog == tuple(BacklogEntry(t, "augment", "planner-scope", origin)
+                              for t in aug.targets)
+    assert {b["origin"] for b in p.to_dict()["backlog"]} == {origin}
+
+
+def test_no_plan_prompt_when_the_kept_targets_use_the_budget(tmp_path):
+    """Important 2, scenario 17: remaining 1.0, two generates at 0.5 kept by the
+    rule table. The plan prompt (0.1) would eat the second generate's money, so it
+    is not sent; both generates stay and nothing new is backlogged."""
+    ctx, cfg = _scenario("17")
+    allowed = allowed_actions(ctx, cfg)
+    assert [(r.kind, r.targets) for r in allowed.ranks if r.kind == "generate"] == [
+        ("generate", ("GET /vets",)), ("generate", ("POST /owners/{id}/pets/{petId}/visits",))]
+    assert allowed.budget_left == 0
+    env = Env(tmp_path, cfg, ctx)
+    runner = FakeRunner([])
+    p = plan(allowed, ctx, runner, env.budget, records=env.records)
+    assert runner.requests == [] and env.budget.prompts == 0
+    assert p.source == "fallback" and p.fallback_code == "budget"
+    assert "no room for the plan prompt" in p.fallback_reason
+    assert _shape(p) == _default_shape(allowed)
+    assert p.backlog == tuple(allowed.backlog)
+
+
+def test_plan_attempts_never_exceed_the_spare_budget(tmp_path):
+    """Retries are prompts too: with room for one plan prompt (0.15 left, 0.1 each)
+    an invalid answer is not asked again."""
+    ctx, cfg = _scenario("17")
+    ctx["budget"]["remaining"] = 1.15
+    allowed = allowed_actions(ctx, cfg)
+    env = Env(tmp_path, cfg, ctx)
+    runner = FakeRunner(["not json", "not json", "not json"])
+    p = plan(allowed, ctx, runner, env.budget, records=env.records)
+    assert len(runner.requests) == 1 and env.budget.prompts == 1
+    assert p.fallback_code == "abandoned"
+    assert _shape(p) == _default_shape(allowed)
+
+
+def test_estimate_missing_a_metered_unit_falls_back(tmp_path):
+    """Minor (units): a credit-metering runner (kiro) with credit caps set and a usd
+    plan estimate cannot be reserved; no prompt, a deterministic plan, a reason."""
+    ctx, cfg = _new_targets_ctx()
+    assert cfg["budget"]["credits"]["per_run"]  # defaults cap credits
+    allowed = allowed_actions(ctx, cfg)
+    env = Env(tmp_path, cfg, ctx)
+    runner = FakeRunner([], metered_units=("credits",))
+    p = plan(allowed, ctx, runner, env.budget, records=env.records)
+    assert runner.requests == [] and env.budget.prompts == 0
+    assert p.source == "fallback" and p.fallback_code == "estimate"
+    assert "credits" in p.fallback_reason
+    assert _shape(p) == _default_shape(allowed)
+
+
+def test_per_unit_plan_estimate_reserves_every_metered_unit(tmp_path):
+    ctx, cfg = _new_targets_ctx()
+    allowed = allowed_actions(ctx, cfg)
+    env = Env(tmp_path, cfg, ctx)
+    runner = FakeRunner([_answer(ctx["run_id"], {"rank": 2, "kind": "generate",
+                                                 "targets": ["GET /c"], "limit": 1})],
+                        metered_units=("credits",))
+    p = plan(allowed, ctx, runner, env.budget, records=env.records,
+             estimate={"usd": 0.1, "credits": 2.0})
+    assert p.source == "llm" and p.fallback_code is None
+    assert len(runner.requests) == 1 and env.budget.prompts == 1
+
+
+def test_bad_per_unit_estimate_is_refused_before_any_prompt(tmp_path):
+    ctx, cfg = _new_targets_ctx()
+    allowed = allowed_actions(ctx, cfg)
+    env = Env(tmp_path, cfg, ctx)
+    runner = FakeRunner([])
+    with pytest.raises(PlannerError, match="estimate"):
+        plan(allowed, ctx, runner, env.budget, records=env.records, estimate={"eur": 1})
+    assert runner.requests == []
+
+
+def test_fallback_code_names_every_fallback(tmp_path):
+    """The Plan carries a short code (and the detail) for Task 23's action-select record."""
+    ctx, cfg = _new_targets_ctx()
+    allowed = allowed_actions(ctx, cfg)
+    env = Env(tmp_path, cfg, ctx)
+    env.budget.mode = "run-only"
+    p = plan(allowed, ctx, FakeRunner([]), env.budget, records=env.records)
+    assert (p.fallback_code, p.fallback_reason) == ("budget", "budget: run-only")
+
+    env = Env(tmp_path / "b", cfg, ctx)
+
+    def boom(req):
+        raise RunnerError("connection refused", usage=Usage(0.0, 0, 0, 0.0))
+
+    p = plan(allowed, ctx, FakeRunner([boom]), env.budget, records=env.records)
+    assert p.fallback_code == "runner-error"
+    p = plan(allowed, ctx, FakeRunner(["x", "x", "x"]), env.budget, records=env.records)
+    assert p.fallback_code == "abandoned"
+    p = plan(allowed_actions(*_scenario("01")), _scenario("01")[0], FakeRunner([]), env.budget,
+             records=env.records)
+    assert p.source == "deterministic" and p.fallback_code is None

@@ -40,7 +40,7 @@
         "properties": {
           "target": {"type": "string", "minLength": 1},
           "kind": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
-          "reason": {"enum": ["budget", "cap", "failed", "instruction-scope"]},
+          "reason": {"enum": ["budget", "cap", "failed", "instruction-scope", "planner-scope"]},
           "origin": {
             "description": "Optional, augment only: the slot the deferred work returns to (as in backlog.json).",
             "enum": ["drop", "below-target", "input-combo"]

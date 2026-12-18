@@ -27,7 +27,9 @@ at 86). The table lives here as data (:data:`SIGNAL_TABLE`, :data:`RULE_TABLE`,
    :class:`RulesError` (fail-closed and loud: a collector bug is not a budget
    shortfall). Failed tests left out of ``triage`` were not judged for lack of
    budget: they are listed in ``unjudged``; the pipeline keeps them failed and
-   records ``cap-reached`` (README Q9). The planner (Task 15) does not cut again.
+   records ``cap-reached`` (README Q9). The planner (Task 15) does not cut again;
+   its own prompt is paid from :attr:`AllowedPlan.budget_left`, what is left after
+   the kept targets, so it never takes their money.
 5. **Caps of 0** (money, credits, prompts) allow no paid action at all; the
    free run actions stay.
 6. **Instructions** (row 84). An accepted instruction adds its own targets; it
@@ -109,13 +111,16 @@ class Rank:
     kind: str
     targets: tuple[str, ...]
     required: bool
+    # augment only: (target, origin) of each target, so a target the planner
+    # leaves out goes back to the same slot (backlog.json ``origin``).
+    origins: tuple[tuple[str, str], ...] = field(default=(), compare=False)
 
 
 @dataclass(frozen=True)
 class BacklogEntry:
     target: str
     kind: str
-    reason: str  # budget | cap | instruction-scope
+    reason: str  # budget | cap | instruction-scope (planner: planner-scope)
     # augment only: drop | below-target | input-combo (backlog.json ``origin``)
     origin: str | None = None
 
@@ -145,6 +150,10 @@ class AllowedPlan:
     # Row 84: an instruction that is not carried out, recorded even where a
     # signal forbids the rejected-instruction action (external PR).
     rejected_instruction: RejectedInstruction | None = None
+    # Budget (ctx.budget.unit, capped by the per-run cap) left after the paid
+    # targets kept here; 0 under a zero cap. Other paid work in this run, such as
+    # the plan prompt (Task 15), must fit in it or take money from kept targets.
+    budget_left: Fraction | None = field(default=None, compare=False)
 
 
 # --- table ------------------------------------------------------------------
@@ -658,14 +667,17 @@ def allowed_actions(ctx: Mapping, cfg: Mapping | LoadedConfig) -> AllowedPlan:
     for i, entries in enumerate(ordered):
         rows = []
         for kind, targets in entries:
-            names = tuple(t.name for t in targets if kind not in PAID or (i, kind, t.name) in kept)
+            shown = [t for t in targets if kind not in PAID or (i, kind, t.name) in kept]
+            names = tuple(t.name for t in shown)
+            origins = tuple((t.name, t.origin) for t in shown if t.origin is not None)
             if names or kind not in PAID:
-                rows.append((kind, names))
+                rows.append((kind, names, origins))
         if rows:
             rank += 1
-            ranks += [Rank(rank, kind, names, kind not in OPTIONAL) for kind, names in rows]
+            ranks += [Rank(rank, kind, names, kind not in OPTIONAL, origins)
+                      for kind, names, origins in rows]
     rejected = f.instruction[2] if f.instruction and f.instruction[0] == "rejected" else None
     return AllowedPlan(
         ranks=ranks, forbidden=f.forbidden, backlog=backlog, skipped=skipped,
-        unjudged=unjudged, rejected_instruction=rejected,
+        unjudged=unjudged, rejected_instruction=rejected, budget_left=left,
     )

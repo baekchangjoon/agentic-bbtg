@@ -27,26 +27,42 @@ abandoned). Code then compares it with the allowed list:
 The planner does not cut for budget: ``rules.py`` reserved every paid target
 already, and the backlog, skipped, unjudged and rejected-instruction results pass
 through unchanged. What the planner's ``limit`` leaves out of this run is listed in
-:attr:`Plan.left_out` (not backlogged here; see the task report).
+:attr:`Plan.left_out` and goes to the backlog after the rule table's entries, with
+reason ``planner-scope`` (spec 74/76/224 "나머지는 백로그"; an augment keeps its
+``origin``). Like ``instruction-scope`` it does not raise ``attempts``; the nightly
+run continues it.
 
 The plan prompt is paid work itself: it goes through
-:class:`~agentic_bbtg.budget.BudgetedRunner` with ``ctx.budget.estimate.plan`` in
-``ctx.budget.unit``, so no prompt leaves without a reservation. No prompt is sent
-when there is nothing to choose (no optional action with a target), or when the
-budget no longer allows agent work. A refused reservation, an invalid or
-cancelled answer, or a runner failure gives the deterministic plan (the allowed
-list as the rule table ordered it), with :attr:`Plan.fallback_reason` set for the
-pipeline's action-select record.
+:class:`~agentic_bbtg.budget.BudgetedRunner`, so no prompt leaves without a
+reservation. The reservation is ``ctx.budget.estimate.plan`` in ``ctx.budget.unit``,
+or the per-unit ``estimate`` given to :func:`plan` (e.g. ``{"usd": x, "credits": y}``
+for a runner that meters credits under credit caps). It is paid from what the rule
+table left after the targets it kept (:attr:`AllowedPlan.budget_left`), never from
+their money: each attempt (retries too) costs one plan estimate, so the attempts are
+limited to what fits, and with no room for one no prompt is sent.
+
+No prompt is sent when there is nothing to choose (no optional action with a
+target). In every other case without a usable answer the plan is the deterministic
+one (the allowed list as the rule table ordered it), ``source == "fallback"``, and
+:attr:`Plan.fallback_code` / :attr:`Plan.fallback_reason` say why, for the
+pipeline's action-select record (Task 23):
+
+* ``budget``: the budget no longer allows agent work, or no room for the prompt;
+* ``estimate``: the estimate does not reserve a unit the runner meters;
+* ``abandoned``: refused reservation, invalid answer after the retries, cancelled;
+* ``runner-error``: the runner failed.
 """
 
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import Any, Mapping
 
 from agentic_bbtg import schemas
-from agentic_bbtg.budget import Budget, BudgetedRunner
+from agentic_bbtg.budget import MONEY_UNITS, Budget, BudgetedRunner
 from agentic_bbtg.records import Body, DecisionRecord, EvidenceStats, CODE
 from agentic_bbtg.rules import (OPTIONAL, AllowedPlan, BacklogEntry, RejectedInstruction,
                                 Skipped)
@@ -100,12 +116,20 @@ class Plan:
     forbidden: frozenset[str]
     rejected_instruction: RejectedInstruction | None
     source: str  # llm | deterministic (nothing to choose) | fallback
-    fallback_reason: str | None = None
-    left_out: tuple[tuple[str, str], ...] = ()  # (kind, target) the planner's limit left out
+    fallback_reason: str | None = None  # "<code>: <detail>", see fallback_code
+    # (kind, target) the planner's limit left out; each is also in backlog (planner-scope)
+    left_out: tuple[tuple[str, str], ...] = ()
     blocked: tuple[dict, ...] = ()  # items dropped from the answer (each recorded)
     rationale: str | None = None
     usage: Usage | None = None
     records: tuple[str, ...] = field(default=(), compare=False)  # guardrail-block record paths
+
+    @property
+    def fallback_code(self) -> str | None:
+        """Why the plan fell back: budget | estimate | abandoned | runner-error."""
+        if self.fallback_reason is None:
+            return None
+        return self.fallback_reason.split(":", 1)[0]
 
     def to_dict(self) -> dict:
         """``runs/<run-id>/plan.json`` (schema ``plan``)."""
@@ -211,6 +235,7 @@ def _apply(allowed: AllowedPlan, answer: Mapping[str, Any]):
                                                                       len(position))))
     actions: list[PlannedAction] = []
     left_out: list[tuple[str, str]] = []
+    backlog: list[BacklogEntry] = []
     for r in ranks:
         if (r.rank, r.kind) not in chosen:
             actions.append(PlannedAction(r.rank, r.kind, tuple(r.targets), r.required))
@@ -223,17 +248,50 @@ def _apply(allowed: AllowedPlan, answer: Mapping[str, Any]):
         n = min(limit, len(order))
         actions.append(PlannedAction(r.rank, r.kind, tuple(order[:n]), r.required, n))
         left_out += [(r.kind, t) for t in order[n:]]
-    return actions, left_out, blocked
+        origins = dict(r.origins)
+        backlog += [BacklogEntry(t, r.kind, "planner-scope", origins.get(t)) for t in order[n:]]
+    return actions, left_out, backlog, blocked
+
+
+def _plan_estimate(ctx: Mapping[str, Any], estimate: Mapping[str, Any] | None):
+    """(unit, reservation per unit, cost in ``ctx.budget.unit``) of one plan prompt."""
+    money = ctx.get("budget") or {}
+    unit = money.get("unit")
+    if unit not in MONEY_UNITS:
+        raise PlannerError(f"budget.unit: not a money unit: {unit!r}")
+    reserve: dict[str, float] = {}
+    if estimate is not None:
+        if not isinstance(estimate, Mapping) or not estimate:
+            raise PlannerError(f"plan estimate: not a per-unit mapping: {estimate!r}")
+        for u, amount in estimate.items():
+            if u not in MONEY_UNITS:
+                raise PlannerError(f"plan estimate: unknown unit {u!r}")
+            reserve[u] = amount
+    if unit not in reserve:
+        amount = (money.get("estimate") or {}).get("plan")
+        if amount is None:
+            raise PlannerError("budget.estimate.plan: missing; the plan prompt cannot be reserved")
+        reserve[unit] = amount
+    for u, amount in reserve.items():
+        if (isinstance(amount, bool) or not isinstance(amount, (int, float))
+                or not math.isfinite(amount) or amount < 0):
+            raise PlannerError(f"plan estimate for {u}: not a finite number >= 0: {amount!r}")
+    return unit, reserve, Fraction(str(reserve[unit]))
 
 
 def plan(allowed: AllowedPlan, ctx: Mapping[str, Any], runner: Runner, budget: Budget, *,
-         records, retries: int = DEFAULT_RETRIES) -> Plan:
+         records, retries: int = DEFAULT_RETRIES,
+         estimate: Mapping[str, Any] | None = None) -> Plan:
     """The run's plan inside ``allowed`` (see the module notes).
 
     ``ctx`` is the collected context (``repo``, ``commit_sha``, ``budget``...);
     ``records`` a :class:`~agentic_bbtg.records.RecordWriter` for this run.
+    ``estimate``: optional per-unit reservation of one plan prompt (``{"usd": x,
+    "credits": y}``); without it, or for a unit it lacks, ``ctx.budget.unit`` uses
+    ``ctx.budget.estimate.plan``. ``ctx.budget.unit``'s amount is the one compared
+    with :attr:`AllowedPlan.budget_left`.
     Raises :class:`PlannerError` before any prompt when the plan estimate is
-    missing, and lets a record write failure through (fail-closed).
+    missing or malformed, and lets a record write failure through (fail-closed).
     """
     common = dict(run_id=ctx["run_id"], backlog=tuple(allowed.backlog),
                   skipped=tuple(allowed.skipped), unjudged=tuple(allowed.unjudged),
@@ -248,16 +306,30 @@ def plan(allowed: AllowedPlan, ctx: Mapping[str, Any], runner: Runner, budget: B
     missing = [k for k in ("repo", "commit_sha", "trigger", "requester") if not ctx.get(k)]
     if missing:  # needed for guardrail-block records; checked before anything is spent
         raise PlannerError(f"context lacks {', '.join(missing)}")
-    money = ctx.get("budget") or {}
-    amount = (money.get("estimate") or {}).get("plan")
-    if amount is None or money.get("unit") is None:
-        raise PlannerError("budget.estimate.plan: missing; the plan prompt cannot be reserved")
-    wrapped = BudgetedRunner(runner, budget, {money["unit"]: amount})
+    unit, reserve, cost = _plan_estimate(ctx, estimate)
+
+    # The prompt is paid from what the rule table left after the targets it kept;
+    # every attempt costs one estimate (Task 15 review, Important 2).
+    left = allowed.budget_left
+    if left is None:
+        return Plan(actions=default, source="fallback",
+                    fallback_reason="budget: the rule table gave no budget left", **common)
+    attempts = retries + 1 if cost == 0 else min(retries + 1, math.floor(left / cost))
+    if attempts < 1:
+        return Plan(actions=default, source="fallback",
+                    fallback_reason=f"budget: no room for the plan prompt ({float(left):g} "
+                                    f"{unit} left after the kept targets, plan "
+                                    f"{float(cost):g})", **common)
+    try:
+        wrapped = BudgetedRunner(runner, budget, reserve)
+    except ValueError as exc:  # e.g. kiro meters credits, the estimate is usd only
+        return Plan(actions=default, source="fallback", fallback_reason=f"estimate: {exc}",
+                    **common)
     wrapped.reset_cancel()
     request = RunnerRequest(task_kind="plan", schema_name=PLAN_SCHEMA, instructions=INSTRUCTIONS,
                             inputs=_prompt_inputs(allowed, ctx))
     try:
-        result = ask_json(wrapped, request, retries=retries)
+        result = ask_json(wrapped, request, retries=attempts - 1)
     except RunnerError as exc:
         return Plan(actions=default, source="fallback", fallback_reason=f"runner-error: {exc}",
                     usage=exc.usage_so_far, **common)
@@ -268,9 +340,10 @@ def plan(allowed: AllowedPlan, ctx: Mapping[str, Any], runner: Runner, budget: B
         return Plan(actions=default, source="fallback", fallback_reason=reason,
                     usage=result.usage, **common)
 
-    actions, left_out, blocked = _apply(allowed, result.value)
+    actions, left_out, scoped_out, blocked = _apply(allowed, result.value)
     paths = tuple(_record(records, ctx, allowed, item) for item in blocked)
     rationale = result.value.get("rationale")
+    common["backlog"] += tuple(scoped_out)
     return Plan(actions=tuple(actions), source="llm", left_out=tuple(left_out),
                 blocked=tuple(blocked), rationale=rationale if isinstance(rationale, str) else None,
                 usage=result.usage, records=paths, **common)

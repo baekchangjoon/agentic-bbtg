@@ -635,3 +635,32 @@ def test_collect_does_not_modify_inputs(repo):
     ctx["hotspot"].append({"target": "y", "rank": 2})
     ctx["budget"]["estimate"]["generate"] = 99
     assert inputs == before
+
+
+# ------------------------------------------------------------ git environment
+
+def test_git_environment_is_an_allowlist(repo, tmp_path, monkeypatch):
+    """Review fix: every GIT_* variable of the orchestrator is dropped (not only a
+    known list) and only a few plain variables reach git; the three GIT_* values
+    the collector wants are set by the collector itself."""
+    from agentic_bbtg import collect as collect_mod
+    head = _git(repo, "rev-parse", "HEAD")
+    bad_config = tmp_path / "bad.gitconfig"
+    bad_config.write_text("this is [not a config\n")
+    monkeypatch.setenv("GIT_OBJECT_DIRECTORY", str(tmp_path / "no-objects"))
+    monkeypatch.setenv("GIT_ALTERNATE_OBJECT_DIRECTORIES", str(tmp_path / "no-alt"))
+    monkeypatch.setenv("GIT_COMMON_DIR", str(tmp_path / "no-common"))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(bad_config))
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(bad_config))
+    monkeypatch.setenv("GIT_ATTR_SOURCE", "deadbeef")
+    monkeypatch.setenv("GIT_NAMESPACE", "elsewhere")
+    monkeypatch.setenv("GIT_EXEC_PATH", str(tmp_path / "no-exec"))
+    monkeypatch.setenv("GIT_SOMETHING_NEW", "1")
+    monkeypatch.setenv("AGENTIC_BBTG_TEST_SECRET", "s3cret")
+    env = collect_mod._git_env()
+    assert {k for k in env if k.startswith("GIT_")} == {
+        "GIT_OPTIONAL_LOCKS", "GIT_LITERAL_PATHSPECS", "GIT_TERMINAL_PROMPT"}
+    assert "AGENTIC_BBTG_TEST_SECRET" not in env
+    assert env.get("PATH") == os.environ["PATH"]
+    ctx = collect(_event(None, head, trigger="schedule"), repo, _cfg(), _inputs(tia_baseline=None))
+    assert ctx["commit_sha"] == head and ctx["inventory"] == INVENTORY_BASE

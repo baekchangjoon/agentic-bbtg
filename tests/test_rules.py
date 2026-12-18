@@ -705,3 +705,27 @@ def test_inputs_are_not_modified():
     before = (copy.deepcopy(ctx), copy.deepcopy(cfg))
     rules.allowed_actions(ctx, cfg)
     assert (ctx, cfg) == before
+
+
+# Task 15 review fix: the planner needs what the reservation left, and each kept
+# augment target's origin (so a target the planner leaves out returns to its slot).
+
+@pytest.mark.parametrize("prefix, over, left", [
+    ("17", None, "0"),          # remaining 1.0, two generates at 0.5 kept
+    ("15", None, "0.2"),        # 1.0 - triage 0.3 - generate 0.5
+    ("06", {"budget": {"per_run": {"schedule": 0.7}}}, "0.2"),  # per-run cap bounds it
+    ("06", None, "29"),
+    ("15", {"limits": {"prompts_per_run": 0}}, "0"),  # zero cap reserves nothing
+])
+def test_budget_left_after_the_kept_targets(prefix, over, left):
+    from fractions import Fraction
+    plan = _plan(_scenario(prefix), cfg_over=over)
+    assert plan.budget_left == Fraction(left)
+
+
+@pytest.mark.parametrize("prefix, origin", [("09", "input-combo"), ("07", "drop")])
+def test_kept_augment_targets_carry_their_origin(prefix, origin):
+    plan = _plan(_scenario(prefix))
+    (aug,) = [r for r in plan.ranks if r.kind == "augment"]
+    assert dict(aug.origins) == {t: origin for t in aug.targets}
+    assert all(r.origins == () for r in plan.ranks if r.kind != "augment")

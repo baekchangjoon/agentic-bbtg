@@ -227,7 +227,7 @@ def test_expected_actions_ranks_and_citations(fname, data):
     for entry in exp["backlog"]:
         assert set(entry) == {"target", "kind", "reason", "spec"}
         assert entry["kind"] in ACTIONS
-        assert entry["reason"] in {"budget", "cap", "failed"}
+        assert entry["reason"] in {"budget", "cap", "failed", "planner-scope"}
         _citations(entry["spec"])
     for entry in exp["skipped"]:
         assert set(entry) == {"target", "kind", "spec"}

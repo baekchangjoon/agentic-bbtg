@@ -41,7 +41,7 @@ expected:
 | `baseline_coverage`, `coverage` | 기준선과 지금의 전체 브랜치 커버리지(0~1). `coverage.drop_targets`는 하락 구간 대상, `drop_cause`는 `none|test-deleted|quarantined` |
 | `hotspot` | `{target, rank}`. rank가 작을수록 위 |
 | `gaps` | context.json `gaps[]` 그대로 |
-| `backlog` | backlog.json 항목 그대로(스키마 통과). `attempts`는 게이트 실패(`failed`)일 때만 오르고, `budget`·`cap`으로 미룰 때는 오르지 않는다 |
+| `backlog` | backlog.json 항목 그대로(스키마 통과). `attempts`는 게이트 실패(`failed`)일 때만 오르고, `budget`·`cap`·`instruction-scope`(받아들인 지시가 첫 도입 범위를 정해 빠진 대상)·`planner-scope`(계획자의 `limit`이 이번 실행에서 뺀 대상, Task 15)로 미룰 때는 오르지 않는다 |
 | `manifest_present` | bbtg 테스트 출처 manifest(`.agentic-bbtg/manifest/`)가 있는지(83, 48, 97줄). 맥락 manifest(316줄)와는 다르다 |
 | `existing_name_rule_tests` | 이름 규칙 `{PathPascal}{Method}BlackBoxTest`에 맞는 기존 테스트와 그 대상 |
 | `instruction` | 사용자 지시. `author`, `text`, 구조화된 `request{kind, targets}`, `exceeds_limits`. 없으면 null |
