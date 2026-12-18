@@ -1,0 +1,47 @@
+# 표 3행: PR, TIA selected 있음 (미커버 변경 패키지 폴백 포함)
+id: "03"
+name: pr-member-tia-selected
+title: 팀원 PR은 TIA가 고른 테스트와 미커버 변경 폴백이 더한 같은 패키지 테스트만 돈다
+category: row
+spec_rows: [73]
+repo: petclinic
+context:
+  run_id: s03
+  commit_sha: "0000000000000000000000000000000000000003"
+  trigger: pr
+  requester: member
+  author: member-a
+  run_approved_by_writer: false
+  tag: null
+  changed_files:
+    - src/main/java/org/springframework/samples/petclinic/owner/OwnerController.java
+  tia:
+    result: selected
+    selected: [OwnerControllerTests#testShowOwner, OwnerControllerTests#testProcessFindFormSuccess]
+    fallback_added: [PetControllerTests#testInitCreationForm]   # 바뀐 줄을 덮는 테스트가 없어 같은 패키지 테스트를 더함(97, 461)
+    run_all_reasons: []
+    baseline_age_days: 2
+    modules: [spring-petclinic]
+  inventory_diff: {added: [], removed: []}
+  test_results: {executed: 0, failed: 0, failed_tests: []}
+  baseline_coverage: {branch: 0.85}
+  coverage: {branch: 0.85, drop_targets: [], drop_cause: none}
+  hotspot: []
+  gaps: []
+  backlog: []
+  manifest_present: true
+  existing_name_rule_tests: []
+  instruction: null
+  fault_infra: []
+  budget: {unit: usd, remaining: 5.0, estimate: {triage: 0.3, generate: 0.5, augment: 0.3}}
+config: {}
+expected:
+  allowed:
+    - rank: 1
+      kind: run-selected
+      targets: [OwnerControllerTests#testShowOwner, OwnerControllerTests#testProcessFindFormSuccess, PetControllerTests#testInitCreationForm]
+      required: true
+      spec: [73, 97, 461]
+  forbidden: []
+  backlog: []
+  skipped: []

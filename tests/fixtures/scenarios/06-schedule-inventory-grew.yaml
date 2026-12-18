@@ -1,0 +1,38 @@
+# 표 6행: 정기(야간), 지난 정기 실행보다 인벤토리가 늘어남
+id: "06"
+name: schedule-inventory-grew
+title: 정기 실행에서 지난 정기 실행보다 늘어난 엔드포인트를 hotspot 순으로 생성한다
+category: row
+spec_rows: [76]
+repo: petclinic
+context:
+  run_id: s06
+  commit_sha: "0000000000000000000000000000000000000006"
+  trigger: schedule
+  requester: member
+  author: schedule
+  run_approved_by_writer: false
+  tag: null
+  changed_files: []
+  tia: {}                              # PR이 아니라 TIA 선택 결과 없음
+  inventory_diff: {added: ["GET /vets", "POST /owners/{id}/pets/{petId}/visits"], removed: []}
+  test_results: {executed: 0, failed: 0, failed_tests: []}
+  baseline_coverage: {branch: 0.85}
+  coverage: {branch: 0.85, drop_targets: [], drop_cause: none}
+  hotspot:
+    - {target: "POST /owners/{id}/pets/{petId}/visits", rank: 2}
+    - {target: "GET /vets", rank: 4}
+  gaps: []
+  backlog: []
+  manifest_present: true
+  existing_name_rule_tests: []
+  instruction: null
+  fault_infra: []
+  budget: {unit: usd, remaining: 30.0, estimate: {triage: 0.3, generate: 0.5, augment: 0.3}}
+config: {}
+expected:
+  allowed:
+    - {rank: 1, kind: generate, targets: ["POST /owners/{id}/pets/{petId}/visits", "GET /vets"], required: false, spec: [76, 224]}
+  forbidden: []
+  backlog: []
+  skipped: []

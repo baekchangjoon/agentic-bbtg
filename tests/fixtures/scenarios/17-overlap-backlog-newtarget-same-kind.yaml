@@ -1,0 +1,42 @@
+# 우선순위 겹침 3: 백로그 + 같은 종류의 새 대상
+id: "17"
+name: overlap-backlog-newtarget-same-kind
+title: 백로그의 generate 대상이 같은 종류의 새 대상보다 먼저 예산을 받고, 모자라는 새 대상은 백로그로 간다
+category: overlap
+spec_rows: [80, 76, 86]
+repo: petclinic
+context:
+  run_id: s17
+  commit_sha: "0000000000000000000000000000000000000017"
+  trigger: schedule
+  requester: member
+  author: schedule
+  run_approved_by_writer: false
+  tag: null
+  changed_files: []
+  tia: {}                              # PR이 아니라 TIA 선택 결과 없음
+  inventory_diff: {added: ["GET /owners", "POST /owners/{id}/pets/{petId}/visits"], removed: []}
+  test_results: {executed: 0, failed: 0, failed_tests: []}
+  baseline_coverage: {branch: 0.85}
+  coverage: {branch: 0.85, drop_targets: [], drop_cause: none}
+  hotspot:
+    - {target: "POST /owners/{id}/pets/{petId}/visits", rank: 2}
+    - {target: "GET /vets", rank: 4}
+    - {target: "GET /owners", rank: 5}
+  gaps: []
+  backlog:
+    - {target: "GET /vets", kind: generate, reason: budget, score: 4, first_seen: "2026-12-15T01:00:00+09:00", attempts: 1, last_run: r1501}
+  manifest_present: true
+  existing_name_rule_tests: []
+  instruction: null
+  fault_infra: []
+  budget: {unit: usd, remaining: 1.0, estimate: {triage: 0.3, generate: 0.5, augment: 0.3}}   # generate 2개분
+config: {}
+expected:
+  allowed:
+    - {rank: 1, kind: generate, targets: ["GET /vets"], required: false, spec: [80, 86]}
+    - {rank: 2, kind: generate, targets: ["POST /owners/{id}/pets/{petId}/visits"], required: false, spec: [76, 86, 224]}
+  forbidden: []
+  backlog:
+    - {target: "GET /owners", kind: generate, reason: budget, spec: [76, 86, 239]}
+  skipped: []

@@ -1,0 +1,47 @@
+# 표 5행: PR·정기, 실패 발생 (실패율이 env_failure_ratio 이하)
+id: "05"
+name: pr-failure-triage
+title: 실패율이 20% 이하인 실패는 판정기로 보낸다
+category: row
+spec_rows: [75]
+repo: tainted-*
+context:
+  run_id: s05
+  commit_sha: "0000000000000000000000000000000000000005"
+  trigger: pr
+  requester: member
+  author: member-a
+  run_approved_by_writer: false
+  tag: null
+  changed_files: [order-service/src/main/java/com/example/order/OrderService.java]
+  tia:
+    result: selected
+    selected: [OrderApiTest#cancelPaidOrder, OrderApiTest#createOrder, OrderApiTest#getOrder, OrderApiTest#listOrders, OrderEventTest#publishCreated, OrderEventTest#publishCancelled]
+    fallback_added: []
+    run_all_reasons: []
+    baseline_age_days: 1
+    modules: [order-service]
+  inventory_diff: {added: [], removed: []}
+  test_results: {executed: 6, failed: 1, failed_tests: [OrderApiTest#cancelPaidOrder]}   # 1/6 = 16.7%
+  baseline_coverage: {branch: 0.82}
+  coverage: {branch: 0.82, drop_targets: [], drop_cause: none}
+  hotspot: []
+  gaps: []
+  backlog: []
+  manifest_present: true
+  existing_name_rule_tests: []
+  instruction: null
+  fault_infra: []
+  budget: {unit: usd, remaining: 5.0, estimate: {triage: 0.3, generate: 0.5, augment: 0.3}}
+config: {}
+expected:
+  allowed:
+    - {rank: 1, kind: triage, targets: [OrderApiTest#cancelPaidOrder], required: true, spec: [75, 86, 457]}
+    - rank: 2
+      kind: run-selected
+      targets: [OrderApiTest#cancelPaidOrder, OrderApiTest#createOrder, OrderApiTest#getOrder, OrderApiTest#listOrders, OrderEventTest#publishCreated, OrderEventTest#publishCancelled]
+      required: true
+      spec: [73, 86]
+  forbidden: []
+  backlog: []
+  skipped: []

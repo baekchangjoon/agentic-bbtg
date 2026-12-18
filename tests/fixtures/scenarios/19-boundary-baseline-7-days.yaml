@@ -1,0 +1,36 @@
+# 경계 2: TIA 기준선 나이가 정확히 max_baseline_age_days(7일)
+id: "19"
+name: boundary-baseline-7-days
+title: TIA 기준선이 정확히 7일이면 '초과'가 아니므로 run-all로 넓히지 않고 선택된 테스트만 돈다
+category: boundary
+spec_rows: [73]
+repo: petclinic
+context:
+  run_id: s19
+  commit_sha: "0000000000000000000000000000000000000019"
+  trigger: pr
+  requester: member
+  author: member-a
+  run_approved_by_writer: false
+  tag: null
+  changed_files: [src/main/java/org/springframework/samples/petclinic/vet/VetController.java]
+  tia: {result: selected, selected: [VetControllerTests#testShowVetListHtml, VetControllerTests#testShowResourcesVetList], fallback_added: [], run_all_reasons: [], baseline_age_days: 7, modules: [spring-petclinic]}
+  inventory_diff: {added: [], removed: []}
+  test_results: {executed: 0, failed: 0, failed_tests: []}
+  baseline_coverage: {branch: 0.85}
+  coverage: {branch: 0.85, drop_targets: [], drop_cause: none}
+  hotspot: []
+  gaps: []
+  backlog: []
+  manifest_present: true
+  existing_name_rule_tests: []
+  instruction: null
+  fault_infra: []
+  budget: {unit: usd, remaining: 5.0, estimate: {triage: 0.3, generate: 0.5, augment: 0.3}}
+config: {}
+expected:
+  allowed:
+    - {rank: 1, kind: run-selected, targets: [VetControllerTests#testShowVetListHtml, VetControllerTests#testShowResourcesVetList], required: true, spec: [73, 97, 460]}
+  forbidden: []
+  backlog: []
+  skipped: []

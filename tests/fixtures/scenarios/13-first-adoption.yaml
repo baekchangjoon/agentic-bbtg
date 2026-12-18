@@ -1,0 +1,45 @@
+# 표 13행: 최초 도입, 어느 트리거든 (출처) manifest가 비어 있음
+id: "13"
+name: first-adoption
+title: manifest가 비면 이름 규칙에 맞는 기존 bbtg 테스트로 manifest부터 채우고, 나머지를 hotspot 순으로 예산 안에서 생성한다
+category: row
+spec_rows: [83]
+repo: petclinic
+context:
+  run_id: s13
+  commit_sha: "0000000000000000000000000000000000000013"
+  trigger: schedule
+  requester: member
+  author: schedule
+  run_approved_by_writer: false
+  tag: null
+  changed_files: []
+  tia: {}                              # PR이 아니라 TIA 선택 결과 없음
+  inventory: ["GET /owners", "GET /owners/{id}", "POST /owners/{id}/pets", "PUT /owners/{id}", "GET /vets"]
+  inventory_diff: null                 # 지난 정기 실행이 없음
+  test_results: {executed: 0, failed: 0, failed_tests: []}
+  baseline_coverage: {}
+  coverage: {branch: 0.40, drop_targets: [], drop_cause: none}
+  hotspot:
+    - {target: "POST /owners/{id}/pets", rank: 1}
+    - {target: "GET /owners/{id}", rank: 2}
+    - {target: "PUT /owners/{id}", rank: 3}
+    - {target: "GET /vets", rank: 4}
+    - {target: "GET /owners", rank: 5}
+  gaps: []
+  backlog: []
+  manifest_present: false
+  existing_name_rule_tests:
+    - {test: OwnersIdGetBlackBoxTest, target: "GET /owners/{id}"}   # 이름 규칙 {PathPascal}{Method}BlackBoxTest (48)
+  instruction: null
+  fault_infra: []
+  budget: {unit: usd, remaining: 1.5, estimate: {triage: 0.3, generate: 0.5, augment: 0.3}}   # generate 3개분
+config: {}
+expected:
+  allowed:
+    - {rank: 1, kind: manifest-backfill, targets: [OwnersIdGetBlackBoxTest], required: true, spec: [83, 48]}
+    - {rank: 2, kind: generate, targets: ["POST /owners/{id}/pets", "PUT /owners/{id}", "GET /vets"], required: false, spec: [83, 86, 224]}
+  forbidden: []
+  backlog:
+    - {target: "GET /owners", kind: generate, reason: budget, spec: [83, 86, 224, 239]}
+  skipped: []

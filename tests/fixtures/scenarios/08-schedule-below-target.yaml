@@ -1,0 +1,42 @@
+# 표 8행: 정기(야간), 하락은 없지만 전체 브랜치 커버리지 80% 미만
+id: "08"
+name: schedule-below-target
+title: 하락이 없어도 80% 미만이면 gaps의 사유 없는 branch 항목을 hotspot 순으로 보강한다
+category: row
+spec_rows: [78]
+repo: petclinic
+context:
+  run_id: s08
+  commit_sha: "0000000000000000000000000000000000000008"
+  trigger: schedule
+  requester: member
+  author: schedule
+  run_approved_by_writer: false
+  tag: null
+  changed_files: []
+  tia: {}                              # PR이 아니라 TIA 선택 결과 없음
+  inventory_diff: {added: [], removed: []}
+  test_results: {executed: 0, failed: 0, failed_tests: []}
+  baseline_coverage: {branch: 0.75}
+  coverage: {branch: 0.74, drop_targets: [], drop_cause: none}   # 1%p 하락은 5%p 이내라 하락으로 보지 않음
+  hotspot:
+    - {target: OwnerController, rank: 2}
+    - {target: VetController, rank: 3}
+    - {target: PetValidator, rank: 4}
+  gaps:
+    - {kind: branch, target: PetValidator, detail: "PetValidator.java:41 else", rank: 4, reason: ""}
+    - {kind: branch, target: VetController, detail: "VetController.java:57 if", rank: 3, reason: "도달 불가: 상수 조건"}
+    - {kind: branch, target: OwnerController, detail: "OwnerController.java:120 if", rank: 2, reason: ""}
+  backlog: []
+  manifest_present: true
+  existing_name_rule_tests: []
+  instruction: null
+  fault_infra: []
+  budget: {unit: usd, remaining: 30.0, estimate: {triage: 0.3, generate: 0.5, augment: 0.3}}
+config: {}
+expected:
+  allowed:
+    - {rank: 1, kind: augment, targets: [OwnerController, PetValidator], required: false, spec: [78, 248, 492]}
+  forbidden: []
+  backlog: []
+  skipped: []

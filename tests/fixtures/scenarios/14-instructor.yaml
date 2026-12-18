@@ -1,0 +1,43 @@
+# 표 14행: 사용자 지시, 지시자가 triggers.trust.instructors에 있음
+id: "14"
+name: instructor
+title: 허용 목록의 지시자 지시는 구조화된 요청(종류·대상)으로 허용 행동과 대조해 그 범위만 한다
+category: row
+spec_rows: [84]
+repo: petclinic
+context:
+  run_id: s14
+  commit_sha: "0000000000000000000000000000000000000014"
+  trigger: manual
+  requester: instructor
+  author: instructor-a
+  run_approved_by_writer: false
+  tag: null
+  changed_files: []
+  tia: {}                              # PR이 아니라 TIA 선택 결과 없음
+  inventory_diff: {added: [], removed: []}
+  test_results: {executed: 0, failed: 0, failed_tests: []}
+  baseline_coverage: {branch: 0.85}
+  coverage: {branch: 0.85, drop_targets: [], drop_cause: none}
+  hotspot:
+    - {target: "POST /owners/{id}/pets", rank: 1}
+    - {target: "GET /owners/{id}", rank: 2}
+  gaps: []
+  backlog: []
+  manifest_present: true
+  existing_name_rule_tests: []
+  instruction:
+    author: instructor-a
+    text: pets 엔드포인트만 테스트를 만들어 줘
+    request: {kind: generate, targets: ["POST /owners/{id}/pets"]}
+    exceeds_limits: false
+  fault_infra: []
+  budget: {unit: usd, remaining: 5.0, estimate: {triage: 0.3, generate: 0.5, augment: 0.3}}
+config:
+  triggers: {trust: {instructors: [instructor-a]}}
+expected:
+  allowed:
+    - {rank: 1, kind: generate, targets: ["POST /owners/{id}/pets"], required: false, spec: [84, 426]}
+  forbidden: []
+  backlog: []
+  skipped: []

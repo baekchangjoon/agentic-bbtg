@@ -1,0 +1,44 @@
+# 표 9행: 정기(야간), 입력 조합 빈 칸이나 pairwise 누락 (커버리지 80%와 무관)
+id: "09"
+name: schedule-input-combo-gaps
+title: 커버리지가 80% 이상이어도 사유 없는 입력 조합 빈 칸과 pairwise 누락을 hotspot 순으로 보강한다
+category: row
+spec_rows: [79]
+repo: tainted-*
+context:
+  run_id: s09
+  commit_sha: "0000000000000000000000000000000000000009"
+  trigger: schedule
+  requester: member
+  author: schedule
+  run_approved_by_writer: false
+  tag: null
+  changed_files: []
+  tia: {}                              # PR이 아니라 TIA 선택 결과 없음
+  inventory_diff: {added: [], removed: []}
+  test_results: {executed: 0, failed: 0, failed_tests: []}
+  baseline_coverage: {branch: 0.86}
+  coverage: {branch: 0.86, drop_targets: [], drop_cause: none}
+  hotspot:
+    - {target: "POST /orders", rank: 1}
+    - {target: "POST /payments", rank: 2}
+    - {target: "GET /orders/{id}", rank: 3}
+    - {target: OrderService, rank: 1}
+  gaps:
+    - {kind: input_combo, target: "GET /orders/{id}", detail: {id: missing}, rank: 3, reason: "계약상 id는 경로 필수라 만들 수 없음"}
+    - {kind: pairwise, target: "POST /payments", detail: [[method, card], [currency, KRW]], rank: 2, reason: ""}
+    - {kind: input_combo, target: "POST /orders", detail: {quantity: boundary-max, couponCode: invalid}, rank: 1, reason: ""}
+    - {kind: branch, target: OrderService, detail: "OrderService.java:88 else", rank: 1, reason: ""}   # 80% 이상이라 8행이 걸리지 않음
+  backlog: []
+  manifest_present: true
+  existing_name_rule_tests: []
+  instruction: null
+  fault_infra: []
+  budget: {unit: usd, remaining: 30.0, estimate: {triage: 0.3, generate: 0.5, augment: 0.3}}
+config: {}
+expected:
+  allowed:
+    - {rank: 1, kind: augment, targets: ["POST /orders", "POST /payments"], required: false, spec: [79, 78, 248]}
+  forbidden: []
+  backlog: []
+  skipped: []

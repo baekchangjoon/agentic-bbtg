@@ -1,0 +1,40 @@
+# 표 4행: PR, 새 엔드포인트
+id: "04"
+name: pr-member-new-endpoint
+title: 팀원 PR이 엔드포인트를 더하면 TIA 선택 실행에 더해 그 대상만 생성한다
+category: row
+spec_rows: [74]
+repo: petclinic
+context:
+  run_id: s04
+  commit_sha: "0000000000000000000000000000000000000004"
+  trigger: pr
+  requester: member
+  author: member-a
+  run_approved_by_writer: false
+  tag: null
+  changed_files:
+    - src/main/java/org/springframework/samples/petclinic/owner/PetController.java
+  tia: {result: selected, selected: [PetControllerTests#testProcessCreationFormSuccess], fallback_added: [], run_all_reasons: [], baseline_age_days: 3, modules: [spring-petclinic]}
+  inventory_diff: {added: ["POST /owners/{id}/pets"], removed: []}
+  test_results: {executed: 0, failed: 0, failed_tests: []}
+  baseline_coverage: {branch: 0.85}
+  coverage: {branch: 0.85, drop_targets: [], drop_cause: none}
+  hotspot:
+    - {target: "POST /owners/{id}/pets", rank: 1}
+    - {target: "GET /owners/{id}", rank: 2}
+  gaps: []
+  backlog: []
+  manifest_present: true
+  existing_name_rule_tests: []
+  instruction: null
+  fault_infra: []
+  budget: {unit: usd, remaining: 5.0, estimate: {triage: 0.3, generate: 0.5, augment: 0.3}}
+config: {}
+expected:
+  allowed:
+    - {rank: 1, kind: run-selected, targets: [PetControllerTests#testProcessCreationFormSuccess], required: true, spec: [73, 86]}
+    - {rank: 2, kind: generate, targets: ["POST /owners/{id}/pets"], required: false, spec: [74, 86]}
+  forbidden: []
+  backlog: []
+  skipped: []

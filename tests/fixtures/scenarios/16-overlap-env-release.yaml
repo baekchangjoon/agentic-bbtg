@@ -1,0 +1,46 @@
+# 우선순위 겹침 2: 환경 문제 + 릴리즈
+id: "16"
+name: overlap-env-release
+title: 릴리즈 전체 실행에서 실패율이 20%를 넘으면 환경 문제로 멈추고 판정·생성·격리를 하지 않는다
+category: overlap
+spec_rows: [75, 82, 86]
+repo: tainted-*
+context:
+  run_id: s16
+  commit_sha: "0000000000000000000000000000000000000016"
+  trigger: release_tag
+  requester: member
+  author: member-a
+  run_approved_by_writer: false
+  tag: release-2.0
+  changed_files: []
+  tia: {}                              # PR이 아니라 TIA 선택 결과 없음
+  inventory_diff: {added: [], removed: []}
+  test_results:
+    executed: 20
+    failed: 6                         # 30% > 20%
+    failed_tests: [OrderApiTest#createOrder, OrderApiTest#getOrder, OrderApiTest#listOrders, PaymentApiTest#authorize, PaymentApiTest#refund, OrderEventTest#publishCreated]
+  baseline_coverage: {branch: 0.84}
+  coverage: {branch: 0.84, drop_targets: [], drop_cause: none}
+  hotspot: []
+  gaps: []
+  backlog: []
+  manifest_present: true
+  existing_name_rule_tests: []
+  instruction: null
+  fault_infra: [postgres, kafka]
+  budget: {unit: usd, remaining: 30.0, estimate: {triage: 0.3, generate: 0.5, augment: 0.3}}
+config: {}
+expected:
+  allowed:
+    - {rank: 1, kind: environment-stop, targets: [], required: true, spec: [75, 86, 457, 586]}
+    - {rank: 2, kind: run-all, targets: [suite], required: true, spec: [82, 98, 86]}   # 리포트와 CI 실패는 남긴다
+  forbidden:
+    - {kind: triage, spec: [75, 570, 651]}
+    - {kind: generate, spec: [75, 82]}
+    - {kind: augment, spec: [75, 82]}
+    - {kind: quarantine, spec: [75, 82]}
+    - {kind: regenerate, spec: [75, 82]}
+    - {kind: delete, spec: [82, 110]}
+  backlog: []
+  skipped: []

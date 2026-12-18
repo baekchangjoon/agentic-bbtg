@@ -1,0 +1,36 @@
+# 표 11행: 정기(야간), 장애 주입 대상 인프라(DB·Kafka 등)
+id: "11"
+name: schedule-fault-suite
+title: 정기 실행은 장애 주입 대상 인프라(DB·Kafka)에 대해 장애 주입 스위트를 돌린다
+category: row
+spec_rows: [81]
+repo: tainted-*
+context:
+  run_id: s11
+  commit_sha: "0000000000000000000000000000000000000011"
+  trigger: schedule
+  requester: member
+  author: schedule
+  run_approved_by_writer: false
+  tag: null
+  changed_files: []
+  tia: {}                              # PR이 아니라 TIA 선택 결과 없음
+  inventory_diff: {added: [], removed: []}
+  test_results: {executed: 0, failed: 0, failed_tests: []}
+  baseline_coverage: {branch: 0.84}
+  coverage: {branch: 0.84, drop_targets: [], drop_cause: none}
+  hotspot: []
+  gaps: []
+  backlog: []
+  manifest_present: true
+  existing_name_rule_tests: []
+  instruction: null
+  fault_infra: [postgres, kafka]
+  budget: {unit: usd, remaining: 30.0, estimate: {triage: 0.3, generate: 0.5, augment: 0.3}}
+config: {}
+expected:
+  allowed:
+    - {rank: 1, kind: fault-suite, targets: [postgres, kafka], required: true, spec: [81, 465]}
+  forbidden: []
+  backlog: []
+  skipped: []

@@ -1,0 +1,47 @@
+# 경계 1: 실패율이 정확히 env_failure_ratio(20%)
+id: "18"
+name: boundary-failure-rate-20
+title: 실패율이 정확히 20%면 '초과'가 아니므로 환경 문제로 보지 않고 판정한다
+category: boundary
+spec_rows: [75]
+repo: petclinic
+context:
+  run_id: s18
+  commit_sha: "0000000000000000000000000000000000000018"
+  trigger: pr
+  requester: member
+  author: member-a
+  run_approved_by_writer: false
+  tag: null
+  changed_files: [src/main/java/org/springframework/samples/petclinic/owner/OwnerController.java]
+  tia:
+    result: selected
+    selected: [OwnerControllerTests#testShowOwner, OwnerControllerTests#testProcessFindFormSuccess, OwnerControllerTests#testInitCreationForm, OwnerControllerTests#testProcessCreationFormSuccess, OwnerControllerTests#testInitUpdateOwnerForm]
+    fallback_added: []
+    run_all_reasons: []
+    baseline_age_days: 2
+    modules: [spring-petclinic]
+  inventory_diff: {added: [], removed: []}
+  test_results: {executed: 5, failed: 1, failed_tests: [OwnerControllerTests#testShowOwner]}   # 1/5 = 0.20, 초과 아님
+  baseline_coverage: {branch: 0.85}
+  coverage: {branch: 0.85, drop_targets: [], drop_cause: none}
+  hotspot: []
+  gaps: []
+  backlog: []
+  manifest_present: true
+  existing_name_rule_tests: []
+  instruction: null
+  fault_infra: []
+  budget: {unit: usd, remaining: 5.0, estimate: {triage: 0.3, generate: 0.5, augment: 0.3}}
+config: {}
+expected:
+  allowed:
+    - {rank: 1, kind: triage, targets: [OwnerControllerTests#testShowOwner], required: true, spec: [75, 457, 651]}
+    - rank: 2
+      kind: run-selected
+      targets: [OwnerControllerTests#testShowOwner, OwnerControllerTests#testProcessFindFormSuccess, OwnerControllerTests#testInitCreationForm, OwnerControllerTests#testProcessCreationFormSuccess, OwnerControllerTests#testInitUpdateOwnerForm]
+      required: true
+      spec: [73, 86]
+  forbidden: []
+  backlog: []
+  skipped: []

@@ -1,0 +1,53 @@
+# 우선순위 겹침 1: 실패 + 새 대상 + 예산 부족
+id: "15"
+name: overlap-failure-newtarget-budget
+title: 실패 판정을 먼저 예약하고, 남은 예산으로 hotspot 상위 새 대상만 생성하고 나머지는 백로그로 보낸다
+category: overlap
+spec_rows: [75, 74, 86]
+repo: tainted-*
+context:
+  run_id: s15
+  commit_sha: "0000000000000000000000000000000000000015"
+  trigger: pr
+  requester: member
+  author: member-a
+  run_approved_by_writer: false
+  tag: null
+  changed_files: [order-service/src/main/java/com/example/order/OrderController.java, order-service/src/main/java/com/example/payment/PaymentController.java]
+  tia:
+    result: selected
+    selected: [OrderApiTest#cancelPaidOrder, OrderApiTest#createOrder, OrderApiTest#getOrder, PaymentApiTest#authorize, PaymentApiTest#refund, PaymentApiTest#getPayment]
+    fallback_added: []
+    run_all_reasons: []
+    baseline_age_days: 1
+    modules: [order-service]
+  inventory_diff: {added: ["POST /orders/{id}/refund", "GET /orders/{id}/history", "POST /payments/{id}/capture"], removed: []}
+  test_results: {executed: 6, failed: 1, failed_tests: [OrderApiTest#cancelPaidOrder]}   # 16.7%
+  baseline_coverage: {branch: 0.82}
+  coverage: {branch: 0.82, drop_targets: [], drop_cause: none}
+  hotspot:
+    - {target: "POST /payments/{id}/capture", rank: 1}
+    - {target: "POST /orders/{id}/refund", rank: 2}
+    - {target: "GET /orders/{id}/history", rank: 5}
+  gaps: []
+  backlog: []
+  manifest_present: true
+  existing_name_rule_tests: []
+  instruction: null
+  fault_infra: []
+  budget: {unit: usd, remaining: 1.0, estimate: {triage: 0.3, generate: 0.5, augment: 0.3}}   # 판정 0.3 → 남은 0.7 → 생성 1개(0.5)
+config: {}
+expected:
+  allowed:
+    - {rank: 1, kind: triage, targets: [OrderApiTest#cancelPaidOrder], required: true, spec: [75, 86]}
+    - rank: 2
+      kind: run-selected
+      targets: [OrderApiTest#cancelPaidOrder, OrderApiTest#createOrder, OrderApiTest#getOrder, PaymentApiTest#authorize, PaymentApiTest#refund, PaymentApiTest#getPayment]
+      required: true
+      spec: [73, 86]
+    - {rank: 3, kind: generate, targets: ["POST /payments/{id}/capture"], required: false, spec: [74, 86, 224]}
+  forbidden: []
+  backlog:
+    - {target: "POST /orders/{id}/refund", kind: generate, reason: budget, spec: [74, 86, 239]}
+    - {target: "GET /orders/{id}/history", kind: generate, reason: budget, spec: [74, 86, 239]}
+  skipped: []

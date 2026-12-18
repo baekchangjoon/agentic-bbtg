@@ -1,0 +1,45 @@
+# 표 12행: 릴리즈 태그, 태그가 release_tag_pattern과 일치
+id: "12"
+name: release-tag
+title: 패턴에 맞는 릴리즈 태그는 전체 실행과 리포트만 하고, 새 엔드포인트·80% 미달이 있어도 생성·보강하지 않는다
+category: row
+spec_rows: [82]
+repo: petclinic
+context:
+  run_id: s12
+  commit_sha: "0000000000000000000000000000000000000012"
+  trigger: release_tag
+  requester: member
+  author: member-a
+  run_approved_by_writer: false
+  tag: v1.2.0
+  changed_files: []
+  tia: {}                              # PR이 아니라 TIA 선택 결과 없음
+  inventory_diff: {added: ["GET /owners"], removed: []}      # 76줄은 정기 실행 행이라 릴리즈에는 걸리지 않음
+  test_results: {executed: 0, failed: 0, failed_tests: []}
+  baseline_coverage: {branch: 0.79}
+  coverage: {branch: 0.78, drop_targets: [], drop_cause: none}
+  hotspot:
+    - {target: "GET /owners", rank: 5}
+    - {target: OwnerController, rank: 2}
+  gaps:
+    - {kind: branch, target: OwnerController, detail: "OwnerController.java:120 if", rank: 2, reason: ""}
+  backlog: []
+  manifest_present: true
+  existing_name_rule_tests: []
+  instruction: null
+  fault_infra: [postgres]
+  budget: {unit: usd, remaining: 30.0, estimate: {triage: 0.3, generate: 0.5, augment: 0.3}}
+config: {}
+expected:
+  allowed:
+    - {rank: 1, kind: run-all, targets: [suite], required: true, spec: [82, 98]}
+  forbidden:
+    - {kind: generate, spec: [82, 264]}
+    - {kind: augment, spec: [82, 264]}
+    - {kind: quarantine, spec: [82]}
+    - {kind: regenerate, spec: [82]}
+    - {kind: delete, spec: [82, 110]}
+    - {kind: fault-suite, spec: [82, 465]}     # gates.fault.release 기본 off
+  backlog: []
+  skipped: []

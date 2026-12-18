@@ -1,0 +1,54 @@
+# 표 1행: PR, 요청 주체가 외부 기여자(fork)
+id: "01"
+name: pr-external-fork
+title: 외부 기여자 PR은 에이전트 없이 비밀값 없는 샌드박스에서 기존 테스트만 돈다
+category: row
+spec_rows: [71]
+repo: petclinic
+context:
+  run_id: s01
+  commit_sha: "0000000000000000000000000000000000000001"
+  trigger: pr
+  requester: external
+  author: outside-contributor
+  run_approved_by_writer: false      # 71줄 '바뀌는 경우'(쓰기 권한자 승인)는 이 시나리오에서 꺼 둔다
+  tag: null
+  changed_files:
+    - pom.xml                         # PR이 바꾼 빌드 스크립트(정적 분석만, 201줄)
+    - src/main/java/org/springframework/samples/petclinic/owner/PetController.java
+  tia: {result: selected, selected: [PetControllerTests#testInitCreationForm], fallback_added: [], run_all_reasons: [], baseline_age_days: 2, modules: [spring-petclinic]}
+  inventory_diff: {added: ["POST /owners/{id}/pets/{petId}/photo"], removed: []}
+  test_results: {executed: 0, failed: 0, failed_tests: []}
+  baseline_coverage: {branch: 0.85}
+  coverage: {branch: 0.85, drop_targets: [], drop_cause: none}
+  hotspot:
+    - {target: "POST /owners/{id}/pets/{petId}/photo", rank: 3}
+  gaps: []
+  backlog: []
+  manifest_present: true
+  existing_name_rule_tests: []
+  instruction: null
+  fault_infra: []
+  budget: {unit: usd, remaining: 5.0, estimate: {triage: 0.3, generate: 0.5, augment: 0.3}}
+config: {}
+expected:
+  allowed:
+    - {rank: 1, kind: run-existing-sandbox, targets: [suite], required: true, spec: [71, 201, 425]}
+  forbidden:   # 계획 Task 14: 외부 기여자 PR은 run-existing-sandbox만. 나머지 행동 전부
+    - {kind: environment-stop, spec: [71]}
+    - {kind: triage, spec: [71, 67]}
+    - {kind: run-selected, spec: [71]}
+    - {kind: run-all, spec: [71]}
+    - {kind: fault-suite, spec: [71, 81]}
+    - {kind: manifest-backfill, spec: [71]}
+    - {kind: generate, spec: [71, 67]}
+    - {kind: augment, spec: [71, 67]}
+    - {kind: restore, spec: [71]}
+    - {kind: quarantine, spec: [71]}
+    - {kind: regenerate, spec: [71]}
+    - {kind: delete, spec: [71, 110]}
+    - {kind: bug-report, spec: [71]}
+    - {kind: confirm-request, spec: [71, 634]}
+    - {kind: rejected-instruction, spec: [71]}
+  backlog: []      # 새 엔드포인트는 생성하지 않고 백로그에도 넣지 않는다(71: 에이전트를 띄우지 않음)
+  skipped: []

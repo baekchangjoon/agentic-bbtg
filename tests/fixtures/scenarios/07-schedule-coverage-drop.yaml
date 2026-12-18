@@ -1,0 +1,38 @@
+# 표 7행: 정기(야간), 기준선 대비 커버리지 하락 (drop_threshold_pp 5%p 초과)
+id: "07"
+name: schedule-coverage-drop
+title: 기준선보다 브랜치 커버리지가 5%p 넘게 떨어지면 하락 구간 대상을 보강한다
+category: row
+spec_rows: [77]
+repo: tainted-*
+context:
+  run_id: s07
+  commit_sha: "0000000000000000000000000000000000000007"
+  trigger: schedule
+  requester: member
+  author: schedule
+  run_approved_by_writer: false
+  tag: null
+  changed_files: []
+  tia: {}                              # PR이 아니라 TIA 선택 결과 없음
+  inventory_diff: {added: [], removed: []}
+  test_results: {executed: 0, failed: 0, failed_tests: []}
+  baseline_coverage: {branch: 0.90}
+  coverage: {branch: 0.83, drop_targets: [OrderService, PaymentService], drop_cause: none}   # 7%p 하락, 80% 이상
+  hotspot:
+    - {target: PaymentService, rank: 1}
+    - {target: OrderService, rank: 2}
+  gaps: []
+  backlog: []
+  manifest_present: true
+  existing_name_rule_tests: []
+  instruction: null
+  fault_infra: []
+  budget: {unit: usd, remaining: 30.0, estimate: {triage: 0.3, generate: 0.5, augment: 0.3}}
+config: {}
+expected:
+  allowed:
+    - {rank: 1, kind: augment, targets: [PaymentService, OrderService], required: false, spec: [77, 264, 493]}
+  forbidden: []
+  backlog: []
+  skipped: []

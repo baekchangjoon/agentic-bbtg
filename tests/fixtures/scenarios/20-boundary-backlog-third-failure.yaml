@@ -1,0 +1,41 @@
+# 경계 3: 백로그 3회째 실패
+id: "20"
+name: boundary-backlog-third-failure
+title: 시도 3회를 다 실패한 백로그 대상은 skipped로 보고하고 빼며, 2회 실패한 대상은 세 번째 시도를 받는다
+category: boundary
+spec_rows: [80]
+repo: petclinic
+context:
+  run_id: s20
+  commit_sha: "0000000000000000000000000000000000000020"
+  trigger: schedule
+  requester: member
+  author: schedule
+  run_approved_by_writer: false
+  tag: null
+  changed_files: []
+  tia: {}                              # PR이 아니라 TIA 선택 결과 없음
+  inventory_diff: {added: [], removed: []}
+  test_results: {executed: 0, failed: 0, failed_tests: []}
+  baseline_coverage: {branch: 0.85}
+  coverage: {branch: 0.85, drop_targets: [], drop_cause: none}
+  hotspot:
+    - {target: "PUT /owners/{id}", rank: 3}
+    - {target: "GET /vets", rank: 4}
+  gaps: []
+  backlog:
+    - {target: "PUT /owners/{id}", kind: generate, reason: failed, score: 3, first_seen: "2026-12-10T01:00:00+09:00", attempts: 3, last_run: r1701}
+    - {target: "GET /vets", kind: generate, reason: failed, score: 4, first_seen: "2026-12-12T01:00:00+09:00", attempts: 2, last_run: r1701}
+  manifest_present: true
+  existing_name_rule_tests: []
+  instruction: null
+  fault_infra: []
+  budget: {unit: usd, remaining: 30.0, estimate: {triage: 0.3, generate: 0.5, augment: 0.3}}
+config: {}
+expected:
+  allowed:
+    - {rank: 1, kind: generate, targets: ["GET /vets"], required: false, spec: [80, 239, 455]}
+  forbidden: []
+  backlog: []
+  skipped:
+    - {target: "PUT /owners/{id}", kind: generate, spec: [80, 239, 455]}

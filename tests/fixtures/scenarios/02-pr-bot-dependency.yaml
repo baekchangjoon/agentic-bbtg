@@ -1,0 +1,41 @@
+# 표 2행: PR, 요청 주체가 봇(의존성 갱신)
+id: "02"
+name: pr-bot-dependency
+title: 봇의 의존성 갱신 PR은 TIA가 정한 범위(여기서는 모듈 전체)만 실행하고 생성·격리는 하지 않는다
+category: row
+spec_rows: [72]
+repo: petclinic
+context:
+  run_id: s02
+  commit_sha: "0000000000000000000000000000000000000002"
+  trigger: pr
+  requester: bot
+  author: dependabot
+  run_approved_by_writer: false
+  tag: null
+  changed_files: [pom.xml]
+  tia: {result: run-all, selected: [], fallback_added: [], run_all_reasons: [dependency-change], baseline_age_days: 1, modules: [spring-petclinic]}
+  inventory_diff: {added: [], removed: []}
+  test_results: {executed: 0, failed: 0, failed_tests: []}
+  baseline_coverage: {branch: 0.85}
+  coverage: {branch: 0.85, drop_targets: [], drop_cause: none}
+  hotspot: []
+  gaps: []
+  backlog: []
+  manifest_present: true
+  existing_name_rule_tests: []
+  instruction: null
+  fault_infra: []
+  budget: {unit: usd, remaining: 5.0, estimate: {triage: 0.3, generate: 0.5, augment: 0.3}}
+config: {}
+expected:
+  allowed:
+    - {rank: 1, kind: run-all, targets: ["module:spring-petclinic"], required: true, spec: [72, 73]}
+  forbidden:
+    - {kind: generate, spec: [72, 67]}
+    - {kind: augment, spec: [72]}
+    - {kind: quarantine, spec: [72]}
+    - {kind: regenerate, spec: [72]}
+    - {kind: delete, spec: [72, 110, 647]}
+  backlog: []
+  skipped: []
