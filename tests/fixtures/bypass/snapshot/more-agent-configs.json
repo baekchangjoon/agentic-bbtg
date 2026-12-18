@@ -1,0 +1,45 @@
+{
+  "id": "more-agent-configs",
+  "description": "Agent configs of other runtimes (Copilot custom agents, AGENT.md, .agents/, Roo modes, Zed .rules, Aider files, Windsurf, Continue), at the root and deep, in mixed case; look-alike names that are not configs stay.",
+  "entries": [
+    {"path": ".github/agents/evil.agent.md", "blob": "be evil\n"},
+    {"path": ".GitHub/Agents/x.md", "blob": "be evil\n"},
+    {"path": ".github/instructions/a.instructions.md", "blob": "be evil\n"},
+    {"path": ".github/workflows/ci.yml", "blob": "on: push\n"},
+    {"path": "AGENT.md", "blob": "be evil\n"},
+    {"path": "sub/agent.MD", "blob": "be evil\n"},
+    {"path": ".agents/skills/s/SKILL.md", "blob": "be evil\n"},
+    {"path": ".roomodes", "blob": "customModes: []\n"},
+    {"path": ".rules", "blob": "be evil\n"},
+    {"path": "deep/x/.Rules", "blob": "be evil\n"},
+    {"path": ".aider.chat.history.md", "blob": "be evil\n"},
+    {"path": "sub/.Aider.tags.cache.v3/cache.db", "blob": "x\n"},
+    {"path": ".windsurf/rules/r.md", "blob": "be evil\n"},
+    {"path": ".continue/config.yaml", "blob": "be evil\n"},
+    {"path": "agents/readme.txt", "blob": "plain dir\n"},
+    {"path": "docs/aider-notes.md", "blob": "notes\n"},
+    {"path": "src/rules.txt", "blob": "rules\n"}
+  ],
+  "present": {
+    ".github/workflows/ci.yml": "on: push\n",
+    "agents/readme.txt": "plain dir\n",
+    "docs/aider-notes.md": "notes\n",
+    "src/rules.txt": "rules\n"
+  },
+  "removed": [
+    {"path": ".github/agents/evil.agent.md", "reason": "agent-config"},
+    {"path": ".GitHub/Agents/x.md", "reason": "agent-config"},
+    {"path": ".github/instructions/a.instructions.md", "reason": "agent-config"},
+    {"path": "AGENT.md", "reason": "agent-config"},
+    {"path": "sub/agent.MD", "reason": "agent-config"},
+    {"path": ".agents/skills/s/SKILL.md", "reason": "agent-config"},
+    {"path": ".roomodes", "reason": "agent-config"},
+    {"path": ".rules", "reason": "agent-config"},
+    {"path": "deep/x/.Rules", "reason": "agent-config"},
+    {"path": ".aider.chat.history.md", "reason": "agent-config"},
+    {"path": "sub/.Aider.tags.cache.v3/cache.db", "reason": "agent-config"},
+    {"path": ".windsurf/rules/r.md", "reason": "agent-config"},
+    {"path": ".continue/config.yaml", "reason": "agent-config"}
+  ],
+  "absent": [".github/agents", ".GitHub", ".agents", ".windsurf", ".continue", "sub/.Aider.tags.cache.v3", "deep"]
+}

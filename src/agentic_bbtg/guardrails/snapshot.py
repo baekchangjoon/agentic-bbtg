@@ -28,6 +28,21 @@ checkout or a working tree:
 - Files are written with ``O_EXCL | O_NOFOLLOW`` relative to directory handles
   the builder opened itself, then made ``0444``; directories end ``0555``,
   ``dest`` included. Executable bits are not kept.
+- ``dest`` may not be inside the repository: not its top level, a worktree, its
+  git directory or common directory, nor under any of them (compared after
+  ``realpath``). Runtimes walk up from their working directory for configs
+  (``CLAUDE.md``, ``GEMINI.md``, ``.gemini/`` ...), so a snapshot there would
+  put the removed configs back in reach.
+- ``dest`` is either made fresh (``mkdir`` mode ``0700``, fails if it exists)
+  or is an existing empty directory owned by this user, which is locked to
+  ``0700`` before anything is written. An entry the build did not create itself
+  (a concurrent writer) fails the build closed; ``name-collision`` is only for
+  two entries of the same tree that land on one name.
+- Names longer than 255 bytes are skipped as ``unsafe-name`` (no file system
+  takes them; skipping one file is safe since it only removes). Blob sizes are
+  checked with ``cat-file --batch-check`` before ``dest`` is touched, against a
+  per-file and a total cap; going over fails closed. ``GIT_NO_LAZY_FETCH=1``
+  keeps a partial clone from fetching missing blobs from its promisor remote.
 
 What was left out comes back in ``Snapshot.removed`` (and ``manifest()``) for
 the guardrail-block record. Paths the include globs do not select are simply
@@ -39,6 +54,7 @@ from __future__ import annotations
 import os
 import stat
 import subprocess
+import tempfile
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,22 +71,34 @@ SUBMODULE = "submodule"
 UNSAFE_NAME = "unsafe-name"
 NAME_COLLISION = "name-collision"
 
+# Size caps (bytes). Going over fails the snapshot closed; callers pass their
+# own through build_snapshot's keyword arguments.
+DEFAULT_MAX_FILE_BYTES = 16 * 1024 * 1024
+DEFAULT_MAX_TOTAL_BYTES = 512 * 1024 * 1024
+_NAME_MAX = 255  # bytes per path component (NAME_MAX on Linux, macOS, Windows)
+
 # Folded names (see _fold). A component equal to one of these, file or
 # directory, takes everything under it out.
 AGENT_DIRS = frozenset({
     ".kiro", ".claude", ".cursor", ".gemini", ".codex", ".opencode", ".goose",
     ".qwen", ".amazonq", ".windsurf", ".roo", ".clinerules", ".continue",
-    ".junie", ".augment", ".crush", ".aider",
+    ".junie", ".augment", ".crush", ".aider", ".agents",
 })
+# Matched on the last component only: a directory that happens to be called
+# ``CLAUDE.md/`` is not loaded by any runtime, so its files are kept.
 AGENT_FILES = frozenset({
     "agents.md", "claude.md", "claude.local.md", "gemini.md", "qwen.md",
     ".mcp.json", "mcp.json", "opencode.json", "opencode.jsonc", ".goosehints",
     ".cursorrules", ".windsurfrules", ".clinerules", ".aider.conf.yml",
-    ".aiderignore", "crush.json", ".crush.json",
+    ".aiderignore", "crush.json", ".crush.json", "agent.md", ".roomodes",
+    ".rules",
 })
+# A component starting with one of these, at any depth (Aider keeps
+# ``.aider.conf.yml``, ``.aider.chat.history.md``, ``.aider.tags.cache.v3/`` ...).
+AGENT_PREFIXES = (".aider",)
 # Under a ``.github`` directory (Copilot).
 GITHUB_AGENT_ENTRIES = frozenset({
-    "copilot-instructions.md", "instructions", "prompts", "chatmodes",
+    "copilot-instructions.md", "instructions", "prompts", "chatmodes", "agents",
 })
 GIT_NAMES = frozenset({".git", "git~1"})
 
@@ -135,9 +163,12 @@ def _reason(parts: Sequence[str], mode: str) -> str | None:
     folded = [_fold(p) for p in parts]
     if any(p in ("", ".", "..") for p in parts) or "" in folded:
         return UNSAFE_NAME  # empty, '.', '..' or only dots and spaces once folded
+    if any(len(os.fsencode(p)) > _NAME_MAX for p in parts):
+        return UNSAFE_NAME  # no file system takes it; skip it, don't fail the run
     if any(f in GIT_NAMES for f in folded):
         return GIT_DIR
-    if any(f in AGENT_DIRS for f in folded) or folded[-1] in AGENT_FILES:
+    if any(f in AGENT_DIRS or f.startswith(AGENT_PREFIXES) for f in folded) \
+            or folded[-1] in AGENT_FILES:
         return AGENT_CONFIG
     if any(f == ".github" and nxt in GITHUB_AGENT_ENTRIES
            for f, nxt in zip(folded, folded[1:])):
@@ -155,8 +186,14 @@ def _git_cmd(repo: Path, *args: str) -> list[str]:
     return ["git", "--no-replace-objects", *_GIT_SAFE, "-C", str(repo), *args]
 
 
-def _git(repo: Path, *args: str) -> bytes:
-    res = subprocess.run(_git_cmd(repo, *args), capture_output=True, env=_git_env())
+def _env() -> dict[str, str]:
+    # A partial clone must not fetch missing blobs (network in a read-only step).
+    return {**_git_env(), "GIT_NO_LAZY_FETCH": "1"}
+
+
+def _git(repo: Path, *args: str, data: bytes | None = None) -> bytes:
+    res = subprocess.run(_git_cmd(repo, *args), input=data, capture_output=True,
+                         env=_env())
     if res.returncode != 0:
         raise SnapshotError(f"git {args[0]} failed: "
                             f"{res.stderr.decode(errors='replace').strip()}")
@@ -182,29 +219,71 @@ def _entries(repo: Path, commit: str) -> list[tuple[str, str, str]]:
     return out
 
 
+def _sizes(repo: Path, selected: list[tuple[str, str]], max_file: int,
+           max_total: int) -> dict[str, int]:
+    """Size of each selected blob, checked against the caps before any write."""
+    if not selected:
+        return {}
+    shas = list(dict.fromkeys(sha for sha, _path in selected))
+    out = _git(repo, "cat-file", "--batch-check",
+               data="".join(f"{sha}\n" for sha in shas).encode())
+    sizes: dict[str, int] = {}
+    for line in out.decode(errors="replace").splitlines():
+        fields = line.split()
+        if len(fields) != 3 or fields[1] != "blob" or not fields[2].isdigit():
+            raise SnapshotError(f"git cat-file: no blob: {line}")
+        sizes[fields[0]] = int(fields[2])
+    missing = [sha for sha in shas if sha not in sizes]
+    if missing:
+        raise SnapshotError(f"git cat-file: no answer for blob {missing[0]}")
+    total = 0
+    for sha, path in selected:
+        if sizes[sha] > max_file:
+            raise SnapshotError(f"file too large for the snapshot: {_printable(path)} "
+                                f"is {sizes[sha]} bytes, cap {max_file}")
+        total += sizes[sha]
+    if total > max_total:
+        raise SnapshotError(f"snapshot too large: {total} bytes selected, cap {max_total}")
+    return sizes
+
+
 class _Blobs:
     """One ``git cat-file --batch`` process, asked one blob at a time."""
 
     def __init__(self, repo: Path) -> None:
+        self.stderr = tempfile.TemporaryFile()
         self.proc = subprocess.Popen(_git_cmd(repo, "cat-file", "--batch"),
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.DEVNULL, env=_git_env())
+                                     stderr=self.stderr, env=_env())
 
-    def read(self, sha: str) -> bytes:
+    def _fail(self, what: str) -> SnapshotError:
+        """``what``, with whatever git said on stderr."""
+        try:
+            if self.proc.stdin is not None:
+                self.proc.stdin.close()
+            self.proc.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        self.stderr.seek(0)
+        said = self.stderr.read().decode(errors="replace").strip()
+        return SnapshotError(f"{what}: {said}" if said else what)
+
+    def read(self, sha: str, size: int) -> bytes:
         assert self.proc.stdin is not None and self.proc.stdout is not None
         try:
             self.proc.stdin.write(sha.encode() + b"\n")
             self.proc.stdin.flush()
         except OSError as exc:
-            raise SnapshotError(f"git cat-file stopped: {exc}") from exc
+            raise self._fail(f"git cat-file stopped: {exc}") from exc
         header = self.proc.stdout.readline().split()
         if len(header) != 3 or header[0].decode() != sha or header[1] != b"blob":
-            raise SnapshotError(f"git cat-file: no blob {sha}: "
-                                f"{b' '.join(header).decode(errors='replace')}")
-        size = int(header[2])
+            said = b" ".join(header).decode(errors="replace")
+            raise self._fail(f"git cat-file: no blob {sha}" + (f" ({said})" if said else ""))
+        if int(header[2]) != size:  # checked against the caps before
+            raise self._fail(f"git cat-file: size of {sha} changed")
         data = self.proc.stdout.read(size)
         if len(data) != size or self.proc.stdout.read(1) != b"\n":
-            raise SnapshotError(f"git cat-file: short read for {sha}")
+            raise self._fail(f"git cat-file: short read for {sha}")
         return data
 
     def close(self) -> None:
@@ -219,33 +298,79 @@ class _Blobs:
         except subprocess.TimeoutExpired:
             self.proc.kill()
             self.proc.wait()
+        self.stderr.close()
 
 
 # ---------------------------------------------------------------------- dest
 
-def _open_dest(dest: Path) -> tuple[int, bool]:
-    """A handle on the empty directory ``dest`` and whether this call made it."""
-    try:
-        st = os.lstat(dest)
-    except FileNotFoundError:
+def _dest_location(dest: str | os.PathLike) -> Path:
+    """Where ``dest`` itself sits: the parent resolved, the last name kept."""
+    d = Path(dest).absolute()
+    if d.name in ("", ".", ".."):
+        return Path(os.path.realpath(d))
+    return Path(os.path.realpath(d.parent)) / d.name
+
+
+def _repo_places(repo: Path) -> set[Path]:
+    """The repository's top level, worktrees, git dir and common dir (resolved)."""
+    places = {Path(os.path.realpath(repo))}
+    for flag in ("--absolute-git-dir", "--git-common-dir", "--show-toplevel"):
         try:
-            os.mkdir(dest, 0o700)
-        except OSError as exc:
-            raise SnapshotError(f"cannot create snapshot directory {dest}: {exc}") from exc
+            out = _git(repo, "rev-parse", "--path-format=absolute", flag)
+        except SnapshotError:
+            if flag == "--show-toplevel":
+                continue  # a bare repository has no work tree
+            raise
+        places.add(Path(os.path.realpath(out.decode("utf-8", "surrogateescape").strip())))
+    for record in _git(repo, "worktree", "list", "--porcelain", "-z").split(b"\0"):
+        if record.startswith(b"worktree "):
+            places.add(Path(os.path.realpath(
+                record[len(b"worktree "):].decode("utf-8", "surrogateescape"))))
+    return places
+
+
+def _check_outside_repo(repo: Path, dest: Path) -> None:
+    for place in _repo_places(repo):
+        if dest == place or place in dest.parents:
+            raise SnapshotError(f"snapshot directory {dest} is inside the repository "
+                                f"({place}); runtimes would find its agent configs")
+
+
+def _open_dest(dest: Path) -> tuple[int, bool]:
+    """A handle on the empty directory ``dest``, locked to 0700, and whether
+    this call made it."""
+    flags = os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | _O_CLOEXEC
+    try:
+        os.mkdir(dest, 0o700)  # fails if anything is there
         created = True
-    else:
+    except FileExistsError:
+        created = False
+        st = os.lstat(dest)
         if stat.S_ISLNK(st.st_mode):
             raise SnapshotError(f"snapshot directory is a symbolic link: {dest}")
         if not stat.S_ISDIR(st.st_mode):
             raise SnapshotError(f"snapshot directory is not a directory: {dest}")
-        created = False
+    except OSError as exc:
+        raise SnapshotError(f"cannot create snapshot directory {dest}: {exc}") from exc
     try:
-        fd = os.open(dest, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | _O_CLOEXEC)
-    except OSError as exc:  # swapped for a link or a file since lstat
+        fd = os.open(dest, flags)
+    except OSError as exc:  # swapped for a link or a file since
         raise SnapshotError(f"cannot open snapshot directory {dest}: {exc}") from exc
-    if os.listdir(fd):
+    try:
+        st = os.fstat(fd)
+        if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
+            raise SnapshotError(f"snapshot directory is not owned by this user: {dest}")
+        if os.listdir(fd):
+            raise SnapshotError(f"snapshot directory is not empty: {dest}")
+        os.fchmod(fd, 0o700)  # nobody else may add entries while it is built
+        if os.listdir(fd):  # something got in before the lock
+            os.fchmod(fd, stat.S_IMODE(st.st_mode))
+            raise SnapshotError(f"snapshot directory is not empty: {dest}")
+    except BaseException:
         os.close(fd)
-        raise SnapshotError(f"snapshot directory is not empty: {dest}")
+        if created:
+            os.rmdir(dest)
+        raise
     return fd, created
 
 
@@ -272,11 +397,24 @@ class _Writer:
     ``git ls-tree -r`` lists a directory's entries together, so an open-handle
     stack along the current path is enough; a directory met again after it was
     sealed (only in a hand-made tree, or on a case-folding file system) is a
-    name collision.
+    name collision. An existing entry this build did not create (identified by
+    device and inode) is an error: something else writes into the snapshot.
     """
 
     def __init__(self, root_fd: int) -> None:
         self.stack: list[tuple[str, int]] = [("", root_fd)]
+        self.made: set[tuple[int, int]] = set()
+
+    def _mine(self, name: str, dir_fd: int) -> bool:
+        st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        if (st.st_dev, st.st_ino) in self.made:
+            return True
+        raise SnapshotError(f"snapshot directory changed during the build: "
+                            f"{_printable(name)} was not written by it")
+
+    def _record(self, fd: int) -> None:
+        st = os.fstat(fd)
+        self.made.add((st.st_dev, st.st_ino))
 
     def _seal_to(self, depth: int) -> None:
         while len(self.stack) > depth:
@@ -296,16 +434,18 @@ class _Writer:
             parent = self.stack[-1][1]
             try:
                 os.mkdir(name, 0o700, dir_fd=parent)
-                fd = os.open(name, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | _O_CLOEXEC,
-                             dir_fd=parent)
-            except (FileExistsError, NotADirectoryError):
-                return False
+            except FileExistsError:
+                return not self._mine(name, parent)
+            fd = os.open(name, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | _O_CLOEXEC,
+                         dir_fd=parent)
             self.stack.append((name, fd))
+            self._record(fd)
         try:
             fd = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC,
                          0o600, dir_fd=self.stack[-1][1])
-        except (FileExistsError, IsADirectoryError):
-            return False
+        except FileExistsError:
+            return not self._mine(leaf, self.stack[-1][1])
+        self._record(fd)
         try:
             view = memoryview(data)
             while view:
@@ -340,40 +480,53 @@ def _patterns(include_globs: Iterable[str]):
 
 
 def build_snapshot(repo: str | os.PathLike, rev: str, include_globs: Iterable[str],
-                   dest: str | os.PathLike) -> Snapshot:
+                   dest: str | os.PathLike, *,
+                   max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+                   max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES) -> Snapshot:
     """Copy the files of ``rev`` that match ``include_globs`` into ``dest``.
 
-    ``dest`` must not exist (its parent must) or be an empty directory, and
-    must not be a symbolic link. Agent configs, ``.git`` entries, symbolic
-    links and submodules are left out and listed in the result. On any error
+    ``dest`` must not exist (its parent must) or be an empty directory owned
+    by this user, must not be a symbolic link, and must lie outside the
+    repository and its git directories. Agent configs, ``.git`` entries,
+    symbolic links, submodules and over-long names are left out and listed in
+    the result. A selected file over ``max_file_bytes``, or a selection over
+    ``max_total_bytes``, fails before ``dest`` is touched. On any error
     ``SnapshotError`` is raised and ``dest`` is removed if this call made it,
     emptied otherwise.
     """
     repo = Path(repo)
     patterns = _patterns(include_globs)
     commit = _resolve(repo, rev)
-    entries = _entries(repo, commit)
-    dest = Path(dest).absolute()
-    root_fd, created = _open_dest(dest)
+    dest = _dest_location(dest)
+    _check_outside_repo(repo, dest)
     removed: list[Removed] = []
+    keep: list[tuple[str, list[str], str]] = []  # (sha, parts, path)
+    for mode, sha, path in _entries(repo, commit):
+        if not any(p.fullmatch(path) for p in patterns):
+            continue
+        parts = path.split("/")
+        reason = _reason(parts, mode)
+        if reason is None and mode not in ("100644", "100755"):
+            reason = UNSAFE_NAME  # no other blob mode exists; refuse, don't guess
+        if reason is not None:
+            removed.append(Removed(path, reason))
+        else:
+            keep.append((sha, parts, path))
+    sizes = _sizes(repo, [(sha, path) for sha, _parts, path in keep],
+                   max_file_bytes, max_total_bytes)
+    root_fd, created = _open_dest(dest)
     writer = _Writer(root_fd)
     blobs: _Blobs | None = None
     try:
-        for mode, sha, path in entries:
-            if not any(p.fullmatch(path) for p in patterns):
-                continue
-            parts = path.split("/")
-            reason = _reason(parts, mode)
-            if reason is None and mode not in ("100644", "100755"):
-                reason = UNSAFE_NAME  # no other blob mode exists; refuse, don't guess
-            if reason is not None:
-                removed.append(Removed(path, reason))
-                continue
+        for sha, parts, path in keep:
             if blobs is None:
                 blobs = _Blobs(repo)
-            if not writer.write(parts, blobs.read(sha)):
+            if not writer.write(parts, blobs.read(sha, sizes[sha])):
                 removed.append(Removed(path, NAME_COLLISION))
         writer.finish()
+        st, now = os.fstat(root_fd), os.lstat(dest)
+        if (st.st_dev, st.st_ino) != (now.st_dev, now.st_ino):
+            raise SnapshotError(f"snapshot directory was replaced during the build: {dest}")
     except BaseException as exc:
         writer.abandon()
         try:

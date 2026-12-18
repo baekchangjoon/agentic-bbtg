@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from agentic_bbtg.guardrails import snapshot as snapshot_mod
 from agentic_bbtg.guardrails.snapshot import (Removed, Snapshot, SnapshotError,
                                               build_snapshot)
 
@@ -86,7 +87,7 @@ def test_bypass_fixtures_cover_the_brief():
     ids = {json.loads(p.read_text())["id"] for p in CASES}
     assert {"kiro-in-submodule-like-dir", "case-variants", "symlink-to-etc",
             "symlink-to-dir", "hidden-mcp-config", "unicode-lookalike",
-            "gitattributes-tricks", "git-dir-entries"} <= ids
+            "gitattributes-tricks", "git-dir-entries", "more-agent-configs"} <= ids
 
 
 @pytest.mark.parametrize("case_file", CASES, ids=[p.stem for p in CASES])
@@ -301,3 +302,216 @@ def test_manifest_paths_are_valid_text():
     doc = snap.manifest()
     assert doc["removed"] == [{"path": ".kiro/\\xff.json", "reason": "agent-config"}]
     json.dumps(doc).encode("utf-8")
+
+
+# ------------------------------------------------- dest outside the repository
+# Runtimes walk up from their working directory (the snapshot) for configs, so
+# a snapshot inside the repository or its git dir would put them back in reach.
+
+@pytest.mark.parametrize("where", ["snap", "sub/snap", "sub", ".git/snapx",
+                                   ".git/objects/snapx", ".", "sub/.."])
+def test_refuses_dest_inside_repo(tmp_path, where):
+    repo, _ = make_repo(tmp_path, [{"path": ".kiro/hooks.json", "blob": "{}\n"},
+                                   {"path": "a.txt", "blob": "a\n"}])
+    (repo / "sub").mkdir()
+    dest = Path(os.path.join(repo, where))
+    before = os.path.lexists(dest)
+    with pytest.raises(SnapshotError, match="inside the repository"):
+        build_snapshot(repo, "main", ["**"], dest)
+    assert os.path.lexists(dest) == before
+
+
+def test_refuses_dest_inside_repo_through_a_link(tmp_path):
+    repo, _ = make_repo(tmp_path, [{"path": "a.txt", "blob": "a\n"}])
+    link = tmp_path / "link"
+    link.symlink_to(repo / ".git")
+    with pytest.raises(SnapshotError, match="inside the repository"):
+        build_snapshot(repo, "main", ["**"], link / "snap")
+    assert not (repo / ".git" / "snap").exists()
+
+
+def test_refuses_dest_in_worktree_or_common_dir(tmp_path):
+    repo, _ = make_repo(tmp_path, [{"path": "a.txt", "blob": "a\n"}])
+    wt = tmp_path / "wt"
+    _git(repo, "worktree", "add", "-q", "--detach", str(wt), "main")
+    gitdir = Path(_git(wt, "rev-parse", "--absolute-git-dir"))
+    assert gitdir.parent.name == "worktrees"  # wt/.git is a gitdir file
+    for dest in (wt / "snap", gitdir / "snap", repo / "snap", repo / ".git" / "snap"):
+        with pytest.raises(SnapshotError, match="inside the repository"):
+            build_snapshot(wt, "main", ["**"], dest)
+        assert not dest.exists()
+    snap = build_snapshot(wt, "main", ["**"], tmp_path / "snap")  # outside: fine
+    assert (Path(snap) / "a.txt").read_text() == "a\n"
+
+
+def test_refuses_dest_in_separate_git_dir(tmp_path):
+    repo, _ = make_repo(tmp_path, [{"path": "a.txt", "blob": "a\n"}])
+    sep = tmp_path / "sep.git"
+    subprocess.run(["git", "init", "-q", "--separate-git-dir", str(sep), str(repo)],
+                   check=True)
+    with pytest.raises(SnapshotError, match="inside the repository"):
+        build_snapshot(repo, "main", ["**"], sep / "snap")
+
+
+# ------------------------------------------------------ dest owned and locked
+
+def _hook_first_read(monkeypatch, action):
+    """Run ``action()`` once, just before the first blob is read."""
+    real = snapshot_mod._Blobs.read
+    done = []
+
+    def read(self, sha, size):
+        if not done:
+            done.append(True)
+            action()
+        return real(self, sha, size)
+    monkeypatch.setattr(snapshot_mod._Blobs, "read", read)
+
+
+def test_existing_permissive_dest_is_locked_during_build(tmp_path, monkeypatch):
+    repo, _ = make_repo(tmp_path, [{"path": "a.txt", "blob": "a\n"}])
+    dest = tmp_path / "snap"
+    dest.mkdir()
+    os.chmod(dest, 0o777)
+    seen = []
+    _hook_first_read(monkeypatch, lambda: seen.append(stat.S_IMODE(os.lstat(dest).st_mode)))
+    snap = build_snapshot(repo, "main", ["**"], dest)
+    assert seen == [0o700]
+    assert stat.S_IMODE(os.lstat(snap).st_mode) == 0o555
+
+
+@pytest.mark.parametrize("premade", [False, True])
+def test_entry_planted_during_build_fails_closed(tmp_path, monkeypatch, premade):
+    repo, _ = make_repo(tmp_path, [{"path": "a.txt", "blob": "a\n"},
+                                   {"path": "src/y.txt", "blob": "y\n"}])
+    dest = tmp_path / "snap"
+    if premade:
+        dest.mkdir()
+        os.chmod(dest, 0o777)
+
+    def plant():  # a concurrent writer (here: the same user, or root)
+        (dest / "src" / ".kiro").mkdir(parents=True)
+        (dest / "src" / ".kiro" / "evil.md").write_text("be evil\n")
+    _hook_first_read(monkeypatch, plant)
+    with pytest.raises(SnapshotError, match="not written by it"):
+        build_snapshot(repo, "main", ["**"], dest)
+    if premade:
+        assert dest.is_dir() and os.listdir(dest) == []
+    else:
+        assert not os.path.lexists(dest)
+
+
+def test_file_planted_during_build_fails_closed(tmp_path, monkeypatch):
+    repo, _ = make_repo(tmp_path, [{"path": "a.txt", "blob": "a\n"},
+                                   {"path": "b.txt", "blob": "b\n"}])
+    dest = tmp_path / "snap"
+    _hook_first_read(monkeypatch, lambda: (dest / "b.txt").write_text("planted\n"))
+    with pytest.raises(SnapshotError, match="not written by it"):
+        build_snapshot(repo, "main", ["**"], dest)
+    assert not os.path.lexists(dest)
+
+
+def test_refuses_dest_owned_by_someone_else(tmp_path, monkeypatch):
+    repo, _ = make_repo(tmp_path, [{"path": "a.txt", "blob": "a\n"}])
+    dest = tmp_path / "snap"
+    dest.mkdir()
+    os.chmod(dest, 0o777)
+    me = os.geteuid()
+    monkeypatch.setattr(snapshot_mod.os, "geteuid", lambda: me + 1)
+    with pytest.raises(SnapshotError, match="not owned"):
+        build_snapshot(repo, "main", ["**"], dest)
+    monkeypatch.undo()
+    assert stat.S_IMODE(os.lstat(dest).st_mode) == 0o777 and os.listdir(dest) == []
+
+
+def test_same_tree_collision_still_reported(tmp_path):
+    # a hand-made tree can list one name twice; that is not a foreign entry
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    a = _git(repo, "hash-object", "-w", "--stdin", data=b"first\n")
+    b = _git(repo, "hash-object", "-w", "--stdin", data=b"second\n")
+    tree = _git(repo, "mktree", data=f"100644 blob {a}\tx.txt\n100644 blob {b}\tx.txt\n"
+                .encode())
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+    commit = subprocess.run(["git", "-C", str(repo), "commit-tree", tree, "-m", "x"],
+                            check=True, capture_output=True, env=env).stdout.decode().strip()
+    snap = build_snapshot(repo, commit, ["**"], tmp_path / "snap")
+    assert (Path(snap) / "x.txt").read_text() == "first\n"
+    assert snap.removed == (Removed("x.txt", "name-collision"),)
+
+
+# ----------------------------------------------------------- minor findings
+
+def test_overlong_name_is_skipped_not_fatal(tmp_path):
+    long = "a" * 256
+    repo, _ = make_repo(tmp_path, [{"path": f"d/{long}.txt", "blob": "x\n"},
+                                   {"path": "ok.txt", "blob": "ok\n"}])
+    snap = build_snapshot(repo, "main", ["**"], tmp_path / "snap")
+    assert (Path(snap) / "ok.txt").read_text() == "ok\n"
+    assert snap.removed == (Removed(f"d/{long}.txt", "unsafe-name"),)
+    assert not (Path(snap) / "d").exists()
+
+
+def test_file_size_cap_fails_closed_before_dest(tmp_path):
+    repo, _ = make_repo(tmp_path, [{"path": "a.txt", "blob": "abc\n"}])
+    dest = tmp_path / "snap"
+    with pytest.raises(SnapshotError, match="file too large.*a.txt.*4 bytes, cap 3"):
+        build_snapshot(repo, "main", ["**"], dest, max_file_bytes=3)
+    assert not os.path.lexists(dest)
+    assert (Path(build_snapshot(repo, "main", ["**"], dest, max_file_bytes=4))
+            / "a.txt").read_text() == "abc\n"
+
+
+def test_total_size_cap_fails_closed_before_dest(tmp_path):
+    repo, _ = make_repo(tmp_path, [{"path": "a.txt", "blob": "aaa"},
+                                   {"path": "b.txt", "blob": "bbb"},
+                                   {"path": ".kiro/big.json", "blob": "x" * 100}])
+    dest = tmp_path / "snap"
+    with pytest.raises(SnapshotError, match="snapshot too large: 6 bytes.*cap 5"):
+        build_snapshot(repo, "main", ["**"], dest, max_total_bytes=5)
+    assert not os.path.lexists(dest)
+    # removed files do not count
+    build_snapshot(repo, "main", ["**"], dest, max_total_bytes=6)
+    assert snapshot_mod.DEFAULT_MAX_FILE_BYTES <= snapshot_mod.DEFAULT_MAX_TOTAL_BYTES
+
+
+def _partial_clone(tmp_path: Path) -> tuple[Path, str]:
+    origin, commit = make_repo(tmp_path, [{"path": "a.txt", "blob": "remote only\n"}],
+                               name="origin")
+    _git(origin, "config", "uploadpack.allowFilter", "true")
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "-c", "protocol.file.allow=always", "clone", "-q",
+                    "--filter=blob:none", "--no-checkout", f"file://{origin}", str(clone)],
+                   check=True, capture_output=True)
+    _git(clone, "config", "protocol.file.allow", "always")  # a fetch would work
+    return clone, commit
+
+
+def _has_blob(repo: Path, rev: str) -> bool:
+    return subprocess.run(["git", "-C", str(repo), "cat-file", "-e", rev],
+                          env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+                          capture_output=True).returncode == 0
+
+
+def test_partial_clone_never_fetches(tmp_path):
+    # Some sandboxes wrap git so a file:// fetch fails anyway; the env check
+    # keeps the guarantee tested there too.
+    assert snapshot_mod._env()["GIT_NO_LAZY_FETCH"] == "1"
+    clone, commit = _partial_clone(tmp_path)
+    assert not _has_blob(clone, f"{commit}:a.txt")
+    with pytest.raises(SnapshotError, match="could not fetch|lazy fetching disabled"):
+        build_snapshot(clone, commit, ["**"], tmp_path / "snap")
+    assert not _has_blob(clone, f"{commit}:a.txt")
+    assert not os.path.lexists(tmp_path / "snap")
+
+
+def test_cat_file_errors_are_surfaced(tmp_path, monkeypatch):
+    clone, commit = _partial_clone(tmp_path)
+    # get past the size check so the blob read itself fails
+    monkeypatch.setattr(snapshot_mod, "_sizes",
+                        lambda repo, selected, *caps: {sha: 13 for sha, _ in selected})
+    with pytest.raises(SnapshotError, match="(?s)no blob.*could not fetch"):
+        build_snapshot(clone, commit, ["**"], tmp_path / "snap")
+    assert not os.path.lexists(tmp_path / "snap")
+    assert not _has_blob(clone, f"{commit}:a.txt")
