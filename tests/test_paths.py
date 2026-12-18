@@ -25,7 +25,7 @@ FIXTURE = yaml.safe_load((Path(__file__).parent / "fixtures" / "bypass" / "paths
                          .read_text(encoding="utf-8"))
 CASES = FIXTURE["cases"]
 REASONS = {"unsafe-path", "git-metadata", "build-file", "production-source", "symlink",
-           "gitlink", "executable", "bad-mode", "outside-allowed"}
+           "gitlink", "executable", "bad-mode", "outside-allowed", "test-config"}
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@localhost",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@localhost",
            "GIT_AUTHOR_DATE": "2026-12-18T00:00:00+00:00",
@@ -168,6 +168,8 @@ def test_bypass_case(case, shared_repo, tmp_path):
         assert result.violations == ()
     if "status" in case:
         assert case["status"] in {v.status for v in result.violations}, result.violations
+    if "detail" in case:
+        assert any(case["detail"] in v.detail for v in result.violations), result.violations
 
 
 # ------------------------------------------------------------- behaviour
@@ -301,4 +303,54 @@ def test_bad_globs_raise(tmp_path, globs):
 
 def test_not_a_repository_raises(tmp_path):
     with pytest.raises(PathCheckError):
-        check_changed_paths(tmp_path, "HEAD", "HEAD")
+        check_changed_paths(tmp_path, "0" * 40, "1" * 40)
+
+
+@pytest.mark.parametrize("spell", [
+    lambda c: "HEAD", lambda c: c[:12], lambda c: c.upper(), lambda c: "HEAD@{0}",
+    lambda c: ":/c", lambda c: "main", lambda c: c + "^{commit}", lambda c: c + "~0",
+    lambda c: " " + c, lambda c: c + "\n", lambda c: c + "0"])
+def test_only_full_commit_ids_are_accepted(tmp_path, spell):
+    repo, base, head = build_case(tmp_path, [{"op": "modify", "path": "pom.xml"}])
+    _git(repo, "branch", "-f", "main", head)
+    _git(repo, "update-ref", "HEAD", head)
+    with pytest.raises(PathCheckError, match="full commit id"):
+        check_changed_paths(repo, base, spell(head))
+    with pytest.raises(PathCheckError, match="full commit id"):
+        check_changed_paths(repo, spell(base), head)
+
+
+def test_full_id_of_a_missing_object_raises(tmp_path):
+    repo, base, head = build_case(tmp_path, [])
+    for missing in ("0" * 40, "a" * 64):
+        with pytest.raises(PathCheckError, match="no such commit"):
+            check_changed_paths(repo, base, missing)
+
+
+def test_module_detail_names_the_directory(tmp_path):
+    repo, base, head = build_case(tmp_path, [
+        {"op": "add", "path": "tools/src/test/java/NewTest.java", "content": "x"},
+        {"op": "add", "path": ".kiro/steering/src/test/x.md", "content": "x"}])
+    details = {v.path: v.detail for v in check_changed_paths(repo, base, head).violations}
+    assert "tools" in details["tools/src/test/java/NewTest.java"]
+    assert ".kiro" in details[".kiro/steering/src/test/x.md"]
+
+
+def test_test_config_holds_for_any_glob(tmp_path):
+    repo, base, head = build_case(tmp_path, [
+        {"op": "add", "path": "src/test/resources/junit-platform.properties", "content": "x"}])
+    result = check_changed_paths(repo, base, head, ["**/src/test/resources/**"])
+    assert {v.reason for v in result.violations} == {"test-config"}
+
+
+def test_git_helpers_are_public_and_unchanged():
+    from agentic_bbtg import collect
+    from agentic_bbtg.guardrails import paths
+    assert collect._GIT_SAFE is collect.GIT_SAFE
+    assert collect._git_env is collect.git_env
+    assert paths.GIT_SAFE is collect.GIT_SAFE and paths.git_env is collect.git_env
+    assert "core.hooksPath=/dev/null" in collect.GIT_SAFE
+    env = collect.git_env()
+    assert env["GIT_OPTIONAL_LOCKS"] == "0" and not any(
+        k.startswith("GIT_") and k not in ("GIT_OPTIONAL_LOCKS", "GIT_LITERAL_PATHSPECS",
+                                           "GIT_TERMINAL_PROMPT") for k in env)

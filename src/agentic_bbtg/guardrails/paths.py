@@ -31,6 +31,21 @@ A changed entry is refused for each of these reasons (``PathViolation.reason``):
 ``production-source``
     Anything under a ``src/main/`` directory at any depth, so
     ``src/main/java/src/test/Evil.java`` cannot pass as a test directory.
+``test-config``
+    Test-wide runtime configuration: files a test framework or build plugin
+    finds by name on the test classpath, each of which changes every test of
+    the module (a JUnit ``PostDiscoveryFilter`` drops tests, an autodetected
+    extension turns failures green, a listener switch or ``jacoco-agent``
+    setting turns coverage off). Anything under a ``META-INF/`` or
+    ``mockito-extensions/`` directory; ``module-info.java``;
+    ``junit*``, ``surefire*``, ``failsafe*``, ``jacoco*`` and ``pjacoco*``
+    ``.properties``/``.xml`` files (``junit-platform.properties``,
+    ``jacoco-agent.properties``); ``testcontainers*.properties``;
+    ``simplelogger.properties``; ``application*`` and ``bootstrap*``
+    ``.properties``/``.yml``/``.yaml``; ``logback*.xml``/``.groovy``;
+    ``log4j2-test.*`` and ``log4j2.*``. Names are folded like build files.
+    Test sources, SQL, JSON stubs and other test data stay allowed; if a
+    template ever needs one of these files, allow that exact path, not the class.
 ``symlink`` / ``gitlink``
     Mode 120000 or 160000 on either side of the change: a symbolic link or a
     submodule pointer added, changed, retargeted or removed, inside the allowed
@@ -41,29 +56,54 @@ A changed entry is refused for each of these reasons (``PathViolation.reason``):
     Any other mode.
 ``outside-allowed``
     No allowed glob matches. Matching is exact and case-sensitive; ``detail``
-    says when only a case-variant would match (``SRC/Test/...``).
+    says when only a case-variant would match (``SRC/Test/...``). A glob with
+    a ``src/test`` part (the default ``**/src/test/**``) counts only for a
+    real module test directory: the directory holding the path's first
+    ``src/test`` must not lie under a dot directory (``.claude/``, ``.kiro/``,
+    ``.github/`` ...) or a non-module root (``docs/``, ``node_modules/``,
+    ``target/`` ...), and must hold a regular-file ``pom.xml``,
+    ``build.gradle`` or ``build.gradle.kts`` in ``head``'s tree (the repo root
+    for ``src/test/...``). ``detail`` then says why it is not a module. A
+    Gradle subproject configured only from its parent has no build file of its
+    own and is refused (fail-closed).
 
-The first five checks hold whatever ``allowed_globs`` says, so a glob mistake
+The first six checks hold whatever ``allowed_globs`` says, so a glob mistake
 such as ``**`` still refuses build files, git metadata, production sources,
-links and executables. Names are compared for the first three after NFKC,
+test configuration, links and executables. Names are compared for the first
+four after NFKC,
 case folding and dropping trailing dots and spaces, so ``POM.XML``,
 ``pom.xml.`` and fullwidth ``ｐｏｍ.xml`` are build files too.
 
 A rename or copy is judged on both its old and its new path; a deletion on its
 old path, like any other change. Bad arguments and git failures raise
 :class:`PathCheckError`: no result is ever "ok" by default.
+
+What the caller must guarantee (the check sees only the two commits' trees):
+
+* ``base`` and ``head`` are full object ids (40 or 64 lowercase hex digits)
+  of commits; revision syntax (``HEAD``, ref names, ``@{...}``, ``:/text``,
+  short ids) is refused. ``base`` is the commit the orchestrator started
+  from, never a commit it or the agent made.
+* The build that follows uses exactly ``head``'s tree: build from a fresh,
+  clean checkout (or ``git archive``) of the checked ``head``, never from a
+  work tree that already held files, and never write generated files through
+  a pre-existing symbolic link (a path component that is a link in the work
+  tree would let a write land outside the checked paths). A "ok" result says
+  nothing about any other tree.
 """
 
 from __future__ import annotations
 
+import fnmatch
 import posixpath
+import re
 import subprocess
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
 
-from agentic_bbtg.collect import _GIT_SAFE, _git_env
+from agentic_bbtg.collect import GIT_SAFE, git_env
 from agentic_bbtg.context.digest import check_glob, glob_matches
 
 DEFAULT_ALLOWED_GLOBS = ("**/src/test/**", ".agentic-bbtg/manifest/**")
@@ -77,6 +117,21 @@ BUILD_SUFFIXES = (".gradle", ".gradle.kts")
 BUILD_DIRS = frozenset({".mvn", "buildsrc"})
 GIT_NAMES = frozenset({".git", "git~1", ".gitattributes", ".gitmodules"})
 SAFE_MODES = frozenset({"100644", "100755"})
+# Test-wide configuration (compared as _key of the file name / directory names).
+TEST_CONFIG_DIRS = frozenset({"meta-inf", "mockito-extensions"})
+TEST_CONFIG_PATTERNS = (
+    "module-info.java", "simplelogger.properties", "testcontainers*.properties",
+    *(f"{tool}*.{ext}" for tool in ("junit", "surefire", "failsafe", "jacoco", "pjacoco")
+      for ext in ("properties", "xml")),
+    *(f"{stem}*.{ext}" for stem in ("application", "bootstrap")
+      for ext in ("properties", "yml", "yaml")),
+    "logback*.xml", "logback*.groovy", "log4j2-test.*", "log4j2.*",
+)
+# Directories a src/test below which is never a module's test directory.
+NON_MODULE_DIRS = frozenset({"docs", "doc", "node_modules", "bower_components", "vendor",
+                             "third_party", "target", "build", "out"})
+MODULE_BUILD_FILES = ("pom.xml", "build.gradle", "build.gradle.kts")
+_FULL_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _BAD_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 
 
@@ -108,9 +163,9 @@ class PathCheck:
 # ------------------------------------------------------------------------ git
 
 def _git(repo: Path, *args: str) -> bytes:
-    env = {**_git_env(), "GIT_NO_REPLACE_OBJECTS": "1"}
+    env = {**git_env(), "GIT_NO_REPLACE_OBJECTS": "1"}
     try:
-        res = subprocess.run(["git", "--no-replace-objects", *_GIT_SAFE, "-C", str(repo), *args],
+        res = subprocess.run(["git", "--no-replace-objects", *GIT_SAFE, "-C", str(repo), *args],
                              capture_output=True, env=env)
     except OSError as exc:
         raise PathCheckError(f"git {args[0]}: {exc}") from None
@@ -120,13 +175,36 @@ def _git(repo: Path, *args: str) -> bytes:
 
 
 def _commit(repo: Path, rev: object, what: str) -> str:
-    if not isinstance(rev, str) or not rev or rev.startswith("-"):
-        raise PathCheckError(f"{what}: not a revision: {rev!r}")
+    """``rev`` itself when it is the full id of a commit in ``repo``."""
+    if not isinstance(rev, str) or _FULL_ID.fullmatch(rev) is None:
+        raise PathCheckError(f"{what}: not a full commit id (40 or 64 lowercase hex): {rev!r}")
     try:
-        return _git(repo, "rev-parse", "--verify", "--quiet", "--end-of-options",
-                    f"{rev}^{{commit}}").decode().strip()
+        kind = _git(repo, "cat-file", "-t", rev).decode().strip()
     except PathCheckError:
         raise PathCheckError(f"{what}: no such commit in {repo}: {rev!r}") from None
+    if kind != "commit":
+        raise PathCheckError(f"{what}: {rev} is a {kind}, not a commit")
+    return rev
+
+
+def _module_dirs(repo: Path, commit: str) -> frozenset[str]:
+    """Directories of ``commit``'s tree holding a regular-file module build file
+    (``""`` for the root)."""
+    raw = _git(repo, "ls-tree", "-r", "-z", "--full-tree", commit)
+    out = set()
+    for record in raw.split(b"\0"):
+        if not record:
+            continue
+        meta, _, path = record.partition(b"\t")
+        mode = meta.split(b" ", 1)[0].decode("ascii", "replace")
+        try:
+            text = path.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        parent, _, name = text.rpartition("/")
+        if name in MODULE_BUILD_FILES and mode in SAFE_MODES:
+            out.add(parent)
+    return frozenset(out)
 
 
 @dataclass(frozen=True)
@@ -218,22 +296,65 @@ def _fixed_reasons(names: Sequence[str]) -> list[tuple[str, str]]:
         out.append(("build-file", ""))
     if any(a == "src" and b == "main" for a, b in zip(keys, keys[1:-1])):
         out.append(("production-source", ""))
+    if (any(k in TEST_CONFIG_DIRS for k in keys[:-1])
+            or any(fnmatch.fnmatchcase(base, p) for p in TEST_CONFIG_PATTERNS)):
+        out.append(("test-config", ""))
     return out
 
 
-def _allowed(text: str, globs: Sequence[str]) -> bool:
-    return any(glob_matches(g, text) for g in globs)
+def _is_test_glob(glob: str) -> bool:
+    segs = glob.split("/")
+    return any(a == "src" and b == "test" for a, b in zip(segs, segs[1:]))
 
 
-def _path_reasons(raw: bytes, globs: Sequence[str], folded_globs: Sequence[str]) -> list[tuple[str, str]]:
+def _not_a_module(names: Sequence[str], modules: frozenset[str]) -> str | None:
+    """Why the first ``src/test`` of ``names`` is not a module test directory."""
+    for i in range(len(names) - 1):
+        if names[i] == "src" and names[i + 1] == "test":
+            prefix = names[:i]
+            break
+    else:
+        return "no src/test directory"
+    where = "/".join(prefix) or "."
+    for name in prefix:
+        if name.startswith("."):
+            return f"not a module: dot directory {name!r} above src/test ({where})"
+        if _key(name) in NON_MODULE_DIRS:
+            return f"not a module: {name!r} is not a module root ({where})"
+    if "/".join(prefix) not in modules:
+        return f"not a module: no pom.xml or build.gradle(.kts) in {where}"
+    return None
+
+
+def _allowed(text: str, globs: Sequence[str], module_problem) -> tuple[bool, str]:
+    """(allowed, detail): a src/test glob counts only for a real module."""
+    detail = ""
+    for g in globs:
+        if not glob_matches(g, text):
+            continue
+        if not _is_test_glob(g):
+            return True, ""
+        problem = module_problem()
+        if problem is None:
+            return True, ""
+        detail = problem
+    return False, detail
+
+
+def _path_reasons(raw: bytes, globs: Sequence[str], folded_globs: Sequence[str],
+                  modules) -> list[tuple[str, str]]:
     problem = _path_problem(raw)
     if problem is not None:
         return [("unsafe-path", problem)]
     text = raw.decode("utf-8")
-    out = _fixed_reasons(text.split("/"))
-    if not _allowed(text, globs):
-        folded = posixpath.join(*(_key(n) for n in text.split("/")))
-        detail = "a case-variant of an allowed path" if _allowed(folded, folded_globs) else ""
+    names = text.split("/")
+    out = _fixed_reasons(names)
+    ok, detail = _allowed(text, globs, lambda: _not_a_module(names, modules()))
+    if not ok:
+        if not detail:
+            folded = posixpath.join(*(_key(n) for n in names))
+            if any(glob_matches(g, folded) for g in folded_globs):
+                detail = "a case-variant of an allowed path"
         out.append(("outside-allowed", detail))
     return out
 
@@ -268,7 +389,8 @@ def _check_globs(allowed_globs: object) -> tuple[str, ...]:
 
 def check_changed_paths(repo: Path | str, base: str, head: str,
                         allowed_globs: Iterable[str] = DEFAULT_ALLOWED_GLOBS) -> PathCheck:
-    """Judge every path that differs between the trees of ``base`` and ``head``.
+    """Judge every path that differs between the trees of ``base`` and ``head``
+    (full commit ids; see the module docstring for what the caller guarantees).
 
     ``allowed_globs`` replaces the default allowed globs (``*`` stays inside one
     name, ``**`` spans whole names; see :mod:`agentic_bbtg.context.digest`).
@@ -281,13 +403,20 @@ def check_changed_paths(repo: Path | str, base: str, head: str,
     head_sha = _commit(repo, head, "head")
     raw = _git(repo, "diff-tree", "-r", "-z", "--raw", "-M", "-C", "--no-ext-diff",
                "--no-textconv", base_sha, head_sha)
+    cache: list[frozenset[str]] = []
+
+    def modules() -> frozenset[str]:
+        if not cache:
+            cache.append(_module_dirs(repo, head_sha))
+        return cache[0]
+
     found: set[PathViolation] = set()
     for entry in _entries(raw):
         shown = _show(entry.new_path if entry.new_path is not None else entry.old_path)
         for reason, detail in _mode_reasons(entry):
             found.add(PathViolation(shown, reason, entry.status, detail))
         for path in {p for p in (entry.old_path, entry.new_path) if p is not None}:
-            for reason, detail in _path_reasons(path, globs, folded_globs):
+            for reason, detail in _path_reasons(path, globs, folded_globs, modules):
                 found.add(PathViolation(_show(path), reason, entry.status, detail))
     violations = tuple(sorted(found))
     return PathCheck(ok=not violations, violations=violations)

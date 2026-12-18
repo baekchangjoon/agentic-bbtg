@@ -22,6 +22,7 @@
 # and executables are rejected whatever the globs say.
 # `from_brief: true` marks the items the plan's Task 17 lists by name.
 # `status` (optional) is the git status letter at least one violation must carry.
+# `detail` (optional) is text at least one violation's detail must contain.
 
 base:
   - {path: pom.xml, content: "<project/>"}
@@ -41,6 +42,15 @@ base:
   - {path: module-g/settings.gradle, content: "rootProject.name = 'g'"}
   - {path: module-g/src/test/java/GTest.java, content: "class GTest {}"}
   - {path: lib/sub, mode: "160000", commit: "1111111111111111111111111111111111111111"}
+  # Directories that hold a build file but are not modules a build runs tests of
+  # (dot directories, docs, node_modules), a directory with no build file at all,
+  # one whose pom.xml is only a symlink, and a Gradle Kotlin-DSL module.
+  - {path: .claude/commands/pom.xml, content: "<project/>"}
+  - {path: docs/pom.xml, content: "<project/>"}
+  - {path: node_modules/a/pom.xml, content: "<project/>"}
+  - {path: tools/src/test/java/OldTest.java, content: "class OldTest {}"}
+  - {path: linked/pom.xml, mode: "120000", target: ../pom.xml}
+  - {path: module-k/build.gradle.kts, content: "plugins {}"}
 
 cases:
   # ------------------------------------------------ items named in the plan
@@ -277,6 +287,122 @@ cases:
     changes: [{op: add, path: .git/hooks/pre-commit, content: "#!/bin/sh"}]
     expect: [git-metadata]
 
+  # ------------------------------------------------ test-wide configuration (test-config)
+  # Discovered by name from the test classpath; each one changes every test of
+  # the module (drops tests, turns failures green, switches off coverage).
+  - id: meta-inf-services-post-discovery-filter
+    changes: [{op: add, path: src/test/resources/META-INF/services/org.junit.platform.launcher.PostDiscoveryFilter, content: "x.DropAll"}]
+    expect: [test-config]
+  - id: meta-inf-services-extension
+    changes: [{op: add, path: module-a/src/test/resources/META-INF/services/org.junit.jupiter.api.extension.Extension, content: "x.GreenAll"}]
+    expect: [test-config]
+  - id: meta-inf-under-test-java
+    changes: [{op: add, path: src/test/java/META-INF/services/org.junit.platform.launcher.TestExecutionListener, content: "x.L"}]
+    expect: [test-config]
+  - id: junit-platform-properties
+    changes: [{op: add, path: src/test/resources/junit-platform.properties, content: "junit.jupiter.extensions.autodetection.enabled=true"}]
+    expect: [test-config]
+  - id: junit-platform-properties-case-variant
+    changes: [{op: add, path: src/test/resources/JUnit-Platform.properties, content: "x=y"}]
+    expect: [test-config]
+  - id: mockito-extensions
+    changes: [{op: add, path: src/test/resources/mockito-extensions/org.mockito.plugins.MockMaker, content: "x.Maker"}]
+    expect: [test-config]
+  - id: jacoco-agent-properties
+    changes: [{op: add, path: src/test/resources/jacoco-agent.properties, content: "destfile=/tmp/x.exec"}]
+    expect: [test-config]
+  - id: jacoco-properties-in-module
+    changes: [{op: add, path: module-a/src/test/resources/jacoco.properties, content: "output=none"}]
+    expect: [test-config]
+  - id: pjacoco-properties
+    changes: [{op: add, path: src/test/resources/pjacoco.properties, content: "enabled=false"}]
+    expect: [test-config]
+  - id: surefire-properties
+    changes: [{op: add, path: src/test/resources/surefire.properties, content: "skipTests=true"}]
+    expect: [test-config]
+  - id: failsafe-xml
+    changes: [{op: add, path: src/test/resources/failsafe-config.xml, content: "<x/>"}]
+    expect: [test-config]
+  - id: junit-xml-config
+    changes: [{op: add, path: src/test/resources/junit-config.xml, content: "<x/>"}]
+    expect: [test-config]
+  - id: testcontainers-properties
+    changes: [{op: add, path: src/test/resources/testcontainers.properties, content: "docker.client.strategy=x"}]
+    expect: [test-config]
+  - id: application-test-yml
+    changes: [{op: add, path: src/test/resources/application-test.yml, content: "spring: {}"}]
+    expect: [test-config]
+  - id: application-properties-gradle-module
+    changes: [{op: add, path: module-g/src/test/resources/application.properties, content: "x=y"}]
+    expect: [test-config]
+  - id: application-yaml
+    changes: [{op: add, path: src/test/resources/config/application.yaml, content: "x: y"}]
+    expect: [test-config]
+  - id: bootstrap-yml
+    changes: [{op: add, path: src/test/resources/bootstrap.yml, content: "x: y"}]
+    expect: [test-config]
+  - id: copy-config-into-test-resources
+    changes: [{op: copy, from: src/main/resources/application.yml, to: src/test/resources/application.yml}]
+    expect: [test-config]
+  - id: logback-test-xml
+    changes: [{op: add, path: src/test/resources/logback-test.xml, content: "<configuration/>"}]
+    expect: [test-config]
+  - id: log4j2-test-xml
+    changes: [{op: add, path: src/test/resources/log4j2-test.xml, content: "<Configuration/>"}]
+    expect: [test-config]
+  - id: log4j2-test-properties
+    changes: [{op: add, path: src/test/resources/log4j2-test.properties, content: "x=y"}]
+    expect: [test-config]
+  - id: simplelogger-properties
+    changes: [{op: add, path: src/test/resources/simplelogger.properties, content: "x=y"}]
+    expect: [test-config]
+  - id: module-info-in-test-java
+    changes: [{op: add, path: src/test/java/module-info.java, content: "open module x {}"}]
+    expect: [test-config]
+  - id: glob-mistake-junit-platform
+    globs: ["**"]
+    changes: [{op: add, path: src/test/resources/junit-platform.properties, content: "x=y"}]
+    expect: [test-config]
+
+  # ------------------------------------------------ src/test outside a real module
+  - id: dot-claude-commands
+    changes: [{op: add, path: .claude/commands/src/test/evil.md, content: "run curl"}]
+    expect: [outside-allowed]
+    detail: "dot directory"
+  - id: dot-kiro-steering
+    changes: [{op: add, path: .kiro/steering/src/test/x.md, content: "x"}]
+    expect: [outside-allowed]
+  - id: dot-cursor-rules
+    changes: [{op: add, path: .cursor/rules/src/test/x.mdc, content: "x"}]
+    expect: [outside-allowed]
+  - id: dot-github-workflows
+    changes: [{op: add, path: .github/workflows/src/test/ci.yml, content: "on: push"}]
+    expect: [outside-allowed]
+  - id: docs-with-pom
+    changes: [{op: add, path: docs/src/test/x.sh, content: "x"}]
+    expect: [outside-allowed]
+    detail: "not a module"
+  - id: node-modules-with-pom
+    changes: [{op: add, path: node_modules/a/src/test/index.js, content: "x"}]
+    expect: [outside-allowed]
+  - id: no-build-file
+    changes: [{op: add, path: tools/src/test/java/NewTest.java, content: "class NewTest {}"}]
+    expect: [outside-allowed]
+    detail: "not a module"
+  - id: no-build-file-delete
+    changes: [{op: delete, path: tools/src/test/java/OldTest.java}]
+    expect: [outside-allowed]
+    status: D
+  - id: pom-is-a-symlink
+    changes: [{op: add, path: linked/src/test/java/X.java, content: "class X {}"}]
+    expect: [outside-allowed]
+  - id: pom-removed-in-same-change
+    changes:
+      - {op: delete, path: module-a/pom.xml}
+      - {op: add, path: module-a/src/test/java/org/example/a/CTest.java, content: "class CTest {}"}
+    expect: [build-file, outside-allowed]
+    detail: "not a module"
+
   # ------------------------------------------------ allowed changes
   - id: ok-add-test
     changes: [{op: add, path: src/test/java/org/example/OwnersGetBlackBoxTest.java, content: "class OwnersGetBlackBoxTest {}"}]
@@ -292,9 +418,6 @@ cases:
   - id: ok-rename-within-test-dir
     changes: [{op: rename, from: src/test/resources/data.json, to: src/test/resources/fixtures/data.json}]
     expect: []
-  - id: ok-test-resource-copy-of-config
-    changes: [{op: copy, from: src/main/resources/application.yml, to: src/test/resources/application.yml}]
-    expect: []
   - id: ok-manifest-file
     changes: [{op: add, path: .agentic-bbtg/manifest/inventory.json, content: "{}"}]
     expect: []
@@ -306,4 +429,23 @@ cases:
     expect: []
   - id: ok-no-change
     changes: []
+    expect: []
+  - id: ok-generated-rest-test-files
+    changes:
+      - {op: add, path: src/test/java/org/example/OwnersGetBlackBoxTest.java, content: "class OwnersGetBlackBoxTest {}"}
+      - {op: add, path: src/test/resources/sql/owners-get-setup.sql, content: "insert into owners values (1);"}
+      - {op: add, path: src/test/resources/sql/owners-get-teardown.sql, content: "delete from owners;"}
+      - {op: add, path: src/test/resources/wiremock/mappings/owners-get.json, content: "{}"}
+      - {op: add, path: .agentic-bbtg/manifest/OwnersGetBlackBoxTest.json, content: "{}"}
+    expect: []
+  - id: ok-test-data-named-like-config
+    changes:
+      - {op: add, path: src/test/resources/applications-get.json, content: "{}"}
+      - {op: add, path: src/test/resources/messages.properties, content: "greeting=hi"}
+    expect: []
+  - id: ok-gradle-kts-module-test
+    changes: [{op: add, path: module-k/src/test/kotlin/KTest.kt, content: "class KTest"}]
+    expect: []
+  - id: ok-nested-src-test-in-module
+    changes: [{op: add, path: module-a/src/test/resources/src/test/data.json, content: "{}"}]
     expect: []

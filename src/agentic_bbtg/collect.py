@@ -134,8 +134,9 @@ class CollectInputs:
 
 # ------------------------------------------------------------------------ git
 
-_GIT_SAFE = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
-             "-c", "diff.external=", "-c", "core.quotePath=false")
+# Public: the guardrails (paths, snapshot) run git with the same hardening.
+GIT_SAFE = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+            "-c", "diff.external=", "-c", "core.quotePath=false")
 # The only variables of the orchestrator's environment git sees (an allowlist:
 # no GIT_* variable can point git at another repository, object store, config,
 # attribute source or program, and no secret reaches it). HOME keeps the
@@ -146,15 +147,21 @@ _GIT_ENV_SET = {"GIT_OPTIONAL_LOCKS": "0", "GIT_LITERAL_PATHSPECS": "1",
                 "GIT_TERMINAL_PROMPT": "0"}
 
 
-def _git_env() -> dict[str, str]:
+def git_env() -> dict[str, str]:
+    """The environment git runs with: the allowlist above, nothing else."""
     env = {k: os.environ[k] for k in _GIT_ENV_KEEP if k in os.environ}
     env.update(_GIT_ENV_SET)
     return env
 
 
+# Old private names, kept so existing importers keep working.
+_GIT_SAFE = GIT_SAFE
+_git_env = git_env
+
+
 def _git(repo: Path, *args: str, data: bytes | None = None) -> bytes:
-    res = subprocess.run(["git", *_GIT_SAFE, "-C", str(repo), *args], input=data,
-                         capture_output=True, env=_git_env())
+    res = subprocess.run(["git", *GIT_SAFE, "-C", str(repo), *args], input=data,
+                         capture_output=True, env=git_env())
     if res.returncode != 0:
         raise CollectError(f"git {args[0]} failed: {res.stderr.decode(errors='replace').strip()}")
     return res.stdout
