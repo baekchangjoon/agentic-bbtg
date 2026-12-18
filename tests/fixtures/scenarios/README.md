@@ -2,7 +2,7 @@
 
 설계안 rev 142의 '판단 규칙 초안'(표 14행, 71~84줄)과 그 아래 우선순위 문단(86줄)에서 만든 기대값이다. 규칙 코드(Task 14 `rules.py`)보다 먼저 고정한다. Task 14는 이 폴더의 `*.yaml`을 `test_scenario[NN]`으로 돌려 `allowed_actions(ctx, cfg)`의 결과가 `expected`와 정확히 같은지 본다. 파일 형식 검사는 `tests/test_scenario_fixtures.py`가 한다.
 
-설계안 사본(`docs/spec/design-r142.md`)은 공개 저장소에 넣지 않는다. 줄 번호는 그 사본(953줄) 기준이다.
+설계안 사본(`docs/spec/design-r142.md`)은 공개 저장소에 넣지 않는다. 줄 번호는 그 사본(953줄) 기준이다. 그래서 인용한 줄이 실제 설계안 문장을 가리키는지(`test_citations_point_at_spec_text`)는 사본이 있는 로컬에서만 검사되고, 공개 저장소 CI에서는 건너뛴다.
 
 ## 파일 형식
 
@@ -28,20 +28,21 @@ expected:
 
 | 필드 | 뜻 |
 | --- | --- |
+| `started_at` | 실행 시작 시각(ISO 8601, 시간대 포함). 기준선 나이 계산에 쓴다 |
 | `trigger`, `requester` | 스키마 enum 그대로(`pr|schedule|release_tag|manual`, `member|bot|external|instructor`) |
 | `author` | 요청 주체의 계정. 자리표시자만 쓴다(`member-a`, `instructor-a`, `outside-contributor`, `dependabot`, `schedule`) |
 | `run_approved_by_writer` | 외부 기여자 PR을 쓰기 권한자가 승인했는지(71줄 '바뀌는 경우') |
 | `tag` | 릴리즈 태그 이름. 그 밖에는 null |
 | `changed_files` | 이번 diff |
-| `tia` | PR일 때 TIA 결과. `result: selected|run-all`, `selected`, `fallback_added`(미커버 변경 패키지 폴백이 더한 테스트), `run_all_reasons`, `baseline_age_days`, `modules`. PR이 아니면 `{}` |
+| `tia` | PR일 때 TIA 입력. `selected`(TIA 인덱스가 고른 테스트), `fallback_added`(미커버 변경 패키지 폴백이 더한 테스트), `run_all_reasons`(수집기가 찾은 나이 밖의 run-all 사유: 설정·SQL·의존성·메시징·배치 설정 변경), `baseline_built_at`(TIA 기준선 인덱스를 만든 시각, 없으면 null), `modules`. 미리 계산한 `result`는 주지 않는다. PR이 아니면 `{}` |
 | `inventory` | 최초 도입일 때 지금 SUT 목록(13번만) |
 | `inventory_diff` | 지난 정기 실행(PR이면 base) 대비 `added`, `removed`. 비교 대상이 없으면 null |
 | `test_results` | 이번 실행에서 돈 테스트 수 `executed`, 실패 수 `failed`, `failed_tests`. 실패율 = failed / executed |
 | `baseline_coverage`, `coverage` | 기준선과 지금의 전체 브랜치 커버리지(0~1). `coverage.drop_targets`는 하락 구간 대상, `drop_cause`는 `none|test-deleted|quarantined` |
-| `hotspot` | `{target, rank}`. rank가 작을수록 위(질문 7) |
+| `hotspot` | `{target, rank}`. rank가 작을수록 위 |
 | `gaps` | context.json `gaps[]` 그대로 |
-| `backlog` | backlog.json 항목 그대로(스키마 통과) |
-| `manifest_present` | bbtg 테스트 출처 manifest(`.agentic-bbtg/manifest/`)가 있는지(질문 5) |
+| `backlog` | backlog.json 항목 그대로(스키마 통과). `attempts`는 게이트 실패(`failed`)일 때만 오르고, `budget`·`cap`으로 미룰 때는 오르지 않는다 |
+| `manifest_present` | bbtg 테스트 출처 manifest(`.agentic-bbtg/manifest/`)가 있는지(83, 48, 97줄). 맥락 manifest(316줄)와는 다르다 |
 | `existing_name_rule_tests` | 이름 규칙 `{PathPascal}{Method}BlackBoxTest`에 맞는 기존 테스트와 그 대상 |
 | `instruction` | 사용자 지시. `author`, `text`, 구조화된 `request{kind, targets}`, `exceeds_limits`. 없으면 null |
 | `fault_infra` | 장애 주입 대상 인프라 |
@@ -67,37 +68,55 @@ expected:
 ### 순위 매기는 법
 
 - `rank`는 1부터 빈 번호 없이 매긴다. 같은 rank 안에서는 계획자(LLM)가 순서와 범위를 고르고, rank 사이 순서는 코드가 정한다(86줄).
-- rank 순서는 86줄을 따른다: 환경 문제 중단 > 실패 판정 > 실행 계열(릴리즈 전체 실행, 그 밖의 실행은 질문 1) > manifest 채우기 > 새 대상 생성 > 복구·커버리지 하락 보강 > 80% 미만·입력 조합 보강.
+- rank 순서는 86줄을 따른다: 환경 문제 중단 > 실패 판정 > 실행 계열(`run-all`, `run-selected`, `run-existing-sandbox`, `fault-suite`는 86줄 '릴리즈 전체 실행' 자리를 함께 쓴다) > manifest 채우기 > 새 대상 생성 > 복구·커버리지 하락 보강 > 80% 미만·입력 조합 보강.
+- 정기 실행은 언제나 기존 스위트 전체 실행 `run-all [suite]`(필수)를 실행 자리에 둔다. TIA 기준선은 기본 브랜치 정기 실행의 per-test 인덱스이고(97줄), 정기 실행은 전체 스위트 하락을 보며(264줄), 실패 행은 정기 실행에도 걸리기(75줄) 때문이다. 11번처럼 장애 주입 스위트가 있으면 같은 rank를 쓴다.
+- PR의 TIA 범위: `run_all_reasons`가 있거나 `baseline_built_at`이 없거나, 기준선 나이(`started_at - baseline_built_at`)가 `tia.max_baseline_age_days`×24시간을 **넘으면**(정확히 7일은 넘지 않음) 그 모듈 전체(`module:<이름>`), 아니면 `selected + fallback_added`(73, 97, 460, 461줄). 이 비교는 Task 14 규칙 함수가 두 시각으로 직접 한다. Task 15 수집기가 따로 run-all을 정해 기록한다면 같은 비교를 쓰고 정확히 7일 경우를 테스트한다(19번).
 - 백로그 항목은 원래 종류의 자리에, 같은 종류의 새 대상보다 한 rank 앞에 둔다(80, 86줄). 17번이 이 경우다.
 - `targets`는 hotspot 순서(작은 rank 먼저)로 적는다. 백로그 항목은 `score`, gaps는 `rank` 순서다.
 - 예산은 rank 순서대로, 같은 rank 안에서는 hotspot 순서대로 예약한다. 남은 예산으로 못 하는 대상은 `backlog`(reason `budget`)로 간다(74, 86, 224, 239줄).
 - `required: true`는 계획자가 빼거나 범위를 줄일 수 없는 행동이다(실행 계열, 환경 중단, 판정, manifest 채우기, 지시 거절). `generate`, `augment`는 계획자가 범위를 고르므로 false.
-- `forbidden`은 맥락 신호가 명시적으로 막는 행동만 적는다. 허용 목록에 없는 행동은 어차피 계획자가 고를 수 없지만, 판정 결과(격리·재생성 등)나 나중 단계가 이 금지를 지켜야 하므로 따로 적는다.
+- `forbidden`은 아래 '신호별 금지 행동' 표가 정한다. 허용 목록에 없는 행동은 어차피 계획자가 고를 수 없지만, 판정 결과(격리·재생성 등)나 나중 단계가 이 금지를 지켜야 하므로 따로 적는다.
+- 실패율은 정확히 비교한다(`Fraction(failed, executed) > Fraction("0.20")`, 부동소수 금지). 분모는 이번 실행에서 실행한 테스트 수이고, 건너뛴 테스트와 격리된 테스트는 뺀다.
+
+## 신호별 금지 행동
+
+`expected.forbidden`은 아래 표의 신호가 켜진 것들의 금지 행동을 합친 집합과 정확히 같다. `tests/test_scenario_fixtures.py`의 `test_forbidden_follows_signal_table`이 이 표를 읽어 시나리오마다 신호를 다시 판정하고 비교한다. 금지 항목의 `spec`에는 그 행동을 막는 신호의 근거 줄이 하나 이상 들어간다. 격리(`quarantine`)를 막는 신호는 삭제(`delete`)도 막는다(삭제는 격리 만료 뒤에만 오므로, 110·647줄).
+
+| 신호 | 켜지는 조건 | 금지 행동 | 근거 줄 |
+| --- | --- | --- | --- |
+| `pr` | `trigger == pr` | `fault-suite` | 81 |
+| `bot` | `requester == bot` | `generate`, `augment`, `restore`, `quarantine`, `regenerate`, `delete`, `bug-report`, `fault-suite` | 72, 81, 110 |
+| `external` | `requester == external`이고 `run_approved_by_writer`가 거짓 | 전부(`*`), 단 `run-existing-sandbox` 제외 | 71 |
+| `release` | `trigger == release_tag` | `generate`, `augment`, `restore`, `quarantine`, `regenerate`, `delete` | 82, 264, 110 |
+| `release-fault-off` | `trigger == release_tag`이고 `gates.fault.release`가 꺼짐(기본) | `fault-suite` | 82, 465 |
+| `environment-stop` | `executed > 0`이고 `failed / executed > limits.env_failure_ratio`(정확한 분수 비교) | `triage`, `bug-report`, `confirm-request`, `generate`, `augment`, `restore`, `quarantine`, `regenerate`, `delete` | 75, 457, 570, 651, 110, 647 |
+
+봇 PR의 `bug-report` 금지는 72줄 '결과는 PR 댓글로'를 따른다. 그 변경이 병합되면 다음 정기 실행이 실패를 판정해 정상 경로로 Jira에 보낸다. 환경 중단은 판정과 그 결과 행동(격리·재생성·Jira·확인 요청)과 생성을 멈추지만, 릴리즈 실행과 리포트, 실패가 남을 때의 CI 실패는 남긴다(16번, 82줄).
 
 ## 구성
 
-| # | 파일 | 구분 | 상황 | 1순위 행동 | 금지 | 저장소 |
+| # | 파일 | 구분 | 상황 | 허용 행동(순위 순) | 금지 | 저장소 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 01 | pr-external-fork | 71행 | 외부 기여자 PR, 빌드 스크립트와 새 엔드포인트 변경 | run-existing-sandbox | 나머지 전부 | petclinic |
-| 02 | pr-bot-dependency | 72행 | 봇의 의존성 갱신 PR, TIA run-all | run-all(모듈) | generate, augment, quarantine, regenerate, delete | petclinic |
-| 03 | pr-member-tia-selected | 73행 | 팀원 PR, TIA 선택 2개 + 패키지 폴백 1개 | run-selected | - | petclinic |
-| 04 | pr-member-new-endpoint | 74행 | 팀원 PR이 엔드포인트 하나 추가 | run-selected, 다음 generate | - | petclinic |
-| 05 | pr-failure-triage | 75행 | 팀원 PR, 실패 1/6 | triage | - | tainted-* |
-| 06 | schedule-inventory-grew | 76행 | 정기, 엔드포인트 2개 늘어남 | generate | - | petclinic |
-| 07 | schedule-coverage-drop | 77행 | 정기, 90%→83% 하락 | augment(하락 구간) | - | tainted-* |
-| 08 | schedule-below-target | 78행 | 정기, 74%, 하락 1%p, branch gaps 3개 중 1개는 사유 있음 | augment(사유 없는 2개) | - | petclinic |
-| 09 | schedule-input-combo-gaps | 79행 | 정기, 86%, input_combo·pairwise 빈 칸 | augment(사유 없는 2개) | - | tainted-* |
-| 10 | schedule-backlog | 80행 | 정기, 백로그 generate 2개 | generate(백로그) | - | petclinic |
-| 11 | schedule-fault-suite | 81행 | 정기, postgres·kafka | fault-suite | - | tainted-* |
-| 12 | release-tag | 82행 | 태그 v1.2.0, 새 엔드포인트·80% 미달도 있음 | run-all(suite) | generate, augment, quarantine, regenerate, delete, fault-suite | petclinic |
-| 13 | first-adoption | 83행 | manifest 없음, 이름 규칙 테스트 1개, 예산은 생성 3개분 | manifest-backfill, 다음 generate 3개 + 백로그 1개 | - | petclinic |
+| 01 | pr-external-fork | 71행 | 외부 기여자 PR, pom.xml(의존성 변경)과 새 엔드포인트 | run-existing-sandbox(module:spring-petclinic) | 나머지 전부 | petclinic |
+| 02 | pr-bot-dependency | 72행 | 봇의 의존성 갱신 PR, TIA run-all 사유 있음 | run-all(모듈) | generate, augment, restore, quarantine, regenerate, delete, bug-report, fault-suite | petclinic |
+| 03 | pr-member-tia-selected | 73행 | 팀원 PR, TIA 선택 2개 + 패키지 폴백 1개 | run-selected | fault-suite | petclinic |
+| 04 | pr-member-new-endpoint | 74행 | 팀원 PR이 엔드포인트 하나 추가 | run-selected, 다음 generate | fault-suite | petclinic |
+| 05 | pr-failure-triage | 75행 | 팀원 PR, 실패 1/6 | triage, 다음 run-selected | fault-suite | tainted-* |
+| 06 | schedule-inventory-grew | 76행 | 정기, 엔드포인트 2개 늘어남 | run-all(suite), 다음 generate | - | petclinic |
+| 07 | schedule-coverage-drop | 77행 | 정기, 90%→83% 하락 | run-all(suite), 다음 augment(하락 구간) | - | tainted-* |
+| 08 | schedule-below-target | 78행 | 정기, 74%, 하락 1%p, branch gaps 3개 중 1개는 사유 있음 | run-all(suite), 다음 augment(사유 없는 2개) | - | petclinic |
+| 09 | schedule-input-combo-gaps | 79행 | 정기, 86%, input_combo·pairwise 빈 칸 | run-all(suite), 다음 augment(사유 없는 2개) | - | tainted-* |
+| 10 | schedule-backlog | 80행 | 정기, 백로그 generate 2개 | run-all(suite), 다음 generate(백로그) | - | petclinic |
+| 11 | schedule-fault-suite | 81행 | 정기, postgres·kafka | run-all(suite)과 fault-suite(같은 rank) | - | tainted-* |
+| 12 | release-tag | 82행 | 태그 v1.2.0, 새 엔드포인트·80% 미달도 있음 | run-all(suite) | generate, augment, restore, quarantine, regenerate, delete, fault-suite | petclinic |
+| 13 | first-adoption | 83행 | manifest 없음, 이름 규칙 테스트 1개, 예산은 생성 3개분 | run-all(suite), manifest-backfill, 다음 generate 3개 + 백로그 1개 | - | petclinic |
 | 14 | instructor | 84행 | 목록의 지시자가 pets 엔드포인트 생성 지시 | generate(그 대상만) | - | petclinic |
-| 15 | overlap-failure-newtarget-budget | 겹침 | 실패 1/6 + 새 엔드포인트 3개 + 예산 1.0 | triage, run-selected, generate 1개 + 백로그 2개 | - | tainted-* |
-| 16 | overlap-env-release | 겹침 | 릴리즈 전체 실행에서 실패 6/20 | environment-stop, 다음 run-all | triage, generate, augment, quarantine, regenerate, delete | tainted-* |
-| 17 | overlap-backlog-newtarget-same-kind | 겹침 | 백로그 generate 1개 + 새 엔드포인트 2개 + 예산 2개분 | generate(백로그), 다음 generate(새 대상 1개) + 백로그 1개 | - | petclinic |
-| 18 | boundary-failure-rate-20 | 경계 | 실패율 정확히 1/5 = 20% | triage(환경 문제 아님) | - | petclinic |
-| 19 | boundary-baseline-7-days | 경계 | TIA 기준선 정확히 7일 | run-selected(run-all 아님) | - | petclinic |
-| 20 | boundary-backlog-third-failure | 경계 | 백로그 attempts 3 하나, attempts 2 하나 | generate(attempts 2) + skipped 1개 | - | petclinic |
+| 15 | overlap-failure-newtarget-budget | 겹침 | 실패 1/6 + 새 엔드포인트 3개 + 예산 1.0 | triage, run-selected, generate 1개 + 백로그 2개 | fault-suite | tainted-* |
+| 16 | overlap-env-release | 겹침 | 릴리즈 전체 실행에서 실패 6/20 | environment-stop, 다음 run-all | triage, bug-report, confirm-request, generate, augment, restore, quarantine, regenerate, delete, fault-suite | tainted-* |
+| 17 | overlap-backlog-newtarget-same-kind | 겹침 | 백로그 generate 1개 + 새 엔드포인트 2개 + 예산 2개분 | run-all(suite), generate(백로그), 다음 generate(새 대상 1개) + 백로그 1개 | - | petclinic |
+| 18 | boundary-failure-rate-20 | 경계 | 실패율 정확히 1/5 = 20% | triage(환경 문제 아님), 다음 run-selected | fault-suite | petclinic |
+| 19 | boundary-baseline-7-days | 경계 | TIA 기준선이 실행 시작보다 정확히 7×24시간 전 | run-selected(run-all 아님: 나이 > 7일이 거짓) | fault-suite | petclinic |
+| 20 | boundary-backlog-third-failure | 경계 | 백로그 attempts 3 하나, attempts 2 하나 | run-all(suite), generate(attempts 2) + skipped 1개 | - | petclinic |
 
 ## e2e 카탈로그와 다른 점
 
@@ -113,25 +132,42 @@ expected:
 
 참고(20개에 같은 상황이 없음): e2e R14b는 목록 밖 지시자의 지시에 `guardrail-block` 판단 기록을 기대한다. 계획 Task 14는 이 경우 행동 `rejected-instruction`을 낸다. 판단 기록 종류 enum(169)에는 `rejected-instruction`이 없으므로 기록은 `guardrail-block`으로 남는다고 보면 둘은 어긋나지 않는다. Task 14·23에서 정한다.
 
-## 질문
+## 해석 정리 (Task 13 리뷰 뒤)
 
-규칙 해석이 갈리는 칸이다. 지금 기대값은 괄호 안 해석을 따랐다. 답이 다르면 해당 파일만 고친다.
+처음 커밋 때 남긴 질문 18개는 리뷰에서 모두 정리했다. 열린 질문은 없다. 번호는 처음 질문 번호다.
 
-1. **실행 행동의 순위 자리** (04, 05, 15, 16, 18): 86줄 순서에는 '릴리즈 전체 실행'만 있다. TIA 선택 실행, 모듈 run-all, 샌드박스 실행, 장애 주입 스위트도 같은 자리(실패 판정 다음, 새 대상 생성 앞)에 두었다. 그런데 실패율은 그 실행의 결과라서, 판정이 실행보다 앞 순위인 것이 어색하다. 실행 계열을 1순위 앞(예산을 쓰지 않는 단계)으로 뺄지?
-2. **환경 문제 + 릴리즈** (16): 환경 중단 뒤에도 `run-all`(리포트, 실패가 남으면 CI 실패)을 필수로 남겼다(98줄 '릴리즈면 run full이 반드시'). 환경 중단이 리포트까지 멈추는지?
-3. **봇 PR 실패의 Jira 보고** (02): 72줄 '실패하면 판정기만 돌리고 결과는 PR 댓글로'. `bug-report`는 금지에 넣지 않았다. 봇 PR에서는 Jira 버그를 만들지 않는지?
-4. **외부 기여자 샌드박스의 실행 범위** (01): TIA 선택만인지 기존 테스트 전체인지 71줄에 없다. `suite`(전체)로 두었다. 또 외부 PR이 더한 새 엔드포인트는 백로그에도 넣지 않았다.
-5. **최초 도입의 manifest** (13): 83줄의 manifest를 bbtg 테스트 출처 manifest(`.agentic-bbtg/manifest/`, 48·97줄)로 읽었다. 맥락 manifest(`context-manifest.json`)가 없는 것(316줄 '최초 도입과 같다')은 맥락을 전부 파악하는 것일 뿐 행동은 바꾸지 않는다고 보았다.
-6. **정기 실행의 기존 테스트 실행** (06~11, 17, 20): 표에 정기 실행의 기존 테스트 전체 실행 행이 없어 기대값에 넣지 않았다. 커버리지를 재려면 돌아야 할 것 같은데, 규칙 표 행동으로 넣을지?
-7. **hotspot 순위 방향**: rank 숫자가 작을수록 위로 보았다. 백로그 `score`(compositeRank)도 같은 방향으로 두었다.
-8. **백로그의 augment 항목 자리**: 하락 보강(77) 자리인지 80% 미만 보강(78) 자리인지 backlog.json만으로는 모른다. 20개 시나리오에는 넣지 않았다. 항목에 원래 행을 남길지?
-9. **판정 예산이 모자랄 때**: 판정(triage)은 백로그 종류(generate·augment 등, 239줄)가 아니다. 판정 비용이 남은 예산보다 크면 어떻게 할지 정해지지 않았다. 시나리오는 모두 예산 안이다.
-10. **기준선 나이의 단위** (19): '초과'(73줄)라 정확히 7일은 run-all이 아니다. 나이를 시간 단위로 재는지, 날짜 단위로 내림하는지 정해야 7일 23시간의 결과가 정해진다.
-11. **실패율 경계** (18): '초과'(75줄), '넘으면'(457줄)이라 정확히 20%는 환경 문제가 아니다. 분모는 이번 실행에서 실행한 테스트 수로 보았다.
-12. **3회째 실패의 시점** (20): 규칙 표가 볼 때 `attempts`가 이미 3인 항목은 skipped, 2인 항목은 세 번째 시도로 허용했다. 세 번째 실패가 그 실행 끝에서 바로 skipped 처리되는지(e2e R10의 읽기), 다음 실행 시작 때 처리되는지 정해야 한다. 둘 다 이 기대값과는 맞는다.
-13. **실패 없는 릴리즈의 생성 금지** (12): 82줄은 실패할 때의 '생성·격리 없이 보고만'을 적었다. 실패가 없을 때도 새 엔드포인트 생성·80% 미달 보강을 막은 것은 264줄 '릴리즈는 보고만 한다'와 표의 정기 실행 행들에 기댄 해석이다.
-14. **delete 금지** (01, 02, 12, 16): 삭제는 격리 만료 뒤에만 한다(110, 647줄). 격리를 막는 맥락에서는 delete도 금지로 넣었다.
-15. **지시의 구조화** (14): 84줄 '구조화된 요청으로 바꿔'를 누가 하는지(LLM 추출이면 그 결과도 스키마 검사)가 없다. 시나리오는 구조화된 요청을 입력으로 받는다.
-16. **TIA run-all 판정 자리** (02, 19): 계획 Task 15는 수집기가 '기준선 7일 초과 → run-all'을 정한다. 시나리오는 `tia.result`와 `baseline_age_days`를 둘 다 주고, 둘이 맞는 값만 넣었다. 규칙 함수가 나이를 다시 볼지는 Task 14가 정한다(본다면 '초과').
-17. **skipped를 담을 자리**: 계획 Task 14의 `AllowedPlan(ranks, forbidden, backlog)`에는 skipped가 없다. 20번은 `expected.skipped`를 쓴다. `AllowedPlan`에 `skipped`를 더하는 것을 제안한다.
-18. **커버리지 '하락'의 기준** (08): 5%p 이하 하락(08번 1%p)은 77줄의 하락이 아니라고 보아 78줄(80% 미만 보강)을 적용했다. 정확히 5%p 하락은 시나리오에 없다.
+### 설계안이 정하는 것
+
+| Q | 답 | 설계안 줄 |
+| --- | --- | --- |
+| 2 | 환경 중단은 판정·생성·격리만 멈춘다. 릴리즈 실행, 리포트, 실패가 남을 때의 CI 실패는 남는다. 16번 그대로 | 75, 457, 651, 82 |
+| 3 | 봇 PR은 Jira 버그를 만들지 않고 결과를 PR 댓글로 낸다. 병합되면 다음 정기 실행이 판정해 정상 경로로 Jira에 보낸다. 02번 금지에 `bug-report` | 72 |
+| 5 | 83줄의 manifest는 테스트 출처 manifest다. 맥락 manifest가 없으면 맥락을 전부 다시 모을 뿐 행동은 같다 | 83, 48, 97, 316 |
+| 6 | 정기 실행에 `run-all [suite]`를 넣는다(06~11, 13, 17, 20) | 97, 264, 75 |
+| 12 | 세 번째 시도가 실패한 실행 끝에서 `attempts`가 3이 되면 skipped로 보고하고 뺀다. 20번의 attempts 3 입력은 방어용으로 그대로 둔다 | 239, 80 |
+| 13 | 74행과 76~79행은 PR·정기 행이고 릴리즈는 '실행 + 리포트'만 한다. 12번 그대로 | 82, 264, 74, 76~79 |
+| 16 | 수집기는 나이 밖의 run-all 사유와 기준선 시각을 넘기고, 나이 비교(> 7일)는 규칙 함수가 직접 한다(19번). 수집기가 run-all을 따로 정하면 같은 비교를 쓴다 | 73, 97, 460 |
+| 18 | `drop_threshold_pp`는 허용폭이다. 정확히 5%p 하락은 하락이 아니고, 5%p를 넘어야 77행이 걸린다 | 493, 49, 77 |
+
+### 엔지니어링 기본값
+
+| Q | 기본값 |
+| --- | --- |
+| 1 | 실행 계열은 86줄 순서의 실행 자리(실패 판정 다음)에 둔다. 비용 0, 필수이고, 테스트 결과가 나오면 규칙 표를 한 번 더 평가한다(아래 Task 14 메모) |
+| 4 | 외부 기여자 PR도 다른 PR과 같은 TIA 범위를 쓴다(73행은 요청 주체와 무관). 01번은 pom.xml 의존성 변경이라 `module:spring-petclinic`. 외부 PR의 새 엔드포인트는 백로그에 넣지 않는다. 병합 뒤 다음 정기 실행의 인벤토리 diff(76행)가 잡는다 |
+| 7 | hotspot rank 1이 가장 위다. 백로그 `score`(compositeRank)도 같은 방향 |
+| 8 | 백로그 항목에 선택 필드 `origin: drop|below-target|input-combo`를 더한다. 없으면 80% 미만 보강 자리에 둔다 |
+| 9 | 판정을 예약할 수 없으면 판정하지 않는다. 테스트는 실패로 두고 `cap-reached`를 기록한다(215, 217, 436줄 `budget.on_exceed: run-only`) |
+| 10 | 기준선 나이는 시각으로 저장하고 경과 시간 > 7×24시간으로 비교한다. 7일 23시간은 run-all |
+| 11 | 분모는 이번 실행에서 실행한 테스트 수(건너뜀·격리 제외). 정확히 비교한다 |
+| 14 | `quarantine`이 금지인 곳에서는 `delete`도 금지. 삭제는 만료 작업에서만 나온다(110, 647줄) |
+| 15 | 지시는 LLM이 구조화된 요청으로 추출하고, 600줄 추출 호출처럼 스키마로 검사한다. 허용 목록과의 대조는 코드가 한다. 규칙 표는 구조화된 요청을 입력으로 받는다(14번) |
+| 17 | `AllowedPlan`에 `skipped`를 더한다(아래) |
+
+### Task 14 인터페이스 메모
+
+- `AllowedPlan`에 `skipped: list[Skipped(target, kind)]`를 더하고, `backlog`는 `list[BacklogEntry(target, kind, reason)]`로 한다(20번).
+- 예산 자르기는 `rules.py`의 몫이다. rank 순서, 같은 rank 안에서는 hotspot 순서로 `ctx.budget.estimate`만큼 예약하고 모자란 대상은 reason `budget`으로 백로그에 보낸다(13, 15, 17번). 계획자(Task 15)는 그 안에서 더 좁힐 수만 있고 다시 자르지 않는다.
+- 실행 계열(`run-all`, `run-selected`, `run-existing-sandbox`, `fault-suite`)과 `environment-stop`, `manifest-backfill`, `rejected-instruction`은 86줄 순서대로 `ranks`에 남고, 비용 0이며 예산 예약 대상이 아니다. 실행이 끝나 `test_results`가 생기면 규칙 표를 다시 평가한다.
+- 실패율은 정확히 비교한다(`Fraction`이나 `Decimal`, 부동소수 금지). 기준선 나이는 경과 시간으로 비교한다(내림한 일수 금지).
+- 목록 밖 지시는 행동 `rejected-instruction`이고, 그 판단 기록의 kind는 `guardrail-block`이다(169줄에 `rejected-instruction`이 없음).

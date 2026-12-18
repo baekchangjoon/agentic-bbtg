@@ -8,13 +8,14 @@ repo: petclinic
 context:
   run_id: s02
   commit_sha: "0000000000000000000000000000000000000002"
+  started_at: "2026-12-18T01:00:00+09:00"     # 실행 시작 시각. 기준선 나이 = started_at - tia.baseline_built_at
   trigger: pr
   requester: bot
   author: dependabot
   run_approved_by_writer: false
   tag: null
   changed_files: [pom.xml]
-  tia: {result: run-all, selected: [], fallback_added: [], run_all_reasons: [dependency-change], baseline_age_days: 1, modules: [spring-petclinic]}
+  tia: {selected: [], fallback_added: [], run_all_reasons: [dependency-change], baseline_built_at: "2026-12-17T01:00:00+09:00", modules: [spring-petclinic]}
   inventory_diff: {added: [], removed: []}
   test_results: {executed: 0, failed: 0, failed_tests: []}
   baseline_coverage: {branch: 0.85}
@@ -34,8 +35,11 @@ expected:
   forbidden:
     - {kind: generate, spec: [72, 67]}
     - {kind: augment, spec: [72]}
+    - {kind: restore, spec: [72]}
     - {kind: quarantine, spec: [72]}
     - {kind: regenerate, spec: [72]}
     - {kind: delete, spec: [72, 110, 647]}
+    - {kind: bug-report, spec: [72]}          # 결과는 PR 댓글로. 병합되면 다음 정기 실행이 판정해 Jira로 간다
+    - {kind: fault-suite, spec: [81]}         # PR에서는 장애 주입을 돌리지 않음
   backlog: []
   skipped: []

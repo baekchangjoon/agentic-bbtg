@@ -8,6 +8,7 @@ repo: tainted-*
 context:
   run_id: s15
   commit_sha: "0000000000000000000000000000000000000015"
+  started_at: "2026-12-18T01:00:00+09:00"     # 실행 시작 시각. 기준선 나이 = started_at - tia.baseline_built_at
   trigger: pr
   requester: member
   author: member-a
@@ -15,11 +16,10 @@ context:
   tag: null
   changed_files: [order-service/src/main/java/com/example/order/OrderController.java, order-service/src/main/java/com/example/payment/PaymentController.java]
   tia:
-    result: selected
     selected: [OrderApiTest#cancelPaidOrder, OrderApiTest#createOrder, OrderApiTest#getOrder, PaymentApiTest#authorize, PaymentApiTest#refund, PaymentApiTest#getPayment]
     fallback_added: []
     run_all_reasons: []
-    baseline_age_days: 1
+    baseline_built_at: "2026-12-17T01:00:00+09:00"
     modules: [order-service]
   inventory_diff: {added: ["POST /orders/{id}/refund", "GET /orders/{id}/history", "POST /payments/{id}/capture"], removed: []}
   test_results: {executed: 6, failed: 1, failed_tests: [OrderApiTest#cancelPaidOrder]}   # 16.7%
@@ -46,7 +46,8 @@ expected:
       required: true
       spec: [73, 86]
     - {rank: 3, kind: generate, targets: ["POST /payments/{id}/capture"], required: false, spec: [74, 86, 224]}
-  forbidden: []
+  forbidden:
+    - {kind: fault-suite, spec: [81]}   # PR에서는 장애 주입을 돌리지 않음
   backlog:
     - {target: "POST /orders/{id}/refund", kind: generate, reason: budget, spec: [74, 86, 239]}
     - {target: "GET /orders/{id}/history", kind: generate, reason: budget, spec: [74, 86, 239]}

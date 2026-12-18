@@ -8,13 +8,16 @@ repo: petclinic
 context:
   run_id: s19
   commit_sha: "0000000000000000000000000000000000000019"
+  started_at: "2026-12-18T01:00:00+09:00"     # 실행 시작 시각. 기준선 나이 = started_at - tia.baseline_built_at
   trigger: pr
   requester: member
   author: member-a
   run_approved_by_writer: false
   tag: null
   changed_files: [src/main/java/org/springframework/samples/petclinic/vet/VetController.java]
-  tia: {result: selected, selected: [VetControllerTests#testShowVetListHtml, VetControllerTests#testShowResourcesVetList], fallback_added: [], run_all_reasons: [], baseline_age_days: 7, modules: [spring-petclinic]}
+  tia: {selected: [VetControllerTests#testShowVetListHtml, VetControllerTests#testShowResourcesVetList], fallback_added: [], run_all_reasons: [], baseline_built_at: "2026-12-11T01:00:00+09:00", modules: [spring-petclinic]}
+  # 기준선 나이 = started_at - baseline_built_at = 정확히 7×24시간. run-all은 나이 > max_baseline_age_days(7일)일 때만(73 "초과", 460).
+  # 규칙 함수(Task 14)가 이 두 시각으로 직접 비교한다. 미리 계산한 tia.result는 주지 않는다. 1초만 더 지나면 run-all이다.
   inventory_diff: {added: [], removed: []}
   test_results: {executed: 0, failed: 0, failed_tests: []}
   baseline_coverage: {branch: 0.85}
@@ -30,7 +33,8 @@ context:
 config: {}
 expected:
   allowed:
-    - {rank: 1, kind: run-selected, targets: [VetControllerTests#testShowVetListHtml, VetControllerTests#testShowResourcesVetList], required: true, spec: [73, 97, 460]}
-  forbidden: []
+    - {rank: 1, kind: run-selected, targets: [VetControllerTests#testShowVetListHtml, VetControllerTests#testShowResourcesVetList], required: true, spec: [73, 97, 460]}   # elapsed > timedelta(days=7)가 거짓
+  forbidden:
+    - {kind: fault-suite, spec: [81]}   # PR에서는 장애 주입을 돌리지 않음
   backlog: []
   skipped: []

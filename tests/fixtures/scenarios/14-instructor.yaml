@@ -8,6 +8,7 @@ repo: petclinic
 context:
   run_id: s14
   commit_sha: "0000000000000000000000000000000000000014"
+  started_at: "2026-12-18T01:00:00+09:00"     # 실행 시작 시각. 기준선 나이 = started_at - tia.baseline_built_at
   trigger: manual
   requester: instructor
   author: instructor-a

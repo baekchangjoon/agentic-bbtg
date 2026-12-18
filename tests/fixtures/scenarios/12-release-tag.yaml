@@ -8,6 +8,7 @@ repo: petclinic
 context:
   run_id: s12
   commit_sha: "0000000000000000000000000000000000000012"
+  started_at: "2026-12-18T01:00:00+09:00"     # 실행 시작 시각. 기준선 나이 = started_at - tia.baseline_built_at
   trigger: release_tag
   requester: member
   author: member-a
@@ -37,6 +38,7 @@ expected:
   forbidden:
     - {kind: generate, spec: [82, 264]}
     - {kind: augment, spec: [82, 264]}
+    - {kind: restore, spec: [82, 264]}
     - {kind: quarantine, spec: [82]}
     - {kind: regenerate, spec: [82]}
     - {kind: delete, spec: [82, 110]}

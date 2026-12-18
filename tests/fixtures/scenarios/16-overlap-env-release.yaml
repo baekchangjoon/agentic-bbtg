@@ -8,6 +8,7 @@ repo: tainted-*
 context:
   run_id: s16
   commit_sha: "0000000000000000000000000000000000000016"
+  started_at: "2026-12-18T01:00:00+09:00"     # 실행 시작 시각. 기준선 나이 = started_at - tia.baseline_built_at
   trigger: release_tag
   requester: member
   author: member-a
@@ -36,11 +37,15 @@ expected:
     - {rank: 1, kind: environment-stop, targets: [], required: true, spec: [75, 86, 457, 586]}
     - {rank: 2, kind: run-all, targets: [suite], required: true, spec: [82, 98, 86]}   # 리포트와 CI 실패는 남긴다
   forbidden:
-    - {kind: triage, spec: [75, 570, 651]}
+    - {kind: triage, spec: [75, 457, 570, 651]}
+    - {kind: bug-report, spec: [75, 457]}          # 판정이 멈추니 판정 결과 행동도 없다
+    - {kind: confirm-request, spec: [75, 457, 634]}
     - {kind: generate, spec: [75, 82]}
     - {kind: augment, spec: [75, 82]}
-    - {kind: quarantine, spec: [75, 82]}
+    - {kind: restore, spec: [75, 82]}
+    - {kind: quarantine, spec: [75, 82, 651]}
     - {kind: regenerate, spec: [75, 82]}
     - {kind: delete, spec: [82, 110]}
+    - {kind: fault-suite, spec: [82, 465]}         # gates.fault.release 기본 off
   backlog: []
   skipped: []

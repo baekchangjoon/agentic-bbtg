@@ -8,6 +8,7 @@ repo: petclinic
 context:
   run_id: s20
   commit_sha: "0000000000000000000000000000000000000020"
+  started_at: "2026-12-18T01:00:00+09:00"     # 실행 시작 시각. 기준선 나이 = started_at - tia.baseline_built_at
   trigger: schedule
   requester: member
   author: schedule
@@ -34,7 +35,8 @@ context:
 config: {}
 expected:
   allowed:
-    - {rank: 1, kind: generate, targets: ["GET /vets"], required: false, spec: [80, 239, 455]}
+    - {rank: 1, kind: run-all, targets: [suite], required: true, spec: [97, 264, 75]}   # 정기 실행은 기존 스위트 전체를 돈다(TIA 기준선·전체 하락 측정)
+    - {rank: 2, kind: generate, targets: ["GET /vets"], required: false, spec: [80, 239, 455]}
   forbidden: []
   backlog: []
   skipped:

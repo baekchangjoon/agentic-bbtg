@@ -8,6 +8,7 @@ repo: tainted-*
 context:
   run_id: s05
   commit_sha: "0000000000000000000000000000000000000005"
+  started_at: "2026-12-18T01:00:00+09:00"     # 실행 시작 시각. 기준선 나이 = started_at - tia.baseline_built_at
   trigger: pr
   requester: member
   author: member-a
@@ -15,11 +16,10 @@ context:
   tag: null
   changed_files: [order-service/src/main/java/com/example/order/OrderService.java]
   tia:
-    result: selected
     selected: [OrderApiTest#cancelPaidOrder, OrderApiTest#createOrder, OrderApiTest#getOrder, OrderApiTest#listOrders, OrderEventTest#publishCreated, OrderEventTest#publishCancelled]
     fallback_added: []
     run_all_reasons: []
-    baseline_age_days: 1
+    baseline_built_at: "2026-12-17T01:00:00+09:00"
     modules: [order-service]
   inventory_diff: {added: [], removed: []}
   test_results: {executed: 6, failed: 1, failed_tests: [OrderApiTest#cancelPaidOrder]}   # 1/6 = 16.7%
@@ -42,6 +42,7 @@ expected:
       targets: [OrderApiTest#cancelPaidOrder, OrderApiTest#createOrder, OrderApiTest#getOrder, OrderApiTest#listOrders, OrderEventTest#publishCreated, OrderEventTest#publishCancelled]
       required: true
       spec: [73, 86]
-  forbidden: []
+  forbidden:
+    - {kind: fault-suite, spec: [81]}   # PR에서는 장애 주입을 돌리지 않음
   backlog: []
   skipped: []

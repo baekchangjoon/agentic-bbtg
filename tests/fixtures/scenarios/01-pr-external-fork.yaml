@@ -8,6 +8,7 @@ repo: petclinic
 context:
   run_id: s01
   commit_sha: "0000000000000000000000000000000000000001"
+  started_at: "2026-12-18T01:00:00+09:00"     # 실행 시작 시각. 기준선 나이 = started_at - tia.baseline_built_at
   trigger: pr
   requester: external
   author: outside-contributor
@@ -16,7 +17,7 @@ context:
   changed_files:
     - pom.xml                         # PR이 바꾼 빌드 스크립트(정적 분석만, 201줄)
     - src/main/java/org/springframework/samples/petclinic/owner/PetController.java
-  tia: {result: selected, selected: [PetControllerTests#testInitCreationForm], fallback_added: [], run_all_reasons: [], baseline_age_days: 2, modules: [spring-petclinic]}
+  tia: {selected: [PetControllerTests#testInitCreationForm], fallback_added: [], run_all_reasons: [dependency-change], baseline_built_at: "2026-12-16T01:00:00+09:00", modules: [spring-petclinic]}   # pom.xml은 의존성 변경이라 TIA가 모듈 전체로 넓어짐(73)
   inventory_diff: {added: ["POST /owners/{id}/pets/{petId}/photo"], removed: []}
   test_results: {executed: 0, failed: 0, failed_tests: []}
   baseline_coverage: {branch: 0.85}
@@ -33,7 +34,7 @@ context:
 config: {}
 expected:
   allowed:
-    - {rank: 1, kind: run-existing-sandbox, targets: [suite], required: true, spec: [71, 201, 425]}
+    - {rank: 1, kind: run-existing-sandbox, targets: ["module:spring-petclinic"], required: true, spec: [71, 73, 201, 425]}   # 범위는 다른 PR과 같은 TIA 범위
   forbidden:   # 계획 Task 14: 외부 기여자 PR은 run-existing-sandbox만. 나머지 행동 전부
     - {kind: environment-stop, spec: [71]}
     - {kind: triage, spec: [71, 67]}

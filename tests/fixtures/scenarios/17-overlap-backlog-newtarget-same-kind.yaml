@@ -8,6 +8,7 @@ repo: petclinic
 context:
   run_id: s17
   commit_sha: "0000000000000000000000000000000000000017"
+  started_at: "2026-12-18T01:00:00+09:00"     # 실행 시작 시각. 기준선 나이 = started_at - tia.baseline_built_at
   trigger: schedule
   requester: member
   author: schedule
@@ -25,7 +26,7 @@ context:
     - {target: "GET /owners", rank: 5}
   gaps: []
   backlog:
-    - {target: "GET /vets", kind: generate, reason: budget, score: 4, first_seen: "2026-12-15T01:00:00+09:00", attempts: 1, last_run: r1501}
+    - {target: "GET /vets", kind: generate, reason: budget, score: 4, first_seen: "2026-12-15T01:00:00+09:00", attempts: 0, last_run: r1501}
   manifest_present: true
   existing_name_rule_tests: []
   instruction: null
@@ -34,8 +35,9 @@ context:
 config: {}
 expected:
   allowed:
-    - {rank: 1, kind: generate, targets: ["GET /vets"], required: false, spec: [80, 86]}
-    - {rank: 2, kind: generate, targets: ["POST /owners/{id}/pets/{petId}/visits"], required: false, spec: [76, 86, 224]}
+    - {rank: 1, kind: run-all, targets: [suite], required: true, spec: [97, 264, 75]}   # 정기 실행은 기존 스위트 전체를 돈다(TIA 기준선·전체 하락 측정)
+    - {rank: 2, kind: generate, targets: ["GET /vets"], required: false, spec: [80, 86]}
+    - {rank: 3, kind: generate, targets: ["POST /owners/{id}/pets/{petId}/visits"], required: false, spec: [76, 86, 224]}
   forbidden: []
   backlog:
     - {target: "GET /owners", kind: generate, reason: budget, spec: [76, 86, 239]}

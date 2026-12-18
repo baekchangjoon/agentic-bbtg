@@ -8,6 +8,7 @@ repo: petclinic
 context:
   run_id: s03
   commit_sha: "0000000000000000000000000000000000000003"
+  started_at: "2026-12-18T01:00:00+09:00"     # 실행 시작 시각. 기준선 나이 = started_at - tia.baseline_built_at
   trigger: pr
   requester: member
   author: member-a
@@ -16,11 +17,10 @@ context:
   changed_files:
     - src/main/java/org/springframework/samples/petclinic/owner/OwnerController.java
   tia:
-    result: selected
     selected: [OwnerControllerTests#testShowOwner, OwnerControllerTests#testProcessFindFormSuccess]
     fallback_added: [PetControllerTests#testInitCreationForm]   # 바뀐 줄을 덮는 테스트가 없어 같은 패키지 테스트를 더함(97, 461)
     run_all_reasons: []
-    baseline_age_days: 2
+    baseline_built_at: "2026-12-16T01:00:00+09:00"
     modules: [spring-petclinic]
   inventory_diff: {added: [], removed: []}
   test_results: {executed: 0, failed: 0, failed_tests: []}
@@ -42,6 +42,7 @@ expected:
       targets: [OwnerControllerTests#testShowOwner, OwnerControllerTests#testProcessFindFormSuccess, PetControllerTests#testInitCreationForm]
       required: true
       spec: [73, 97, 461]
-  forbidden: []
+  forbidden:
+    - {kind: fault-suite, spec: [81]}   # PR에서는 장애 주입을 돌리지 않음
   backlog: []
   skipped: []
