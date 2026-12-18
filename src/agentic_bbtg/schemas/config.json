@@ -320,6 +320,18 @@
         "registry_hosts": {"$ref": "#/$defs/unique_strings"},
         "maven_repo": {"type": "string"}
       }
+    },
+    "bbtg": {
+      "description": "External bbtg checkout whose analysis scripts the orchestrator runs (used as a dependency, not vendored). Org policy only: no STRICTNESS rule, so other layers cannot change it.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "home": {"type": "string"},
+        "expected_version": {"type": "string", "pattern": "^$|^[0-9]+\\.[0-9]+\\.[0-9]+([-+.][0-9A-Za-z.+-]*)?$"},
+        "on_version_mismatch": {"enum": ["fail", "warn"]},
+        "timeout_sec": {"type": "integer", "minimum": 1, "maximum": 86400},
+        "python": {"type": "string"}
+      }
     }
   },
   "$defs": {

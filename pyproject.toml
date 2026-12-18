@@ -28,9 +28,10 @@ agentic_bbtg = ["**/*.yaml", "**/*.yml", "**/*.json", "**/*.mustache"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not docker and not semgrep and not kiro'"
+addopts = "-m 'not docker and not semgrep and not kiro and not bbtg'"
 markers = [
     "docker: needs a docker daemon",
     "semgrep: needs the semgrep binary",
     "kiro: needs kiro-cli and spends kiro credits",
+    "bbtg: needs a real bbtg checkout named by AGENTIC_BBTG_BBTG_HOME",
 ]
