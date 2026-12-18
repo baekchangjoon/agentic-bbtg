@@ -80,6 +80,12 @@ def _check_path(path: str) -> list[str]:
     return parts
 
 
+# Trailer that makes every commit unique per write. Without it, two writers that
+# compute the same change from the same parent in the same second build the very
+# same commit (same author, message, tree, parent, 1-second timestamps), and one of
+# them could take the other's commit for its own write.
+WRITE_TRAILER = "Agentic-Bbtg-Write"
+
 _init_lock = threading.Lock()
 
 
@@ -188,6 +194,9 @@ class RefStore:
         points at ``parent_sha`` (or exists when ``parent_sha`` is None). Raises
         GitStoreError when ``parent_sha`` is not a commit known here or on the remote
         ref, and when the remote refuses the push for a reason other than the lease.
+        A GitStoreError from the push means the outcome is unknown, not "not written".
+        Returns True for a push that reported failure but whose commit is in the
+        remote ref's history (it landed, maybe with other writes on top since).
         """
         return self._commit_and_push(parent_sha, changes, message) is not None
 
@@ -220,32 +229,46 @@ class RefStore:
                 raise ValueError(f"path {path!r} is a directory")
             node[name] = ids[path]
 
-        args = ["commit-tree", self._mktree(root), "-m", message]
+        args = ["commit-tree", self._mktree(root), "-m", message,
+                "-m", f"{WRITE_TRAILER}: {uuid.uuid4()}"]
         if parent:
             args += ["-p", parent]
         commit = self._run(*args).decode().strip()
 
+        # The commit is unique to this write (trailer above), so a push that git reports
+        # as successful, "up to date" included, can only have landed our own write.
         res = self._git("push", "-q", f"--force-with-lease={self.ref}:{parent or ''}",
                         self.remote, f"{commit}:{self.ref}")
         if res.returncode == 0:
             return commit
-        remote = self._remote_sha(self.ref)  # raises if the remote is unreachable
-        if remote == commit:
+        tip = self._fetch(self.ref)  # raises if the remote is unreachable
+        if tip is not None and self._is_ancestor(commit, tip):
             # The push landed but reported failure (connection dropped after the server
-            # updated the ref). Our commit is unique, so this is our write: success.
+            # updated the ref), maybe with other writes on top since: our write is in.
             return commit
         # Lost the race: the ref moved (client-side lease check), or another push held the
         # remote ref's lock at the same moment and may not have landed yet.
-        if remote != parent or _LEASE_LOST.search(res.stderr):
+        if tip != parent or _LEASE_LOST.search(res.stderr):
             return None
+        # Note: a push whose connection dropped before the server applied it, but that
+        # lands after the fetch above, also ends here. Callers must not read a
+        # GitStoreError as "not written"; it only means the outcome is unknown.
         raise GitStoreError(f"git push failed: {res.stderr.decode(errors='replace').strip()}")
+
+    def _is_ancestor(self, commit: str, tip: str) -> bool:
+        """True when ``commit`` is ``tip`` or in its history."""
+        res = self._git("merge-base", "--is-ancestor", commit, tip)
+        if res.returncode in (0, 1):
+            return res.returncode == 0
+        raise GitStoreError(f"git merge-base failed: {res.stderr.decode(errors='replace').strip()}")
 
     def update(self, fn: Callable[[Snapshot], Changes | None], retries: int = 5,
                message: str = "update") -> Snapshot:
         """Read, let ``fn`` compute changes, push; on a lost race re-read and call ``fn`` again.
 
         ``fn`` returns the changes, or None (or an empty mapping) for no write; then the
-        snapshot it saw is returned. Returns the snapshot as written. Raises
+        snapshot it saw is returned. Returns the snapshot as written; ``fn`` is not
+        called again for a write that landed but whose push reported failure. Raises
         RefConflictError after ``retries`` further tries all lost the race, so callers
         never act on stale data (fail-closed).
         """

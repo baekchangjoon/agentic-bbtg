@@ -324,3 +324,66 @@ def test_unknown_parent_sha_raises(bare_remote, tmp_path):
     other = _store(bare_remote, tmp_path, "b", ref="agentic-bbtg/none")
     with pytest.raises(GitStoreError):
         other.commit_and_push("0123456789abcdef0123456789abcdef01234567", {"f": b"1"}, "m")
+
+
+# --------------------------------------------------------- review fix round 2
+def _fixed_dates(monkeypatch):
+    for var in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
+        monkeypatch.setenv(var, "1700000000 +0000")
+
+
+def test_identical_writes_get_distinct_commits(bare_remote, tmp_path, monkeypatch):
+    # Same author, message, tree, parent and second: still two different commits.
+    _fixed_dates(monkeypatch)
+    a, b = _store(bare_remote, tmp_path, "a", ref="x/a"), _store(bare_remote, tmp_path, "b", ref="x/b")
+    assert a.commit_and_push(None, {"counter": b"1"}, "update") is True
+    assert b.commit_and_push(None, {"counter": b"1"}, "update") is True
+    sha_a, sha_b = _remote_sha(bare_remote, "refs/heads/x/a"), _remote_sha(bare_remote, "refs/heads/x/b")
+    assert sha_a and sha_b and sha_a != sha_b
+    body = subprocess.run(["git", "-C", bare_remote, "log", "-1", "--format=%B", sha_a],
+                          capture_output=True, check=True, text=True).stdout
+    assert body.startswith("update\n") and "Agentic-Bbtg-Write: " in body
+
+
+def test_identical_write_from_same_parent_loses_race(bare_remote, tmp_path, monkeypatch):
+    # B computed the same change from the same parent in the same second as A. A's
+    # commit must not be credited to B: B lost, and its update counts again.
+    _fixed_dates(monkeypatch)
+    a, b = _store(bare_remote, tmp_path, "a", jitter_ms=1), _store(bare_remote, tmp_path, "b", jitter_ms=1)
+    a.commit_and_push(None, {"counter": b"0"}, "update")
+    parent = a.read().sha
+    b.read()
+    assert a.commit_and_push(parent, {"counter": b"1"}, "update") is True
+    assert b.commit_and_push(parent, {"counter": b"1"}, "update") is False
+    assert b.update(_counter_fn([]), retries=3).files == {"counter": b"2"}
+    assert a.read().files == {"counter": b"2"}
+
+
+def test_landed_push_overtaken_before_check_runs_fn_once(bare_remote, tmp_path, monkeypatch):
+    # A's push lands but reports failure; before A checks, B pushes on top of it.
+    a = _store(bare_remote, tmp_path, "a", jitter_ms=1)
+    b = _store(bare_remote, tmp_path, "b", jitter_ms=1)
+    real = a._git
+    b_calls: list = []
+    state = {"overtaken": False}
+
+    def fake(*args, data=None):
+        res = real(*args, data=data)
+        if args[0] == "push" and res.returncode == 0 and not state["overtaken"]:
+            state["overtaken"] = True
+            b.update(_counter_fn(b_calls), retries=3)
+            return subprocess.CompletedProcess(res.args, 1, b"",
+                                               b"fatal: the remote end hung up unexpectedly\n")
+        return res
+
+    monkeypatch.setattr(a, "_git", fake)
+    a_calls: list = []
+    result = a.update(_counter_fn(a_calls), retries=3)
+    assert len(a_calls) == 1 and len(b_calls) == 1
+    assert result.files == {"counter": b"1"}
+    assert _store(bare_remote, tmp_path, "check").read().files == {"counter": b"2"}
+    # commit_and_push reports the same write as landed.
+    parent = a.read().sha
+    state["overtaken"] = False
+    assert a.commit_and_push(parent, {"counter": b"3"}, "m") is True
+    assert _store(bare_remote, tmp_path, "check2").read().files == {"counter": b"4"}
