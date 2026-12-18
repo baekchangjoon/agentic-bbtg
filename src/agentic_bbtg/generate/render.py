@@ -54,9 +54,12 @@ explicit base URI, port and base path. The skeleton is Java 8 source.
 
 **Generator marker.** Every rendered file names its origin
 (``<kind>:<module>:<FQCN>``) and, for stubs, its case id: the first line of a
-Java or SQL file (``// agentic-bbtg-generated origin=...``), the
+Java or SQL file (``// agentic-bbtg-generated origin=... run=<run id>``), the
 ``agentic-bbtg-generated`` entry of the manifest and of a stub's WireMock
-``metadata``. :func:`generated_marker` reads it back.
+``metadata`` (``run`` key). The run id names the run that generated the file
+(``RestTarget.run_id``; left out when empty); the bodies keep the
+``__RUN_ID__`` placeholder, filled in when the test runs. :func:`generated_marker`
+reads the marker back (with or without the run).
 
 **Case ids** are renumbered by :func:`renumber_case_ids` (0단계 16-2: bbtg's
 plan gives HTTP-style names such as ``errorPath_code500`` more than once).
@@ -116,6 +119,7 @@ _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _HEX_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_MARKER_RUN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")  # records.check_run_id
 _HOST = r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?"
 _HTTP_URL = re.compile(rf"https?://{_HOST}")
 _JDBC_URL = re.compile(rf"jdbc:[a-z][a-z0-9]*://{_HOST}/[A-Za-z0-9_][A-Za-z0-9_.-]*")
@@ -223,6 +227,7 @@ class RestTarget:
     commit: str
     module: str = ""
     base_path: str = ""
+    run_id: str = ""  # the generating run: in every file's marker header ("" = none)
 
 
 @dataclass(frozen=True)
@@ -814,7 +819,7 @@ def _rest_names(target: Any) -> _RestNames:
     if not isinstance(target, RestTarget):
         raise RenderError("target must be a RestTarget")
     for name in ("method", "path", "package", "sut_url", "wiremock_url", "db_url", "commit",
-                 "module", "base_path"):
+                 "module", "base_path", "run_id"):
         if not isinstance(getattr(target, name), str):
             raise RenderError(f"target.{name} must be a string")
     if target.method not in _HTTP_METHODS:
@@ -833,6 +838,8 @@ def _rest_names(target: Any) -> _RestNames:
         raise RenderError("target.commit must be a full commit id")
     if target.module and not all(_MODULE_PART.fullmatch(p) and p != ".." for p in target.module.split("/")):
         raise RenderError(f"target.module {target.module!r} is not a relative module directory")
+    if target.run_id and not _MARKER_RUN.fullmatch(target.run_id):
+        raise RenderError(f"target.run_id {target.run_id[:80]!r} is not a run id")
     if not _BASE_PATH.fullmatch(target.base_path):
         raise RenderError(f"target.base_path {target.base_path!r} is not a plain path")
     test_class = f"{_pascal(target.path)}{target.method.capitalize()}BlackBoxTest"
@@ -927,7 +934,7 @@ def _scope_rest(slots: Sequence[_Spec], role: str) -> _Object:
     code = {k: _Scalar() for k in (
         "package", "test_class", "sut_url", "sut_port", "base_path", "wiremock_url", "wiremock_port", "db_url",
         "setup_sql_path", "teardown_sql_path", "run_id_placeholder", "run_id_header", "http_method",
-        "endpoint_path", "origin")}
+        "endpoint_path", "origin", "run_marker")}
     by_name = {s.name: s for s in slots}
     if role == "stub":
         stub = _node(by_name["cases"]).item.fields["stubs"].item
@@ -999,6 +1006,9 @@ def _rest_files(template: Template, slots: Mapping, target: RestTarget, names: _
             "sut_port": _raw(str(names.sut_port)), "wiremock_port": _raw(str(names.wiremock_port)),
             # marker origin: bare in a Java/SQL line comment (checked characters only), a literal in JSON
             "origin": _literal(names.origin, "json") if lang == "json" else _raw(names.origin),
+            # the generating run in the marker: " run=<id>" in a header line, a key in JSON
+            "run_marker": _raw((f', "run": {json_text(target.run_id)}' if lang == "json"
+                                else f" run={target.run_id}") if target.run_id else ""),
         }
 
     files: list[GeneratedFile] = []
@@ -1064,7 +1074,8 @@ def _rest_files(template: Template, slots: Mapping, target: RestTarget, names: _
 
     # source manifest
     manifest = {
-        MARKER: {"origin": names.origin, "case": ""},
+        MARKER: {"origin": names.origin, "case": "",
+                 **({"run": target.run_id} if target.run_id else {})},
         "schema_version": 1,
         "test": names.fqcn,
         "test_class": names.test_class,
@@ -1180,7 +1191,8 @@ def generated_marker(path: str, data: bytes) -> tuple[str, str] | None:
     if path.endswith((".java", ".sql")):
         prefix = "//" if path.endswith(".java") else "--"
         first = text.split("\n", 1)[0]
-        m = re.fullmatch(rf"{prefix} {MARKER} origin=([A-Za-z0-9._:/-]+)", first)
+        m = re.fullmatch(rf"{prefix} {MARKER} origin=([A-Za-z0-9._:/-]+)"
+                         rf"(?: run={_MARKER_RUN.pattern})?", first)
         return (m.group(1), "") if m else None
     if path.endswith(".json"):
         try:
@@ -1192,8 +1204,10 @@ def generated_marker(path: str, data: bytes) -> tuple[str, str] | None:
         mark = obj.get(MARKER)
         if mark is None and isinstance(obj.get("metadata"), dict):
             mark = obj["metadata"].get(MARKER)
-        if (isinstance(mark, dict) and set(mark) == {"origin", "case"}
-                and isinstance(mark["origin"], str) and isinstance(mark["case"], str) and mark["origin"]):
+        if (isinstance(mark, dict) and set(mark) in ({"origin", "case"}, {"origin", "case", "run"})
+                and isinstance(mark["origin"], str) and isinstance(mark["case"], str) and mark["origin"]
+                and ("run" not in mark or (isinstance(mark["run"], str)
+                                           and _MARKER_RUN.fullmatch(mark["run"])))):
             return mark["origin"], mark["case"]
     return None
 

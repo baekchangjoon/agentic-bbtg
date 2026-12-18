@@ -172,9 +172,10 @@ _TEST_METHOD = re.compile(r"@Test\b[^;{]*?void\s+([A-Za-z_]\w*)\s*\(")
 class FakeMaven:
     """Build double: compiles everything, every generated test passes."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, fail_runs: int = 0):
         self.root = root
         self.calls: list[list[str]] = []
+        self.fail_runs = fail_runs  # the first n test runs report a failing case
 
     def run(self, command, timeout):
         self.calls.append(list(command))
@@ -187,15 +188,19 @@ class FakeMaven:
         cases = _TEST_METHOD.findall(src.read_text())
         reports = self.root / tree / "target/surefire-reports"
         reports.mkdir(parents=True, exist_ok=True)
-        body = "".join(f'<testcase name="{c}" classname="{fqcn}" time="0.1"/>' for c in cases)
+        fail = self.fail_runs > 0
+        self.fail_runs -= 1
+        body = "".join(f'<testcase name="{c}" classname="{fqcn}" time="0.1">'
+                       + ('<failure message="boom">x</failure>' if fail and i == 0 else "")
+                       + "</testcase>" for i, c in enumerate(cases))
         (reports / f"TEST-{fqcn}.xml").write_text(
-            f'<?xml version="1.0"?><testsuite name="{fqcn}" tests="{len(cases)}" failures="0" '
-            f'errors="0" skipped="0">{body}</testsuite>')
+            f'<?xml version="1.0"?><testsuite name="{fqcn}" tests="{len(cases)}" '
+            f'failures="{1 if fail else 0}" errors="0" skipped="0">{body}</testsuite>')
         return gates.BuildResult(returncode=0, output="", seconds=0.5)
 
 
 class FakeCoverage:
-    def read(self, runner, tree, module, test_ids):
+    def read(self, runner, tree, module, test_ids, *, classes_tree):
         return {t: gates.Coverage(frozenset({("org/example/petclinic/OwnerService.java", 12),
                                              ("org/example/petclinic/OwnerService.java", 17)}), {})
                 for t in test_ids}
@@ -204,9 +209,12 @@ class FakeCoverage:
 class FakeBuild:
     """The run's build environment without docker: gates and suite runs."""
 
-    def __init__(self, workdir: Path):
+    generation_problem = None
+
+    def __init__(self, workdir: Path, fail_runs: int = 0, suite_failed: int = 0):
         self.workdir = workdir
-        self.runner = FakeMaven(workdir)
+        self.runner = FakeMaven(workdir, fail_runs)
+        self.suite_failed = suite_failed
         self.coverage_reader = FakeCoverage()
         self.base_coverage = gates.Coverage(
             frozenset({("org/example/petclinic/OwnerService.java", 12)}), {})
@@ -215,18 +223,21 @@ class FakeBuild:
 
     def run_tests(self, kind, targets, commit):
         self.suite_runs.append((kind, tuple(targets)))
-        return {"executed": 3, "passed": 3, "failed": 0, "skipped": 0, "failed_tests": []}
+        f = self.suite_failed
+        return {"executed": 3, "passed": 3 - f, "failed": f, "skipped": 0,
+                "failed_tests": [f"org.example.T#t{i}" for i in range(f)]}
 
     def close(self):
         self.closed = True
 
 
 class BuildFactory:
-    def __init__(self):
+    def __init__(self, **kw):
         self.made: list[FakeBuild] = []
+        self.kw = kw
 
     def __call__(self, rc):
-        b = FakeBuild(rc.build_root)
+        b = FakeBuild(rc.build_root, **self.kw)
         self.made.append(b)
         return b
 
@@ -246,17 +257,19 @@ def _policy(tmp: Path, extra: dict | None = None) -> Path:
 
 
 def _run(target: Target, tmp: Path, *, trigger="pr", event=None, run_id="run-1",
-         runner=None, build=None, policy=None, resume=False):
+         runner=None, build=None, policy=None, resume=False, env=None, create_pr=False,
+         default_runner=False, estimates=None):
     services = pipeline.Services(
-        runner_factory=runner or ScriptedRunnerFactory(),
+        runner_factory=None if default_runner else (runner or ScriptedRunnerFactory()),
         build_factory=build or BuildFactory(),
-        estimates={"usd": 0.1},
+        estimates=estimates or {"usd": 0.1},
+        create_pr=create_pr,
     )
     return pipeline.run_trigger(
         repo=target.root, remote=str(target.remote), trigger=trigger,
         event=event if event is not None else {}, org_policy=policy or _policy(tmp),
         run_id=run_id, state_dir=tmp / "state", services=services, resume=resume,
-        env={"LOCAL_LLM_URL": "http://127.0.0.1:9"})
+        env={"LOCAL_LLM_URL": "http://127.0.0.1:9", **(env or {})})
 
 
 def _decisions(target: Target) -> list[tuple[str, dict]]:
@@ -366,7 +379,7 @@ def test_cap_mid_run_commits_only_passed_targets_and_backlogs_the_rest(tmp_path)
     assert statuses[("generate", second)] == "backlogged"
 
 
-def test_rerun_of_the_same_commit_resumes_from_progress(tmp_path):
+def test_rerun_of_the_same_commit_resumes_from_progress_and_keeps_the_caps(tmp_path):
     t = Target(tmp_path)
     t.pr_branch()
     pr_before = t.ref_map()["refs/heads/feature/pets"]
@@ -376,17 +389,30 @@ def test_rerun_of_the_same_commit_resumes_from_progress(tmp_path):
     assert first.exit_code == 5
     done_target = first_runner.calls[1].inputs["target"]
     left = next(x for x in NEW_TARGETS if x != done_target)
+    assert _artifact(t, "run-1", "cost")["totals"]["prompts"] == 2
 
+    # The same caps: the two prompts of the first attempt count, so no new prompt.
     second_runner = ScriptedRunnerFactory()
     build = BuildFactory()
     second = _run(t, tmp_path, event=MEMBER_PR, runner=second_runner, policy=policy,
                   build=build, resume=True)
-
-    assert second.exit_code == 0, second.summary()
-    # nothing done is asked again: no plan prompt, only the target left over
-    assert [(r.schema_name, r.inputs.get("target")) for r in second_runner.calls] == \
-        [("slots", left)]
+    assert second.exit_code == 5, second.summary()
+    assert second_runner.calls == []
     assert build.made[0].suite_runs == []  # the suite run was done in the first attempt
+    cost = _artifact(t, "run-1", "cost")
+    assert cost["totals"]["prompts"] == 2 and cost["cap_reached"] == "prompts"
+    assert cost["totals"]["usd"] >= 0.2 - 1e-9  # the first attempt's spend is still there
+    backlog = json.loads(t.show(RECORDS, "backlog.json"))
+    assert [(b["target"], b["reason"]) for b in backlog] == [(left, "cap")]
+
+    # The policy raised: only the target left over is asked, nothing done is asked again.
+    raised = _policy(tmp_path, {"limits": {"prompts_per_run": 5}})
+    third_runner = ScriptedRunnerFactory()
+    third = _run(t, tmp_path, event=MEMBER_PR, runner=third_runner, policy=raised, resume=True)
+    assert third.exit_code == 0, third.summary()
+    assert [(r.schema_name, r.inputs.get("target")) for r in third_runner.calls] == \
+        [("slots", left)]
+    assert _artifact(t, "run-1", "cost")["totals"]["prompts"] == 3  # cost.json accumulates
     changed = t.changed(pr_before, WORK_PREFIX + "run-1")
     assert sum(p.endswith("BlackBoxTest.java") for p in changed) == 2
     dkinds = [f["kind"] for _, f in _decisions(t)]
@@ -490,3 +516,437 @@ def test_cli_run_end_to_end_with_an_unreachable_model(tmp_path, monkeypatch):
     assert code == 4
     assert RECORDS in t.ref_map()
     assert _artifact(t, "cli-1", "plan")["actions"][0]["kind"] == "run-existing-sandbox"
+
+
+# ------------------------------------------------------------------ review findings (task 23)
+
+def _commit_on(target: Target, ref: str, path: str, text: str) -> str:
+    """A commit on top of main that only the remote's ``ref`` points at."""
+    _git(target.root, "checkout", "-q", "-B", "tmp-commit", "main")
+    f = target.root / path
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(text)
+    _git(target.root, "add", "-A")
+    _git(target.root, "commit", "-q", "-m", "change")
+    sha = _git(target.root, "rev-parse", "HEAD")
+    _git(target.root, "push", "-q", "origin", f"HEAD:{ref}")
+    _git(target.root, "checkout", "-q", "main")
+    return sha
+
+
+def _workspace(t: Target, tmp: Path):
+    return pipeline.prepare_workspace(str(t.remote), tmp / "ws-state")
+
+
+def test_bot_not_in_trust_bots_is_still_a_bot_and_never_reaches_a_model(tmp_path):
+    t = Target(tmp_path)
+    t.pr_branch()
+    runner = NoRunner()
+    event = {"author": "some-ci-bot", "author_kind": "bot", "actor_permission": "write",
+             "base": "main", "head": "feature/pets", "number": 11}
+    result = _run(t, tmp_path, event=event, runner=runner)
+    assert result.exit_code == 0, result.summary()
+    assert runner.called == 0
+    assert _artifact(t, "run-1", "context")["requester"] == "bot"
+    assert CONTEXT not in t.ref_map()  # a bot run writes no shared context
+    assert not any(r.startswith(WORK_PREFIX) for r in t.ref_map())
+
+
+def test_classify_requester_takes_the_bot_kind_from_the_event():
+    from agentic_bbtg.collect import classify_requester
+    cfg = {"triggers": {"trust": {"bots": ["dependabot"]}}}
+    ev = {"trigger": "pr", "actor": "x-bot", "author_kind": "bot", "actor_permission": "write"}
+    assert classify_requester(ev, cfg) == "bot"
+
+
+@pytest.mark.parametrize("assoc,kind,want", [
+    ("MEMBER", None, ("write", False)), ("OWNER", None, ("write", False)),
+    ("COLLABORATOR", None, ("write", False)), ("CONTRIBUTOR", None, ("read", True)),
+    ("FIRST_TIME_CONTRIBUTOR", None, ("read", True)), ("FIRST_TIMER", None, ("read", True)),
+    ("NONE", None, ("read", True)), ("MANNEQUIN", None, (None, False)),
+    ("MEMBER", "external", ("read", True)), ("CONTRIBUTOR", "member", ("write", False)),
+])
+def test_author_association_is_mapped_and_author_kind_wins(tmp_path, assoc, kind, want):
+    t = Target(tmp_path)
+    t.pr_branch()
+    ws = _workspace(t, tmp_path)
+    raw = {"author": "a", "author_association": assoc, "head": "feature/pets", "base": "main"}
+    if kind:
+        raw["author_kind"] = kind
+    from datetime import datetime, timezone
+    ev = pipeline.trigger_event(raw, "pr", "r1", ws, "o/r", datetime.now(timezone.utc))
+    assert (ev["actor_permission"], ev["fork"]) == want
+    from agentic_bbtg.collect import classify_requester
+    expected = {("write", False): "member"}.get(want, "external")
+    assert classify_requester(ev, {"triggers": {"trust": {"bots": []}}}) == expected
+
+
+def test_member_association_runs_generation(tmp_path):
+    t = Target(tmp_path)
+    t.pr_branch()
+    runner = ScriptedRunnerFactory()
+    event = {"author": "alice", "author_association": "MEMBER", "base": "main",
+             "head": "feature/pets", "number": 7}
+    result = _run(t, tmp_path, event=event, runner=runner)
+    assert result.exit_code == 0, result.summary()
+    assert [r.schema_name for r in runner.calls] == ["plan", "slots", "slots"]
+
+
+def test_first_time_contributor_association_never_calls_the_runner(tmp_path):
+    t = Target(tmp_path)
+    t.pr_branch()
+    runner = NoRunner()
+    event = {"author": "x", "author_association": "FIRST_TIME_CONTRIBUTOR", "base": "main",
+             "head": "feature/pets", "number": 8}
+    result = _run(t, tmp_path, event=event, runner=runner)
+    assert result.exit_code == 0, result.summary()
+    assert runner.called == 0
+    assert _artifact(t, "run-1", "context")["requester"] == "external"
+
+
+def test_external_pr_approved_by_a_writer_may_reach_the_model_but_saves_no_context(tmp_path):
+    t = Target(tmp_path)
+    t.pr_branch()
+    runner = ScriptedRunnerFactory()
+    event = {"author": "x", "author_kind": "external", "run_approved_by_writer": True,
+             "base": "main", "head": "feature/pets", "number": 9}
+    result = _run(t, tmp_path, event=event, runner=runner)
+    assert result.exit_code == 0, result.summary()
+    assert runner.made  # approved: the runner exists
+    assert CONTEXT not in t.ref_map()
+
+
+def test_generated_files_carry_the_run_id_in_their_marker_header(tmp_path):
+    t = Target(tmp_path)
+    t.pr_branch()
+    result = _run(t, tmp_path, event=MEMBER_PR)
+    assert result.exit_code == 0, result.summary()
+    work = WORK_PREFIX + "run-1"
+    files = [p for p in t.changed(t.ref_map()["refs/heads/feature/pets"], work)]
+    java = [p for p in files if p.endswith(".java")]
+    sql = [p for p in files if p.endswith(".sql")]
+    manifests = [p for p in files if p.startswith(".agentic-bbtg/manifest/") and
+                 p.endswith(".json")]
+    assert java and sql and manifests
+    for p in java:
+        assert t.show(work, p).split("\n", 1)[0].endswith(" run=run-1"), p
+    for p in sql:
+        assert t.show(work, p).split("\n", 1)[0].endswith(" run=run-1"), p
+    for p in manifests:
+        assert json.loads(t.show(work, p))["agentic-bbtg-generated"]["run"] == "run-1"
+    # the bodies keep the placeholder; the run id is filled in at test time
+    assert all(RUN_ID_PLACEHOLDER in t.show(work, p) for p in java)
+
+
+def test_marker_with_run_id_reads_back_for_regenerate():
+    from agentic_bbtg.generate import render as r
+    assert r.generated_marker("a/B.java", b"// agentic-bbtg-generated origin=rest::a.B run=r-1\n") \
+        == ("rest::a.B", "")
+    assert r.generated_marker("a/s.sql", b"-- agentic-bbtg-generated origin=rest::a.B run=r.1_x\n") \
+        == ("rest::a.B", "")
+    assert r.generated_marker("a/B.java", b"// agentic-bbtg-generated origin=rest::a.B run=\n") \
+        is None
+    doc = {"agentic-bbtg-generated": {"origin": "rest::a.B", "case": "c1", "run": "r-1"}}
+    assert r.generated_marker("x.json", json.dumps(doc).encode()) == ("rest::a.B", "c1")
+    doc["agentic-bbtg-generated"]["run"] = 5
+    assert r.generated_marker("x.json", json.dumps(doc).encode()) is None
+
+
+def test_ledger_outage_is_an_environment_problem_not_a_cap(tmp_path, monkeypatch):
+    from agentic_bbtg import ledger as ledger_mod
+    t = Target(tmp_path)
+    t.pr_branch()
+
+    def refuse(self, run_id, unit, amount, scope, *, trigger=None):
+        return ledger_mod.ReserveRefused("ledger-unavailable", "remote down")
+
+    monkeypatch.setattr(ledger_mod.Ledger, "reserve", refuse)
+    runner = ScriptedRunnerFactory()
+    result = _run(t, tmp_path, event=MEMBER_PR, runner=runner)
+    assert result.exit_code == 4, result.summary()
+    assert result.status == "environment"
+    assert runner.calls == []
+    assert "cap-reached" not in [f["kind"] for _, f in _decisions(t)]
+    assert _artifact(t, "run-1", "cost")["cap_reached"] is None
+
+
+def test_pr_work_branch_pull_request_targets_the_pr_branch(tmp_path):
+    t = Target(tmp_path)
+    t.pr_branch()
+    result = _run(t, tmp_path, event=MEMBER_PR)
+    assert result.exit_code == 0, result.summary()
+    assert result.pull_request["base"] == "feature/pets"
+
+
+def test_pr_head_given_as_a_commit_needs_head_ref(tmp_path):
+    t = Target(tmp_path)
+    t.pr_branch()
+    sha = t.ref_map()["refs/heads/feature/pets"]
+    event = {**MEMBER_PR, "head": sha}
+    with pytest.raises(pipeline.UsageError):
+        _run(t, tmp_path, event=event)
+    result = _run(t, tmp_path, event={**event, "head_ref": "feature/pets"}, run_id="run-2")
+    assert result.exit_code == 0, result.summary()
+    assert result.pull_request["base"] == "feature/pets"
+
+
+def test_an_exception_mid_run_keeps_the_backlog(tmp_path):
+    from agentic_bbtg.runners.base import RunnerError
+    t = Target(tmp_path)
+    t.pr_branch()
+    calls: list = []
+    brain = _brain(calls)
+
+    def broken(req):
+        raise RunnerError("the model went away", usage=Usage(0.0, 0, 0, 0.0))
+
+    runner = ScriptedRunnerFactory(script=[brain, brain, broken])
+    result = _run(t, tmp_path, event=MEMBER_PR, runner=runner, build=BuildFactory(fail_runs=1))
+    assert result.exit_code == 4, result.summary()
+    backlog = json.loads(t.show(RECORDS, "backlog.json"))
+    assert sorted(b["target"] for b in backlog if b["kind"] == "generate") == sorted(NEW_TARGETS)
+    assert _artifact(t, "run-1", "cost") is not None
+
+
+def test_kiro_on_the_host_is_refused_without_an_agent_image(tmp_path):
+    t = Target(tmp_path)
+    t.pr_branch()
+    policy = _policy(tmp_path, {"runtime": {"default": "kiro", "json_retries": 2}})
+    # the org-only switch cannot come from the environment layer
+    result = _run(t, tmp_path, event=MEMBER_PR, policy=policy, default_runner=True,
+                  env={"AGENTIC_BBTG__CONTAINERS__ALLOW_HOST_AGENT": "true"},
+                  estimates={"credits": 1.0, "usd": 0.1})
+    assert result.exit_code == 4, result.summary()
+    assert any("no agent image" in n for n in result.notes), result.notes
+    assert not any(r.startswith(WORK_PREFIX) for r in t.ref_map())
+
+
+def test_kiro_on_the_host_with_the_org_switch_is_noted(tmp_path, monkeypatch):
+    from agentic_bbtg.runners import kiro as kiro_mod
+    made = []
+
+    class FakeKiro:
+        metered_units = ("credits",)
+
+        def __init__(self, cfg, **kw):
+            made.append(kw)
+
+    monkeypatch.setattr(kiro_mod, "KiroRunner", FakeKiro)
+    notes: list[str] = []
+    values = {"runtime": {"default": "kiro", "runners": {"kiro": {"command": ["kiro-cli", "acp"]}}},
+              "limits": {"prompt_timeout_sec": 60, "read_requests_per_prompt": 5},
+              "containers": {"allow_host_agent": True}}
+    rc = pipeline.RunContext(run_id="r1", values=values, trigger="pr", requester="member",
+                             snapshot_dir=tmp_path, state_dir=tmp_path, build_root=tmp_path,
+                             mirror=tmp_path, head="a" * 40, on_block=lambda m: None, env={},
+                             on_note=notes.append)
+    runner = pipeline.default_runner_factory(rc)
+    assert isinstance(runner, FakeKiro) and made[0]["cwd"] == tmp_path
+    assert any("allow_host_agent" in n for n in notes)
+    values["containers"]["allow_host_agent"] = False
+    with pytest.raises(pipeline.EnvironmentProblem, match="no agent image"):
+        pipeline.default_runner_factory(rc)
+
+
+def test_generation_without_sut_db_wiremock_is_refused_before_any_prompt(tmp_path):
+    t = Target(tmp_path)
+    t.pr_branch()
+    runner = ScriptedRunnerFactory()
+
+    class NoSut(FakeBuild):
+        generation_problem = "containers.sut.image is empty"
+
+    result = _run(t, tmp_path, event=MEMBER_PR, runner=runner, build=lambda rc: NoSut(rc.build_root))
+    assert result.exit_code == 4, result.summary()
+    assert runner.calls == []
+    assert any("containers.sut" in n for n in result.notes)
+
+
+def test_fork_pr_head_is_fetched_from_the_pull_ref(tmp_path):
+    t = Target(tmp_path)
+    sha = _commit_on(t, "refs/pull/9/head", "src/main/java/org/example/petclinic/X.java",
+                     "package org.example.petclinic;\nclass X {}\n")
+    assert "refs/heads/tmp-commit" not in t.ref_map()
+    runner = NoRunner()
+    event = {"author": "x", "author_kind": "external", "base": "main", "head": sha,
+             "head_ref": "patch-1", "number": 9}
+    result = _run(t, tmp_path, event=event, runner=runner)
+    assert result.exit_code == 0, result.summary()
+    assert result.head == sha
+    assert runner.called == 0
+
+
+def test_work_commit_rechecks_paths_against_the_allowed_globs(tmp_path):
+    t = Target(tmp_path)
+    base = t.ref_map()["refs/heads/main"]
+    good = _commit_on(t, "refs/heads/good", "src/test/java/a/ATest.java", "class ATest {}\n")
+    bad = _commit_on(t, "refs/heads/bad", "src/main/java/a/A.java", "class A {}\n")
+    mirror = tmp_path / "mirror.git"
+    subprocess.run(["git", "clone", "-q", "--mirror", str(t.remote), str(mirror)], check=True)
+    tree = pipeline.work_tree(mirror, base, good, base)
+    listing = _git(mirror, "ls-tree", "-r", "--name-only", tree)
+    assert "src/test/java/a/ATest.java" in listing.splitlines()
+    with pytest.raises(pipeline.EnvironmentProblem, match="outside the allowed"):
+        pipeline.work_tree(mirror, base, bad, base)
+
+
+def test_work_branch_from_another_commit_is_replaced(tmp_path):
+    t = Target(tmp_path)
+    t.pr_branch()
+    first = _run(t, tmp_path, event=MEMBER_PR)
+    assert first.exit_code == 0, first.summary()
+    old_tip = t.ref_map()[WORK_PREFIX + "run-1"]
+    # the PR moves on; the same run id runs again on the new head
+    _git(t.root, "checkout", "-q", "feature/pets")
+    (t.root / "README.md").write_text("more\n")
+    _git(t.root, "add", "-A")
+    _git(t.root, "commit", "-q", "-m", "more")
+    _git(t.root, "push", "-q", "origin", "feature/pets")
+    _git(t.root, "checkout", "-q", "main")
+    second = _run(t, tmp_path, event=MEMBER_PR)
+    assert second.exit_code == 0, second.summary()
+    new_tip = t.ref_map()[WORK_PREFIX + "run-1"]
+    assert new_tip != old_tip
+    head = t.ref_map()["refs/heads/feature/pets"]
+    assert _git(t.remote, "merge-base", head, new_tip) == head
+
+
+def _fake_gh(tmp: Path, list_output: str, create_code: int) -> tuple[Path, Path]:
+    bin_dir = tmp / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    log = tmp / "gh.log"
+    gh = bin_dir / "gh"
+    gh.write_text("#!/bin/sh\n"
+                  f'echo "$@" >> "{log}"\n'
+                  'if [ "$2" = "list" ]; then printf "%s" ' + repr(list_output) + "; exit 0; fi\n"
+                  f'echo "create failed" >&2; exit {create_code}\n')
+    gh.chmod(0o755)
+    return bin_dir, log
+
+
+def test_create_pr_failure_is_an_environment_problem_and_uses_the_run_env(tmp_path):
+    t = Target(tmp_path)
+    t.pr_branch()
+    bin_dir, log = _fake_gh(tmp_path, "", 1)
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    result = _run(t, tmp_path, event=MEMBER_PR, env=env, create_pr=True)
+    assert result.exit_code == 4, result.summary()
+    assert any("pull request" in n for n in result.notes)
+    lines = log.read_text().splitlines()
+    assert lines[0].startswith("pr list") and lines[1].startswith("pr create")
+
+
+def test_create_pr_reuses_an_open_pull_request(tmp_path):
+    t = Target(tmp_path)
+    t.pr_branch()
+    bin_dir, log = _fake_gh(tmp_path, "https://example.invalid/pr/1", 1)
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    result = _run(t, tmp_path, event=MEMBER_PR, env=env, create_pr=True)
+    assert result.exit_code == 0, result.summary()
+    assert result.pull_request["existing"] == "https://example.invalid/pr/1"
+    assert not any(line.startswith("pr create") for line in log.read_text().splitlines())
+
+
+def test_cli_help_says_resume_is_a_no_op(capsys):
+    cli.main(["run", "--help"])
+    out = capsys.readouterr().out
+    assert "no-op" in out and "1 a release" in " ".join(out.split())
+
+
+def test_records_before_collect_name_the_real_requester(tmp_path):
+    t = Target(tmp_path)
+    t.pr_branch()
+    # a link in the PR head is left out of the snapshot: a guardrail-block record
+    _git(t.root, "checkout", "-q", "feature/pets")
+    os.symlink("README.md", t.root / "link")
+    _git(t.root, "add", "-A")
+    _git(t.root, "commit", "-q", "-m", "link")
+    _git(t.root, "push", "-q", "origin", "feature/pets")
+    _git(t.root, "checkout", "-q", "main")
+    result = _run(t, tmp_path, event=MEMBER_PR, env={"AGENTIC_BBTG__BUDGET__DAILY": "999999"})
+    assert result.exit_code == 0, result.summary()
+    fronts = [f for _, f in _decisions(t)]
+    early = [f for f in fronts if f["kind"] in ("guardrail-block", "config-change")]
+    assert {f["kind"] for f in early} == {"guardrail-block", "config-change"}
+    assert all(f["requester"] == "member" for f in early)
+
+
+def test_a_bug_in_context_reuse_is_not_turned_into_a_note_and_cost_is_written(tmp_path, monkeypatch):
+    from agentic_bbtg.context import manifest as manifest_mod
+    t = Target(tmp_path)
+    t.pr_branch()
+
+    def boom(self, *a, **kw):
+        raise ValueError("a bug")
+
+    monkeypatch.setattr(manifest_mod.ContextManifest, "resolve", boom)
+    with pytest.raises(ValueError, match="a bug"):
+        _run(t, tmp_path, event=MEMBER_PR)
+    assert _artifact(t, "run-1", "cost") is not None
+
+
+def test_cap_during_regenerate_writes_no_give_up_record(tmp_path):
+    t = Target(tmp_path)
+    t.pr_branch()
+    policy = _policy(tmp_path, {"limits": {"prompts_per_run": 2}})
+    result = _run(t, tmp_path, event=MEMBER_PR, policy=policy, build=BuildFactory(fail_runs=1))
+    assert result.exit_code == 5, result.summary()
+    fronts = [f for _, f in _decisions(t)]
+    assert not [f for f in fronts if f["kind"] == "generate"], fronts
+    backlog = json.loads(t.show(RECORDS, "backlog.json"))
+    assert sorted((b["target"], b["reason"]) for b in backlog) == sorted(
+        (x, "cap") for x in NEW_TARGETS)
+
+
+def test_release_run_with_failing_tests_exits_1(tmp_path):
+    t = Target(tmp_path)
+    _git(t.root, "tag", "v1.0")
+    _git(t.root, "push", "-q", "origin", "v1.0")
+    result = _run(t, tmp_path, trigger="release_tag",
+                  event={"author": "alice", "author_kind": "member", "tag": "v1.0"},
+                  build=BuildFactory(suite_failed=1))
+    assert result.exit_code == 1, result.summary()
+    assert result.status == "tests-failed"
+
+
+def test_snapshot_failure_leaves_no_partial_snapshot(tmp_path, monkeypatch):
+    from agentic_bbtg.guardrails.snapshot import SnapshotError
+    t = Target(tmp_path)
+    t.pr_branch()
+
+    def half(repo, rev, globs, dest, **kw):
+        Path(dest).mkdir()
+        (Path(dest) / "partial").write_text("x")
+        raise SnapshotError("disk full")
+
+    monkeypatch.setattr(pipeline, "build_snapshot", half)
+    result = _run(t, tmp_path, event=MEMBER_PR, runner=NoRunner())
+    assert result.exit_code == 4
+    assert not list((tmp_path / "state").glob("snapshot-*"))
+
+
+def test_usd_cap_cuts_a_turn_mid_prompt(tmp_path):
+    t = Target(tmp_path)
+    t.pr_branch()
+    policy = _policy(tmp_path, {"budget": {"per_run": {"pr": 0.5, "schedule": 30, "release": 30},
+                                           "rates": {"tokens": {"fake": {"input": 0.001,
+                                                                         "output": 0.001}}}}})
+    calls: list = []
+    brain = _brain(calls)
+    made: list = []
+
+    def factory(rc):
+        # every turn reports a running cost of 0.4 USD (400 tokens) while it runs
+        r = FakeRunner([brain] * 10, usage=Usage(None, 200, 200, 0.1),
+                       progress=[Usage(None, 200, 200, 0.1)], metered_units=("usd",))
+        made.append(r)
+        return r
+
+    result = _run(t, tmp_path, event=MEMBER_PR, runner=factory, policy=policy,
+                  estimates={"usd": 0.1})
+    assert result.exit_code == 5, result.summary()
+    assert made and made[0].cancel_calls >= 1  # the first turn was cut while it ran
+    cost = _artifact(t, "run-1", "cost")
+    assert cost["cap_reached"] == "usd"
+    assert cost["totals"]["usd"] >= 0.4 - 1e-9
+    assert "cap-reached" in [f["kind"] for _, f in _decisions(t)]

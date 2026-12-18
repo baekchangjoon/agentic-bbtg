@@ -16,10 +16,14 @@ objects (a clean checkout of the checked head); the gates' ``base`` is the commi
 the orchestrator started from: the checked head.
 
 **Requester.** The event says who asked: ``author_kind`` (member, instructor, bot,
-external) or GitHub's ``actor_permission``/``fork``. Nothing said means unknown
-permission, which the collector treats as external (fail-closed). External and bot
-runs never construct the model runner unless a rule asks for paid work they are
-allowed (bots: triage); an unapproved external PR never does.
+external), else GitHub's ``author_association`` (OWNER, MEMBER, COLLABORATOR ->
+member; CONTRIBUTOR, FIRST_TIME_CONTRIBUTOR, FIRST_TIMER, NONE -> external, as a
+fork; any other value -> external), else GitHub's ``actor_permission``/``fork``.
+``author_kind`` wins when both are given. Nothing said means unknown permission,
+which the collector treats as external (fail-closed). A bot never gets write
+permission and stays a bot even when ``triggers.trust.bots`` does not list it.
+External and bot runs never construct the model runner (an external PR a writer
+approved runs as a member's) and never write shared context.
 
 **Resume.** ``runs/<run-id>/progress.jsonl`` decides: a ``(step, target)`` whose
 last line on the same commit is ``done`` is not done again. Steps write their
@@ -44,8 +48,17 @@ the rule table when test results arrive mid-run; Jira; real pull requests other
 than through ``gh`` with ``--create-pr``. Generation covers REST targets (the
 ``rest`` template); message and batch targets are skipped.
 
-Exit codes: 0 done, 2 bad arguments, 4 environment problem (git, ledger, records,
-build environment, runner setup), 5 stopped by a cap (with its record).
+**Generation's environment.** A generated REST test calls the SUT, writes to its
+database and to WireMock, and its coverage comes from the SUT's exec files. Before
+any prompt, a run whose plan may generate checks that its build environment can
+run such tests (:class:`ContainerBuild` with ``containers.sut``, ``sut.db``,
+``sut.wiremock``); if not, generation is refused as an environment problem: the
+plan is the rule table's order without the planner's prompt, the generate targets
+go to the backlog, and the run exits 4.
+
+Exit codes: 0 done, 1 a release run whose suite still has failing tests, 2 bad
+arguments, 4 environment problem (git, ledger, records, build environment, runner
+setup, pull request), 5 stopped by a cap (with its record).
 """
 
 from __future__ import annotations
@@ -79,9 +92,12 @@ from agentic_bbtg.generate.render import (RenderError, RestTarget, SlotError, Te
 from agentic_bbtg.gitstore import GitStoreError, RefStore
 from agentic_bbtg.guardrails import containers as containers_mod
 from agentic_bbtg.guardrails import credentials
+from agentic_bbtg.guardrails.paths import (DEFAULT_ALLOWED_GLOBS, PathCheckError,
+                                           check_changed_paths)
 from agentic_bbtg.guardrails.snapshot import SnapshotError, build_snapshot
 from agentic_bbtg.ledger import RUNS_PREFIX, Ledger, LedgerUnavailable
-from agentic_bbtg.planner import Plan, PlannerError, plan as make_plan
+from agentic_bbtg.planner import Plan, PlannerError, _default as planner_default
+from agentic_bbtg.planner import plan as make_plan
 from agentic_bbtg.progress import ArtifactWriteError, RunArtifacts
 from agentic_bbtg.records import (CODE, OBSERVED, Body, ConfidencePolicy, DecisionRecord,
                                   EvidenceStats, RecordWriteError, RecordWriter,
@@ -91,12 +107,14 @@ from agentic_bbtg.runners.base import (Abandoned, JsonResult, Runner, RunnerErro
                                        RunnerRequest, Usage, ask_json)
 from agentic_bbtg.schemas import SchemaError
 
-__all__ = ["EXIT_OK", "EXIT_USAGE", "EXIT_ENVIRONMENT", "EXIT_CAP", "UsageError",
+__all__ = ["EXIT_OK", "EXIT_TESTS_FAILED", "EXIT_USAGE", "EXIT_ENVIRONMENT", "EXIT_CAP",
+           "UsageError", "EnvironmentProblem", "work_tree",
            "Services", "GenerationSettings", "RunContext", "BuildEnvironment", "RunResult",
            "Workspace", "prepare_workspace", "trigger_event", "run", "run_trigger",
            "WORK_PREFIX"]
 
 EXIT_OK = 0
+EXIT_TESTS_FAILED = 1  # release_tag only: the suite still has failing tests
 EXIT_USAGE = 2
 EXIT_ENVIRONMENT = 4
 EXIT_CAP = 5
@@ -133,8 +151,11 @@ class UsageError(ValueError):
     """Bad arguments or event: the run does not start (exit 2)."""
 
 
-class _EnvironmentProblem(RuntimeError):
+class EnvironmentProblem(RuntimeError):
     """The run cannot go on here (exit 4)."""
+
+
+_EnvironmentProblem = EnvironmentProblem
 
 
 # ------------------------------------------------------------------ services
@@ -152,6 +173,14 @@ class GenerationSettings:
     allow_hosts: tuple[str, ...] = ("sut", "wiremock", "db")
     package_suffix: str = "blackbox"
 
+    @classmethod
+    def from_config(cls, values: Mapping[str, Any]) -> "GenerationSettings":
+        """The URLs of ``containers.sut`` (ports) and ``sut.db.jdbc_url``."""
+        s = containers_mod.ContainerSettings.from_config(values)
+        return cls(sut_url=f"http://sut:{s.sut.port}",
+                   wiremock_url=f"http://wiremock:{s.wiremock.port}",
+                   db_url=s.db.jdbc_url or cls.db_url)
+
 
 class BuildEnvironment(Protocol):
     """The run's build place: the gates' build runner and root, the coverage
@@ -161,6 +190,8 @@ class BuildEnvironment(Protocol):
     runner: Any
     coverage_reader: Any
     base_coverage: Any
+    # Why generated tests cannot run here (no SUT, database or WireMock), or None.
+    generation_problem: str | None
 
     def run_tests(self, kind: str, targets: Sequence[str], commit: str) -> Mapping[str, Any]:
         """Run tests of ``commit``: ``{"executed", "passed", "failed", "skipped",
@@ -184,6 +215,7 @@ class RunContext:
     head: str
     on_block: Callable[[dict], None]
     env: Mapping[str, str]
+    on_note: Callable[[str], None] = field(default=lambda note: None)
 
 
 @dataclass
@@ -194,7 +226,7 @@ class Services:
     build_factory: Callable[[RunContext], BuildEnvironment | None] | None = None
     clock: Callable[[], datetime] = field(default=lambda: datetime.now(timezone.utc))
     estimates: Mapping[str, float] | None = None  # per prompt, per unit
-    generation: GenerationSettings = field(default_factory=GenerationSettings)
+    generation: GenerationSettings | None = None  # None: from containers.sut
     create_pr: bool = False
 
 
@@ -202,7 +234,7 @@ class Services:
 class RunResult:
     run_id: str
     exit_code: int
-    status: str  # done | stopped | environment | not-a-release
+    status: str  # done | stopped | environment | not-a-release | tests-failed
     head: str | None = None
     work_branch: str | None = None
     pull_request: dict | None = None
@@ -234,12 +266,22 @@ class Workspace:
     default_branch: str  # full ref, refs/remotes/origin/<name>
     default_name: str
 
-    def resolve(self, rev: str, what: str) -> str:
-        """Full commit id of a branch name, tag or commit id on the remote."""
+    def resolve(self, rev: str, what: str, pull: int | None = None) -> str:
+        """Full commit id of a branch name, tag or commit id on the remote.
+
+        With ``pull`` (a PR number) the PR's head ref ``refs/pull/<n>/head`` is
+        fetched too, into a private ref: a fork PR's head is only there.
+        """
         if not isinstance(rev, str) or not _BRANCH.fullmatch(rev) or ".." in rev \
                 or rev.startswith(("-", "/")):
             raise UsageError(f"{what}: not a branch, tag or commit: {str(rev)[:80]!r}")
         candidates = [f"refs/remotes/origin/{rev}", f"refs/tags/{rev}"]
+        if pull is not None:
+            private = f"refs/agentic-bbtg/pull/{int(pull)}/head"
+            _git(self.mirror, "update-ref", "-d", private, check=False)
+            _git(self.mirror, "fetch", "-q", "--force", "--no-recurse-submodules",
+                 self.remote, f"+refs/pull/{int(pull)}/head:{private}", check=False)
+            candidates.insert(0, private)
         if _HEX.fullmatch(rev):
             candidates.insert(0, rev)
         for cand in candidates:
@@ -302,6 +344,10 @@ def structure_instruction(author: str | None, text: str, inventory: Sequence[str
             "exceeds_limits": any(w in low for w in _LIMIT_WORDS)}
 
 
+_MEMBER_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
+_EXTERNAL_ASSOCIATIONS = ("CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "NONE")
+
+
 def trigger_event(raw: Mapping[str, Any], trigger: str, run_id: str, ws: Workspace,
                   repo_name: str, now: datetime) -> dict:
     """The collector's trigger event from the CLI's event file (see the module notes)."""
@@ -313,10 +359,21 @@ def trigger_event(raw: Mapping[str, Any], trigger: str, run_id: str, ws: Workspa
     kind = raw.get("author_kind")
     permission = raw.get("actor_permission")
     fork = bool(raw.get("fork"))
-    if kind in ("member", "instructor", "bot"):
+    if kind is None and raw.get("author_association") is not None:
+        assoc = str(raw.get("author_association")).upper()
+        if assoc in _MEMBER_ASSOCIATIONS:
+            kind = "member"
+        elif assoc in _EXTERNAL_ASSOCIATIONS:
+            kind = "external"
+        else:  # unknown association: no permission, which the collector reads as external
+            permission, fork = None, False
+    if kind == "bot":
+        # a bot never gets write permission, listed in trust.bots or not
+        permission = None
+    elif kind in ("member", "instructor"):
         permission = permission or "write"
     elif kind == "external":
-        permission, fork = permission or "read", True
+        permission, fork = "read", True
     elif kind is not None:
         raise UsageError(f"event author_kind: unknown {str(kind)[:40]!r}")
     event: dict[str, Any] = {
@@ -326,10 +383,27 @@ def trigger_event(raw: Mapping[str, Any], trigger: str, run_id: str, ws: Workspa
         "tag": raw.get("tag") if isinstance(raw.get("tag"), str) else None,
         "instruction": None,
     }
+    if kind is not None:
+        event["author_kind"] = kind
     if trigger == "pr":
         if not raw.get("head"):
             raise UsageError("a pull request event needs head")
-        event["head"] = ws.resolve(str(raw["head"]), "head")
+        head = str(raw["head"])
+        head_ref = raw.get("head_ref")
+        if head_ref is not None and (not isinstance(head_ref, str)
+                                     or not _BRANCH.fullmatch(head_ref) or ".." in head_ref
+                                     or head_ref.startswith(("-", "/"))):
+            raise UsageError(f"event head_ref: not a branch name: {str(head_ref)[:80]!r}")
+        if head_ref is None:
+            if _HEX.fullmatch(head):
+                raise UsageError("a pull request event whose head is a commit id needs "
+                                 "head_ref (the PR's branch)")
+            head_ref = head
+        event["head_ref"] = head_ref
+        number = raw.get("number")
+        if isinstance(number, int) and not isinstance(number, bool) and number > 0:
+            event["number"] = number
+        event["head"] = ws.resolve(head, "head", pull=event.get("number"))
         event["base"] = ws.resolve(str(raw.get("base") or ws.default_name), "base")
     elif trigger == "release_tag":
         if not event["tag"]:
@@ -394,6 +468,11 @@ class _Run:
         self.work_branch: str | None = None
         self.context_cache: dict | None = None
         self.recorded_materials = 0
+        self.setup_notes: list[str] = []
+        self.generation_refused: str | None = None
+        self.tests_failed = False
+        self.work_lease: str | None = None
+        self.pr_attempted = False
 
         refs = self.values["records"]["refs"]
         self.records_store = RefStore(ws.remote, refs["records"], state_dir / "git" / "records")
@@ -408,7 +487,7 @@ class _Run:
         model = ((runtime.get("runners") or {}).get(self.runtime_name) or {}).get("model") or None
         self.budget = Budget(self.run_id, self.trigger, cfg, self.ledger, self.clock, model=model)
         self.retries = int(runtime.get("json_retries", 2))
-        self.max_attempts = int(self.values["limits"].get("regenerate_loop", gates.MAX_ATTEMPTS))
+        self.max_attempts = gates._max_attempts(self.values)
         self.unit = "credits" if self.runtime_name == "kiro" else "usd"
         self.done: set[tuple[str, str]] = set()
 
@@ -430,7 +509,9 @@ class _Run:
         return (step, target) in self.done
 
     def requester(self) -> str:
-        return (self.ctx or {}).get("requester") or "external"
+        if self.ctx is None:  # before collect: the collector's own classification
+            return self.requester_hint()
+        return self.ctx.get("requester") or "external"
 
     def record(self, kind: str, result: str, *, background: str, context: str, evidence: str,
                outcome: str, rejected: str, basis: frozenset = frozenset({CODE}),
@@ -467,6 +548,35 @@ class _Run:
                          "a setting; other layers may only make it stricter.")
         self.progress("config-change", "", "done", f"{len(self.cfg.changes)} change(s)")
 
+    def seed_budget(self) -> None:
+        """An earlier attempt of this run id counts: its prompts, read requests, run
+        time (``runs/<id>/cost.json``) and spend (its own ledger ref) are carried
+        into this attempt's caps and cost.json."""
+        cost = self.read_ref_json(f"runs/{self.run_id}/cost.json") or {}
+        totals = cost.get("totals") or {}
+        entries = self.ledger.run_entries(self.run_id)
+        if not cost and not entries:
+            return
+        charged = {u: 0.0 for u in MONEY_UNITS}
+        per_unit: dict[str, int] = {}
+        for e in entries:
+            if e.unit in charged:
+                charged[e.unit] += e.settled_amount if e.settled_amount is not None \
+                    else e.amount
+                per_unit[e.unit] = per_unit.get(e.unit, 0) + 1
+        unknown = set()
+        if cost and totals.get("credits", 0) is None:
+            unknown.add("credits")
+        if cost and totals.get("usd", 0) is None and "credits" not in unknown:
+            unknown.add("usd")
+        seconds = totals.get("seconds")
+        if not isinstance(seconds, (int, float)) and entries:
+            first = min(e.created_at for e in entries)
+            seconds = max(0.0, (self.clock() - first).total_seconds())
+        prompts = max([int(totals.get("prompts") or 0), *per_unit.values()])
+        self.budget.seed(prompts=prompts, read_requests=int(totals.get("read_requests") or 0),
+                         seconds=float(seconds or 0.0), charged=charged, unknown=unknown)
+
     def ensure_ledger_ref(self) -> None:
         """The run's own ledger ref, even before its first reservation."""
         store = RefStore(self.ws.remote, RUNS_PREFIX + self.run_id,
@@ -480,8 +590,9 @@ class _Run:
 
     def make_snapshot(self) -> None:
         dest = self.state / f"snapshot-{uuid.uuid4().hex[:8]}"
-        snap = build_snapshot(self.ws.mirror, self.head, SNAPSHOT_GLOBS, dest)
+        # registered first: a snapshot that fails half-way is removed too
         self.exit_stack.callback(_rmtree_writable, dest)
+        snap = build_snapshot(self.ws.mirror, self.head, SNAPSHOT_GLOBS, dest)
         self.snapshot_dir = Path(snap.path)
         if snap.removed and not self.is_done("snapshot"):
             removed = snap.manifest()["removed"]
@@ -520,7 +631,8 @@ class _Run:
                                          json.dumps(items, indent=1).encode()},
                           producer, CONTEXT_INPUTS, run_id=self.run_id,
                           base_commit=default_commit, path=f"{CONTEXT_ITEM}/inventory.json")
-        except (ContextStoreError, GitStoreError, ValueError, CollectError) as exc:
+        except (ContextStoreError, GitStoreError, json.JSONDecodeError, UnicodeDecodeError,
+                CollectError) as exc:
             self.notes.append(f"context store: {exc}")
         return None
 
@@ -539,10 +651,12 @@ class _Run:
             used_day = self.ledger.totals(day=today.date().isoformat())[unit]
             used_month = self.ledger.totals(month=today.strftime("%Y-%m"))[unit]
             # The per-run cap is checked again by the ledger at every reservation
-            # (a resumed run's earlier entries count there).
-            remaining = max(0.0, min(caps[0], caps[1] - used_day, caps[2] - used_month))
+            # (a resumed run's earlier entries count there and in the seeded charge).
+            remaining = max(0.0, min(caps[0] - self.budget.charged[unit],
+                                     caps[1] - used_day, caps[2] - used_month))
         except LedgerUnavailable as exc:
-            self.notes.append(f"ledger unavailable, no paid work: {exc}")
+            # no paid work, and the run ends as an environment problem (not a cap)
+            self.environment_problems.append(f"ledger unavailable, no paid work: {exc}")
         per_target = per_prompt * (self.retries + 1)
         estimate = {k: per_target for k in PAID}
         estimate["plan"] = per_prompt
@@ -606,7 +720,14 @@ class _Run:
         return RunContext(run_id=self.run_id, values=self.values, trigger=self.trigger,
                           requester=self.requester(), snapshot_dir=self.snapshot_dir,
                           state_dir=self.state, build_root=root, mirror=self.ws.mirror,
-                          head=self.head, on_block=self.on_block, env=self.env)
+                          head=self.head, on_block=self.on_block, env=self.env,
+                          on_note=self.on_note)
+
+    def on_note(self, note: str) -> None:
+        """A setup fact the run's records must show (e.g. the agent on the host)."""
+        self.notes.append(note)
+        self.setup_notes.append(note)
+        self.progress("runner-setup", "", "done", note)
 
     def get_build(self) -> BuildEnvironment | None:
         if not self.build_made:
@@ -638,18 +759,40 @@ class _Run:
             if doc is not None:
                 return doc
         no_agent = self.no_agent()
-        runner: Runner = _NoAgent() if no_agent else _LazyRunner(self.get_runner)
-        estimate = None if no_agent else self.prompt_estimate_lazy()
-        try:
-            p = make_plan(allowed, self.ctx, runner, self.budget, records=self.writer,
-                          retries=self.retries, estimate=estimate)
-        except PlannerError as exc:
-            raise _EnvironmentProblem(f"plan: {exc}") from None
+        problem = None if no_agent else self.generation_problem(allowed)
+        if problem is not None:
+            # Generated tests could not run here: no prompt at all, the rule table's
+            # order; generate_action sends the targets to the backlog.
+            self.generation_refused = problem
+            self.environment_problems.append(f"generation refused: {problem}")
+            p = Plan(run_id=self.run_id, actions=tuple(planner_default(allowed)),
+                     backlog=tuple(allowed.backlog), skipped=tuple(allowed.skipped),
+                     unjudged=tuple(allowed.unjudged), forbidden=allowed.forbidden,
+                     rejected_instruction=allowed.rejected_instruction, source="fallback",
+                     fallback_reason=f"environment: {problem}")
+        else:
+            runner: Runner = _NoAgent() if no_agent else _LazyRunner(self.get_runner)
+            estimate = None if no_agent else self.prompt_estimate_lazy()
+            try:
+                p = make_plan(allowed, self.ctx, runner, self.budget, records=self.writer,
+                              retries=self.retries, estimate=estimate)
+            except PlannerError as exc:
+                raise _EnvironmentProblem(f"plan: {exc}") from None
         doc = p.to_dict()
         self.action_select(allowed, p)
         self.artifacts.write_json("plan", doc)
         self.progress("plan", "", "done", p.source)
         return doc
+
+    def generation_problem(self, allowed: AllowedPlan) -> str | None:
+        """Why generated tests cannot run in this build environment, when the plan
+        may generate (checked before any prompt), else None."""
+        if not any(r.kind in GENERATION_KINDS for r in allowed.ranks):
+            return None
+        build = self.get_build()
+        if build is None:
+            return "no build environment (containers.build_image is empty)"
+        return getattr(build, "generation_problem", None)
 
     def prompt_estimate_lazy(self) -> dict[str, float]:
         if self.services.runner_factory is None and self.runtime_name == "kiro":
@@ -673,7 +816,9 @@ class _Run:
             "action-select", f"{len(p.actions)} action(s), source {p.source}"
                              + (f", fallback {p.fallback_code}" if p.fallback_code else ""),
             background=f"Run {self.run_id} ({self.trigger}) chose what to do on {self.head}.",
-            context=f"Requester {self.requester()}. Forbidden kinds: "
+            context=f"Requester {self.requester()}. "
+                    + "".join(f"Setup: {n} " for n in self.setup_notes)
+                    + f"Forbidden kinds: "
                     f"{', '.join(sorted(p.forbidden)) or 'none'}. Unjudged failures: "
                     f"{len(p.unjudged)}.",
             evidence=f"Allowed by the rule table: " + ("; ".join(
@@ -738,6 +883,8 @@ class _Run:
             self.environment_problems.append(f"{kind}: {exc}")
             return
         failed = int(res.get("failed") or 0)
+        if failed:
+            self.tests_failed = True
         self.progress(kind, key, "done" if failed == 0 else "failed",
                       f"executed {res.get('executed')}, failed {failed}")
 
@@ -746,6 +893,12 @@ class _Run:
         template = load_template("rest")
         build = None
         records_before = 0
+        if self.generation_refused is not None:
+            # No prompt: the targets wait in the backlog for a run that can check them.
+            for target in targets:
+                if not self.is_done(kind, target) and _REST_TARGET.fullmatch(target):
+                    self.defer(kind, target, "budget")
+            return
         for target in targets:
             if self.is_done(kind, target):
                 continue
@@ -771,10 +924,19 @@ class _Run:
         self.backlog_add.append({"target": target, "kind": kind, "reason": reason})
         self.progress(kind, target, "backlogged", reason)
 
+    @property
+    def generation(self) -> GenerationSettings:
+        if self.services.generation is not None:
+            return self.services.generation
+        if getattr(self, "_generation", None) is None:
+            self._generation = GenerationSettings.from_config(self.values)
+        return self._generation
+
     def rest_target(self, method: str, path: str) -> RestTarget:
-        g = self.services.generation
+        g = self.generation
         return RestTarget(method=method, path=path, package=self.package(), sut_url=g.sut_url,
-                          wiremock_url=g.wiremock_url, db_url=g.db_url, commit=self.head)
+                          wiremock_url=g.wiremock_url, db_url=g.db_url, commit=self.head,
+                          run_id=self.run_id)
 
     def package(self) -> str:
         if getattr(self, "_package", None):
@@ -789,7 +951,7 @@ class _Run:
                 if m:
                     pkg = m.group(1).decode()
                     break
-        suffix = self.services.generation.package_suffix
+        suffix = self.generation.package_suffix
         self._package = f"{pkg}.{suffix}" if pkg else suffix
         return self._package
 
@@ -860,17 +1022,24 @@ class _Run:
             return new
 
         gt = gates.GateTarget(target=target, action=kind, template=template, render_target=rt,
-                              allow_hosts=self.services.generation.allow_hosts,
+                              allow_hosts=self.generation.allow_hosts,
                               files=tuple(files))
-        recorder = gates.GiveUpRecorder(self.writer, gates.RecordContext(
+        give_up = gates.GiveUpRecorder(self.writer, gates.RecordContext(
             trigger=self.trigger, requester=self.requester(), repo=self.event["repo"],
             commit=self.head, approval=self.approval(kind)))
+
+        def recorder(outcome):
+            # A target the cap cut during regenerate is not given up: it waits in the
+            # backlog (reason cap) and the cap has its own record.
+            if outcome.reason == "regenerate-failed" and outcome.error == "cap":
+                return ""
+            return give_up(outcome)
         try:
             result = gates.run_gates(
                 build.workdir, [gt], self.values, build.runner, run_id=self.run_id,
                 repo=self.ws.mirror, base=self.head, regenerate=regenerate,
                 coverage_reader=build.coverage_reader, base_coverage=build.base_coverage,
-                recorder=recorder, max_attempts=self.max_attempts)
+                recorder=recorder)
         except gates.GateError as exc:
             self.environment_problems.append(f"gates: {exc}")
             self.progress(kind, target, "failed", f"gates: {exc}")
@@ -924,39 +1093,18 @@ class _Run:
         branch = f"{WORK_PREFIX}{self.run_id}"
         ref = f"refs/heads/{branch}"
         parent = self.work_tip or self.head
-        with tempfile.TemporaryDirectory(prefix="agentic-bbtg-index-") as tmp:
-            env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
-            _git(self.ws.mirror, "read-tree", parent, env=env)
-            raw = _git(self.ws.mirror, "diff-tree", "-r", "--no-renames", "-z", self.head, head)
-            parts = raw.split("\x00")
-            info = []
-            removes = []
-            i = 0
-            while i < len(parts) - 1:
-                meta, path = parts[i], parts[i + 1]
-                i += 2
-                if not meta.startswith(":"):
-                    continue
-                _, new_mode, _, new_sha, status = meta[1:].split(" ")
-                if status.startswith("D"):
-                    removes.append(path)
-                else:
-                    info.append(f"{new_mode} {new_sha}\t{path}")
-            if info:
-                _git(self.ws.mirror, "update-index", "--index-info", env=env,
-                     data=("\n".join(info) + "\n").encode())
-            if removes:
-                _git(self.ws.mirror, "update-index", "--force-remove", "--", *removes, env=env)
-            tree = _git(self.ws.mirror, "write-tree", env=env)
+        tree = work_tree(self.ws.mirror, self.head, head, parent)
         ident = {"GIT_AUTHOR_NAME": "agentic-bbtg", "GIT_AUTHOR_EMAIL": "agentic-bbtg@localhost",
                  "GIT_COMMITTER_NAME": "agentic-bbtg",
                  "GIT_COMMITTER_EMAIL": "agentic-bbtg@localhost"}
         msg = f"agentic-bbtg: generate {target}\n\nRun-Id: {self.run_id}\n"
         commit = _git(self.ws.mirror, "commit-tree", tree, "-p", parent, env=ident,
                       data=msg.encode())
-        lease = f"--force-with-lease={ref}:{self.work_tip or ''}"
+        # the lease: the tip found at the start (or our last push); empty = must not exist
+        lease = f"--force-with-lease={ref}:{self.work_lease or ''}"
         _git(self.ws.mirror, "push", "-q", lease, self.ws.remote, f"{commit}:{ref}")
         self.work_tip = commit
+        self.work_lease = commit
         self.work_branch = branch
 
     def load_work_branch(self) -> None:
@@ -967,11 +1115,13 @@ class _Run:
         sha = out.split()[0]
         _git(self.ws.mirror, "fetch", "-q", self.ws.remote, f"+{ref}:refs/agentic-bbtg/work-tip")
         base = _git(self.ws.mirror, "merge-base", sha, self.head, check=False)
+        self.work_lease = sha  # the next push replaces exactly this tip
         if base == self.head:
             self.work_tip = sha
             self.work_branch = f"{WORK_PREFIX}{self.run_id}"
         else:
-            self.notes.append("the work branch is not on this commit; starting it again")
+            self.notes.append(f"the work branch {sha[:12]} is not on {self.head[:12]}; the "
+                              "next passed target replaces it (lease on that tip)")
 
     # -------------------------------------------------------------- end of run
     def unjudged_record(self, p_doc: dict, allowed: AllowedPlan) -> None:
@@ -1004,6 +1154,11 @@ class _Run:
 
     def cap_records(self) -> None:
         for m in self.budget.materials[self.recorded_materials:]:
+            if m["scope"] == "ledger":
+                # the ledger could not be written: an environment problem, not a cap
+                self.environment_problems.append(f"ledger: {m['detail']}")
+                self.recorded_materials += 1
+                continue
             self.record(
                 "cap-reached", f"{m['unit']} cap ({m['scope']}): {m['effect']}",
                 background="Every prompt is reserved on the ledger; caps stop paid work.",
@@ -1058,22 +1213,42 @@ class _Run:
         self.artifacts.write_json("cost", doc)
 
     def pull_request(self) -> dict | None:
+        """The work branch's pull request: to the PR's own branch for a PR run, else
+        to the default branch. Dry run unless ``Services.create_pr``; an open PR from
+        the work branch is reused; a failed create is an environment problem."""
         if not self.work_branch:
             return None
-        base = self.ws.default_name if self.trigger != "pr" else (
-            self.event.get("pr_branch") or self.ws.default_name)
+        base = (self.event.get("head_ref") or self.ws.default_name) if self.trigger == "pr" \
+            else self.ws.default_name
         pr = {"dry_run": not self.services.create_pr, "head": self.work_branch, "base": base,
               "title": f"agentic-bbtg: generated tests ({self.run_id})",
               "body": f"Generated by run {self.run_id} on {self.head}; every file passed the "
                       "generation gates."}
-        if self.services.create_pr:
-            res = subprocess.run(["gh", "pr", "create", "--repo", self.event["repo"],
+        if not self.services.create_pr:
+            return pr
+        env = credentials.env_for("github", self.values, environ=self.env)
+        repo = self.event["repo"]
+        try:
+            found = subprocess.run(["gh", "pr", "list", "--repo", repo, "--head",
+                                    self.work_branch, "--state", "open", "--json", "url",
+                                    "--jq", ".[0].url"],
+                                   capture_output=True, text=True, env=env, timeout=120)
+            existing = (found.stdout or "").strip() if found.returncode == 0 else ""
+            if existing:
+                pr["existing"] = existing[:300]
+                return pr
+            res = subprocess.run(["gh", "pr", "create", "--repo", repo,
                                   "--head", self.work_branch, "--base", base,
                                   "--title", pr["title"], "--body", pr["body"]],
-                                 capture_output=True, text=True,
-                                 env=credentials.env_for("github", self.values))
-            pr["created"] = res.returncode == 0
-            pr["output"] = (res.stdout or res.stderr).strip()[:300]
+                                 capture_output=True, text=True, env=env, timeout=300)
+        except (OSError, subprocess.SubprocessError) as exc:
+            pr["created"] = False
+            self.environment_problems.append(f"pull request not created: {exc}")
+            return pr
+        pr["created"] = res.returncode == 0
+        pr["output"] = (res.stdout or res.stderr).strip()[:300]
+        if res.returncode != 0:
+            self.environment_problems.append(f"pull request not created: {pr['output']}")
         return pr
 
 
@@ -1145,6 +1320,43 @@ def _git_bytes(repo: Path, *args: str) -> bytes:
     return res.stdout
 
 
+def work_tree(mirror: Path, base: str, head: str, parent: str) -> str:
+    """The tree of ``parent`` with ``head``'s changes against ``base`` applied.
+
+    Every changed path is checked again against the generation gates' allowed
+    globs (module test directories and the manifest) before it is staged; a path
+    outside them is an environment problem. Paths are handled as bytes.
+    """
+    try:
+        check = check_changed_paths(mirror, base, head, DEFAULT_ALLOWED_GLOBS)
+    except PathCheckError as exc:
+        raise EnvironmentProblem(f"work branch: cannot check the paths: {exc}") from None
+    if not check.ok:
+        listed = "; ".join(f"{v.path} ({v.reason})" for v in check.violations[:10])
+        raise EnvironmentProblem(f"work branch: paths outside the allowed globs: {listed}")
+    raw = _git_bytes(mirror, "diff-tree", "-r", "--no-renames", "-z", base, head)
+    parts = raw.split(b"\x00")
+    records = []
+    i = 0
+    while i < len(parts) - 1:
+        meta, path = parts[i], parts[i + 1]
+        i += 2
+        if not meta.startswith(b":"):
+            continue
+        _, new_mode, _, new_sha, status = meta[1:].split(b" ")
+        if status.startswith(b"D"):
+            records.append(b"0 " + b"0" * len(new_sha) + b"\t" + path)
+        else:
+            records.append(new_mode + b" " + new_sha + b"\t" + path)
+    with tempfile.TemporaryDirectory(prefix="agentic-bbtg-index-") as tmp:
+        env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        _git(mirror, "read-tree", parent, env=env)
+        if records:
+            _git(mirror, "update-index", "-z", "--index-info", env=env,
+                 data=b"\x00".join(records) + b"\x00")
+        return _git(mirror, "write-tree", env=env)
+
+
 def _rmtree_writable(path: Path) -> None:
     def onerror(func, p, exc):
         try:
@@ -1194,8 +1406,14 @@ def _kiro_runner(rc: RunContext, spec: Mapping[str, Any]) -> Runner:
     settings = containers_mod.ContainerSettings.from_config(values)
     limits = values["limits"]
     if not settings.agent_image:
-        # No agent image: kiro runs on this host with the snapshot as its cwd
-        # (development setups; the container is the defence in production).
+        # The container is the agent's defence: without an agent image kiro would run
+        # on this host. Only the organisation policy may allow that (development).
+        if not settings.allow_host_agent:
+            raise EnvironmentProblem(
+                "no agent image (containers.agent_image is empty): kiro does not run on "
+                "the host unless the organisation policy sets containers.allow_host_agent")
+        rc.on_note("kiro runs on the host without a container: containers.agent_image is "
+                   "empty and the organisation policy sets containers.allow_host_agent")
         return KiroRunner(values, cwd=rc.snapshot_dir, on_block=rc.on_block,
                           env=credentials.env_for("runner", values, environ=rc.env))
     plan = containers_mod.ContainerPlan.for_agent(
@@ -1233,27 +1451,91 @@ class _TornDown:
             containers_mod.teardown(self._run_id, state_root=self._state_root)
 
 
-class ContainerBuild:
-    """The build container (``containers.build_image``): gates and suite runs."""
+SUT_EXEC_DIR = "sut-exec"  # under the build root: the SUT's coverage output, mounted out
 
-    def __init__(self, rc: RunContext, settings: containers_mod.ContainerSettings):
+
+class _ExecClearingRunner:
+    """The build runner, clearing the SUT's exec files before each gates attempt
+    (its ``test-compile``), so no attempt reads an earlier attempt's coverage."""
+
+    def __init__(self, runner: Any, exec_dir: Path):
+        self._runner, self._exec_dir = runner, exec_dir
+
+    def run(self, command, timeout):
+        if "test-compile" in command:
+            for child in self._exec_dir.iterdir():
+                if child.is_dir() and not child.is_symlink():
+                    _rmtree_writable(child)
+                else:
+                    child.unlink(missing_ok=True)
+        return self._runner.run(command, timeout)
+
+    def __getattr__(self, name):
+        return getattr(self._runner, name)
+
+
+class ContainerBuild:
+    """The build container (``containers.build_image``) and, when configured, the
+    test services generated tests need (``containers.sut``, ``sut.db``,
+    ``sut.wiremock``) on the run's internal test network, each with
+    ``--dns 192.0.2.1``. The SUT's coverage directory is mounted out to
+    ``<build root>/sut-exec``, which the coverage reader reads (class files from
+    the gates' compile tree). Without the services, :attr:`generation_problem`
+    says why and the pipeline refuses generation before any prompt; suite runs
+    still work."""
+
+    def __init__(self, rc: RunContext, settings: containers_mod.ContainerSettings, *,
+                 docker: Any = None):
         self.rc = rc
         self.settings = settings
         self.workdir = rc.build_root
+        self.docker = docker
         self.plan = containers_mod.ContainerPlan.for_build(
             rc.run_id, rc.build_root, settings.build_image, settings.maven_repo or None,
             require_digest=settings.require_digest, maven_hosts=settings.maven_hosts,
             proxy_image=settings.proxy_image or None, state_root=settings.state_root or None)
+        self.service_plans: list[containers_mod.ContainerPlan] = []
+        self.generation_problem = settings.generation_problem()
         try:
-            containers_mod.run(self.plan)
+            containers_mod.run(self.plan, **self._docker_kw())
+            if self.generation_problem is None:
+                self._start_services()
         except Exception:
             self.close()
             raise
-        self.runner = gates.ContainerBuildRunner(self.plan)
-        # Assumption (open question): the JaCoCo CLI jar sits at this path in the build image.
-        self.coverage_reader = gates.JacocoCliReader("/opt/jacoco/jacococli.jar", rc.build_root)
+        runner = gates.ContainerBuildRunner(self.plan, **({"runner": docker} if docker else {}))
+        exec_dir = self.workdir / SUT_EXEC_DIR
+        self.runner = _ExecClearingRunner(runner, exec_dir) if exec_dir.is_dir() else runner
+        self.coverage_reader = gates.JacocoCliReader(
+            settings.jacoco_cli, rc.build_root,
+            exec_root=SUT_EXEC_DIR if self.generation_problem is None else None)
+        # Not wired in phase 1: the default branch's coverage baseline. The coverage
+        # gate then fails with no-baseline on a real build (see the fix report).
         self.base_coverage = None
         self.commands = gates.BuildCommands()
+
+    def _docker_kw(self) -> dict:
+        kw: dict[str, Any] = {"environ": self.rc.env}
+        if self.docker is not None:
+            kw["runner"] = self.docker
+        return kw
+
+    def _start_services(self) -> None:
+        s = self.settings
+        exec_dir = self.workdir / SUT_EXEC_DIR
+        exec_dir.mkdir(exist_ok=True)
+        os.chmod(exec_dir, 0o777)  # the SUT's own user writes there
+        for alias, svc, extra in (
+                ("db", s.db, {}), ("wiremock", s.wiremock, {}),
+                ("sut", s.sut, {"exec_mount": (exec_dir, s.sut.jacoco_exec_dir)})):
+            health = (f"http://sut:{svc.port}{svc.health_path}"
+                      if alias == "sut" and svc.health_path else None)
+            plan = containers_mod.ContainerPlan.for_service(
+                self.rc.run_id, alias, svc.image, env=dict(svc.env), user=svc.user or None,
+                require_digest=s.require_digest, health_url=health,
+                probe_from=self.plan.name if health else None, environ=self.rc.env, **extra)
+            self.service_plans.append(plan)
+            containers_mod.run(plan, **self._docker_kw())
 
     def run_tests(self, kind, targets, commit):
         tree = gates.new_tree_name("suite")
@@ -1280,7 +1562,9 @@ class ContainerBuild:
                 "skipped": skipped, "failed_tests": failed_tests}
 
     def close(self):
-        containers_mod.teardown(self.rc.run_id, state_root=self.settings.state_root or None)
+        kw = {"runner": self.docker} if self.docker is not None else {}
+        containers_mod.teardown(self.rc.run_id, state_root=self.settings.state_root or None,
+                                **kw)
 
 
 def default_build_factory(rc: RunContext) -> BuildEnvironment | None:
@@ -1309,9 +1593,11 @@ def run(trigger_event: Mapping[str, Any], ws: Workspace, cfg: LoadedConfig, *,
     r = _Run(event, ws, cfg, services, state_dir, env)
     status, code = "done", EXIT_OK
     plan_doc: dict | None = None
+    finished = False
     try:
         with r.exit_stack:
             r.done = r.artifacts.resume_point(r.run_id, r.head) or set()
+            r.seed_budget()
             try:
                 r.ledger.reclaim_expired()
             except LedgerUnavailable as exc:
@@ -1321,14 +1607,17 @@ def run(trigger_event: Mapping[str, Any], ws: Workspace, cfg: LoadedConfig, *,
                 r.progress("release-tag", event.get("tag") or "", "skipped",
                            "tag does not match triggers.release_tag_pattern")
                 r.write_cost()
+                finished = True
                 return RunResult(r.run_id, EXIT_OK, "not-a-release", r.head, notes=r.notes)
             r.ensure_ledger_ref()
             r.make_snapshot()
             saved = r.context_reuse()
             r.ctx = r.collect_context(saved)
             allowed = allowed_actions(r.ctx, r.values)
+            r.allowed = allowed
             r.rejected_record(allowed)
             plan_doc = r.make_plan_step(allowed)
+            r.plan_doc = plan_doc
             r.unjudged_record(plan_doc, allowed)
             r.load_gates()
             r.load_work_branch()
@@ -1341,9 +1630,11 @@ def run(trigger_event: Mapping[str, Any], ws: Workspace, cfg: LoadedConfig, *,
                 r.progress("backlog", "", "done")
             pr = r.pull_request()
             r.write_cost()
-            if r.budget.mode == "stopped" or (r.budget.refusal is not None
-                                              and r.budget.refusal.scope in ("run", "daily",
-                                                                             "monthly")):
+            finished = True
+            if r.trigger == "release_tag" and r.tests_failed:
+                # a release whose suite still fails (after triage, where it ran) fails CI
+                status, code = "tests-failed", EXIT_TESTS_FAILED
+            if _cap_stopped(r.budget):
                 status, code = "stopped", EXIT_CAP
             if r.environment_problems:
                 status, code = "environment", EXIT_ENVIRONMENT
@@ -1353,15 +1644,58 @@ def run(trigger_event: Mapping[str, Any], ws: Workspace, cfg: LoadedConfig, *,
             LedgerUnavailable, SnapshotError, CollectError, RulesError, RunnerError,
             containers_mod.ContainerError, ContextStoreError, OSError) as exc:
         r.notes.append(f"{type(exc).__name__}: {exc}")
-        try:
-            r.cap_records()
-            r.write_cost()
-        except Exception as inner:  # the records may be what failed
-            r.notes.append(f"cost not written: {inner}")
-        code = EXIT_CAP if r.budget.mode == "stopped" and isinstance(exc, RunnerError) \
-            else EXIT_ENVIRONMENT
+        r.notes += [p for p in r.environment_problems if p not in r.notes]
+        _salvage(r, plan_doc)
+        code = EXIT_CAP if (_cap_stopped(r.budget) and isinstance(exc, RunnerError)
+                            and not r.environment_problems) else EXIT_ENVIRONMENT
         return RunResult(r.run_id, code, "environment" if code == EXIT_ENVIRONMENT
                          else "stopped", r.head, r.work_branch, None, r.notes)
+    except BaseException:
+        # a bug or an interrupt: keep the backlog and the spend, then let it through
+        if not finished:
+            _salvage(r, plan_doc)
+        raise
+
+
+def _cap_stopped(budget: Budget) -> bool:
+    """Stopped by a cap (a ledger that could not be written is no cap)."""
+    refusal = budget.refusal
+    if refusal is not None and refusal.scope == "ledger":
+        return False
+    return budget.mode == "stopped" or (refusal is not None
+                                        and refusal.scope in ("run", "daily", "monthly"))
+
+
+def _salvage(r: "_Run", plan_doc: dict | None) -> None:
+    """After an error: the backlog (deferred targets, every planned generate target
+    not done, the plan's own backlog) and cost.json, each tried on its own."""
+    try:
+        r.cap_records()
+    except Exception as inner:  # the records may be what failed
+        r.notes.append(f"cap records not written: {inner}")
+    try:
+        queued = {(b["kind"], b["target"]) for b in r.backlog_add}
+        source = plan_doc["actions"] if plan_doc else [
+            {"kind": rank.kind, "targets": list(rank.targets)}
+            for rank in (getattr(r, "allowed", None).ranks if getattr(r, "allowed", None)
+                         else ())]
+        for action in source:
+            if action["kind"] not in GENERATION_KINDS:
+                continue
+            for target in action.get("targets") or []:
+                if (action["kind"], target) not in queued and \
+                        not r.is_done(action["kind"], target) and \
+                        (action["kind"], target) not in r.backlog_clear:
+                    r.backlog_add.append({"target": target, "kind": action["kind"],
+                                          "reason": "budget"})
+                    queued.add((action["kind"], target))
+        r.write_backlog(plan_doc)
+    except Exception as inner:
+        r.notes.append(f"backlog not written: {inner}")
+    try:
+        r.write_cost()
+    except Exception as inner:
+        r.notes.append(f"cost not written: {inner}")
 
 
 def _state_lock(state_dir: Path):
@@ -1384,8 +1718,10 @@ def run_trigger(*, repo: Path | str, remote: str | None, trigger: str, event: Ma
     ``repo`` is the caller's checkout (only its ``origin`` is read when ``remote``
     is None; nothing in it is executed or changed). ``state_dir`` keeps the
     mirror, progress buffer and git object stores between attempts of the same
-    run id (``resume``); by default ``$AGENTIC_BBTG_STATE_DIR/<run-id>`` or a
-    directory under the system temp dir.
+    run id; by default ``$AGENTIC_BBTG_STATE_DIR/<run-id>`` or a directory under
+    the system temp dir. ``resume`` is a no-op kept for callers: a run id on the
+    same commit always goes on from its progress, with the earlier attempts'
+    prompts, time and spend counted.
     """
     services = services or Services()
     env = dict(os.environ if env is None else env)

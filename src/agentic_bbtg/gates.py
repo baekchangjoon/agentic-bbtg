@@ -183,12 +183,28 @@ def _tail(text: str) -> str:
     return text if len(text) <= MAX_OUTPUT_CHARS else "…" + text[-MAX_OUTPUT_CHARS:]
 
 
+# Each build step runs as the leader of its own session (process group) in the
+# build container; when it ends, whatever it left running in that group (a
+# forked test JVM, a server a test started) is killed. The container's idle
+# process sits in another group and is never touched. The group id goes to a
+# file so that a step whose docker CLI timed out can be killed from outside.
+STEP_PIDFILE = "/tmp/agentic-bbtg-step.pid"
+STEP_SCRIPT = (f'setsid "$@" & pid=$!; echo "$pid" > {STEP_PIDFILE}; wait "$pid"; rc=$?; '
+               f'kill -KILL "-$pid" 2>/dev/null; rm -f {STEP_PIDFILE}; exit "$rc"')
+STEP_KILL_SCRIPT = (f'p=$(cat {STEP_PIDFILE} 2>/dev/null) && [ -n "$p" ] && '
+                    f'kill -KILL "-$p" 2>/dev/null; rm -f {STEP_PIDFILE}; exit 0')
+STEP_NAME = "agentic-bbtg-step"
+
+
 class ContainerBuildRunner:
     """Runs build commands in the run's build container (``docker exec``).
 
     The container is started (:func:`containers.run`) and torn down by the
-    caller. A timeout kills only the docker CLI; the caller's teardown removes
-    the container and whatever still runs in it.
+    caller. Every command runs as ``sh -c STEP_SCRIPT`` (``setsid``): its own
+    process group, killed when the command ends, so no test process outlives
+    its step and leaks into the next GREEN run. A timeout kills the docker CLI
+    and then the step's group in the container (``STEP_KILL_SCRIPT``). The
+    build image needs ``sh`` and ``setsid`` (util-linux or busybox).
     """
 
     def __init__(self, plan: containers_mod.ContainerPlan,
@@ -201,15 +217,24 @@ class ContainerBuildRunner:
         self.clock = clock
 
     def run(self, command: Sequence[str], timeout: float) -> BuildResult:
-        argv = self.plan.exec_argv(command)
+        cmd = containers_mod._check_command(command, "build command")
+        argv = self.plan.exec_argv(["sh", "-c", STEP_SCRIPT, STEP_NAME, *cmd])
         start = self.clock()
         try:
             res = self.runner(argv, timeout)
         except containers_mod.ContainerError as exc:
             timed_out = "timed out" in str(exc)
+            self._kill_step()
             return BuildResult(-1, str(exc), self.clock() - start, timed_out)
         out = (res.stdout or "") + (res.stderr or "")
         return BuildResult(res.returncode, _tail(out), self.clock() - start)
+
+    def _kill_step(self) -> None:
+        """Kill the process group of a step whose docker CLI was stopped."""
+        try:
+            self.runner(self.plan.exec_argv(["sh", "-c", STEP_KILL_SCRIPT]), 60.0)
+        except containers_mod.ContainerError:
+            pass  # the teardown removes the container and everything in it
 
 
 _LOCAL_ENV_KEEP = ("PATH", "HOME", "JAVA_HOME", "M2_HOME", "MAVEN_HOME", "MAVEN_OPTS",
@@ -553,10 +578,18 @@ class JacocoCliReader:
     """
 
     def __init__(self, cli_jar: str, root: Path | str, *, exec_dir: str = "target/pjacoco",
-                 classfiles: str = "target/classes", java: str = "java", timeout: float = 600.0):
+                 classfiles: str = "target/classes", java: str = "java", timeout: float = 600.0,
+                 exec_root: str | None = None):
         self.cli_jar = cli_jar
         self.root = Path(root)
         self.exec_dir = exec_dir.strip("/")
+        # exec_root: a directory of the build root (relative) that holds every
+        # <test id>.exec, whatever tree ran: the SUT's own coverage output
+        # (REST black-box tests are measured in the SUT's JVM, not in surefire's).
+        if exec_root is not None and (not isinstance(exec_root, str)
+                                      or not _TREE.fullmatch(exec_root)):
+            raise CoverageError(f"bad exec root {str(exec_root)[:120]!r}")
+        self.exec_root = exec_root
         self.classfiles = classfiles.strip("/")
         self.java = java
         self.timeout = timeout
@@ -580,13 +613,13 @@ class JacocoCliReader:
             raise CoverageError(f"bad classes tree {str(classes_tree)[:120]!r}")
         out: dict[str, Coverage | None] = {}
         for n, tid in enumerate(ids, 1):
-            exec_rel = f"{tree}/{module}{self.exec_dir}/{tid}.exec"
+            where = self.exec_root or f"{tree}/{module}{self.exec_dir}"
+            exec_rel = f"{where}/{tid}.exec"
             try:
                 present = _exists_in_tree(self.root, exec_rel)
             except OSError as exc:
                 raise CoverageError(f"{tid}: {exc}") from None
-            if not present or not self._complete(
-                    tid, f"{tree}/{module}{self.exec_dir}/{tid}.json"):
+            if not present or not self._complete(tid, f"{where}/{tid}.json"):
                 out[tid] = None
                 continue
             # in the tree root: the CLI does not create directories; the name is

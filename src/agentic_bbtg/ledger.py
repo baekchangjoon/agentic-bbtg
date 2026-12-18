@@ -281,6 +281,18 @@ class Ledger:
                   and (month is None or ("monthly" in r.scope and _month(r) == month))]
         return {u: round(sum(self._value(r, u, now) for r in chosen), 9) for u in UNITS}
 
+    def run_entries(self, run_id: str) -> tuple[Reservation, ...]:
+        """The entries of one run's ref (none when it has no ref yet).
+        LedgerUnavailable when the ref cannot be read."""
+        ref = RUNS_PREFIX + run_id
+        try:
+            snap = self._store(ref).read()
+        except GitStoreError as exc:
+            raise LedgerUnavailable(f"cannot read {ref}: {exc}") from exc
+        if not snap.sha:
+            return ()
+        return self._parse(snap.files.get(self._path), ref)
+
     def reclaim_expired(self, now: datetime | None = None) -> int:
         """Remove expired unsettled reservations from all run refs; returns how many.
 

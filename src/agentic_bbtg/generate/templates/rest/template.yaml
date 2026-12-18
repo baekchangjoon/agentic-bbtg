@@ -22,7 +22,7 @@
 # it carries the generator marker with the same origin (and case, for stubs);
 # a hand-written file is never replaced.
 kind: rest
-version: "1.1.0"
+version: "1.2.0"
 isolation_key: RUN_ID
 parallel: true
 coverage_link: pjacoco-restassured

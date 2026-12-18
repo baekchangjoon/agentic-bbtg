@@ -70,8 +70,8 @@ from __future__ import annotations
 import math
 import threading
 from dataclasses import dataclass, field, replace
-from datetime import datetime
-from typing import Any, Callable, Mapping
+from datetime import datetime, timedelta
+from typing import Any, Callable, Iterable, Mapping
 
 from agentic_bbtg import schemas
 from agentic_bbtg.config.load import LoadedConfig, cap_key
@@ -169,6 +169,24 @@ class Budget:
         self.read_requests = 0
         self.charged = {u: 0.0 for u in MONEY_UNITS}
         self.unknown: set[str] = set()  # units with spend of unknown amount
+
+    def seed(self, *, prompts: int = 0, read_requests: int = 0, seconds: float = 0.0,
+             charged: Mapping[str, float] | None = None,
+             unknown: Iterable[str] = ()) -> None:
+        """Carry an earlier attempt of the same run (resume): its prompts, read
+        requests, run time and spend count against this attempt's caps and go
+        into its ``cost.json``. Call before the first prompt."""
+        with self._lock:
+            if self._active is not None:
+                raise RuntimeError("seed before the first prompt")
+            self.prompts = max(self.prompts, int(prompts))
+            self.read_requests = max(self.read_requests, int(read_requests))
+            if seconds and seconds > 0:
+                self._start = self._start - timedelta(seconds=float(seconds))
+            for unit, amount in (charged or {}).items():
+                if unit in MONEY_UNITS and amount is not None:
+                    self.charged[unit] = max(self.charged[unit], float(amount))
+            self.unknown |= {u for u in unknown if u in MONEY_UNITS}
 
     # ------------------------------------------------------------ state
     @property
@@ -467,6 +485,15 @@ class Budget:
                     self._material(CapReached(r.unit, "reservation", r.amount, actual,
                                               f"turn cost {actual:g} {r.unit}, reserved "
                                               f"{r.amount:g}", "none"))
+            # A turn cut past its reservation may still leave the run over its own
+            # cap (the ledger allowed the reservation, not the overrun): stop.
+            for unit in sorted({r.unit for r, _ in actuals}):
+                cap = self._money_caps(unit)["per_run"]
+                if cap is not None and self.charged[unit] > float(cap) + _EPS:
+                    self._refuse(CapReached(unit, "run", cap, self.charged[unit],
+                                            f"run {unit} {self.charged[unit]:g} is over the "
+                                            f"per-run cap {cap:g} after a turn; run stopped",
+                                            "stop"))
 
     def _cost(self, usage: Usage, unit: str) -> float | None:
         """Cost of ``usage`` in ``unit``, or None when it cannot be measured."""

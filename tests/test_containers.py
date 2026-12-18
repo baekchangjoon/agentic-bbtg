@@ -1726,3 +1726,200 @@ def test_default_state_roots_pass_the_bind_check(snap, work, root):
 def test_own_state_exemption_is_narrow(snap, state, src):
     with pytest.raises(ContainerError):
         C._check_argv(_agent_argv_with(snap, state, "-v", f"{src}:/h"), "agent", None)
+
+
+# --- test services: SUT, database, WireMock (Task 23 review 9) ------------------------
+
+SUT_IMG = "registry.example.com/sut@" + "sha256:" + "e" * 64
+DB_IMG = "registry.example.com/db@" + "sha256:" + "f" * 64
+WM_IMG = "registry.example.com/wiremock@" + "sha256:" + "1" * 64
+
+
+def _service_run(plan):
+    [argv] = [s.argv for s in plan.steps if s.kind == "docker"]
+    return argv
+
+
+@pytest.mark.parametrize("alias", ["sut", "db", "wiremock"])
+def test_service_on_the_internal_test_network_with_dns_going_nowhere(alias, work):
+    plan = ContainerPlan.for_service(RUN, alias, SUT_IMG, environ={})
+    argv = _service_run(plan)
+    assert argv[:3] == ("docker", "run", "--detach") or list(argv[:3]) == [
+        "docker", "run", "--detach"]
+    assert flag_values(argv, "--network") == [f"agentic-bbtg-{RUN}-test"]
+    assert flag_values(argv, "--network-alias") == [alias]
+    assert flag_values(argv, "--dns") == [C.BLACKHOLE_DNS]
+    assert "no-new-privileges" in flag_values(argv, "--security-opt")
+    assert f"agentic-bbtg.role=service" in flag_values(argv, "--label")
+    assert f"agentic-bbtg.run={RUN}" in flag_values(argv, "--label")
+    assert not any(a in ("-p", "--publish", "-P", "--publish-all") or
+                   a.startswith("--publish") for a in argv)
+    [net] = [s for s in plan.steps if s.kind == "ensure-network"]
+    assert net.internal is True and net.network == f"agentic-bbtg-{RUN}-test"
+    assert argv[-1] == SUT_IMG
+
+
+def test_service_exec_mount_user_env_and_health(work):
+    plan = ContainerPlan.for_service(
+        RUN, "sut", SUT_IMG, env={"SPRING_PROFILES_ACTIVE": "test", "DB_PASSWORD": "test-only"},
+        exec_mount=(work, "/coverage"), user="1000:1000",
+        health_url="http://sut:8080/actuator/health", probe_from="agentic-bbtg-run-1-build",
+        environ={"GITHUB_TOKEN": "ghp_not_this_one_000"})
+    argv = _service_run(plan)
+    assert flag_values(argv, "--volume") == [f"{work}:/coverage"]
+    assert flag_values(argv, "--user") == ["1000:1000"]
+    assert flag_values(argv, "--cap-drop") == ["ALL"]
+    assert set(flag_values(argv, "--env")) == {"SPRING_PROFILES_ACTIVE=test",
+                                               "DB_PASSWORD=test-only"}
+    [wait] = [s for s in plan.steps if s.kind == "wait"]
+    assert list(wait.argv) == ["docker", "exec", "agentic-bbtg-run-1-build", "curl", "-fsS",
+                               "--max-time", "5", "-o", "/dev/null",
+                               "http://sut:8080/actuator/health"]
+
+
+def test_service_refuses_host_credentials_bad_names_and_publishing(work):
+    with pytest.raises(ContainerError, match="carries the value of GITHUB_TOKEN"):
+        ContainerPlan.for_service(RUN, "db", DB_IMG, env={"X": "pre-ghp_secret_value_1"},
+                                  environ={"GITHUB_TOKEN": "ghp_secret_value_1"})
+    with pytest.raises(ContainerError, match="unknown service"):
+        ContainerPlan.for_service(RUN, "cache", DB_IMG, environ={})
+    with pytest.raises(ContainerError):
+        ContainerPlan.for_service(RUN, "db", "mysql:8", environ={})  # not pinned
+    with pytest.raises(ContainerError):
+        ContainerPlan.for_service(RUN, "sut", SUT_IMG, health_url="http://sut/x", environ={})
+    with pytest.raises(ContainerError):
+        C._check_argv(["docker", "run", "--name", "x", "--label", f"agentic-bbtg.run={RUN}",
+                       "--label", "agentic-bbtg.role=service", "--network",
+                       f"agentic-bbtg-{RUN}-test", "--dns", C.BLACKHOLE_DNS,
+                       "--security-opt", "no-new-privileges", "-p", "8080:8080", SUT_IMG],
+                      "service", None)
+
+
+def _sut_cfg(**sut):
+    cfg = load_defaults()
+    cfg["containers"]["build_image"] = BUILD_IMG
+    cfg["containers"]["sut"] = {"image": SUT_IMG, "port": 8080, "health_path": "/health",
+                                "jacoco_exec_dir": "/coverage", "user": "1000:1000",
+                                "env": {"SPRING_PROFILES_ACTIVE": "test"},
+                                "db": {"image": DB_IMG, "port": 3306,
+                                       "jdbc_url": "jdbc:mysql://db:3306/app"},
+                                "wiremock": {"image": WM_IMG, "port": 8080}, **sut}
+    return cfg
+
+
+def test_settings_read_the_services_and_say_what_generation_lacks():
+    s = ContainerSettings.from_config(_sut_cfg())
+    assert s.generation_problem() is None
+    assert (s.sut.image, s.sut.jacoco_exec_dir, s.db.jdbc_url) == (SUT_IMG, "/coverage",
+                                                                    "jdbc:mysql://db:3306/app")
+    assert s.allow_host_agent is False
+    bare = ContainerSettings.from_config(load_defaults())
+    problem = bare.generation_problem()
+    assert "containers.sut.image" in problem and "containers.sut.db.image" in problem
+    assert "containers.sut.wiremock.image" in problem
+    with pytest.raises(ContainerError, match="jdbc_url"):
+        ContainerSettings.from_config(_sut_cfg(db={"image": DB_IMG,
+                                                   "jdbc_url": "jdbc:mysql://evil.example/x"}))
+    with pytest.raises(ContainerError, match="jacoco_exec_dir"):
+        ContainerSettings.from_config(_sut_cfg(jacoco_exec_dir="coverage"))
+
+
+@pytest.fixture
+def nonroot(monkeypatch):
+    """The build container runs as the orchestrator's user, never root."""
+    if os.getuid() == 0 or os.getgid() == 0:
+        monkeypatch.setattr(os, "getuid", lambda: 1000)
+        monkeypatch.setattr(os, "getgid", lambda: 1000)
+
+
+def _rc(tmp_path, cfg):
+    from agentic_bbtg import pipeline
+    root = tmp_path / "build"
+    root.mkdir()
+    return pipeline.RunContext(run_id=RUN, values=cfg, trigger="pr", requester="member",
+                               snapshot_dir=tmp_path, state_dir=tmp_path, build_root=root,
+                               mirror=tmp_path, head="a" * 40, on_block=lambda m: None,
+                               env={})
+
+
+def test_container_build_starts_db_wiremock_and_sut_and_reads_the_sut_exec_dir(tmp_path, nonroot):
+    from agentic_bbtg import pipeline
+    fake = FakeDocker()
+    cfg = _sut_cfg()
+    rc = _rc(tmp_path, cfg)
+    build = pipeline.ContainerBuild(rc, ContainerSettings.from_config(cfg), docker=fake)
+    assert build.generation_problem is None
+    started = [c for c in fake.calls if c[:2] == ("docker", "run")]
+    names = [_opts(c[2:])[0]["--name"][0] for c in started]
+    assert names == [f"agentic-bbtg-{RUN}-build", f"agentic-bbtg-{RUN}-db",
+                     f"agentic-bbtg-{RUN}-wiremock", f"agentic-bbtg-{RUN}-sut"]
+    for c in started[1:]:
+        assert flag_values(c, "--dns") == [C.BLACKHOLE_DNS]
+        assert flag_values(c, "--network") == [f"agentic-bbtg-{RUN}-test"]
+    sut = started[-1]
+    assert flag_values(sut, "--volume") == [f"{rc.build_root / 'sut-exec'}:/coverage"]
+    # the SUT is polled from the build container before tests run
+    assert ("docker", "exec", f"agentic-bbtg-{RUN}-build", "curl", "-fsS", "--max-time", "5",
+            "-o", "/dev/null", "http://sut:8080/health") in fake.calls
+    assert build.coverage_reader.exec_root == "sut-exec"
+    assert build.coverage_reader.cli_jar == "/opt/jacoco/jacococli.jar"
+    # a gates attempt (its test-compile) starts with no exec file of an earlier one
+    stale = rc.build_root / "sut-exec" / "old.exec"
+    stale.write_bytes(b"x")
+    build.runner.run(["mvn", "-B", "-f", "t/pom.xml", "test-compile"], 60)
+    assert not stale.exists()
+    build.close()
+    assert not fake.containers and not fake.networks
+
+
+def test_container_build_without_services_starts_only_the_build_container(tmp_path, nonroot):
+    from agentic_bbtg import pipeline
+    fake = FakeDocker()
+    cfg = load_defaults()
+    cfg["containers"]["build_image"] = BUILD_IMG
+    rc = _rc(tmp_path, cfg)
+    build = pipeline.ContainerBuild(rc, ContainerSettings.from_config(cfg), docker=fake)
+    assert "containers.sut.image" in build.generation_problem
+    started = [c for c in fake.calls if c[:2] == ("docker", "run")]
+    assert len(started) == 1 and build.coverage_reader.exec_root is None
+    build.close()
+
+
+def test_container_build_tears_down_when_a_service_fails(tmp_path, nonroot):
+    from agentic_bbtg import pipeline
+    fake = FakeDocker()
+    fake.fail[("docker", "run", "--detach", "--name", f"agentic-bbtg-{RUN}-sut")] = R(
+        125, stderr="no such image")
+    cfg = _sut_cfg()
+    with pytest.raises(ContainerError, match="no such image"):
+        pipeline.ContainerBuild(_rc(tmp_path, cfg), ContainerSettings.from_config(cfg),
+                                docker=fake)
+    assert any(c[:2] == ("docker", "run") and f"agentic-bbtg-{RUN}-db" in c
+               for c in fake.calls)
+    assert not fake.containers and not fake.networks
+
+
+@pytest.mark.docker
+def test_real_services_have_no_dns_and_no_published_port(real_docker, real_run_id, tmp_path):
+    """Needs images that stay up (AGENTIC_BBTG_TEST_SERVICE_IMAGE, e.g. a pinned
+    WireMock image with nslookup); skipped without it."""
+    ref = os.environ.get("AGENTIC_BBTG_TEST_SERVICE_IMAGE")
+    if not ref:
+        pytest.skip("AGENTIC_BBTG_TEST_SERVICE_IMAGE is not set")
+    image = _pinned(ref)
+    plan = ContainerPlan.for_service(real_run_id, "wiremock", image)
+    try:
+        run(plan)
+        name = plan.name
+        ports = subprocess.run(["docker", "port", name], capture_output=True, text=True,
+                               timeout=60)
+        assert ports.stdout.strip() == ""
+        res = subprocess.run(["docker", "exec", name, "sh", "-c", _DNS_PROBE],
+                             capture_output=True, text=True, timeout=120)
+        _assert_no_dns(res.stdout)
+        inspect = subprocess.run(["docker", "network", "inspect", "--format",
+                                  "{{.Internal}}", f"agentic-bbtg-{docker_key(real_run_id)}-test"],
+                                 capture_output=True, text=True, timeout=60)
+        assert inspect.stdout.strip() == "true"
+    finally:
+        teardown(real_run_id, state_root=_state())

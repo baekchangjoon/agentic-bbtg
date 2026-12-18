@@ -153,6 +153,26 @@ containers:                     # 실행별 컨테이너와 네트워크 허용 
   maven_repo: ""                # 빌드 컨테이너에 읽기 전용으로 붙일 로컬 Maven 저장소 디렉터리(선택). URL은 안 됨
   maven_hosts: []               # 빌드 컨테이너가 빌드 전용 이그레스 프록시로 닿을 Maven 저장소 호스트. 비우면 밖으로 못 나감
   state_root: ""                # 프록시 설정·모델 키 파일을 둘 사용자 전용(0700) 디렉터리. 비우면 $XDG_RUNTIME_DIR 또는 /dev/shm
+  allow_host_agent: false       # agent_image가 비었을 때 kiro를 이 호스트에서 돌려도 되는지(개발용). false면 실행 거부(종료 코드 4)
+  jacoco_cli: /opt/jacoco/jacococli.jar   # 빌드 이미지 안 JaCoCo CLI jar 경로
+  sut:                          # 생성 테스트가 부르는 테스트 서비스. 시험 네트워크(--internal, --dns 192.0.2.1)에만 붙고 밖으로 못 나감
+    image: ""                   # SUT 이미지(digest 고정). 비우면 생성하지 않음(종료 코드 4)
+    port: 8080                  # 생성 테스트는 http://sut:<port> 로 부름
+    health_path: ""             # 비우지 않으면 빌드 컨테이너에서 http://sut:<port><health_path> 가 응답할 때까지 기다림
+    jacoco_exec_dir: ""         # SUT 안에서 pjacoco 에이전트가 <test id>.exec 를 쓰는 디렉터리(절대 경로). 빌드 루트의 sut-exec로 꺼냄
+    user: ""                    # uid:gid(루트 아님). 주면 --cap-drop ALL
+    env: {}                     # 시험용 설정 값. 이 호스트의 자격 증명 값은 담을 수 없음
+    db:
+      image: ""                 # 시험용 DB 이미지(digest 고정), 별칭 db
+      port: 3306
+      jdbc_url: "jdbc:mysql://db:3306/app"   # 생성 테스트가 붙는 주소(호스트는 db)
+      user: ""
+      env: {}
+    wiremock:
+      image: ""                 # WireMock 이미지(digest 고정), 별칭 wiremock
+      port: 8080
+      user: ""
+      env: {}
 bbtg:                           # 외부 bbtg 체크아웃에서 분석 스크립트를 부른다(복사하지 않음). 조직 정책에서만 바꾼다
   home: ""                      # bbtg 체크아웃의 절대 경로. 비우면 bbtg 도구를 부르지 않음
   expected_commit: ""           # 고정 커밋(전체 40자 sha). git rev-parse HEAD와 같아야 함. 비우면 검사하지 않음(경고)

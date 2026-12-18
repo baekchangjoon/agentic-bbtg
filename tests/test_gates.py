@@ -915,6 +915,36 @@ def test_jacoco_cli_reader_builds_one_report_per_test(tmp_path):
     assert cmd[cmd.index("--classfiles") + 1] == "c-0123456789abcdef/target/classes"
 
 
+def test_jacoco_cli_reader_reads_the_sut_exec_dir_with_compile_tree_classes(tmp_path):
+    """REST black-box tests are measured in the SUT's JVM: its exec files are mounted
+    out to one directory of the build root, whatever tree ran (Task 23 review 9)."""
+    work = tmp_path / "work"
+    tree = "t-0123456789abcdef"
+    (work / tree / "target" / "pjacoco").mkdir(parents=True)
+    (work / tree / "target" / "pjacoco" / f"{TEST_IDS[1]}.exec").write_bytes(b"x")  # ignored
+    (work / "sut-exec").mkdir()
+    (work / "sut-exec" / f"{TEST_IDS[0]}.exec").write_bytes(b"\x01\xc0\xc0")
+    calls = []
+
+    class R:
+        def run(self, command, timeout):
+            calls.append(list(command))
+            out = command[command.index("--xml") + 1]
+            (work / out).write_bytes(JACOCO_XML)
+            return gates.BuildResult(returncode=0)
+
+    reader = gates.JacocoCliReader(cli_jar="/opt/jacoco/jacococli.jar", root=work,
+                                   exec_root="sut-exec")
+    got = reader.read(R(), tree, "", TEST_IDS, classes_tree="c-0123456789abcdef")
+    assert got[TEST_IDS[0]].lines and got[TEST_IDS[1]] is None
+    [cmd] = calls
+    assert cmd[4] == f"sut-exec/{TEST_IDS[0]}.exec"
+    assert cmd[cmd.index("--classfiles") + 1] == "c-0123456789abcdef/target/classes"
+    for bad in ("/abs", "../up", "a b"):
+        with pytest.raises(gates.CoverageError):
+            gates.JacocoCliReader(cli_jar="/x.jar", root=work, exec_root=bad)
+
+
 @pytest.mark.parametrize("bad", ["a/b#c", "Foo#..", "Foo", "#x", "a.b#c d"])
 def test_bad_test_ids_are_refused(bad, tmp_path):
     reader = gates.JacocoCliReader(cli_jar="/x.jar", root=tmp_path)
@@ -943,12 +973,47 @@ def test_container_build_runner_uses_the_build_plan(tmp_path):
     assert res.returncode == 0 and "BUILD SUCCESS" in res.output
     [(argv, timeout)] = seen
     assert argv[:5] == ["docker", "exec", "--workdir", "/work", plan.name]
-    assert argv[5:] == ["mvn", "-B", "-f", "t/pom.xml", "test-compile"] and timeout == 600
+    # each step runs in its own process group (setsid), killed when the step ends
+    assert argv[5:9] == ["sh", "-c", gates.STEP_SCRIPT, gates.STEP_NAME]
+    assert argv[9:] == ["mvn", "-B", "-f", "t/pom.xml", "test-compile"] and timeout == 600
+
+    calls = []
 
     def slow(argv, timeout):
-        raise containers.ContainerError("docker exec timed out")
+        calls.append(list(argv))
+        if len(calls) == 1:
+            raise containers.ContainerError("docker exec timed out")
+        return Res()
 
     assert gates.ContainerBuildRunner(plan, runner=slow).run(["mvn"], 1).timed_out
+    # the timed-out step's group is killed in the container; the container stays
+    assert calls[1][:5] == ["docker", "exec", "--workdir", "/work", plan.name]
+    assert calls[1][5:] == ["sh", "-c", gates.STEP_KILL_SCRIPT]
+
+
+def test_step_script_kills_the_steps_group_but_not_the_shell(tmp_path):
+    """The wrapper, run here with sh: a background child the step leaves behind is
+    killed when the step ends; the caller (the container's idle process) is not."""
+    import shutil
+    if not shutil.which("setsid"):
+        pytest.skip("setsid not on this machine")
+    pidfile = tmp_path / "child.pid"
+    script = gates.STEP_SCRIPT.replace(gates.STEP_PIDFILE, str(tmp_path / "step.pid"))
+    step = f"sleep 300 & echo $! > {pidfile}; exit 3"
+    res = subprocess.run(["sh", "-c", script, gates.STEP_NAME, "sh", "-c", step],
+                         capture_output=True, text=True, timeout=60)
+    assert res.returncode == 3
+    child = int(pidfile.read_text())
+    import time as _t
+    for _ in range(50):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        _t.sleep(0.1)
+    else:
+        pytest.fail("the step's leftover child is still running")
+    assert not (tmp_path / "step.pid").exists()
 
 
 def test_run_gates_takes_a_build_plan(repo, base, tpl, tmp_path):

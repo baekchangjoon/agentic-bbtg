@@ -287,8 +287,10 @@ def test_cap_overrun_bounded_by_one_interval(bare_remote, tmp_path, unit):
     spent = ledger.totals()[unit]
     assert spent > cap
     assert spent - cap <= increment + 1e-9  # bounded by one metering interval
-    assert [m["scope"] for m in budget.materials] == ["reservation", "reservation"]
-    # (one at the cut while metering, one for the overrun found at settle)
+    assert [m["scope"] for m in budget.materials] == ["reservation", "reservation", "run"]
+    # (one at the cut while metering, one for the overrun found at settle, and the
+    # run cap: the settled spend is over it, so the run stops at once)
+    assert budget.mode == "stopped" and budget.refusal.scope == "run"
     nxt = budget.before_prompt({unit: 0.01})
     assert isinstance(nxt, CapReached) and (nxt.unit, nxt.scope) == (unit, "run")
     assert budget.mode == "stopped"
@@ -677,3 +679,28 @@ def test_unknown_unreserved_spend_is_recorded_as_unknown(bare_remote, tmp_path):
     assert doc["totals"]["usd"] is None
     assert doc["totals"]["credits"] == 0.5
     assert doc["cap_reached"] == "usd"
+
+
+def test_seed_carries_an_earlier_attempt(bare_remote, tmp_path):
+    """Resume (Task 23 review 3): the earlier attempt's prompts, reads, time and
+    spend count against this attempt's caps and go into its cost.json."""
+    cfg = _cfg(limits__prompts_per_run=3)
+    first, ledger = _make(bare_remote, tmp_path, cfg)
+    for _ in range(2):
+        assert not isinstance(first.before_prompt({"credits": 1}), CapReached)
+        first.after_prompt(_turn(1.0, reads=4))
+    entries = ledger.run_entries("run-1")
+    assert len(entries) == 2 and sum(e.settled_amount for e in entries) == 2.0
+    assert ledger.run_entries("run-other") == ()
+
+    clock = Clock()
+    again, _ = _make(bare_remote, tmp_path, cfg, clock=clock, run_id="run-1")
+    again.seed(prompts=2, read_requests=8, seconds=600, charged={"credits": 2.0})
+    s = again.summary()["totals"]
+    assert (s["prompts"], s["read_requests"], s["credits"]) == (2, 8, 2.0)
+    assert s["seconds"] >= 600
+    assert not isinstance(again.before_prompt({"credits": 1}), CapReached)
+    again.after_prompt(_turn(1.0))
+    cap = again.before_prompt({"credits": 1})
+    assert isinstance(cap, CapReached) and (cap.unit, cap.scope) == ("prompts", "run")
+    assert again.summary()["totals"]["prompts"] == 3

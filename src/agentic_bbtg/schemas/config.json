@@ -320,7 +320,42 @@
         "registry_hosts": {"$ref": "#/$defs/unique_strings"},
         "maven_repo": {"type": "string"},
         "maven_hosts": {"$ref": "#/$defs/unique_strings"},
-        "state_root": {"type": "string"}
+        "state_root": {"type": "string"},
+        "allow_host_agent": {"type": "boolean"},
+        "jacoco_cli": {"type": "string"},
+        "sut": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "image": {"type": "string"},
+            "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+            "health_path": {"type": "string"},
+            "jacoco_exec_dir": {"type": "string"},
+            "user": {"type": "string"},
+            "env": {"type": "object", "additionalProperties": {"type": ["string", "number", "boolean"]}},
+            "db": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "image": {"type": "string"},
+                "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                "jdbc_url": {"type": "string"},
+                "user": {"type": "string"},
+                "env": {"type": "object", "additionalProperties": {"type": ["string", "number", "boolean"]}}
+              }
+            },
+            "wiremock": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "image": {"type": "string"},
+                "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                "user": {"type": "string"},
+                "env": {"type": "object", "additionalProperties": {"type": ["string", "number", "boolean"]}}
+              }
+            }
+          }
+        }
       }
     },
     "bbtg": {

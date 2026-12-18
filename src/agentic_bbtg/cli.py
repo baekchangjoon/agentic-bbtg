@@ -29,10 +29,13 @@ def _not_implemented(args: argparse.Namespace) -> int:
 
 EXIT_USAGE = 2
 
+RUN_EPILOG = ("exit codes: 0 done; 1 a release run whose suite still has failing tests; "
+              "2 bad arguments; 4 environment problem (git, ledger, records, build "
+              "environment, runner setup, pull request); 5 stopped by a cap.")
+
 
 def _run(args: argparse.Namespace) -> int:
-    """``run``: one trigger end to end (exit 0 done, 2 bad arguments, 4 environment
-    problem, 5 stopped by a cap)."""
+    """``run``: one trigger end to end (see RUN_EPILOG for the exit codes)."""
     import json
     from pathlib import Path
 
@@ -81,7 +84,8 @@ def _add_run_arguments(cmd: argparse.ArgumentParser) -> None:
     cmd.add_argument("--org-policy", dest="org_policy", help="the organisation policy (YAML)")
     cmd.add_argument("--run-id", dest="run_id")
     cmd.add_argument("--resume", action="store_true",
-                     help="go on from the run's progress (the same commit resumes anyway)")
+                     help="no-op, kept for scripts: a run id on the same commit always "
+                          "goes on from its progress")
     cmd.add_argument("--state-dir", dest="state_dir",
                      help="where the run keeps its mirror and buffers between attempts")
     pr = cmd.add_mutually_exclusive_group()
@@ -98,7 +102,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
     for name, help_text in SUBCOMMANDS.items():
-        cmd = sub.add_parser(name, help=help_text, description=help_text)
+        cmd = sub.add_parser(name, help=help_text, description=help_text,
+                             epilog=RUN_EPILOG if name == "run" else None)
         if name == "run":
             _add_run_arguments(cmd)
             cmd.set_defaults(handler=_run)

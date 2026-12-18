@@ -253,6 +253,9 @@ def classify_requester(event: Mapping[str, Any], cfg: Mapping | LoadedConfig) ->
         return "member"
     if event.get("fork"):
         return "external"
+    if event.get("author_kind") == "bot":
+        # the event says a bot asked: a bot, listed in trust.bots or not (never member)
+        return "bot"
     actor = event.get("actor")
     if not isinstance(actor, str) or not actor:
         return "external"

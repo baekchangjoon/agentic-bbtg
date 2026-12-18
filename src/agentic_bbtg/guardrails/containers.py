@@ -128,13 +128,15 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from agentic_bbtg.guardrails.credentials import (CredentialLeak, assert_no_credentials,
-                                                 env_for)
+                                                 env_for, is_credential_name)
 
 PREFIX = "agentic-bbtg"
 LABEL_RUN = "agentic-bbtg.run"
 LABEL_ROLE = "agentic-bbtg.role"
 SIDECAR_MODES = ("rootless", "sysbox", "privileged")
-ROLES = ("agent", "build", "proxy", "sidecar")
+ROLES = ("agent", "build", "proxy", "sidecar", "service")
+SERVICE_ALIASES = ("sut", "db", "wiremock")
+SERVICE_STEP_TIMEOUT = 600.0
 
 AGENT_USER = "10001:10001"
 PROXY_USER = "65534:65534"
@@ -426,6 +428,8 @@ def _check_argv(argv: Sequence[str], role: str, mode: str | None) -> tuple[str, 
             _check_mount_source(nxt.split(":", 1)[0], "mount")
         if a == "--mount":
             _check_mount_spec(nxt, "mount")
+        if t[:2] == ["docker", "run"] and a in ("-p", "--publish", "-P", "--publish-all"):
+            raise ContainerError("no container of a run publishes a port to the host")
         if a == "--env-file":
             env_files += 1
             if role != "agent":
@@ -442,6 +446,14 @@ def _check_argv(argv: Sequence[str], role: str, mode: str | None) -> tuple[str, 
                 raise ContainerError(f"{role} container needs --cap-drop ALL")
             if ("--security-opt", "no-new-privileges") not in pairs:
                 raise ContainerError(f"{role} container needs no-new-privileges")
+        if role == "service":
+            if ("--dns", BLACKHOLE_DNS) not in pairs:
+                raise ContainerError(f"service container needs --dns {BLACKHOLE_DNS}")
+            if ("--security-opt", "no-new-privileges") not in pairs:
+                raise ContainerError("service container needs no-new-privileges")
+            nets = [v for f, v in pairs if f == "--network"]
+            if len(nets) != 1 or not nets[0].endswith("-test"):
+                raise ContainerError("a service container joins its run's test network only")
         if role == "sidecar" and mode == "rootless":
             users = [v for f, v in pairs if f == "--user"]
             if len(users) != 1:
@@ -764,6 +776,87 @@ class ContainerPlan:
         return cls(run_id, n.key, "sidecar", name, argv, tuple(steps), env, images,
                    hosts, mode, str(state), "", proxy)
 
+
+    # --------------------------------------------------------------- services
+
+    @classmethod
+    def for_service(cls, run_id: str, alias: str, image: str, *,
+                    env: Mapping[str, str] | None = None,
+                    exec_mount: tuple[str | os.PathLike, str] | None = None,
+                    user: str | None = None, require_digest: bool = True,
+                    health_url: str | None = None, probe_from: str | None = None,
+                    environ: Mapping[str, str] | None = None) -> "ContainerPlan":
+        """A test service of the run (``sut``, ``db`` or ``wiremock``; see the module doc).
+
+        It joins the run's ``--internal`` test network under ``alias`` with
+        ``--dns 192.0.2.1``, so it has no way out and resolves only the run's
+        own names; it publishes no port. ``exec_mount`` ``(host dir, container
+        dir)`` is the SUT's coverage output, mounted out so the build container
+        can read the exec files. ``user`` (``uid:gid``, never root) adds
+        ``--cap-drop ALL``; without it the image's own user and docker's default
+        capabilities stay (database images switch users at start). ``env`` is
+        org-set test configuration: names may look like credentials (a
+        throwaway database's test password) but no value may carry a credential
+        of this machine's environment. With ``health_url`` the plan waits until
+        ``curl -fsS <url>`` succeeds inside ``probe_from`` (the build container).
+        """
+        n = _names(run_id)
+        if alias not in SERVICE_ALIASES:
+            raise ContainerError(f"unknown service {str(alias)[:40]!r}; one of "
+                                 f"{', '.join(SERVICE_ALIASES)}")
+        image = _check_image(image, require_digest, f"{alias} image")
+        env = dict(env or {})
+        _service_env_check(env, alias, environ)
+        volumes: list[str] = []
+        if exec_mount is not None:
+            host, inside = exec_mount
+            host = _check_dir(host, f"{alias} coverage directory")
+            if not isinstance(inside, str) or not inside.startswith("/") or \
+                    _PATH_BAD.search(inside) or ".." in inside.split("/") or inside == "/":
+                raise ContainerError(f"{alias}: bad coverage directory in the container "
+                                     f"{str(inside)[:80]!r}")
+            volumes = ["--volume", f"{host}:{inside}"]
+        user_args: list[str] = []
+        if user:
+            user_args = ["--user", _check_user(user), "--cap-drop", "ALL"]
+        steps = [Step("ensure-network", network=n.test_net, internal=True, role="service")]
+        name = n.part(alias)
+        env_args: list[str] = []
+        for k, v in env.items():
+            env_args += ["--env", f"{k}={v}"]
+        argv = _check_argv(
+            ["docker", "run", "--detach", "--name", name, *n.labels("service"),
+             "--network", n.test_net, "--network-alias", alias, "--dns", BLACKHOLE_DNS,
+             "--security-opt", "no-new-privileges", "--pids-limit", "2048", *user_args,
+             *volumes, *env_args, image], "service", None)
+        steps.append(Step("docker", argv, timeout=SERVICE_STEP_TIMEOUT))
+        if health_url is not None:
+            if not probe_from or not isinstance(probe_from, str):
+                raise ContainerError("a health check runs in the build container (probe_from)")
+            if not re.fullmatch(r"http://[a-z][a-z0-9-]*(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?",
+                                health_url):
+                raise ContainerError(f"{alias}: bad health URL {health_url[:100]!r}")
+            steps.append(Step("wait", _check_argv(
+                ["docker", "exec", probe_from, "curl", "-fsS", "--max-time", "5", "-o",
+                 "/dev/null", health_url], "build", None), timeout=SERVICE_STEP_TIMEOUT))
+        return cls(run_id, n.key, "service", name, argv, tuple(steps), env, {alias: image},
+                   (), None, "", "")
+
+
+def _service_env_check(env: Mapping[str, str], alias: str,
+                       environ: Mapping[str, str] | None) -> None:
+    """Names may look like credentials (org-set test values); values may not carry
+    any credential value of this machine's environment."""
+    source = os.environ if environ is None else environ
+    secrets = [(k, v) for k, v in source.items()
+               if is_credential_name(k) and isinstance(v, str) and len(v) >= 8]
+    for k, v in env.items():
+        if not isinstance(k, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k) \
+                or not isinstance(v, str) or re.search(r"[\x00-\x1f]", v):
+            raise ContainerError(f"{alias}: bad environment entry {str(k)[:40]!r}")
+        for src, secret in secrets:
+            if secret in v:
+                raise ContainerError(f"{alias}: variable {k} carries the value of {src}")
 
 def _private_dir_ok(path: str) -> bool:
     try:
@@ -1282,8 +1375,53 @@ def teardown(run_id: str, *, runner: Runner | None = None,
 
 
 @dataclass(frozen=True)
+class ServiceSettings:
+    """One test service of ``containers.sut`` (the SUT itself, ``db`` or ``wiremock``)."""
+
+    image: str = ""
+    port: int = 8080
+    user: str = ""
+    env: tuple[tuple[str, str], ...] = ()
+    health_path: str = ""  # sut only: polled from the build container before tests run
+    jacoco_exec_dir: str = ""  # sut only: where its pjacoco agent writes <test id>.exec
+    jdbc_url: str = ""  # db only: what the generated tests connect to
+
+    @classmethod
+    def from_config(cls, c: Mapping[str, Any], where: str, require: bool) -> "ServiceSettings":
+        if not isinstance(c, Mapping):
+            raise ContainerError(f"{where} must be a mapping")
+        port = c.get("port", 8080)
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ContainerError(f"{where}.port must be a port number")
+        env = c.get("env") or {}
+        if not isinstance(env, Mapping) or not all(
+                isinstance(k, str) and isinstance(v, (str, int, float, bool))
+                for k, v in env.items()):
+            raise ContainerError(f"{where}.env must map names to plain values")
+        s = cls(image=c.get("image") or "", port=port, user=c.get("user") or "",
+                env=tuple((k, str(v).lower() if isinstance(v, bool) else str(v))
+                          for k, v in env.items()),
+                health_path=c.get("health_path") or "",
+                jacoco_exec_dir=c.get("jacoco_exec_dir") or "",
+                jdbc_url=c.get("jdbc_url") or "")
+        if s.image:
+            _check_image(s.image, require, f"{where}.image")
+        if s.user:
+            _check_user(s.user)
+        if s.health_path and not re.fullmatch(r"/[A-Za-z0-9._~/-]*", s.health_path):
+            raise ContainerError(f"{where}.health_path must be a plain absolute path")
+        return s
+
+
+@dataclass(frozen=True)
 class ContainerSettings:
-    """The ``containers`` section of the configuration (org policy only)."""
+    """The ``containers`` section of the configuration (org policy only).
+
+    ``allow_host_agent`` lets kiro run on this host when ``agent_image`` is
+    empty (development only; the run notes it). ``sut``, ``sut.db`` and
+    ``sut.wiremock`` are the test services generation needs
+    (:meth:`generation_problem`).
+    """
 
     agent_image: str = ""
     build_image: str = ""
@@ -1296,6 +1434,11 @@ class ContainerSettings:
     maven_repo: str = ""
     maven_hosts: tuple[str, ...] = ()
     state_root: str = ""
+    allow_host_agent: bool = False
+    jacoco_cli: str = "/opt/jacoco/jacococli.jar"
+    sut: ServiceSettings = ServiceSettings()
+    db: ServiceSettings = ServiceSettings(port=3306)
+    wiremock: ServiceSettings = ServiceSettings()
 
     @classmethod
     def from_config(cls, cfg: Mapping[str, Any]) -> "ContainerSettings":
@@ -1306,6 +1449,18 @@ class ContainerSettings:
         require = c.get("require_digest", True)
         if not isinstance(require, bool):
             raise ContainerError("containers.require_digest must be true or false")
+        host_agent = c.get("allow_host_agent", False)
+        if not isinstance(host_agent, bool):
+            raise ContainerError("containers.allow_host_agent must be true or false")
+        sut = dict(c.get("sut") or {})
+        db = dict(sut.pop("db", None) or {})
+        wiremock = dict(sut.pop("wiremock", None) or {})
+        db.setdefault("port", 3306)
+        jacoco_cli = c.get("jacoco_cli") or "/opt/jacoco/jacococli.jar"
+        if not isinstance(jacoco_cli, str) or not jacoco_cli.startswith("/") or \
+                _PATH_BAD.search(jacoco_cli):
+            raise ContainerError("containers.jacoco_cli must be an absolute path in the "
+                                 "build image")
         s = cls(
             agent_image=c.get("agent_image") or "", build_image=c.get("build_image") or "",
             proxy_image=c.get("proxy_image") or "", sidecar_image=c.get("sidecar_image") or "",
@@ -1317,7 +1472,11 @@ class ContainerSettings:
             maven_repo=c.get("maven_repo") or "",
             maven_hosts=_check_hosts(list(c.get("maven_hosts") or []),
                                      "containers.maven_hosts"),
-            state_root=c.get("state_root") or "")
+            state_root=c.get("state_root") or "", allow_host_agent=host_agent,
+            jacoco_cli=jacoco_cli,
+            sut=ServiceSettings.from_config(sut, "containers.sut", require),
+            db=ServiceSettings.from_config(db, "containers.sut.db", require),
+            wiremock=ServiceSettings.from_config(wiremock, "containers.sut.wiremock", require))
         if s.state_root and (not os.path.isabs(s.state_root)
                              or _PATH_BAD.search(s.state_root)):
             raise ContainerError("containers.state_root must be an absolute path "
@@ -1326,7 +1485,32 @@ class ContainerSettings:
             value = getattr(s, key)
             if value:
                 _check_image(value, require, f"containers.{key}")
+        if s.sut.jacoco_exec_dir and (not s.sut.jacoco_exec_dir.startswith("/")
+                                      or _PATH_BAD.search(s.sut.jacoco_exec_dir)
+                                      or ".." in s.sut.jacoco_exec_dir.split("/")):
+            raise ContainerError("containers.sut.jacoco_exec_dir must be an absolute path")
+        if s.db.jdbc_url and not re.fullmatch(
+                r"jdbc:[a-z0-9]+://db(:[0-9]{1,5})?/[A-Za-z0-9_]+", s.db.jdbc_url):
+            raise ContainerError("containers.sut.db.jdbc_url must be "
+                                 "jdbc:<driver>://db[:port]/<database>")
         return s
+
+    def generation_problem(self) -> str | None:
+        """Why generated tests could not run here, or None.
+
+        A generated REST test calls the SUT at ``http://sut:<port>``, writes its
+        fixtures to the database ``db`` and its stubs to ``wiremock``, and its
+        coverage comes from the SUT's exec files; all must be configured."""
+        missing = [k for k, v in (("containers.build_image", self.build_image),
+                                  ("containers.sut.image", self.sut.image),
+                                  ("containers.sut.jacoco_exec_dir", self.sut.jacoco_exec_dir),
+                                  ("containers.sut.db.image", self.db.image),
+                                  ("containers.sut.wiremock.image", self.wiremock.image))
+                   if not v]
+        if missing:
+            return ("generation needs the SUT, its database and WireMock as test services; "
+                    "not set: " + ", ".join(missing))
+        return None
 
     def require(self, *keys: str) -> None:
         """Refuse to go on when a needed image (or other setting) is empty."""
