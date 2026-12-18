@@ -46,6 +46,14 @@ class RefConflictError(GitStoreError):
     """update() lost the compare-and-swap race on every try."""
 
 
+class GitStoreOutcomeUnknown(GitStoreError):
+    """A push failed and whether it landed could not be verified.
+
+    The write may still be on the remote, or land later. Callers must not read it
+    as "not written": a ledger counts such a reservation as possibly made.
+    """
+
+
 @dataclass(frozen=True)
 class Snapshot:
     """The ref's commit (None if the ref does not exist) and its files."""
@@ -194,7 +202,8 @@ class RefStore:
         points at ``parent_sha`` (or exists when ``parent_sha`` is None). Raises
         GitStoreError when ``parent_sha`` is not a commit known here or on the remote
         ref, and when the remote refuses the push for a reason other than the lease.
-        A GitStoreError from the push means the outcome is unknown, not "not written".
+        GitStoreOutcomeUnknown from the push means the outcome is unknown, not
+        "not written".
         Returns True for a push that reported failure but whose commit is in the
         remote ref's history (it landed, maybe with other writes on top since).
         """
@@ -241,7 +250,11 @@ class RefStore:
                         self.remote, f"{commit}:{self.ref}")
         if res.returncode == 0:
             return commit
-        tip = self._fetch(self.ref)  # raises if the remote is unreachable
+        try:
+            tip = self._fetch(self.ref)
+        except GitStoreError as exc:
+            raise GitStoreOutcomeUnknown(
+                f"git push failed and the remote could not be read back: {exc}") from exc
         if tip is not None and self._is_ancestor(commit, tip):
             # The push landed but reported failure (connection dropped after the server
             # updated the ref), maybe with other writes on top since: our write is in.
@@ -251,9 +264,10 @@ class RefStore:
         if tip != parent or _LEASE_LOST.search(res.stderr):
             return None
         # Note: a push whose connection dropped before the server applied it, but that
-        # lands after the fetch above, also ends here. Callers must not read a
-        # GitStoreError as "not written"; it only means the outcome is unknown.
-        raise GitStoreError(f"git push failed: {res.stderr.decode(errors='replace').strip()}")
+        # lands after the fetch above, also ends here, as does a remote that refuses
+        # the push (hook, hosting rule). Callers must not read it as "not written".
+        raise GitStoreOutcomeUnknown(
+            f"git push failed: {res.stderr.decode(errors='replace').strip()}")
 
     def _is_ancestor(self, commit: str, tip: str) -> bool:
         """True when ``commit`` is ``tip`` or in its history."""
@@ -267,7 +281,8 @@ class RefStore:
         """Read, let ``fn`` compute changes, push; on a lost race re-read and call ``fn`` again.
 
         ``fn`` returns the changes, or None (or an empty mapping) for no write; then the
-        snapshot it saw is returned. Returns the snapshot as written; ``fn`` is not
+        snapshot it saw is returned. Returns the snapshot as written, which may already
+        lag the remote tip when another writer pushed since; ``fn`` is not
         called again for a write that landed but whose push reported failure. Raises
         RefConflictError after ``retries`` further tries all lost the race, so callers
         never act on stale data (fail-closed).
@@ -300,13 +315,55 @@ class RefStore:
                 refs[name] = sha
         return refs
 
-    def delete_ref(self, ref: str) -> None:
-        """Delete a remote ref. Deleting a ref that does not exist is a no-op.
+    def delete_ref(self, ref: str, expect: str | None = None) -> bool:
+        """Delete a remote ref. Deleting a ref that does not exist is a no-op (True).
 
-        Unleased on purpose: it is meant for per-run refs, which have a single writer
-        (the run that owns them). A ref that can have two writers needs a leased delete.
+        Without ``expect`` the delete is unleased: meant for per-run refs, which have a
+        single writer (the run that owns them). With ``expect`` the ref is deleted only
+        while it still points at that commit; returns False, leaving it, when it moved.
         """
         ref = full_ref(ref)
-        res = self._git("push", "-q", self.remote, f":{ref}")
-        if res.returncode != 0 and self._remote_sha(ref) is not None:
-            raise GitStoreError(f"git push (delete) failed: {res.stderr.decode(errors='replace').strip()}")
+        lease = [f"--force-with-lease={ref}:{expect}"] if expect else []
+        res = self._git("push", "-q", *lease, self.remote, f":{ref}")
+        if res.returncode == 0:
+            return True
+        now = self._remote_sha(ref)
+        if now is None:
+            return True
+        if expect and now != expect:
+            return False
+        raise GitStoreError(f"git push (delete) failed: {res.stderr.decode(errors='replace').strip()}")
+
+    def fetch_prefix(self, prefix: str) -> dict[str, str]:
+        """Fetch every remote ref under ``prefix`` in one round trip.
+
+        Returns full ref name -> commit sha; the commits are then readable here
+        (``read_file``). Scratch refs used for the fetch are removed again.
+        """
+        prefix = full_ref(prefix)
+        if not prefix.endswith("/"):
+            raise ValueError(f"prefix must end with '/': {prefix!r}")
+        scratch = f"refs/gitstore/scan/{uuid.uuid4().hex}/"
+        res = self._git("fetch", "-q", "--no-tags", "--no-write-fetch-head", self.remote,
+                        f"+{prefix}*:{scratch}*")
+        if res.returncode != 0:
+            raise GitStoreError(f"git fetch failed: {res.stderr.decode(errors='replace').strip()}")
+        out = self._run("for-each-ref", "--format=%(objectname) %(refname)", scratch).decode()
+        refs: dict[str, str] = {}
+        for line in out.splitlines():
+            sha, name = line.split(" ", 1)
+            refs[prefix + name[len(scratch):]] = sha
+        if refs:
+            self._run("update-ref", "--stdin",
+                      data="".join(f"delete {scratch}{r[len(prefix):]}\n" for r in refs).encode())
+        return refs
+
+    def read_file(self, commit: str, path: str) -> bytes | None:
+        """Contents of ``path`` in ``commit`` (already in the object store), or None."""
+        _check_path(path)
+        res = self._git("cat-file", "blob", f"{commit}:{path}")
+        if res.returncode == 0:
+            return res.stdout
+        if not self._has_commit(commit):
+            raise GitStoreError(f"unknown commit {commit}")
+        return None

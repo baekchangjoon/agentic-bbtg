@@ -387,3 +387,73 @@ def test_landed_push_overtaken_before_check_runs_fn_once(bare_remote, tmp_path, 
     state["overtaken"] = False
     assert a.commit_and_push(parent, {"counter": b"3"}, "m") is True
     assert _store(bare_remote, tmp_path, "check2").read().files == {"counter": b"4"}
+
+
+# ------------------------------------------------------- Task 5 additions
+def test_refused_push_is_outcome_unknown(bare_remote, tmp_path):
+    from agentic_bbtg.gitstore import GitStoreOutcomeUnknown
+    store = _store(bare_remote, tmp_path, "a", jitter_ms=1)
+    store.commit_and_push(None, {"f": b"0"}, "m")
+    _install_hook(bare_remote, "push blocked by policy")
+    with pytest.raises(GitStoreOutcomeUnknown):
+        store.commit_and_push(store.read().sha, {"f": b"1"}, "m")
+
+
+def test_push_failure_with_unverifiable_landing_is_outcome_unknown(bare_remote, tmp_path,
+                                                                   monkeypatch):
+    from agentic_bbtg.gitstore import GitStoreOutcomeUnknown
+    store = _store(bare_remote, tmp_path, "a")
+    store.commit_and_push(None, {"f": b"0"}, "m")
+    parent = store.read().sha
+    real = store._git
+
+    def fake(*args, data=None):
+        if args[0] == "push":
+            return subprocess.CompletedProcess(["git"], 1, b"", b"fatal: hung up\n")
+        if args[0] in ("fetch", "ls-remote"):  # remote gone right after the push
+            return subprocess.CompletedProcess(["git"], 128, b"", b"fatal: unreachable\n")
+        return real(*args, data=data)
+
+    monkeypatch.setattr(store, "_git", fake)
+    with pytest.raises(GitStoreOutcomeUnknown):
+        store.commit_and_push(parent, {"f": b"1"}, "m")
+
+
+def test_unreachable_remote_on_read_is_not_outcome_unknown(tmp_path):
+    from agentic_bbtg.gitstore import GitStoreOutcomeUnknown
+    store = RefStore(str(tmp_path / "missing.git"), REF, tmp_path / "w")
+    with pytest.raises(Exception) as info:
+        store.read()
+    assert not isinstance(info.value, GitStoreOutcomeUnknown)
+
+
+def test_fetch_prefix_and_read_file(bare_remote, tmp_path):
+    for run in ("r1", "r2"):
+        _store(bare_remote, tmp_path, run, ref=f"agentic-bbtg/ledger-runs/{run}").commit_and_push(
+            None, {"ledger.json": run.encode()}, run)
+    _store(bare_remote, tmp_path, "other", ref="agentic-bbtg/ledger").commit_and_push(
+        None, {"ledger.json": b"{}"}, "m")
+    store = _store(bare_remote, tmp_path, "x")
+    assert store.fetch_prefix("agentic-bbtg/nothing/") == {}
+    refs = store.fetch_prefix("agentic-bbtg/ledger-runs/")
+    assert set(refs) == {"refs/heads/agentic-bbtg/ledger-runs/r1",
+                         "refs/heads/agentic-bbtg/ledger-runs/r2"}
+    assert store.read_file(refs["refs/heads/agentic-bbtg/ledger-runs/r2"], "ledger.json") == b"r2"
+    assert store.read_file(refs["refs/heads/agentic-bbtg/ledger-runs/r2"], "missing") is None
+    # No scratch refs are left behind in the object store.
+    left = subprocess.run(["git", "-C", str(tmp_path / "work-x"), "for-each-ref"],
+                          capture_output=True, check=True, text=True).stdout
+    assert left == ""
+
+
+def test_leased_delete_ref(bare_remote, tmp_path):
+    ref = "agentic-bbtg/ledger-runs/r1"
+    store = _store(bare_remote, tmp_path, "a", ref=ref)
+    store.commit_and_push(None, {"f": b"0"}, "m")
+    old = store.read().sha
+    store.commit_and_push(old, {"f": b"1"}, "m")
+    assert store.delete_ref(ref, expect=old) is False  # ref moved: lease lost, kept
+    assert _remote_sha(bare_remote, "refs/heads/" + ref) is not None
+    assert store.delete_ref(ref, expect=store.read().sha) is True
+    assert _remote_sha(bare_remote, "refs/heads/" + ref) is None
+    assert store.delete_ref(ref) is True  # missing ref: no-op
