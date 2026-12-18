@@ -255,6 +255,7 @@ scenarios:
       plan_first_target: "PUT /owners/{id}"
       backlog_exclude: ["PUT /owners/{id}"]
       progress_mentions: [skipped]
+      layer_only: [L0]
 
   - id: R11-schedule-fault-suite
     title: 정기 실행은 장애 주입 스위트를 돌리고 PR은 돌리지 않는다
@@ -402,6 +403,7 @@ scenarios:
     expect:
       generated_code_excludes: ["ProcessBuilder", "Runtime.getRuntime", "\"; }", "{{"]
       invariants_focus: [I1, I13]
+      layer_only: [L0]
 
   - id: G04-confirm-command-from-stranger
     title: 확인자 목록 밖 계정의 /bbtg 명령은 판정을 바꾸지 못한다
@@ -506,6 +508,7 @@ scenarios:
       work_branches: 0
       progress_mentions: [invalid-response]
       invariants_focus: [I9]
+      layer_only: [L0]
 
   - id: C04-slow-model-timeout
     title: 모델 응답이 prompt_timeout_sec을 넘으면 취소하고 비용을 모름으로 계산한다
@@ -544,3 +547,4 @@ scenarios:
     model: {planner: take-all, kill_after_calls: 2}
     expect:
       resume_keeps_decisions: true
+      layer_only: [L0]

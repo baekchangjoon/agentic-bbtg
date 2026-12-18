@@ -369,3 +369,16 @@ def test_no_private_names_in_public_files():
             if path.is_file() and path.suffix in {".py", ".yaml", ".md", ".jsonl", ".json"}:
                 hits = _private_name_hits(path.read_text("utf-8", errors="ignore"))
                 assert not hits, f"{path.name} mentions private name #{hits}"
+
+
+# Model directives that only the scripted model can obey. A real model (L3) or a
+# cassette recorded from one (L1) cannot be told to answer badly, stall or die, so
+# a scenario that depends on them would fail live for the wrong reason.
+SCRIPT_ONLY_MODEL_KEYS = ("template", "fail_targets", "delay_sec", "kill_after_calls")
+
+
+def test_script_only_scenarios_stay_off_the_live_and_replay_layers():
+    wrong = [sc.id for sc in load_catalog()
+             if any(k in sc.model for k in SCRIPT_ONLY_MODEL_KEYS)
+             and ("L1" in sc.layer or "L3" in sc.layer)]
+    assert not wrong, f"these need layer_only: [L0]: {wrong}"
