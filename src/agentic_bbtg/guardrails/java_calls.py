@@ -9,9 +9,12 @@ expected values of assertions, and which RestAssured members are statically
 imported.
 
 GPath strings (RestAssured ``body``/``path``/``rootPath``, JsonPath and
-XmlPath getters) are evaluated by Groovy, so a string such as
-``"collect { 'id'.execute() }"`` runs a process. ``gpath_problem`` accepts only
-a small, safe subset; see its docstring for the exact rule.
+XmlPath getters, and the ``withArgs`` values formatted into them) are
+evaluated by Groovy, so a string such as ``"collect { 'id'.execute() }"`` runs
+a process. A GPath must be a literal (or a constant declared as one in the
+same file) in the strict grammar of ``gpath.gpath_problem``; one that is not
+a literal (a local variable, a parameter, a ``@CsvSource`` value) cannot be
+verified and is an ``unverifiable-gpath`` finding.
 """
 
 from __future__ import annotations
@@ -21,7 +24,10 @@ import posixpath
 import re
 from dataclasses import dataclass, field
 
+from .gpath import SAFE_UNKNOWN_ARG, gpath_problem, java_format
 from .java_lexer import GAP, Source
+
+# gpath_problem is imported here for callers of this module; the grammar lives in gpath.py.
 
 def normalize_host(host: str) -> str:
     host = host.strip().lower()
@@ -142,75 +148,11 @@ def _segments(src: Source, a: int, b: int) -> list[tuple[str, int | None]] | Non
     return None
 
 
-# GPath (Groovy) subset: calls and closures allowed on any value.
-_GPATH_CALLS = frozenset(
-    "size sum max min flatten unique sort count first last contains isEmpty join startsWith endsWith "
-    "toLowerCase toUpperCase toInteger toLong toDouble toBigDecimal keySet values length reverse take "
-    "drop trim find findAll collect collectMany collectEntries any every groupBy countBy findIndexOf".split()
-)
-_GPATH_CLOSURES = frozenset(
-    "find findAll collect collectMany collectEntries any every count sum max min sort unique groupBy countBy "
-    "findIndexOf".split()
-)
-_GPATH_FORBIDDEN = frozenset(
-    "execute evaluate Eval getClass class metaClass getMetaClass Runtime runtime ProcessBuilder System new "
-    "invokeMethod this super owner delegate thisObject".split()
-)
-_GPATH_WORD_OPS = frozenset("in as instanceof".split())
-_GPATH_TOKEN = re.compile(
-    r"\s+|(?P<id>[A-Za-z_][A-Za-z0-9_]*)|(?P<num>[0-9][0-9._]*)|(?P<str>'(?:[^'\\]|\\.)*'|\"(?:[^\"\\$]|\\.)*\")"
-    r"|(?P<op>->|==~|==|!=|<=|>=|&&|\|\||=~|\?\.|\*\.|\.@|\*\*|[.\[\]{}(),=!<>&|+\-*/%?:@~])"
-)
 # Groovy calls in any string constant (a GPath can reach its call through a variable).
 SUSPICIOUS_GROOVY = re.compile(
-    r"execute['\"]?\s*\(|evaluate\s*\(|getClass\s*\(|\bmetaClass\b|\bEval\s*\.|\bRuntime\s*\.|\bProcessBuilder\b"
+    r"execute['\"]?\s*\(|evaluate\s*\(|getClass\s*\(|\bmetaClass\b|\bEval\s*\.|\bRuntime\s*\.|\bProcessBuilder\b|"
+    r"\binvokeMethod\s*\(|\.&\s*[A-Za-z_]"
 )
-
-
-def gpath_problem(text: str) -> str | None:
-    """None if ``text`` is a GPath expression from the safe subset, else why not.
-
-    The rule (Groovy evaluates GPath, so anything else can run code):
-    * only identifiers, numbers, quoted strings without ``$`` and the usual
-      operators; any other character (``;``, ``$``, ``\\``, backticks) fails;
-    * none of the identifiers in ``_GPATH_FORBIDDEN`` (``execute``,
-      ``getClass``, ``class``, ``Runtime``, ``System``, ``new`` ...);
-    * every call ``name(`` names a function in ``_GPATH_CALLS`` (size, sum,
-      max, min, find, findAll, collect, flatten, ...), and nothing else is
-      called: not a string, a closure or a call result;
-    * a closure ``{ ... }`` follows a function in ``_GPATH_CLOSURES`` (find,
-      findAll, collect, any, every, sum, max, min, ...), so ``with { }`` and
-      ``each { }`` fail;
-    * no Groovy command expression (``name arg`` without parentheses), so
-      ``exec 'id'`` fails; ``in``, ``as`` and ``instanceof`` are operators.
-    Field access (``it.city``, ``pets[0].name``, ``it.@type``) is allowed, and
-    so is a leading ``$`` (RestAssured's name for the root).
-    """
-    if text == "$" or text.startswith(("$.", "$[")):
-        text = text[1:].lstrip(".")
-    toks: list[tuple[str, str]] = []
-    pos = 0
-    while pos < len(text):
-        m = _GPATH_TOKEN.match(text, pos)
-        if not m or m.end() == pos:
-            return f"GPath {text!r} has a character outside the safe subset"
-        pos = m.end()
-        if m.lastgroup:
-            toks.append((m.lastgroup, m.group()))
-    for idx, (kind, value) in enumerate(toks):
-        prev = toks[idx - 1] if idx else ("", "")
-        if kind == "id" and value in _GPATH_FORBIDDEN:
-            return f"GPath {text!r} uses {value!r}"
-        if kind == "op" and value == "(" and (prev[0] in ("id", "str", "num") or prev[1] in (")", "]", "}")):
-            if prev[0] != "id" or prev[1] not in _GPATH_CALLS:
-                return f"GPath {text!r} calls {prev[1]!r}, which is not in the safe set"
-        if value == "{" and kind == "op" and (prev[0] != "id" or prev[1] not in _GPATH_CLOSURES):
-            return f"GPath {text!r} has a closure that is not a find/collect-style call"
-        if kind in ("id", "str", "num") and prev[0] in ("id", "str", "num") or kind in ("id", "str") and prev[1] == "}":
-            words = {prev[1], value} & _GPATH_WORD_OPS
-            if not words:
-                return f"GPath {text!r} has a Groovy command expression"
-    return None
 
 
 @dataclass
@@ -225,6 +167,12 @@ class Ctx:
     temp_names: set[str] = field(default_factory=set)
     temp_paths: set[str] = field(default_factory=set)
     assert_args: set[tuple[int, int]] = field(default_factory=set)
+    var_types: dict[str, set[str]] = field(default_factory=dict)  # declared types by name
+    spec_holders: set[str] = field(default_factory=set)  # e.g. Supplier<RequestSpecification> s
+    spec_methods: set[str] = field(default_factory=set)  # methods declared to return a request spec
+    handled_withargs: set[int] = field(default_factory=set)  # '(' of withArgs checked with their template
+    declared_methods: set[str] = field(default_factory=set)  # methods declared in this file
+    foreign_static: set[str] = field(default_factory=set)  # names (or '*') statically imported from unknown classes
 
 
 _SPEC_TYPES = frozenset("RequestSpecification RequestSender FilterableRequestSpecification".split())
@@ -237,6 +185,8 @@ _ASSERT_CALLS = frozenset(
     "containsExactly containsOnly doesNotContain".split()
 )
 _DECL_STOP = frozenset("return throw else yield case new".split())
+# classes whose static members are known not to be user code named like a matcher
+_TRUSTED_STATIC = r"(?:org\.hamcrest|io\.restassured|org\.junit|org\.assertj|java)\."
 
 
 def build_ctx(src: Source, allow: frozenset[str], ra_static: set[str]) -> Ctx:
@@ -251,6 +201,24 @@ def build_ctx(src: Source, allow: frozenset[str], ra_static: set[str]) -> Ctx:
         prev = toks[k - 1] if k else None
         if prev is not None and prev.kind == "id" and prev.text not in _DECL_STOP and nxt in (";", ",", ")", "=", ":"):
             types.setdefault(t.text, set()).add(prev.text)
+        if prev is not None and prev.text == ">" and nxt in (";", ",", ")", "=", ":", "("):
+            if _type_arguments(toks, k - 1) & _SPEC_TYPES:  # Supplier<RequestSpecification> s = () -> given();
+                (ctx.spec_methods if nxt == "(" else ctx.spec_holders).add(t.text)
+        if prev is not None and prev.kind == "id" and prev.text in _SPEC_TYPES and nxt == "(":
+            ctx.spec_methods.add(t.text)  # RequestSpecification spec() { return given(); }
+        if nxt == "(" and prev is not None and (
+                (prev.kind == "id" and prev.text not in _DECL_STOP) or prev.text in (">", "]")):
+            ctx.declared_methods.add(t.text)
+        if t.text == "import" and nxt == "static":
+            j = k + 2
+            parts: list[str] = []
+            while j < len(toks) and toks[j].text != ";":
+                if toks[j].text != ".":
+                    parts.append(toks[j].text)
+                j += 1
+            owner = ".".join(parts[:-1])
+            if parts and not re.match(_TRUSTED_STATIC, owner):
+                ctx.foreign_static.add(parts[-1])
         if nxt == "=" and toks[k + 1].kind == "op" and (prev is None or prev.text != "." or (k >= 2 and toks[k - 2].text == "this")):
             rhs.setdefault(t.text, []).append((k + 2, src.statement_end(k + 2)))
         if t.text in _ASSERT_CALLS and nxt == "(":
@@ -300,6 +268,7 @@ def build_ctx(src: Source, allow: frozenset[str], ra_static: set[str]) -> Ctx:
         segs = chain(a, b)
         return bool(segs) and [n for n, _ in segs][-2:] == ["System", "getProperties"] and segs[-1][1] is not None
 
+    ctx.var_types = types
     for name, ts in types.items():
         if ts & _SPEC_TYPES:
             ctx.spec_vars.add(name)
@@ -316,6 +285,25 @@ def build_ctx(src: Source, allow: frozenset[str], ra_static: set[str]) -> Ctx:
             if all(temp_expr(src, a, b, ctx) for a, b in ranges):
                 ctx.temp_paths.add(name)
     return ctx
+
+
+def _type_arguments(toks, gt: int) -> set[str]:
+    """Names inside the ``<...>`` that ends at ``toks[gt]`` (a '>')."""
+    depth, j, names = 0, gt, set()
+    while j >= 0:
+        t = toks[j]
+        if t.text == ">":
+            depth += 1
+        elif t.text == "<":
+            depth -= 1
+            if depth == 0:
+                return names
+        elif t.kind == "id":
+            names.add(t.text)
+        elif t.text not in (",", ".", "?", "[", "]", "&"):
+            return set()
+        j -= 1
+    return set()
 
 
 def temp_expr(src: Source, a: int, b: int, ctx: Ctx) -> bool:
@@ -439,8 +427,11 @@ def check_call(src: Source, k: int, ctx: Ctx) -> list[tuple[int, str, str]]:
     elif (is_new and name in ("URL", "URI")) or (receiver in ("URI", "URL") and name in ("create", "of")):
         if len(args) == 1:
             a, b = args[0]
-            if not any(toks[j].kind in ("str", "chr") for j in range(a, b)) and src.literal(a, b) is None:
-                net_hit("address is not a constant; cannot verify it is in the allow list")
+            if src.literal(a, b) is None:
+                # a constant start (scheme and host, or a relative path) is checked with the string constants
+                shape, known = src.shape(a, b)
+                if not known or shape.startswith(GAP):
+                    net_hit("address is not a constant; cannot verify it is in the allow list")
         elif len(args) > 1:
             for (a, b), v in zip(args, values):
                 if v is None:
@@ -493,13 +484,8 @@ def check_call(src: Source, k: int, ctx: Ctx) -> list[tuple[int, str, str]]:
         hits.append((line, "jvm-control", f"{receiver}.{name}: changes JVM system properties"))
 
     # --- GPath strings (Groovy)
-    if after_dot and args and (
-        name in _GPATH_ARG_CALLS
-        or (name in ("body", "expectBody") and len(args) >= 2)
-        or (name == "get" and _gpath_receiver(src, k, ctx))
-    ):
-        if problem := _gpath_arg_problem(src, *args[0]):
-            hits.append((line, "script-engine", f"{name}: {problem}"))
+    for rule, detail in gpath_site(src, k, ctx):
+        hits.append((line, rule, f"{name}: {detail}"))
     return hits
 
 
@@ -543,16 +529,288 @@ def _gpath_receiver(src: Source, k: int, ctx: Ctx) -> bool:
     return False
 
 
-def _gpath_arg_problem(src: Source, a: int, b: int) -> str | None:
+# --- GPath sites ----------------------------------------------------------------
+
+_GPATH_ROOT_CALLS = frozenset("rootPath root appendRootPath appendRoot setRootPath setRoot detachRootPath detachRoot".split())
+_GPATH_GETTERS = _GPATH_ARG_CALLS - _GPATH_ROOT_CALLS - {"path"}
+_WITHARGS = frozenset(("withArgs", "withArguments"))
+_NUMERIC_TYPES = frozenset("int long short byte float double Integer Long Short Byte Float Double".split())
+# types whose path/getString/... take a GPath; a receiver of another declared type is not RestAssured
+_RA_VALUE_TYPES = frozenset(
+    "Response ValidatableResponse ExtractableResponse ResponseBody ResponseBodyExtractionOptions ResponseBodyData "
+    "ResponseOptions ValidatableResponseOptions ExtractableResponseOptions ResponseSpecification ResponseSpecBuilder "
+    "JsonPath XmlPath var Object".split()
+)
+# calls after which a RestAssured chain is a response or a response expectation (body(k, m) checks it)
+_RA_RESPONSE_SIDE = _RA_RESPONSE | frozenset("expect assertThat statusCode rootPath appendRootPath".split())
+# Hamcrest matcher factories: body(matcher, matchers...) has no path
+_MATCHERS = frozenset(
+    "anything allOf anyOf both either describedAs everyItem is isA not nullValue notNullValue sameInstance "
+    "theInstance instanceOf any containsString containsStringIgnoringCase startsWith startsWithIgnoringCase endsWith "
+    "endsWithIgnoringCase equalTo equalToIgnoringCase equalToIgnoringWhiteSpace equalToCompressingWhiteSpace "
+    "emptyString emptyOrNullString blankString blankOrNullString isEmptyString isEmptyOrNullString matchesPattern "
+    "matchesRegex stringContainsInOrder hasLength hasToString typeCompatibleWith closeTo comparesEqualTo greaterThan "
+    "greaterThanOrEqualTo lessThan lessThanOrEqualTo notANumber array arrayContaining arrayContainingInAnyOrder "
+    "arrayWithSize emptyArray hasItemInArray hasItem hasItems contains containsInAnyOrder containsInRelativeOrder "
+    "empty emptyIterable emptyCollectionOf hasSize iterableWithSize hasEntry hasKey hasValue aMapWithSize anEmptyMap "
+    "isIn oneOf isOneOf hasProperty samePropertyValuesAs hasXPath".split()
+)
+_UNVERIFIABLE = "GPath is not a literal; Groovy evaluates it and its text cannot be verified"
+
+
+def gpath_site(src: Source, k: int, ctx: Ctx) -> list[tuple[str, str]]:
+    """GPath findings for the call whose name is at ``k`` (rule id, detail)."""
     toks = src.toks
-    shape, known = src.shape(a, b)
-    if not known:
-        if b - a == 1 and toks[a].kind == "id":
-            return None  # a variable or parameter; its literal is checked where it is written
-        if all(t.kind in ("id", "num") or t.text == "." for t in toks[a:b]):
-            return None
-        return "GPath expression is built by a method call at run time; cannot verify it"
-    return gpath_problem(shape.replace(GAP, "x"))
+    name = toks[k].text
+    lp = k + 1
+    args = src.args(lp)
+    after_dot = k >= 1 and toks[k - 1].text == "."
+    if name in _WITHARGS:
+        if src.is_new(k) or lp in ctx.handled_withargs:
+            return []
+        values, out = _format_values(src, args)
+        for value in values or ():
+            if not SAFE_UNKNOWN_ARG.fullmatch(value):
+                out.append(("script-engine", f"withArgs value {value!r} is formatted into a GPath that is not in "
+                                             "this call; only letters, digits, '_', '.' and '-' are allowed there"))
+        return out
+    if not after_dot or not args:
+        return []
+    if name in ("body", "expectBody"):
+        if len(args) < 2 or (name == "body" and _body_is_request(src, k, ctx)):
+            return []
+        return _body_paths(src, k, args, ctx)
+    if name == "path" or name in _GPATH_ROOT_CALLS:
+        return _path_arg(src, k, args[0], args[1:], ctx)
+    if name in _GPATH_GETTERS or (name == "get" and _gpath_receiver(src, k, ctx)):
+        return _path_arg(src, k, args[0], [], ctx)
+    return []
+
+
+def gpath_assignment(src: Source, k: int, ctx: Ctx) -> list[tuple[int, str, str]]:
+    """``RestAssured.rootPath = ...``: the value is a GPath prefix for every later path."""
+    end = src.statement_end(k + 2)
+    if end <= k + 2:
+        return []
+    return [(src.toks[k].line, rule, f"rootPath: {detail}") for rule, detail in _path_arg(src, k, (k + 2, end), [], ctx)]
+
+
+def _withargs_lp(src: Source, a: int, b: int) -> int | None:
+    """'(' of [a, b) when it is exactly ``[RestAssured.]withArgs(...)``."""
+    toks = src.toks
+    if b - a < 3 or toks[b - 1].text != ")":
+        return None
+    lp = src.match[b - 1]
+    if toks[lp - 1].text not in _WITHARGS:
+        return None
+    j = lp - 1
+    while j > a and toks[j - 1].text == "." and j - 2 >= a and toks[j - 2].kind == "id":
+        j -= 2
+    return lp if j == a else None
+
+
+def _is_matcher(src: Source, a: int, b: int, ctx: Ctx) -> bool:
+    """[a, b) is ``[Matchers.]equalTo(...)``-style: a Hamcrest matcher factory call."""
+    toks = src.toks
+    if b - a < 3 or toks[b - 1].text != ")":
+        return False
+    lp = src.match[b - 1]
+    name = toks[lp - 1].text
+    if name not in _MATCHERS:
+        return False
+    j = lp - 1
+    while j > a and toks[j - 1].text == "." and j - 2 >= a and toks[j - 2].kind == "id":
+        j -= 2
+    if j != a:
+        return False
+    if j == lp - 1:  # unqualified: not if the file declares or imports something else by that name
+        return name not in ctx.declared_methods and not ({name, "*"} & ctx.foreign_static)
+    return toks[lp - 3].text in ("Matchers", "CoreMatchers", "RestAssuredMatchers") and (
+        lp - 3 == a or toks[a].text == "org")
+
+
+def _format_values(src: Source, ranges: list[tuple[int, int]]) -> tuple[list[str] | None, list[tuple[str, str]]]:
+    """Literal values of format arguments; None (and a finding) when one is not a literal."""
+    toks = src.toks
+    values: list[str] = []
+    for a, b in ranges:
+        if (v := src.literal(a, b)) is not None:
+            values.append(v)
+        elif b - a == 1 and (toks[a].kind == "num" or toks[a].text in ("true", "false", "null")):
+            values.append(toks[a].text.rstrip("lLfFdD") if toks[a].kind == "num" else toks[a].text)
+        elif b - a == 2 and toks[a].text == "-" and toks[a + 1].kind == "num":
+            values.append("-" + toks[a + 1].text.rstrip("lLfFdD"))
+        elif src.number(a, b):
+            values.append(src.consts[toks[a].text][0])
+        else:
+            return None, [("unverifiable-gpath", "withArgs/path argument is not a literal of a primitive or "
+                                                 "string type; it is formatted into a GPath that Groovy evaluates")]
+    return values, []
+
+
+def _gpath_text(src: Source, a: int, b: int, ctx: Ctx) -> tuple[str, bool, bool] | None:
+    """(text, unknown, built): the GPath at [a, b) with run-time parts as ``x``.
+
+    ``unknown``: a part is not a literal (nor a number); ``built``: it is not a
+    plain concatenation of literals and names (a method call builds it).
+    None when [a, b) is a number, not a path string.
+    """
+    toks = src.toks
+    if (v := src.literal(a, b)) is not None:
+        return v, False, False
+    if src.number(a, b) or (b - a == 1 and toks[a].kind == "num") or (
+            b - a == 1 and toks[a].kind == "id" and _numeric_name(toks[a].text, ctx)):
+        return None
+    operands: list[tuple[int, int]] = []
+    start = j = a
+    while j < b:
+        t = toks[j]
+        if t.kind == "op" and t.text in "([{":
+            j = src.match[j] + 1
+            continue
+        if t.kind == "op" and t.text == "+":
+            operands.append((start, j))
+            start = j + 1
+        j += 1
+    operands.append((start, b))
+    parts: list[str] = []
+    unknown = built = False
+    for x, y in operands:
+        if (v := src.literal(x, y)) is not None:
+            parts.append(v)
+        elif src.number(x, y) or (y - x == 1 and toks[x].kind == "num") or (
+                y - x == 1 and toks[x].kind == "id" and _numeric_name(toks[x].text, ctx)):
+            parts.append("0")
+        else:
+            unknown = True
+            shape, known = src.shape(x, y)
+            parts.append(shape.replace(GAP, "x") if known else "x")
+            if not known and not all(t.kind == "id" or t.text == "." for t in toks[x:y]):
+                built = True
+    return "".join(parts), unknown, built
+
+
+def _numeric_name(name: str, ctx: Ctx) -> bool:
+    types = ctx.var_types.get(name)
+    return bool(types) and types <= _NUMERIC_TYPES
+
+
+def _path_arg(src: Source, k: int, arg: tuple[int, int], extra: list[tuple[int, int]], ctx: Ctx) -> list[tuple[str, str]]:
+    """Check one GPath argument; ``extra`` are its format arguments (values or one withArgs)."""
+    out: list[tuple[str, str]] = []
+    got = _gpath_text(src, *arg, ctx)
+    if got is None:
+        return out
+    text, unknown, built = got
+    values: list[str] | None = None
+    if extra:
+        if len(extra) == 1 and (wl := _withargs_lp(src, *extra[0])) is not None:
+            ctx.handled_withargs.add(wl)
+            extra = src.args(wl)
+        values, out = _format_values(src, extra)
+    if unknown and _maybe_restassured(src, k, ctx):
+        out.append(("unverifiable-gpath", _UNVERIFIABLE))
+    if built:
+        out.append(("script-engine", "GPath expression is built by a method call at run time; cannot verify it"))
+    formatted = java_format(text, values) if (extra and values is not None) or "%" in text else text
+    if extra and values is not None and formatted is None:
+        out.append(("script-engine", f"GPath {text!r} cannot be formatted with its arguments"))
+    elif formatted is not None and (problem := gpath_problem(formatted)):
+        out.append(("script-engine", problem))
+    elif formatted is None and (problem := gpath_problem(text)):
+        out.append(("script-engine", problem))
+    return out
+
+
+def _body_paths(src: Source, k: int, args: list[tuple[int, int]], ctx: Ctx) -> list[tuple[str, str]]:
+    """``body(path, [withArgs(..),] matcher, path, [withArgs(..),] matcher, ...)``: every path."""
+    if _is_matcher(src, *args[0], ctx):
+        return []  # body(matcher, matchers...)
+    out: list[tuple[str, str]] = []
+    i = 0
+    if (wl := _withargs_lp(src, *args[0])) is not None:
+        # body(withArgs(..), matcher, ...): the template is the root path, set elsewhere
+        ctx.handled_withargs.discard(wl)
+        out.extend(gpath_site(src, wl - 1, ctx))
+        ctx.handled_withargs.add(wl)
+        i = 2
+    while i < len(args):
+        key = args[i]
+        i += 1
+        fmt: list[tuple[int, int]] = []
+        if i < len(args) and _withargs_lp(src, *args[i]) is not None:
+            fmt = [args[i]]
+            i += 1
+        out.extend(_path_arg(src, k, key, fmt, ctx))
+        i += 1  # the matcher
+    return out
+
+
+def _chain_root(src: Source, k: int) -> tuple[str, int] | None:
+    """Walk ``a.b(..).c(..).<k>`` back to its start: ("var", idx), ("call", idx), ("new", idx) or None."""
+    toks, match = src.toks, src.match
+    j = k - 1  # the '.'
+    while j >= 1:
+        prev = toks[j - 1]
+        if prev.text == ")":
+            fn = match[j - 1] - 1
+            if fn < 0 or toks[fn].kind != "id":
+                return None
+            if fn >= 1 and toks[fn - 1].text == ".":
+                j = fn - 1
+                continue
+            return ("new" if src.is_new(fn) else "call"), fn
+        if prev.kind == "id":
+            if j >= 2 and toks[j - 2].text == ".":
+                return None  # a field of something, or a qualified class name
+            return "var", j - 1
+        return None
+    return None
+
+
+def _maybe_restassured(src: Source, k: int, ctx: Ctx) -> bool:
+    """The call at ``k`` may be on a RestAssured/JsonPath/XmlPath value (unknown counts as yes)."""
+    root = _chain_root(src, k)
+    if root is None:
+        return True
+    kind, idx = root
+    name = src.toks[idx].text
+    if kind == "new":
+        return name in ("JsonPath", "XmlPath", "ResponseSpecBuilder")
+    if kind == "var":
+        types = ctx.var_types.get(name)
+        if not types or name in ctx.spec_vars or name in ctx.gpath_vars:
+            return True
+        return bool(types & _RA_VALUE_TYPES)
+    return True
+
+
+def _body_is_request(src: Source, k: int, ctx: Ctx) -> bool:
+    """``body(..)`` at ``k`` sets a request body (``given().body(obj, mapper)``), not an expectation."""
+    toks, match = src.toks, src.match
+    j = k - 1
+    while j >= 1:
+        prev = toks[j - 1]
+        if prev.text == ")":
+            fn = match[j - 1] - 1
+            if fn < 0 or toks[fn].kind != "id":
+                return False
+            fname = toks[fn].text
+            if fname in _RA_RESPONSE_SIDE:
+                return False
+            dotted = fn >= 1 and toks[fn - 1].text == "."
+            if fname in ("given", "with", "when", "request") and (not dotted or src.receiver(fn) == "RestAssured"):
+                return True
+            if fname in ctx.spec_methods and not dotted:
+                return True
+            if not dotted:
+                return False
+            j = fn - 1
+        elif prev.kind == "id":
+            return prev.text in ctx.spec_vars and not (j >= 2 and toks[j - 2].text == ".")
+        else:
+            return False
+    return False
 
 
 def _is_restassured_request(src: Source, k: int, ctx: Ctx) -> bool:
@@ -572,11 +830,16 @@ def _is_restassured_request(src: Source, k: int, ctx: Ctx) -> bool:
             # a cast or parenthesized expression: trust nothing that names RestAssured inside it
             inner = {t.text for t in toks[match[j - 1] : j]}
             return bool(inner & (_SPEC_TYPES | _RA_ROOTS | ctx.spec_vars | {"RestAssured"}))
+        dotted = fn >= 1 and toks[fn - 1].text == "."
+        if dotted and fn >= 2 and toks[fn - 2].kind == "id" and toks[fn - 2].text in ctx.spec_holders:
+            return True  # supplier.get(), list.get(0), holder.orElseThrow() ... of a request spec
+        if toks[fn].text in ctx.spec_methods and (not dotted or (fn >= 2 and toks[fn - 2].text == "this")):
+            return True
         if toks[fn].text in _RA_RESPONSE:
             return False
         if toks[fn].text in _RA_ROOTS:
             return True
-        if fn < 1 or toks[fn - 1].text != ".":
+        if not dotted:
             return False
         j = fn - 1
         if j >= 1 and toks[j - 1].kind == "id" and toks[j - 1].text in ctx.spec_vars:

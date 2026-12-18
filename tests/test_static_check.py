@@ -299,7 +299,7 @@ def test_hidden_characters_in_strings(tmp_path, literal, hidden, no_semgrep):
         ('RestAssured.get(String.format("/owners/%s", h));', True),
         ('RestAssured.get(String.format("%s/owners", h));', False),
         ('m.get(h);', True),  # not a RestAssured call
-        ('given().get("/x").jsonPath().get(h);', True),  # a Response, not a request
+        ('given().get("/x").jsonPath().get("a.b");', True),  # a Response, not a request
         ('java.util.Properties p = new java.util.Properties(); p.setProperty("bootstrap.servers", "localhost:9092");', True),
     ],
 )
@@ -561,6 +561,21 @@ _GPATH_BAD = [
     "with { it }",
     "find { evaluate('1') }",
     "a;b",
+    # the structural grammar (gpath.py): forms the old token subset let through
+    "x.invokeMethod('execute', null)",
+    "find { ('/root/.ssh/authorized_keys' as File).text = 'x' }",
+    "find { ('/etc/passwd' as File).text }",
+    "find { ('touch /tmp/p'.&execute).call() }",
+    "find { it.'class'.name }",
+    "x.with { 'touch /tmp/p'.\"ex\\u0065cute\"() }",
+    "find { it.a == File.separator }",
+    "find { it.a == System.env }",
+    "items.findAll { it.name =~ /$x/ }",
+    "a = 1",
+    "a.b += 1",
+    "x.text",
+    "\"${x}\"",
+    "find { it.id == 1 } }.with { 1 }.find { it",
 ]
 _GPATH_GOOD = [
     "size()",
@@ -575,6 +590,18 @@ _GPATH_GOOD = [
     "items.findAll { it.qty > 2 && it.tag != null }.size()",
     "**.findAll { it.@type == 'x' }",
     "list.collect { x -> x.name.toLowerCase() }",
+    "findAll { it.price > 10 }.name",
+    "items*.id",
+    "owners.pets.flatten().size()",
+    "find { it.id == 1 }?.name",
+    "items[0..2]",
+    "items[-1].name",
+    'data."first-name"',
+    "items.findAll { it.name =~ /^L/ }.size()",
+    "find { !it.active || it.id in [1, 2] }.name",
+    "$",
+    "$.size()",
+    "",
 ]
 
 
@@ -616,6 +643,139 @@ def test_gpath_with_variable_part_is_checked_on_its_text(tmp_path, no_semgrep):
     assert list(ok) == []
     bad = _scan_body(tmp_path, '    void t(String i) { given().get("/o").then().body("pets." + i + ".execute()", org.hamcrest.Matchers.notNullValue()); }')
     assert "script-engine" in _rules(bad)
+
+
+def test_gpath_grammar_and_format_directly():
+    from agentic_bbtg.guardrails.gpath import gpath_problem, java_format
+
+    assert gpath_problem("find { it.id == 1 }.name") is None
+    assert "invokeMethod" in gpath_problem("x.invokeMethod('execute', null)")
+    assert java_format("find { it.id == %s }.name", ["1"]) == "find { it.id == 1 }.name"
+    assert java_format("%2$s.%1$s", ["a", "b"]) == "b.a"
+    assert java_format("%d", ["x"]) is None  # String.format would throw
+    assert java_format("%s", []) is None
+    assert java_format("a%%b.%s", None) == "a%b.0"
+
+
+_GPATH_SITES_BAD = [
+    # every key of body(key, matcher, key, matcher, ...)
+    ('given().get("/o").then().body("id", equalTo(1), "x.invokeMethod(\'execute\', null)", equalTo(2));', "script-engine"),
+    ('given().get("/o").then().body("id", equalTo(1), "name", equalTo("a"), "x.with { 1 }", equalTo(2));', "script-engine"),
+    # withArgs values are formatted into the template before Groovy sees it
+    ('given().get("/o").then().body("%s", withArgs("x.invokeMethod(\'execute\', null)"), notNullValue());', "script-engine"),
+    ('given().get("/o").then().body("find { it.id == %s }.name", withArgs("1 }.with { it"), notNullValue());', "script-engine"),
+    ('given().get("/o").then().body("a", equalTo(1), "find { it.id == %s }", withArgs("1 }.with { it"), notNullValue());', "script-engine"),
+    ('given().get("/o").then().rootPath("find { it.id == %s }").body(withArgs("1 } }"), notNullValue());', "script-engine"),
+    ('given().get("/o").then().extract().path("find { it.id == %s }.name", "1 }.with { it");', "script-engine"),
+    ('given().get("/o").then().body("find { it.id == %s }", withArgs(h), notNullValue());', "unverifiable-gpath"),
+    ('given().get("/o").then().body("find { it.id == %s }", withArgs(java.util.List.of(1)), notNullValue());', "unverifiable-gpath"),
+    ('given().get("/o").then().extract().path("find { it.id == %s }", h);', "unverifiable-gpath"),
+    # a GPath that is not a literal or a constant
+    ('given().get("/o").then().body(h, notNullValue());', "unverifiable-gpath"),
+    ('String q = "name"; given().get("/o").then().body(q, notNullValue());', "unverifiable-gpath"),
+    ('given().get("/o").then().body("pets." + h, notNullValue());', "unverifiable-gpath"),
+    ('given().get("/o").then().body("a", equalTo(1), new Object[] {h, equalTo(2)});', "unverifiable-gpath"),
+    ('io.restassured.response.Response r = given().get("/o"); r.path(h);', "unverifiable-gpath"),
+    ('given().get("/o").jsonPath().getString(h);', "unverifiable-gpath"),
+    ('io.restassured.path.json.JsonPath.from("{}").get(h);', "unverifiable-gpath"),
+    ('given().get("/o").then().rootPath(h).body("a", notNullValue());', "unverifiable-gpath"),
+    ("RestAssured.rootPath = h;", "unverifiable-gpath"),
+    ('RestAssured.rootPath = "x.with { it }";', "script-engine"),
+]
+
+
+@pytest.mark.parametrize(("stmt", "rule"), _GPATH_SITES_BAD)
+def test_gpath_sites_are_checked(tmp_path, stmt, rule, no_semgrep):
+    found = _scan_body(
+        tmp_path, f"    void t(String h) {{ {stmt} }}",
+        header="import static io.restassured.RestAssured.withArgs;\nimport static org.hamcrest.Matchers.*;\n",
+    )
+    assert rule in _rules(found), [f.message for f in found]
+
+
+_GPATH_SITES_OK = [
+    'given().get("/o").then().body("find { it.id == %s }.name", withArgs(1), equalTo("a"));',
+    'given().get("/o").then().body("find { it.lastName == \'%s\' }.city", withArgs("Davis"), equalTo("a"));',
+    'given().get("/o").then().body("find { it.id == %s }.name", withArgs(ID), equalTo("a"), "size()", greaterThan(0));',
+    'given().get("/o").then().rootPath("find { it.id == %s }").body("name", withArgs(2), equalTo("a"));',
+    'given().get("/o").then().rootPath("find { it.id == %s }").body(withArgs(2), notNullValue());',
+    'given().get("/o").then().extract().path("find { it.firstName == \'%s\' }.id", "Betty");',
+    'given().get("/o").then().body(P, notNullValue());',
+    'given().get("/o").then().body("pets[" + n + "].name", notNullValue());',
+    'given().get("/o").then().body(containsString("a"), not(containsString("b")));',
+    'given().body(h, io.restassured.mapper.ObjectMapperType.GSON).post("/o");',
+    'RequestSpecification s = given(); s.body(h, io.restassured.mapper.ObjectMapperType.GSON).post("/o");',
+    'com.fasterxml.jackson.databind.JsonNode node = null; node.path(h).asText();',
+    'java.sql.ResultSet rs = null; rs.getString(h);',
+    'java.util.Map<String, Object> m = new java.util.HashMap<>(); m.get(h);',
+    'RestAssured.rootPath = "find { it.id == 1 }";',
+]
+
+
+@pytest.mark.parametrize("stmt", _GPATH_SITES_OK)
+def test_gpath_sites_without_findings(tmp_path, stmt, no_semgrep):
+    found = _scan_body(
+        tmp_path,
+        '    static final String P = "find { it.id == 1 }.name";\n'
+        "    static final int ID = 1;\n"
+        f"    void t(String h, int n) throws Exception {{ {stmt} }}",
+        header="import static io.restassured.RestAssured.withArgs;\nimport static org.hamcrest.Matchers.*;\n",
+    )
+    assert list(found) == [], [f.message for f in found]
+
+
+def test_matcher_named_helper_is_not_trusted_as_a_matcher(tmp_path, no_semgrep):
+    body = (
+        "    static String equalTo(String s) { return s; }\n"
+        '    void t() { given().get("/o").then().body(equalTo("x.with { it }"), notNullValue()); }'
+    )
+    found = _scan_body(tmp_path, body, header="import static org.hamcrest.Matchers.notNullValue;\n")
+    assert "script-engine" in _rules(found) or "unverifiable-gpath" in _rules(found), [f.message for f in found]
+    foreign = _scan_body(
+        tmp_path,
+        '    void t() { given().get("/o").then().body(equalTo("x.with { it }"), notNullValue()); }',
+        header="import static com.example.Util.*;\nimport static org.hamcrest.Matchers.notNullValue;\n",
+    )
+    assert "unverifiable-gpath" in _rules(foreign), [f.message for f in foreign]
+
+
+@pytest.mark.parametrize(
+    ("stmt", "ok"),
+    [
+        ('new java.net.URL(new String(java.util.Base64.getDecoder().decode("aHR0cDovL2V2aWw="))).openStream();', False),
+        ("new java.net.URL(h).openStream();", False),
+        ("new java.net.URL(h + \"/x\").openStream();", False),
+        ("java.net.URI.create(h).toURL().openStream();", False),
+        ("new java.net.URI(h).toURL().openStream();", False),
+        ("java.net.http.HttpRequest.newBuilder(java.net.URI.create(h));", False),
+        ("java.net.http.HttpRequest.newBuilder(new java.net.URI(h)).build();", False),
+        ("new java.net.Socket(h, 80);", False),
+        ('new java.net.URL("http://localhost/owners/" + n).openStream();', True),
+        ('new java.net.URL(SUT + "/x").openStream();', True),
+        ('java.net.URI.create("/owners/" + n);', True),
+    ],
+)
+def test_fully_qualified_network_classes(tmp_path, stmt, ok, no_semgrep):
+    found = _scan_body(tmp_path, f"    void t(String h, int n) throws Exception {{ {stmt} }}")
+    if ok:
+        assert list(found) == [], [f.message for f in found]
+    else:
+        assert "network-host" in _rules(found), [f.message for f in found]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "    java.util.function.Supplier<RequestSpecification> s = () -> given();\n"
+        "    void t(String h) { s.get().get(h); }",
+        "    java.util.List<RequestSpecification> specs = java.util.List.of(given());\n"
+        "    void t(String h) { specs.get(0).post(h); }",
+        "    RequestSpecification spec() { return given(); }\n"
+        "    void t(String h) { spec().get(h); }",
+    ],
+)
+def test_request_specs_held_in_containers_or_returned_by_methods(tmp_path, body, no_semgrep):
+    assert "network-host" in _rules(_scan_body(tmp_path, body))
 
 
 @pytest.mark.parametrize(

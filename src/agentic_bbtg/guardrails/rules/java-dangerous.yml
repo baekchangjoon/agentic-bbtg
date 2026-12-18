@@ -74,7 +74,7 @@ rules:
           - pattern: '"$S"'
           - metavariable-regex:
               metavariable: $S
-              regex: (execute['"]?\s*\(|evaluate\s*\(|getClass\s*\(|\bmetaClass\b|\bEval\s*\.|\bRuntime\s*\.|\bProcessBuilder\b)
+              regex: (execute['"]?\s*\(|evaluate\s*\(|getClass\s*\(|\bmetaClass\b|\bEval\s*\.|\bRuntime\s*\.|\bProcessBuilder\b|\binvokeMethod\s*\(|\.&\s*[A-Za-z_])
       - patterns:
           - pattern-either:
               - pattern: $R.body("$S", $M, ...)
@@ -85,9 +85,20 @@ rules:
               - pattern: $J.from(...).get("$S")
               - pattern: $R.jsonPath().get("$S")
               - pattern: $R.xmlPath().get("$S")
+              - pattern: $R.body($K0, $M0, "$S", ...)
+              - pattern: $R.body($K0, $M0, $K1, $M1, "$S", ...)
+              - pattern: $R.expectBody("$S", ...)
+              - pattern: $R.appendRootPath("$S", ...)
+              - pattern: $R.detachRootPath("$S")
+              - pattern: $R.getMap("$S", ...)
+              - pattern: $R.getObject("$S", ...)
+              - pattern: withArgs(..., "$S", ...)
+          # an approximation of the builtin GPath grammar (gpath.py), which is
+          # authoritative: anything outside paths, find/findAll/collect closures
+          # with comparisons and size()/sum()/... can run code in Groovy
           - metavariable-regex:
               metavariable: $S
-              regex: (\$\{|;|\\|\b(?:execute|evaluate|getClass|class|metaClass|Runtime|System|new|with|each|this|owner|delegate)\b)
+              regex: (\$[{A-Za-z_]|;|\\|=(?![=~])(?<![=!<>]=)|\.&|\bas\b|\+|\b(?:execute|evaluate|getClass|class|metaClass|Runtime|System|new|with|each|this|owner|delegate|invokeMethod|binding|properties|text|tap|call|curry)\b)
 
   - id: spel-eval
     languages: [java]
@@ -367,3 +378,34 @@ rules:
       - pattern: System.setSecurityManager(...)
       - pattern: $X.setSecurityManager(...)
       - pattern-regex: '(?m)^\s*import\s+static\s+(?:[\w$]+\.)*System\.'
+
+  # The builtin engine is authoritative for this rule: it resolves constants
+  # declared in the file, numeric variables in a concatenation and the body()
+  # forms that take matchers only. These patterns approximate it, so semgrep
+  # can also report a constant GPath here.
+  - id: unverifiable-gpath
+    languages: [java]
+    severity: ERROR
+    message: GPath (evaluated by Groovy) is not a literal, so what it runs cannot be checked
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: $R.then(). ... .body($P, $M, ...)
+              - pattern: $R.expectBody($P, $M, ...)
+              - pattern: $R.path($P, ...)
+              - pattern: $R.rootPath($P, ...)
+              - pattern: $R.appendRootPath($P, ...)
+              - pattern: $R.jsonPath().get($P)
+              - pattern: $R.jsonPath().getString($P)
+              - pattern: $R.jsonPath().getList($P, ...)
+              - pattern: $R.xmlPath().get($P)
+              - pattern: JsonPath.from(...).$G($P, ...)
+              - pattern: XmlPath.from(...).$G($P, ...)
+          - metavariable-regex:
+              metavariable: $P
+              regex: ^(?!"|(?:\w+\.)*(?:equalTo|notNullValue|nullValue|hasItem|hasItems|hasSize|containsString|is|not|anyOf|allOf|greaterThan|lessThan|empty|contains)\s*\()
+      - patterns:
+          - pattern: withArgs(..., $V, ...)
+          - metavariable-regex:
+              metavariable: $V
+              regex: ^(?!"|'|-?[0-9]|true\b|false\b|null\b)

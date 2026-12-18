@@ -25,8 +25,11 @@ Two engines report the same rule ids (``RULE_IDS``):
   and constant folding live in ``java_lexer`` (explicit type arguments such as
   ``System.<Object>exit`` are dropped there, and text blocks are stripped
   before their escapes are read, as javac does); the per-call checks
-  (paths, hosts, RestAssured specs held in variables, GPath strings, which
-  Groovy evaluates) live in ``java_calls``. A URL that is only the expected
+  (paths, hosts, RestAssured specs held in variables or returned by
+  helpers, GPath strings, which Groovy evaluates) live in ``java_calls``. A
+  GPath must be a literal or a constant of the file and parse in the strict
+  grammar of ``gpath`` (after ``withArgs``/``path`` arguments are formatted
+  into it); a GPath that is not a literal is ``unverifiable-gpath``. A URL that is only the expected
   value of an assertion, a write under a JUnit ``@TempDir`` and a RestAssured
   port parsed from configuration are not findings.
 * ``semgrep`` runs as well when the binary is found (``engine="auto"``), with
@@ -56,6 +59,7 @@ from .java_calls import (
     SUSPICIOUS_GROOVY,
     build_ctx,
     check_call,
+    gpath_assignment,
     normalize_host,
     restassured_setting,
     url_problems,
@@ -78,6 +82,7 @@ RULE_TEXT = {
     "deserialization": "deserializes objects, which can run code chosen by the data",
     "environment": "reads environment variables, which can hold secrets",
     "jvm-control": "changes or stops the JVM (system properties, exit, security manager)",
+    "unverifiable-gpath": "GPath (evaluated by Groovy) is not a literal, so what it runs cannot be checked",
 }
 PATTERN_RULE_IDS = frozenset(RULE_TEXT)
 RULE_IDS = PATTERN_RULE_IDS | {"unparsable", "engine-error"}
@@ -373,6 +378,9 @@ def _analyze(text: str, allow: frozenset[str]) -> list[tuple[int, str, str]]:
             bare = k == 0 or toks[k - 1].text != "."
             if receiver == "RestAssured" or (bare and ({"*", t.text} & ra_static)):
                 hits.extend(restassured_setting(src, k, t.text, k + 2, src.statement_end(k + 2), allow))
+        elif nxt == "=" and t.text == "rootPath" and (
+                src.receiver(k) == "RestAssured" or ((k == 0 or toks[k - 1].text != ".") and {"*", "rootPath"} & ra_static)):
+            hits.extend(gpath_assignment(src, k, ctx))
         elif nxt == "::" and t.text in ctx.spec_vars and k + 2 < len(toks) and toks[k + 2].text in RA_REQUESTS:
             hits.append((t.line, "network-host", f"{t.text}::{toks[k + 2].text}: method reference hides the request target"))
     hits.extend(_parameterized_file_params(src))
