@@ -149,6 +149,40 @@ def test_later_layer_wins_within_org_limit(tmp_path):
     assert cfg.values["budget"]["daily"] == 35
 
 
+def test_later_layer_may_restore_policy_value(tmp_path):
+    # A later layer that sets the policy value back over a stricter earlier
+    # layer is applied and recorded, not dropped.
+    cfg = _load(
+        tmp_path,
+        repo={"budget": {"daily": 10}},
+        env={"AGENTIC_BBTG__BUDGET__DAILY": "50"},
+    )
+    assert cfg.values["budget"]["daily"] == 50
+    (change,) = [c for c in _applied(cfg, "budget.daily") if c.layer == "env"]
+    assert change.value == 50
+    assert change.policy == 50
+
+
+def test_args_may_restore_policy_value(tmp_path):
+    cfg = _load(
+        tmp_path,
+        repo={"budget": {"daily": 10}},
+        args={"budget.daily": 50},
+    )
+    assert cfg.values["budget"]["daily"] == 50
+    assert [c.layer for c in _applied(cfg, "budget.daily")] == ["repo", "args"]
+
+
+def test_value_equal_to_current_value_is_not_recorded(tmp_path):
+    cfg = _load(
+        tmp_path,
+        repo={"budget": {"daily": 10}},
+        env={"AGENTIC_BBTG__BUDGET__DAILY": "10"},
+    )
+    assert cfg.values["budget"]["daily"] == 10
+    assert [c.layer for c in cfg.changes] == ["repo"]
+
+
 def test_org_policy_may_loosen_defaults(tmp_path):
     cfg = _load(tmp_path, org={"budget": {"daily": 100}, "approval": {"generate": "pr"}})
     assert cfg.values["budget"]["daily"] == 100
@@ -247,6 +281,23 @@ def test_strictness_direction_per_key(tmp_path, repo, key, expected, applied):
     assert value == expected
     assert bool(_applied(cfg, key)) is applied
     assert bool(_ignored(cfg, key)) is not applied
+
+
+@pytest.mark.parametrize("layer", ["repo", "env", "args"])
+def test_env_failure_ratio_zero_is_not_stricter(tmp_path, layer):
+    # 0 would count every failure as an environment problem and hide real
+    # failures, so the ratio must stay above 0.
+    kwargs = {
+        "repo": {"repo": {"limits": {"env_failure_ratio": 0}}},
+        "env": {"env": {"AGENTIC_BBTG__LIMITS__ENV_FAILURE_RATIO": "0"}},
+        "args": {"args": {"limits.env_failure_ratio": 0}},
+    }[layer]
+    cfg = _load(tmp_path, **kwargs)
+    assert cfg.values["limits"]["env_failure_ratio"] == 0.20
+    (change,) = _ignored(cfg, "limits.env_failure_ratio")
+    assert change.layer == layer
+    assert change.reason == "below-floor"
+    assert not _applied(cfg, "limits.env_failure_ratio")
 
 
 def test_runtime_fallback_may_only_become_none(tmp_path):

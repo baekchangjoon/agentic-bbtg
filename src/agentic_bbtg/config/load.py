@@ -40,6 +40,7 @@ UNKNOWN_KEY = "unknown-key"
 NOT_OVERRIDABLE = "not-overridable"
 LOOSER = "looser-than-policy"
 PR_CHANGED = "pr-changed-config"
+BELOW_FLOOR = "below-floor"
 
 # budget.per_run and limits.run_timeout_min have pr/schedule/release keys only.
 # A release_tag run uses release; a manual run uses schedule (ruling, Task 3).
@@ -146,6 +147,15 @@ STRICTNESS: dict[str, Rule] = {
     "coverage.pr_drop_pp": _lower,
     "coverage.llm_reason_cap_pp": _lower,
     "runtime.fallback": _only_to("none"),
+}
+
+
+# Exclusive lower bounds for the repo, env and args layers. A value at or below
+# the floor is not "stricter", even where the rule says smaller is stricter:
+# env_failure_ratio 0 would count every failure as an environment problem and
+# hide real failures.
+FLOORS: dict[str, float] = {
+    "limits.env_failure_ratio": 0,
 }
 
 
@@ -312,18 +322,30 @@ def _args_layer(args: Mapping[str, Any]) -> dict:
     return layer
 
 
-def _overrides(layer_name: str, layer: dict, policy: dict, changes: list) -> list:
-    """Leaves of ``layer`` that may be applied over ``policy``."""
+def _overrides(
+    layer_name: str, layer: dict, policy: dict, current: dict, changes: list
+) -> list:
+    """Leaves of ``layer`` that may be applied over ``current``.
+
+    A value equal to the current merged value changes nothing and is skipped.
+    Any other value is checked against ``policy`` (default+org), so a later
+    layer may set a value back to the policy value over a stricter earlier
+    layer, and that is recorded like any other applied override.
+    """
     accepted = []
     for path, value in _leaves(layer):
         key = ".".join(path)
-        base = _get(policy, path)
-        if base is not _MISSING and _same(value, base):
+        now = _get(current, path)
+        if now is not _MISSING and _same(value, now):
             continue
+        base = _get(policy, path)
         rule = _rule_for(key)
         shown = None if base is _MISSING else base
+        floor = FLOORS.get(key)
         if rule is None or base is _MISSING or isinstance(base, dict):
             changes.append(ConfigChange(layer_name, key, value, IGNORED, NOT_OVERRIDABLE, shown))
+        elif floor is not None and not value > floor:
+            changes.append(ConfigChange(layer_name, key, value, IGNORED, BELOW_FLOOR, shown))
         elif rule(value, base):
             changes.append(ConfigChange(layer_name, key, value, APPLIED, STRICTER, shown))
             accepted.append((path, value))
@@ -370,7 +392,7 @@ def load_config(
     for name, raw in layers:
         layer = _strip_unknown(raw, root_schema, root_schema, (), name, changes)
         schemas.validate("config", layer)
-        for path, value in _overrides(name, layer, policy, changes):
+        for path, value in _overrides(name, layer, policy, values, changes):
             _set(values, path, copy.deepcopy(value), name)
 
     schemas.validate("config", values)
