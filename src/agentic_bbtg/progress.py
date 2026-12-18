@@ -339,14 +339,24 @@ class RunArtifacts:
         return {path: mine}
 
     def _update(self, fn: Callable[[Any], dict | None], message: str) -> None:
+        # The run counts as claimed only once a commit carrying (or already
+        # holding) our writer token went through. An update that writes
+        # nothing (an identical artifact) leaves the token alone, so it must
+        # not claim: a later takeover check would otherwise fence us out.
+        claimed = [False]
+
         def wrapped(snap):
             changes = fn(snap)
             if not changes:
+                claimed[0] = False
                 return None
-            return {**changes, **self._writer_changes(snap)}
+            writer = self._writer_changes(snap)
+            claimed[0] = True
+            return {**changes, **writer}
 
         _guarded(lambda: self.store.update(wrapped, retries=self.retries, message=message))
-        self._claimed = True
+        if claimed[0]:
+            self._claimed = True
 
     # ------------------------------------------------------------- progress
     def append_progress(self, event: dict) -> None:

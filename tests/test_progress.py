@@ -697,3 +697,19 @@ def test_resume_point_rejects_escaping_run_id(bare_remote, tmp_path, run_id):
     arts = _artifacts(bare_remote, tmp_path)
     with pytest.raises(ValueError):
         arts.resume_point(run_id, SHA_A)
+
+
+def test_restart_rewriting_identical_artifact_is_not_fenced(bare_remote, tmp_path):
+    # An update that writes nothing must not count as claiming the run;
+    # otherwise the restart fences itself out on its next real write.
+    old = _artifacts(bare_remote, tmp_path, buf="buf-old", store="old")
+    old.write_json("plan", VALID["plan"])
+    old.append_progress(_event("collect"))
+    old.flush_step()
+    new = _artifacts(bare_remote, tmp_path, buf="buf-new", store="new")
+    new.write_json("plan", VALID["plan"])          # identical: no commit
+    new.append_progress(_event("gen", "X"))
+    new.flush_step()
+    assert [(e["step"], e["target"]) for e in _ref_lines(bare_remote, tmp_path)] == [
+        ("collect", ""), ("gen", "X")]
+    assert new.resume_point("run-1", SHA_A) == {("collect", ""), ("gen", "X")}
