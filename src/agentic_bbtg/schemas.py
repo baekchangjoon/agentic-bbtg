@@ -34,9 +34,14 @@ class SchemaError(ValueError):
         self.message = message
 
 
-def _schema_file(name: str):
+def _check_name(name: object) -> None:
+    # Before any lru_cache call: an unhashable name must be a KeyError too.
     if not isinstance(name, str) or not _NAME.match(name):
         raise KeyError(f"unknown schema: {name!r}")
+
+
+def _schema_file(name: str):
+    _check_name(name)
     path = resources.files("agentic_bbtg") / "schemas" / f"{name}.json"
     if not path.is_file():
         raise KeyError(f"unknown schema: {name!r}")
@@ -55,6 +60,7 @@ def _validator(name: str) -> Draft202012Validator:
 
 def load(name: str) -> dict:
     """Return the schema ``name`` (a copy; callers may modify it)."""
+    _check_name(name)
     return copy.deepcopy(_raw(name))
 
 
@@ -84,6 +90,7 @@ def validate(name: str, obj: Any) -> None:
 
     Unknown schema names raise ``KeyError``. ``obj`` is not modified.
     """
+    _check_name(name)
     validator = _validator(name)
     error = best_match(validator.iter_errors(_normalize(obj)))
     if error is not None:

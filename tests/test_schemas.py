@@ -13,6 +13,7 @@ from __future__ import annotations
 import copy
 import datetime as dt
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -46,6 +47,7 @@ ALL_NAMES = [
     "jira-cursor",
     "rca-input",
     "rca-output",
+    "input-matrix",
 ]
 
 TRIGGERS = ["pr", "schedule", "release_tag", "manual"]
@@ -116,7 +118,7 @@ def test_load_returns_independent_copy():
     assert schemas.load("backlog")["items"] != "mutated"
 
 
-@pytest.mark.parametrize("bad", ["nope", "../config", "config.json", ""])
+@pytest.mark.parametrize("bad", ["nope", "../config", "config.json", "", ["config"], None])
 def test_unknown_schema_name_rejected(bad):
     with pytest.raises(KeyError):
         schemas.load(bad)
@@ -159,12 +161,75 @@ def test_shared_enums_are_identical_across_schemas():
     assert cfg["$defs"]["trigger"]["enum"] == TRIGGERS
     assert cfg["$defs"]["requester"]["enum"] == REQUESTERS
     assert pe["properties"]["status"]["enum"]  # defined, non-empty
+    assert schemas.load("cost")["properties"]["trigger"]["enum"] == TRIGGERS
+    gate_names = schemas.load("gates")["properties"]["targets"]["items"]["properties"]["gates"]["items"]["properties"]["name"]["enum"]
+    assert schemas.load("template")["properties"]["gates"]["items"]["enum"] == gate_names
+    evidence = dr["evidence"]["items"]["enum"]
+    rca = schemas.load("rca-output")["properties"]["basis"]["items"]["properties"]
+    assert rca["evidence"]["enum"] == evidence
 
 
-def test_spec_example_fixtures_are_verbatim_copies():
-    spec = SPEC.read_text(encoding="utf-8")
+def _patterns(node):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "pattern" and isinstance(value, str):
+                yield value
+            else:
+                yield from _patterns(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _patterns(value)
+
+
+def test_timestamp_pattern_is_identical_across_schemas():
+    stamps = {
+        pat
+        for name in ALL_NAMES
+        for pat in _patterns(schemas.load(name))
+        if pat.startswith("^\\d{4}-\\d{2}-\\d{2}T")
+    }
+    assert len(stamps) == 1, stamps
+
+
+# The repository is public, so the spec copy (docs/spec/, git-ignored) and the
+# fixtures differ in deployment-specific values: the fixtures carry
+# placeholders. Both sides are normalised with the same rules before the
+# comparison, so the private values never have to appear in this repository.
+#   any https://<site>.atlassian.net      -> https://example.atlassian.net
+#   the value of `project_key:`           -> PROJ
+#   `jira_groups: [jira-users-<x>]  # ...` -> `jira_groups: [jira-users-example]   # 예시 그룹`
+PLACEHOLDERS = [
+    (re.compile(r"https://[A-Za-z0-9-]+\.atlassian\.net"), "https://example.atlassian.net"),
+    (re.compile(r"^(\s*project_key:)[ \t]*\S+[ \t]*", re.M), r"\1 PROJ "),
+    (
+        re.compile(r"^(\s*jira_groups:)[ \t]*\[jira-users-[^\]\n]*\][^\n]*$", re.M),
+        r"\1 [jira-users-example]   # 예시 그룹",
+    ),
+]
+
+
+def _placeholders(text: str) -> str:
+    for pattern, replacement in PLACEHOLDERS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def test_placeholder_rules_reach_the_scrubbed_fixture_lines():
+    text = (EXAMPLES / "agentic-bbtg.yaml").read_text(encoding="utf-8")
+    normalised = _placeholders(text)
+    assert "https://example.atlassian.net" in normalised
+    assert re.search(r"^\s*project_key: PROJ # ", normalised, re.M)
+    assert re.search(r"^\s*jira_groups: \[jira-users-example\]   # 예시 그룹$", normalised, re.M)
+
+
+@pytest.mark.skipif(
+    not SPEC.is_file(),
+    reason="docs/spec/design-r142.md is git-ignored and absent from public checkouts",
+)
+def test_spec_example_fixtures_are_copies_up_to_placeholders():
+    spec = _placeholders(SPEC.read_text(encoding="utf-8"))
     for path in EXAMPLES.iterdir():
-        assert path.read_text(encoding="utf-8") in spec, path.name
+        assert _placeholders(path.read_text(encoding="utf-8")) in spec, path.name
 
 
 # --------------------------------------------------------------------------
@@ -451,7 +516,8 @@ def test_batch_map_item_missing_field(field):
     _raises("batch-map", [bad], "/0")
 
 
-def test_batch_map_exec_file_named_after_tid_pattern():
+def test_batch_map_exec_file_has_batch_exec_shape():
+    # Shape only; code must check exec_file == f"batch-{tid}.exec".
     _raises("batch-map", [{**BATCH_MAP_ITEM, "exec_file": "t-7f3a.exec"}], "/0/exec_file")
     _raises("batch-map", [{**BATCH_MAP_ITEM, "runs": 0}], "/0/runs")
 
@@ -640,6 +706,11 @@ def test_runner_response():
         "/usage/seconds",
     )
     _raises("runner-response", {**RUNNER_RESPONSE, "read_requests": -1}, "/read_requests")
+    _raises(
+        "runner-response",
+        {**RUNNER_RESPONSE, "denied_requests": [{"kind": "write", "why": "typo"}]},
+        "/denied_requests/0",
+    )
 
 
 PLAN = {
@@ -728,3 +799,92 @@ def test_template():
     del bad["isolation_key"]
     _raises("template", bad, "")
     _raises("template", {**TEMPLATE, "requires": ["gpu"]}, "/requires/0")
+
+
+
+# --------------------------------------------------------------------------
+# input-matrix (spec '중간 산출물과 시각화'; extracted by the orchestrator)
+# --------------------------------------------------------------------------
+
+INPUT_MATRIX = {
+    "run_id": "r0142",
+    "commit_sha": "9f1c2ab",
+    "entries": [
+        {
+            "kind": "api",
+            "test_id": "OrderApiTest#createOrder_boundaryQty",
+            "target": "POST /orders",
+            "params": {"qty": "boundary", "couponCode": "missing", "customerId": "normal"},
+        },
+        {
+            "kind": "message",
+            "test_id": "SettlementListenerTest#rejectsUnknownCurrency",
+            "target": "settlement-events",
+            "destination": {"type": "topic", "name": "settlement-events"},
+            "key": "normal",
+            "headers": {"correlationId": "normal", "x-retry": "missing"},
+            "payload": {"currency": "invalid", "amount": "boundary"},
+        },
+        {
+            "kind": "batch",
+            "test_id": "SettlementJobTest#emptyDate",
+            "target": "settlementJob",
+            "job_params": {"runDate": "missing"},
+        },
+        {
+            "kind": "fault",
+            "test_id": "OrderFaultTest#dbLatency",
+            "target": "POST /orders",
+            "proxy": "postgres",
+            "toxic": "latency",
+        },
+    ],
+}
+
+
+def test_input_matrix_passes():
+    schemas.validate("input-matrix", INPUT_MATRIX)
+    schemas.validate("input-matrix", {**INPUT_MATRIX, "entries": []})
+
+
+def _matrix_with(entry):
+    return {**INPUT_MATRIX, "entries": [entry]}
+
+
+def test_input_matrix_value_class_enum():
+    api = INPUT_MATRIX["entries"][0]
+    _raises("input-matrix", _matrix_with({**api, "params": {"qty": "weird"}}), "/entries/0/params/qty")
+    msg = INPUT_MATRIX["entries"][1]
+    _raises("input-matrix", _matrix_with({**msg, "payload": {"amount": "huge"}}), "/entries/0/payload/amount")
+    _raises("input-matrix", _matrix_with({**msg, "key": "x"}), "/entries/0/key")
+    batch = INPUT_MATRIX["entries"][2]
+    _raises("input-matrix", _matrix_with({**batch, "job_params": {"runDate": "x"}}), "/entries/0/job_params/runDate")
+
+
+def test_input_matrix_unknown_kind_and_kind_specific_fields():
+    api, msg, batch, fault = INPUT_MATRIX["entries"]
+    _raises("input-matrix", _matrix_with({**api, "kind": "grpc"}), "/entries/0/kind")
+    # a field of another kind is not accepted
+    _raises("input-matrix", _matrix_with({**api, "toxic": "latency"}), "/entries/0")
+    _raises("input-matrix", _matrix_with({**fault, "toxic": "explode"}), "/entries/0/toxic")
+    _raises(
+        "input-matrix",
+        _matrix_with({**msg, "destination": {"type": "exchange", "name": "x"}}),
+        "/entries/0/destination/type",
+    )
+
+
+@pytest.mark.parametrize(
+    "index,field",
+    [(0, "params"), (1, "destination"), (2, "job_params"), (3, "proxy"), (3, "toxic"), (0, "test_id"), (1, "target")],
+)
+def test_input_matrix_required_fields(index, field):
+    entry = dict(INPUT_MATRIX["entries"][index])
+    del entry[field]
+    _raises("input-matrix", _matrix_with(entry), "/entries/0")
+
+
+def test_input_matrix_top_level_required():
+    bad = dict(INPUT_MATRIX)
+    del bad["entries"]
+    _raises("input-matrix", bad, "")

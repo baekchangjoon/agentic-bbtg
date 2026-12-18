@@ -105,7 +105,7 @@ agentic-bbtg/
 
 ### Task 2: 도구 간 데이터 스키마 고정
 
-**Files:** Create `src/agentic_bbtg/schemas/{config,decision-record,plan,context,context-manifest,progress-event,gates,cost,backlog,ledger,runner-request,runner-response,template,batch-map,jira-cursor,rca-input,rca-output}.json`, `src/agentic_bbtg/schemas.py`, `tests/test_schemas.py`
+**Files:** Create `src/agentic_bbtg/schemas/{config,decision-record,plan,context,context-manifest,progress-event,gates,cost,backlog,ledger,runner-request,runner-response,template,batch-map,jira-cursor,rca-input,rca-output,input-matrix}.json`, `src/agentic_bbtg/schemas.py`, `tests/test_schemas.py`
 
 **Interfaces:** Produces `schemas.validate(name: str, obj) -> None` (실패 시 `SchemaError(name, path, message)`), `schemas.load(name) -> dict`.
 
@@ -398,7 +398,7 @@ agentic-bbtg/
 - **스펙 범위:** 1단계 문장의 항목(CLI, 실행기 계약 + kiro ACP, 비kiro 실행기, 조직 정책·저장소 설정 검사, 실행별 새 컨테이너, 가드레일 다섯 겹, 예약·계측·차단 + 원장, 판단 기록 + ref 세 개, 맥락 저장소 + manifest, schemas/*.json, bbtg 이식, REST 생성, 합격 기준)이 Task 1~24에 하나 이상 있다. 0단계 반영 절(per_run_ref, push 20회, 패키지 폴백, 모듈 디렉터리 실행, case id 재번호, JDK 17+ 도구)은 Task 5, 15, 20, 21에 있다. pjacoco 귀속 세부(유휴 flush, CGLIB 제외, 기동·미귀속 버킷, batch-map)는 배치·메시징이 4단계라 1단계에서는 REST per-test 커버리지만 Task 22에서 쓴다.
 - **빠진 것(의도):** s3 맥락 저장소(인터페이스만), bedrock·opencode·claude-acp 실행기, Jira 보고기, 실패 판정기, 격리·재생성, test-dashboard 화면은 2단계 이후 범위다.
 - **타입 일관성:** `RefStore`(4) → `Ledger`(5), `RecordWriter`(6), `RunArtifacts`(7), `ContextStore`(8). `Runner`/`RunnerTurn`/`Usage`(9) → 10, 11, 12. `Context`(15) → `allowed_actions`(14) → `plan`(15) → `pipeline`(23). Task 14가 Task 15의 `Context` 스키마를 쓰므로 Task 2의 `context.json` 스키마를 먼저 고정한다.
-- **설계안 고칠 곳(구현하면서 채움):** 20개 시나리오 목록이 설계안에 없음(Task 13에서 만들어 설계안에 넣기를 제안), per_run_ref 합계 방식(Task 5의 '예약 뒤 다시 읽기')을 설계안에 적기.
+- **설계안 고칠 곳(구현하면서 채움):** 20개 시나리오 목록이 설계안에 없음(Task 13에서 만들어 설계안에 넣기를 제안), per_run_ref 합계 방식(Task 5의 '예약 뒤 다시 읽기')을 설계안에 적기. Task 2 스키마가 계약 표보다 더한 것: template `slots[].description`, gaps `rank`·backlog `score`·jira-cursor `last_comment_id`/`last_seen_at`의 null 허용(아직 순위 없음, 첫 폴링 전), input-matrix 필드 모양(api `params`, message `destination`·`key`·`headers`·`payload`, batch `job_params`, fault `proxy`·`toxic`; 값 분류 normal|boundary|invalid|missing)을 설계안 표에 적기. `budget.per_run`과 `limits.run_timeout_min` 키가 `pr|schedule|release`뿐이라 trigger `manual`의 상한이 없음(설계안 그대로): `manual`을 어느 키로 볼지 정하기.
 
 ## 실행 방법 선택
 

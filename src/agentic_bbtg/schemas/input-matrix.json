@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentic-bbtg:schema:input-matrix",
+  "title": "Input matrix",
+  "description": "runs/<run-id>/input-matrix.json: the input combinations the generated tests actually use, extracted by the orchestrator from the generated tests and the manifest, never reported by the LLM (spec '중간 산출물과 시각화'). One entry per test and target. Feeds the input-combination heat map and context.json gaps[] (input_combo, pairwise).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run_id", "commit_sha", "entries"],
+  "properties": {
+    "run_id": {"type": "string", "minLength": 1},
+    "commit_sha": {"type": "string", "minLength": 1},
+    "entries": {"type": "array", "items": {"$ref": "#/$defs/entry"}}
+  },
+  "$defs": {
+    "value_class": {
+      "description": "정상, 경계, 무효, 누락.",
+      "enum": ["normal", "boundary", "invalid", "missing"]
+    },
+    "class_map": {
+      "description": "Field or parameter name -> value class.",
+      "type": "object",
+      "propertyNames": {"minLength": 1},
+      "additionalProperties": {"$ref": "#/$defs/value_class"}
+    },
+    "entry": {
+      "description": "Fields are typed here; each kind then says which it requires and which it allows.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "test_id", "target"],
+      "properties": {
+        "kind": {"enum": ["api", "message", "batch", "fault"]},
+        "test_id": {"type": "string", "minLength": 1},
+        "target": {
+          "description": "Endpoint, topic or queue, job, or the target under fault.",
+          "type": "string",
+          "minLength": 1
+        },
+        "params": {
+          "description": "api: request parameter -> value class.",
+          "$ref": "#/$defs/class_map"
+        },
+        "destination": {
+          "description": "message: the topic or queue.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "name"],
+          "properties": {
+            "type": {"enum": ["topic", "queue"]},
+            "name": {"type": "string", "minLength": 1}
+          }
+        },
+        "key": {"$ref": "#/$defs/value_class"},
+        "headers": {"$ref": "#/$defs/class_map"},
+        "payload": {
+          "description": "message: payload field path -> value class.",
+          "$ref": "#/$defs/class_map"
+        },
+        "job_params": {
+          "description": "batch: job parameter -> value class.",
+          "$ref": "#/$defs/class_map"
+        },
+        "proxy": {
+          "description": "fault: Toxiproxy proxy name.",
+          "type": "string",
+          "minLength": 1
+        },
+        "toxic": {
+          "description": "fault: Toxiproxy toxic type; down = proxy disabled.",
+          "enum": ["latency", "bandwidth", "slow_close", "timeout", "reset_peer", "slicer", "limit_data", "down"]
+        }
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"kind": {"const": "api"}}, "required": ["kind"]},
+          "then": {
+            "required": ["params"],
+            "propertyNames": {"enum": ["kind", "test_id", "target", "params"]}
+          }
+        },
+        {
+          "if": {"properties": {"kind": {"const": "message"}}, "required": ["kind"]},
+          "then": {
+            "required": ["destination"],
+            "propertyNames": {"enum": ["kind", "test_id", "target", "destination", "key", "headers", "payload"]}
+          }
+        },
+        {
+          "if": {"properties": {"kind": {"const": "batch"}}, "required": ["kind"]},
+          "then": {
+            "required": ["job_params"],
+            "propertyNames": {"enum": ["kind", "test_id", "target", "job_params"]}
+          }
+        },
+        {
+          "if": {"properties": {"kind": {"const": "fault"}}, "required": ["kind"]},
+          "then": {
+            "required": ["proxy", "toxic"],
+            "propertyNames": {"enum": ["kind", "test_id", "target", "proxy", "toxic"]}
+          }
+        }
+      ]
+    }
+  }
+}
