@@ -47,6 +47,11 @@
         }
       }
     },
-    "cancelled": {"type": "boolean"}
+    "cancelled": {"type": "boolean"},
+    "dropped": {
+      "description": "Why the turn's answer is not used: the agent read, or tried to read, outside the snapshot. The text is then empty.",
+      "type": "string",
+      "minLength": 1
+    }
   }
 }

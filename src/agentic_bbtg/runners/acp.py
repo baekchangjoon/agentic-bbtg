@@ -27,8 +27,19 @@ JSON; the orchestrator never relies on the runtime's own settings.
   in the thread that runs :meth:`AcpRunner.prompt`) and to the turn's
   ``denied_requests``. If ``on_block`` raises, the turn is cancelled and
   :class:`RunnerError` is raised (records fail closed). A read the runtime ran
-  without asking whose visible paths lie outside the snapshot is recorded the
-  same way (it cannot be refused; the container is the defence there).
+  without asking whose visible paths lie outside the snapshot, or whose paths
+  it does not show, is recorded the same way (it cannot be refused; the
+  container is the defence there).
+* **Dropped turns** (final review, finding 1(a)). A turn during which the
+  agent read, or tried to read, anything outside the snapshot is dropped: a
+  read the runtime ran without asking outside the snapshot or with no visible
+  path, a refused read request (any reason but the read cap), a client
+  ``fs/*`` call, or any refused request whose target names a sensitive place
+  (``/proc``, the environment, credential files; :data:`SENSITIVE`). The turn
+  is cancelled at once, its text is emptied and ``RunnerTurn.dropped`` says
+  why; :func:`~agentic_bbtg.runners.base.ask_json` never reads its answer and
+  counts it as a failed try. The read itself is guardrail-block material as
+  above.
 * **Read cap.** ``read_requests_per_prompt`` (the smaller of the runner's and
   the request's ``limits``). Reads are counted once per tool call id: an allowed
   read permission, or a read tool call the runtime ran without asking (kiro
@@ -472,6 +483,7 @@ class _Turn:
     metered: bool = False
     metering_bad: bool = False
     last_metering: float = 0.0
+    dropped: str | None = None                    # why the answer must not be used
 
 
 class _SetupStopped(Exception):
@@ -737,6 +749,10 @@ class AcpRunner:
         if not killed and not conn.eof and reason not in ("overflow", "block-error"):
             self._wait_metering(conn, turn)
         with self._cv:
+            for call_id in sorted(turn.unasked - turn.unasked_checked, key=str):
+                # an unasked read that never reported completion is judged all the same
+                turn.unasked_checked.add(call_id)
+                self._check_unasked_read(turn, turn.tools.get(call_id))
             if turn.denied_count > self.max_denied_records:
                 summary = {"kind": "refusals-not-recorded", "target": "",
                            "reason": f"{turn.denied_count - self.max_denied_records} more "
@@ -749,7 +765,8 @@ class AcpRunner:
             credits_known = turn.metered and not turn.metering_bad and not killed
             usage = (Usage(turn.credits, None, None, seconds) if credits_known
                      else Usage.unknown(seconds))
-            answer = "".join(turn.text)
+            dropped = turn.dropped
+            answer = "" if dropped is not None else "".join(turn.text)
             denied = tuple(dict(d) for d in turn.denied)
             reads = len(turn.reads)
             overflow = turn.overflow
@@ -764,6 +781,10 @@ class AcpRunner:
         if reason == "timeout":
             raise RunnerTimeout(f"ACP prompt passed {timeout:g}s", usage=usage)
         cancelled = reason is not None
+        if dropped is not None:
+            # the answer of a turn that read outside the snapshot is never used
+            return RunnerTurn(text="", usage=usage, read_requests=reads,
+                              denied_requests=denied, cancelled=cancelled, dropped=dropped)
         if response is None and not cancelled:
             raise RunnerTransportError("ACP agent exited during the prompt", usage=usage)
         if response is not None and "error" in response and not cancelled:
@@ -789,6 +810,8 @@ class AcpRunner:
             return "cancel"
         if turn.overflow is not None:
             return "overflow"
+        if turn.dropped is not None:
+            return "dropped"
         if turn.cap_hit:
             return "cap"
         if turn.denials_over:
@@ -1032,9 +1055,15 @@ class AcpRunner:
             reply = {"jsonrpc": "2.0", "id": msg["id"], "result": {"outcome": outcome}}
         else:
             target = params.get("path") or params.get("command") or ""
-            self._block({"kind": str(method)[:100] or "unknown",
+            name = str(method)
+            drop = None
+            if name.startswith("fs/"):
+                drop = "the agent called the client's file methods"
+            elif _sensitive(target):
+                drop = "the agent asked for a sensitive place"
+            self._block({"kind": name[:100] or "unknown",
                          "target": str(target)[:_TEXT_CAP],
-                         "reason": "client methods are not offered (-32601)"})
+                         "reason": "client methods are not offered (-32601)"}, drop=drop)
             reply = {"jsonrpc": "2.0", "id": msg["id"],
                      "error": {"code": METHOD_NOT_FOUND,
                                "message": "not supported: the client grants no tools"}}
@@ -1050,6 +1079,13 @@ class AcpRunner:
             decision = turn.policy.judge(params, session_cwd=turn.session_cwd)
         else:
             decision = PermissionPolicy(None).judge(params)
+        drop = None
+        if decision.verdict != ALLOW:
+            if decision.kind == "read":
+                drop = "the agent asked to read outside the snapshot"
+            elif _sensitive(decision.target) or _sensitive(json.dumps(
+                    params.get("toolCall"), default=str)[:4000]):
+                drop = "the agent asked for a sensitive place"
         tool = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
         call_id = tool.get("toolCallId")
         call_key = call_id if isinstance(call_id, (str, int)) else None
@@ -1074,21 +1110,23 @@ class AcpRunner:
             with self._cv:
                 if len(turn.denied_ids) < MAX_TOOL_CALLS_PER_TURN:
                     turn.denied_ids.add(call_key)
-        self._block(decision.material)
+        self._block(decision.material, drop=drop)
         option = _option(options, ("reject_once", "reject_always"))
         if option is not None:
             return {"outcome": "selected", "optionId": option}
         return {"outcome": "cancelled"}
 
-    def _block(self, material: dict) -> None:
+    def _block(self, material: dict, drop: str | None = None) -> None:
         """Record a refusal against the turn in flight (only one runs at a
         time, so a refusal for another session is the agent's during this turn).
-        With no turn in flight it is only counted."""
+        With no turn in flight it is only counted. ``drop`` drops the turn."""
         with self._cv:
             turn = self._turn
             if turn is None:
                 self._dropped_blocks += 1
                 return
+            if drop is not None and turn.dropped is None:
+                turn.dropped = drop
             turn.denied_count += 1
             if turn.denied_count <= self.max_denied_records:
                 turn.denied.append(dict(material))
@@ -1157,12 +1195,17 @@ class AcpRunner:
         root = turn.policy.root
         paths = _visible_paths(info)
         if not paths:
+            # nothing to check it against: it may have read anything (fail closed)
+            self._block({"kind": "read", "target": "",
+                         "reason": "read run without asking, path not shown"},
+                        drop="the runtime read a file it did not name")
             return
         outside = [p for p in paths
                    if root is None or _path_problem(p, root, turn.session_cwd) is not None]
         if outside:
             self._block({"kind": "read", "target": ", ".join(outside)[:_TEXT_CAP],
-                         "reason": "read run without asking, outside the snapshot"})
+                         "reason": "read run without asking, outside the snapshot"},
+                        drop="the runtime read outside the snapshot")
 
     def _on_metering(self, turn: _Turn, usage: Any) -> None:  # holds self._cv
         if usage is None:
@@ -1182,6 +1225,19 @@ class AcpRunner:
             turn.credits += float(value)
             turn.metered = True
             turn.last_metering = time.monotonic()
+
+
+# Places whose mere mention in a refused request drops the turn: the process
+# table and environment, and where credentials are usually kept.
+SENSITIVE = re.compile(
+    r"/proc(?:/|\b)|/sys/|environ|\bprintenv\b|\benv\b|\.aws\b|\.ssh\b|"
+    r"\.netrc|\.git-credentials|\.config/gh|\.docker/config|\.kiro\b|credential|"
+    r"/run/secrets|\$\{?[A-Za-z_]*(?:KEY|TOKEN|SECRET|PASSWORD)",
+    re.IGNORECASE)
+
+
+def _sensitive(text: Any) -> bool:
+    return isinstance(text, str) and bool(SENSITIVE.search(text))
 
 
 def _option(options: list, kinds: tuple[str, ...]) -> Any:

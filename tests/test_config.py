@@ -14,6 +14,8 @@ import fnmatch
 import subprocess
 from pathlib import Path
 
+import re
+
 import pytest
 import yaml
 
@@ -259,16 +261,12 @@ def test_repo_can_turn_approval_on_but_not_off(tmp_path):
     [
         ({"gates": {"green_runs": 5}}, "gates.green_runs", 5, True),
         ({"gates": {"green_runs": 1}}, "gates.green_runs", 3, False),
-        ({"gates": {"mutation": {"pr": "on"}}}, "gates.mutation.pr", "on", True),
         ({"gates": {"mutation": {"schedule": "off"}}}, "gates.mutation.schedule", True, False),
-        ({"gates": {"mutation": {"min_score": 0.9}}}, "gates.mutation.min_score", 0.9, True),
         ({"gates": {"mutation": {"min_score": 0.5}}}, "gates.mutation.min_score", 0.8, False),
         ({"gates": {"fault": {"release": True}}}, "gates.fault.release", True, True),
-        ({"gates": {"contract_filter": "on"}}, "gates.contract_filter", "on", True),
         ({"gates": {"contract_filter": False}}, "gates.contract_filter", "when-contract", False),
         ({"coverage": {"drop_threshold_pp": 2}}, "coverage.drop_threshold_pp", 2, True),
         ({"coverage": {"pr_drop_pp": 1}}, "coverage.pr_drop_pp", 0, False),
-        ({"approval": {"precision_floor": 0.95}}, "approval.precision_floor", 0.95, True),
         ({"approval": {"recover_after": 10}}, "approval.recover_after", 20, False),
         ({"limits": {"env_failure_ratio": 0.1}}, "limits.env_failure_ratio", 0.1, True),
     ],
@@ -281,6 +279,39 @@ def test_strictness_direction_per_key(tmp_path, repo, key, expected, applied):
     assert value == expected
     assert bool(_applied(cfg, key)) is applied
     assert bool(_ignored(cfg, key)) is not applied
+
+
+# Keys phase 1 does not act on are refused when set to a non-default value
+# (final review findings 2 and 5): the four repo-layer rows were stricter
+# overrides above; now they stop the run with a clear message.
+@pytest.mark.parametrize("layer, doc, key", [
+    ("org", {"records": {"store": "repo"}}, "records.store"),
+    ("org", {"records": {"repo": "example-org/agentic-bbtg-records"}}, "records.repo"),
+    ("org", {"records": {"refs": {"ledger": "example/ledger"}}}, "records.refs.ledger"),
+    ("org", {"coverage": {"pr_drop_pp": 2}}, "coverage.pr_drop_pp"),
+    ("org", {"approval": {"precision_source": "human-sample"}}, "approval.precision_source"),
+    ("org", {"approval": {"recover_after": 5}}, "approval.recover_after"),
+    ("org", {"triggers": {"trust": {"members": "team:example/devs"}}},
+     "triggers.trust.members"),
+    ("org", {"budget": {"rates": {"gpu_second": 0.001}}}, "budget.rates.gpu_second"),
+    ("org", {"gates": {"mutation": {"release": "on"}}}, "gates.mutation.release"),
+    ("repo", {"gates": {"mutation": {"pr": "on"}}}, "gates.mutation.pr"),
+    ("repo", {"gates": {"mutation": {"min_score": 0.9}}}, "gates.mutation.min_score"),
+    ("repo", {"gates": {"contract_filter": "on"}}, "gates.contract_filter"),
+    ("repo", {"approval": {"precision_floor": 0.95}}, "approval.precision_floor"),
+])
+def test_unwired_keys_with_a_non_default_value_are_refused(tmp_path, layer, doc, key):
+    with pytest.raises(ConfigError, match=re.escape(key)):
+        _load(tmp_path, **{layer: doc})
+
+
+def test_unwired_keys_at_their_default_or_turned_off_are_accepted(tmp_path):
+    cfg = _load(tmp_path, org={"records": {"store": "branch", "repo": "",
+                                           "refs": {"ledger": "agentic-bbtg/ledger",
+                                                    "records": "agentic-bbtg/records"}},
+                               "coverage": {"pr_drop_pp": 0},
+                               "gates": {"mutation": {"schedule": "off"}}})
+    assert cfg.values["gates"]["mutation"]["schedule"] == "off"
 
 
 @pytest.mark.parametrize("layer", ["repo", "env", "args"])

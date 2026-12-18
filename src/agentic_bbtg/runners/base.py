@@ -222,6 +222,9 @@ class RunnerTurn:
     read_requests: int = 0
     denied_requests: tuple[dict, ...] = ()
     cancelled: bool = False
+    # Why the turn's answer must not be used (the agent read, or tried to read,
+    # outside the snapshot); its text is then empty. See :func:`ask_json`.
+    dropped: str | None = None
 
     def to_dict(self) -> dict:
         """Serialized form, validated against ``runner-response``."""
@@ -232,6 +235,8 @@ class RunnerTurn:
             "denied_requests": [dict(r) for r in self.denied_requests],
             "cancelled": self.cancelled,
         }
+        if self.dropped is not None:
+            d["dropped"] = self.dropped
         schemas.validate("runner-response", d)
         return d
 
@@ -404,7 +409,12 @@ def ask_json(runner: Runner, req: RunnerRequest, retries: int = DEFAULT_RETRIES,
     """Ask ``runner`` for a JSON answer to ``req`` that matches ``req.schema_name``.
 
     Returns :class:`JsonResult` on the first valid answer, :class:`Abandoned`
-    after ``1 + retries`` rejected answers or a cancelled turn. Raises
+    after ``1 + retries`` rejected answers or a cancelled turn. A dropped turn
+    (``RunnerTurn.dropped``: the agent read, or tried to read, outside the
+    snapshot) is never used: it counts as one rejected answer (error
+    ``guardrail-block: ...``), even when it was also cancelled, and the next
+    try is a new prompt; when the last try was dropped the reason is
+    ``guardrail-block``. Raises
     :class:`RunnerError` (from the runner) for runner failures, ``KeyError`` for
     an unknown schema and ``ValueError`` for an invalid request, both before
     anything is sent.
@@ -436,6 +446,11 @@ def ask_json(runner: Runner, req: RunnerRequest, retries: int = DEFAULT_RETRIES,
             exc.attempts = tuple(attempts)
             exc.usage_so_far = Usage.total([*(a.usage for a in attempts), failed])
             raise
+        if turn.dropped is not None:
+            # never read the answer of a turn that read outside the snapshot
+            attempts.append(Attempt(number, turn, f"guardrail-block: {turn.dropped}"))
+            current = _retry_request(req, "", f"guardrail-block: {turn.dropped}")
+            continue
         if turn.cancelled:
             attempts.append(Attempt(number, turn, "turn cancelled"))
             cancelled = True
@@ -447,5 +462,10 @@ def ask_json(runner: Runner, req: RunnerRequest, retries: int = DEFAULT_RETRIES,
                               Usage.total(a.usage for a in attempts))
         current = _retry_request(req, turn.text, error)
 
-    reason = "cancelled" if cancelled else "invalid-response"
+    if cancelled:
+        reason = "cancelled"
+    elif attempts and attempts[-1].turn.dropped is not None:
+        reason = "guardrail-block"
+    else:
+        reason = "invalid-response"
     return Abandoned(reason, tuple(attempts), Usage.total(a.usage for a in attempts))

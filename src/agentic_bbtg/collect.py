@@ -79,6 +79,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from agentic_bbtg import schemas
 from agentic_bbtg.config.load import LoadedConfig
 from agentic_bbtg.records import check_run_id
+from agentic_bbtg.guardrails.secrets import redact_urls
 from agentic_bbtg.rules import PAID, RulesError, baseline_too_old
 
 # Kinds the budget must carry an estimate for: the rule table's paid kinds and the
@@ -163,7 +164,8 @@ def _git(repo: Path, *args: str, data: bytes | None = None) -> bytes:
     res = subprocess.run(["git", *GIT_SAFE, "-C", str(repo), *args], input=data,
                          capture_output=True, env=git_env())
     if res.returncode != 0:
-        raise CollectError(f"git {args[0]} failed: {res.stderr.decode(errors='replace').strip()}")
+        raise CollectError(f"git {args[0]} failed: "
+                           f"{redact_urls(res.stderr.decode(errors='replace').strip())}")
     return res.stdout
 
 

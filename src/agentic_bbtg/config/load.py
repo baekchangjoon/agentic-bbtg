@@ -18,6 +18,7 @@ the working tree or the PR head; a PR that changes it gets a change record.
 from __future__ import annotations
 
 import copy
+import json
 import fnmatch
 import subprocess
 from dataclasses import dataclass, field
@@ -355,6 +356,58 @@ def _overrides(
     return accepted
 
 
+# Keys phase 1 accepts but does not act on, whose non-default value would
+# promise something the run does not do: where caps and records are shared, a
+# gate or a protection that is not wired. Refused at load (final review,
+# findings 2 and 5); see the README's not-wired list for the harmless ones.
+UNWIRED_KEYS: dict[str, str] = {
+    "records.store": "records are always kept on the target repository's own refs "
+                     "(store: branch); store: repo is not implemented, so budget caps "
+                     "would not be shared across repositories",
+    "records.repo": "a shared records repository (records.store: repo) is not implemented",
+    "records.refs.ledger": "the ledger always uses refs/heads/agentic-bbtg/ledger-runs/<run-id>; "
+                           "another ledger ref is not implemented",
+    "coverage.pr_drop_pp": "there is no PR coverage-drop gate in phase 1",
+    "approval.precision_floor": "approval precision tracking is not implemented in phase 1",
+    "approval.precision_source": "approval precision tracking is not implemented in phase 1",
+    "approval.recover_after": "approval precision tracking is not implemented in phase 1",
+    "gates.contract_filter": "there is no contract gate in phase 1",
+    "triggers.trust.members": "members are always decided by write permission "
+                              "(author_kind / author_association)",
+    "budget.rates.gpu_second": "GPU-second cost is not metered in phase 1; local LLM spend "
+                               "would escape the money caps",
+}
+
+
+def unwired_config_error(values: Mapping[str, Any]) -> str | None:
+    """Why ``values`` sets a key phase 1 does not act on (see :data:`UNWIRED_KEYS`),
+    or None. ``gates.mutation`` may only be turned off: there is no mutation gate."""
+    defaults = load_defaults()
+    problems = []
+    for key, why in UNWIRED_KEYS.items():
+        path = tuple(key.split("."))
+        value, default = _get(values, path), _get(defaults, path)
+        if value is not _MISSING and not _same(value, default):
+            problems.append(f"{key}: {json.dumps(value, default=str)} is not supported "
+                            f"({why}); remove it or set {json.dumps(default)}")
+    mutation = _get(values, ("gates", "mutation"))
+    base = _get(defaults, ("gates", "mutation"))
+    if isinstance(mutation, Mapping) and isinstance(base, Mapping):
+        for stage, value in mutation.items():
+            if stage == "min_score":
+                if not _same(value, base.get(stage)):
+                    problems.append(f"gates.mutation.min_score: there is no mutation gate in "
+                                    f"phase 1; remove it or set {base.get(stage)}")
+            elif _on(value) and not _on(base.get(stage)):
+                problems.append(f"gates.mutation.{stage}: there is no mutation gate in "
+                                "phase 1; it can only be off here")
+    return "; ".join(problems) or None
+
+
+def _on(value: Any) -> bool:
+    return value is True or value == "on"
+
+
 def load_config(
     org_policy: Path,
     repo_root: Path,
@@ -400,6 +453,9 @@ def load_config(
     context_error = context_config_error(values)
     if context_error:
         raise ConfigError(context_error)
+    unwired = unwired_config_error(values)
+    if unwired:
+        raise ConfigError(unwired)
 
     warnings = []
     if values["budget"]["rates"]["kiro_credit"] == 0:

@@ -692,6 +692,21 @@ def test_pr_work_branch_pull_request_targets_the_pr_branch(tmp_path):
     assert result.pull_request["base"] == "feature/pets"
 
 
+def test_approved_pr_from_a_fork_opens_its_pull_request_on_the_pr_base(tmp_path):
+    """Final review finding 10: a fork's head branch is not in the base repository,
+    so the work branch's pull request goes to the PR's own base branch."""
+    t = Target(tmp_path)
+    t.pr_branch()
+    sha = t.ref_map()["refs/heads/feature/pets"]
+    _git(t.remote, "update-ref", "refs/pull/7/head", sha)
+    _git(t.remote, "update-ref", "-d", "refs/heads/feature/pets")
+    event = {**MEMBER_PR, "head": sha, "head_ref": "pets", "fork": True,
+             "run_approved_by_writer": True}  # a fork runs the model only when approved
+    result = _run(t, tmp_path, event=event)
+    assert result.exit_code == 0, result.summary()
+    assert result.pull_request["base"] == "main"
+
+
 def test_pr_head_given_as_a_commit_needs_head_ref(tmp_path):
     t = Target(tmp_path)
     t.pr_branch()

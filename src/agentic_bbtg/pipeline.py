@@ -45,8 +45,20 @@ record too.
 write kinds a decision record saying so): triage, manifest backfill, augment,
 restore, quarantine, regenerate, delete, bug report, confirm request; re-running
 the rule table when test results arrive mid-run; Jira; real pull requests other
-than through ``gh`` with ``--create-pr``. Generation covers REST targets (the
-``rest`` template); message and batch targets are skipped.
+than through ``gh`` with ``--create-pr``; the PR coverage-drop gate and approval
+precision tracking (their config keys are refused at load); the mutation,
+contract and unslop gates; one build of the whole work branch. Generation covers
+REST targets (the ``rest`` template); message and batch targets are skipped.
+
+**Secrets** (final review, finding 1). A turn whose agent read, or tried to
+read, outside the snapshot comes back ``dropped``: its answer is not used, a
+``guardrail-block`` record says so and it counts as a failed try for its
+target. Every write that leaves the run (refs, generated files, the work
+branch, the pull request) is scanned for the run's credential values and token
+shapes (:mod:`agentic_bbtg.guardrails.secrets`); a hit refuses the write,
+writes a ``guardrail-block`` record naming only the kind of secret, starts no
+more work and ends the run with exit 4. Git error text has URL credentials
+removed.
 
 **Generation's environment.** A generated REST test calls the SUT, writes to its
 database and to WireMock, and its coverage comes from the SUT's exec files. Before
@@ -103,7 +115,7 @@ from agentic_bbtg.generate.render import (RenderError, RestTarget, SlotError, Te
                                           load_template, render)
 from agentic_bbtg.gitstore import GitStoreError, RefStore
 from agentic_bbtg.guardrails import containers as containers_mod
-from agentic_bbtg.guardrails import credentials
+from agentic_bbtg.guardrails import credentials, secrets
 from agentic_bbtg.guardrails.paths import (DEFAULT_ALLOWED_GLOBS, PathCheckError,
                                            check_changed_paths)
 from agentic_bbtg.guardrails.snapshot import SnapshotError, build_snapshot
@@ -274,8 +286,8 @@ def _git(repo: Path, *args: str, data: bytes | None = None,
     res = subprocess.run(["git", *GIT_SAFE, "-C", str(repo), *args], input=data,
                          capture_output=True, env=full_env)
     if check and res.returncode != 0:
-        raise _EnvironmentProblem(f"git {args[0]} failed: "
-                                  f"{res.stderr.decode(errors='replace').strip()[:300]}")
+        err = secrets.redact_urls(res.stderr.decode(errors="replace").strip())
+        raise _EnvironmentProblem(f"git {args[0]} failed: {err[:300]}")
     return res.stdout.decode(errors="replace").strip()
 
 
@@ -424,7 +436,10 @@ def trigger_event(raw: Mapping[str, Any], trigger: str, run_id: str, ws: Workspa
         if isinstance(number, int) and not isinstance(number, bool) and number > 0:
             event["number"] = number
         event["head"] = ws.resolve(head, "head", pull=event.get("number"))
-        event["base"] = ws.resolve(str(raw.get("base") or ws.default_name), "base")
+        base_name = str(raw.get("base") or ws.default_name)
+        event["base"] = ws.resolve(base_name, "base")
+        # the PR's base branch, for a pull request from a fork (see pull_request)
+        event["base_ref"] = ws.default_name if _HEX.fullmatch(base_name) else base_name
     elif trigger == "release_tag":
         if not event["tag"]:
             raise UsageError("a release_tag event needs tag")
@@ -495,6 +510,9 @@ class _Run:
         self.pr_attempted = False
         self.base_cov: gates.Coverage | None = None
         self.base_cov_problem: str | None = None
+        # every write that leaves the run is scanned for the run's credentials
+        self.scanner = secrets.Scanner.for_run(self.values, env)
+        self.secret_hits_recorded = 0
 
         refs = self.values["records"]["refs"]
         self.records_store = RefStore(ws.remote, refs["records"], state_dir / "git" / "records")
@@ -731,9 +749,9 @@ class _Run:
                 raise
             except Exception as exc:  # no URL, no binary, a container that did not start
                 raise _EnvironmentProblem(f"runner setup: {type(exc).__name__}: {exc}") from None
-            self.runner = runner
+            self.runner = _DropRecorder(runner, self.on_dropped)
             self.exit_stack.callback(runner.close)
-            runner.start()
+            self.runner.start()
         return self.runner
 
     def run_context(self) -> RunContext:
@@ -759,6 +777,41 @@ class _Run:
             if self.build is not None:
                 self.exit_stack.callback(self.build.close)
         return self.build
+
+    def on_dropped(self, reason: str) -> None:
+        """A turn whose answer is not used: the agent read, or tried to read,
+        outside the snapshot (the read itself has its own record)."""
+        self.record(
+            "guardrail-block", f"agent turn dropped: {reason[:200]}",
+            background="The agent may only read the snapshot; a turn that read, or tried to "
+                       "read, anything else (the process table, the environment, credential "
+                       "files, any path outside) may carry what it read in its answer.",
+            context=f"Prompt of run {self.run_id} on {self.head}.",
+            evidence=f"The runner reported: {reason[:200]}.",
+            outcome="The turn's answer was thrown away unread; it counts as a failed try for "
+                    "its target, and the run went on.",
+            rejected="Using the answer: it could hold a credential the agent read, which would "
+                     "then be rendered, recorded or pushed.")
+
+    def stop_on_secret(self) -> None:
+        """After a refused write no more work is started (fail closed)."""
+        if self.scanner.hits:
+            raise _EnvironmentProblem("secret scan refused a write; the run stops")
+
+    def secret_records(self) -> None:
+        """One guardrail-block record per refused write (where and kind, never the value)."""
+        for hit in self.scanner.hits[self.secret_hits_recorded:]:
+            self.record(
+                "guardrail-block", f"secret scan: write refused ({hit.kind})",
+                background="Every write that leaves the run (refs, generated files, the work "
+                           "branch, the pull request) is scanned for the run's credentials and "
+                           "for common token shapes.",
+                context=f"Run {self.run_id} on {self.head}; the write went to {hit.where}.",
+                evidence=f"The scan found a {hit.kind}. The value is not recorded.",
+                outcome="The write was refused and the run stopped as an environment problem.",
+                rejected="Writing it: a credential in a record, a file or a pushed branch is "
+                         "published with it.")
+            self.secret_hits_recorded += 1
 
     def on_block(self, material: dict) -> None:
         target = str(material.get("target", ""))[:200]
@@ -1009,6 +1062,7 @@ class _Run:
         for i, target in enumerate(targets):
             if self.is_done(kind, target):
                 continue
+            self.stop_on_secret()
             m = _REST_TARGET.fullmatch(target)
             if m is None:
                 self.progress(kind, target, "skipped", "no template for this target kind yet")
@@ -1096,12 +1150,17 @@ class _Run:
                 return None, ("cap" if res.reason == "cancelled" and not self.budget.agent_allowed
                               else res.reason)
             try:
-                return render(template, res.value, rt), ""
+                files = render(template, res.value, rt)
             except SlotError as exc:
                 note = (f"\n\nYour previous answer was rejected. Error: {exc}\nAnswer again "
                         "with only one JSON object of slot values.")
+                continue
             except RenderError as exc:
                 return None, f"render: {exc}"
+            # before anything reaches the work tree (SecretFound stops the run)
+            secrets.check(f"generated files for {target}",
+                          [(f.path, f.content) for f in files])
+            return files, ""
         return None, why
 
     def generate_one(self, kind: str, target: str, template: Template, method: str,
@@ -1112,6 +1171,7 @@ class _Run:
         except RunnerError as exc:
             self.environment_problems.append(f"runner: {exc}")
             self.progress(kind, target, "failed", f"runner error: {exc}")
+            self.stop_on_secret()  # e.g. a guardrail-block record the scan refused
             return
         if files is None:
             if why == "cap":
@@ -1216,6 +1276,7 @@ class _Run:
                  "GIT_COMMITTER_NAME": "agentic-bbtg",
                  "GIT_COMMITTER_EMAIL": "agentic-bbtg@localhost"}
         msg = f"agentic-bbtg: generate {target}\n\nRun-Id: {self.run_id}\n"
+        self.scan_commit(head, msg)
         commit = _git(self.ws.mirror, "commit-tree", tree, "-p", parent, env=ident,
                       data=msg.encode())
         # the lease: the tip found at the start (or our last push); empty = must not exist
@@ -1224,6 +1285,19 @@ class _Run:
         self.work_tip = commit
         self.work_lease = commit
         self.work_branch = branch
+
+    def scan_commit(self, head: str, message: str) -> None:
+        """Scan what the work branch would get from ``head`` (every file it changes
+        against the base) and the commit message, before anything is pushed."""
+        names = _git_bytes(self.ws.mirror, "diff-tree", "-r", "--no-renames", "-z",
+                           "--name-only", "--diff-filter=d", self.head, head)
+        items: list[tuple[str, bytes | str | None]] = [("commit message", message)]
+        for raw in names.split(b"\x00"):
+            if raw:
+                path = raw.decode("utf-8", "replace")
+                items.append((path, _git_bytes(self.ws.mirror, "cat-file", "blob",
+                                               f"{head}:{path}")))
+        secrets.check(f"work branch {WORK_PREFIX}{self.run_id}", items)
 
     def load_work_branch(self) -> None:
         ref = f"refs/heads/{WORK_PREFIX}{self.run_id}"
@@ -1331,17 +1405,25 @@ class _Run:
         self.artifacts.write_json("cost", doc)
 
     def pull_request(self) -> dict | None:
-        """The work branch's pull request: to the PR's own branch for a PR run, else
-        to the default branch. Dry run unless ``Services.create_pr``; an open PR from
+        """The work branch's pull request: to the PR's own branch for a PR run (its
+        base branch when the PR comes from a fork), else to the default branch. Dry run unless ``Services.create_pr``; an open PR from
         the work branch is reused; a failed create is an environment problem."""
         if not self.work_branch:
             return None
-        base = (self.event.get("head_ref") or self.ws.default_name) if self.trigger == "pr" \
-            else self.ws.default_name
+        base = self.ws.default_name
+        if self.trigger == "pr":
+            head_ref = self.event.get("head_ref")
+            on_remote = bool(head_ref) and bool(_git(
+                self.ws.mirror, "rev-parse", "--verify", "--quiet",
+                f"refs/remotes/origin/{head_ref}^{{commit}}", check=False))
+            # a fork's head branch is not in this repository: open it on the PR's base
+            base = head_ref if on_remote and not self.event.get("fork") else \
+                (self.event.get("base_ref") or self.ws.default_name)
         pr = {"dry_run": not self.services.create_pr, "head": self.work_branch, "base": base,
               "title": f"agentic-bbtg: generated tests ({self.run_id})",
               "body": f"Generated by run {self.run_id} on {self.head}; every file passed the "
                       "generation gates."}
+        secrets.check("pull request", [("title", pr["title"]), ("body", pr["body"])])
         if not self.services.create_pr:
             return pr
         env = credentials.env_for("github", self.values, environ=self.env)
@@ -1406,6 +1488,24 @@ class _LazyRunner:
 
     def close(self):
         pass  # the run closes the real runner
+
+
+class _DropRecorder:
+    """The run's runner; a turn it returns with ``dropped`` set gets its
+    guardrail-block record here (once per turn), whoever asked (planner or
+    generation)."""
+
+    def __init__(self, runner: Runner, on_dropped: Callable[[str], None]):
+        self._runner, self._on_dropped = runner, on_dropped
+
+    def prompt(self, req, on_progress=None):
+        turn = self._runner.prompt(req, on_progress)
+        if getattr(turn, "dropped", None):
+            self._on_dropped(str(turn.dropped))
+        return turn
+
+    def __getattr__(self, name):
+        return getattr(self._runner, name)
 
 
 class _NoAgent:
@@ -1719,7 +1819,7 @@ def run(trigger_event: Mapping[str, Any], ws: Workspace, cfg: LoadedConfig, *,
     plan_doc: dict | None = None
     finished = False
     try:
-        with r.exit_stack:
+        with secrets.active(r.scanner), r.exit_stack:
             r.done = r.artifacts.resume_point(r.run_id, r.head) or set()
             r.seed_budget()
             try:
@@ -1746,6 +1846,7 @@ def run(trigger_event: Mapping[str, Any], ws: Workspace, cfg: LoadedConfig, *,
             r.load_gates()
             r.load_work_branch()
             for action in plan_doc["actions"]:
+                r.stop_on_secret()
                 r.run_action(action)
                 r.cap_records()
             r.cap_records()
@@ -1754,6 +1855,9 @@ def run(trigger_event: Mapping[str, Any], ws: Workspace, cfg: LoadedConfig, *,
                 r.progress("backlog", "", "done")
             pr = r.pull_request()
             r.write_cost()
+            r.secret_records()
+            if r.scanner.hits:  # a refused write that a caller only noted (context store)
+                r.environment_problems.append("secret scan refused a write")
             finished = True
             if r.trigger == "release_tag" and r.tests_failed:
                 # a release whose suite still fails (after triage, where it ran) fails CI
@@ -1766,18 +1870,22 @@ def run(trigger_event: Mapping[str, Any], ws: Workspace, cfg: LoadedConfig, *,
             return RunResult(r.run_id, code, status, r.head, r.work_branch, pr, r.notes)
     except (_EnvironmentProblem, GitStoreError, ArtifactWriteError, RecordWriteError,
             LedgerUnavailable, SnapshotError, CollectError, RulesError, RunnerError,
-            containers_mod.ContainerError, ContextStoreError, OSError) as exc:
-        r.notes.append(f"{type(exc).__name__}: {exc}")
+            containers_mod.ContainerError, ContextStoreError, OSError,
+            secrets.SecretFound) as exc:
+        r.notes.append(secrets.redact_urls(f"{type(exc).__name__}: {exc}"))
         r.notes += [p for p in r.environment_problems if p not in r.notes]
-        _salvage(r, plan_doc)
+        with secrets.active(r.scanner):
+            _salvage(r, plan_doc)
         code = EXIT_CAP if (_cap_stopped(r.budget) and isinstance(exc, RunnerError)
-                            and not r.environment_problems) else EXIT_ENVIRONMENT
+                            and not r.environment_problems
+                            and not r.scanner.hits) else EXIT_ENVIRONMENT
         return RunResult(r.run_id, code, "environment" if code == EXIT_ENVIRONMENT
                          else "stopped", r.head, r.work_branch, None, r.notes)
     except BaseException:
         # a bug or an interrupt: keep the backlog and the spend, then let it through
         if not finished:
-            _salvage(r, plan_doc)
+            with secrets.active(r.scanner):
+                _salvage(r, plan_doc)
         raise
 
 
@@ -1820,6 +1928,10 @@ def _salvage(r: "_Run", plan_doc: dict | None) -> None:
         r.write_cost()
     except Exception as inner:
         r.notes.append(f"cost not written: {inner}")
+    try:
+        r.secret_records()
+    except Exception as inner:
+        r.notes.append(f"secret scan records not written: {inner}")
 
 
 def _state_lock(state_dir: Path):

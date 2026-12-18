@@ -32,6 +32,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping
 
+from agentic_bbtg.guardrails import secrets
+
 AUTHOR_NAME = "agentic-bbtg"
 AUTHOR_EMAIL = "bbtg@localhost"
 
@@ -44,6 +46,15 @@ class GitStoreError(RuntimeError):
 
 class RefConflictError(GitStoreError):
     """update() lost the compare-and-swap race on every try."""
+
+
+class SecretRefused(GitStoreError):
+    """The secret scan refused the write (:mod:`agentic_bbtg.guardrails.secrets`):
+    nothing was written. ``kind`` names the kind of secret, never its value."""
+
+    def __init__(self, message: str, kind: str) -> None:
+        super().__init__(message)
+        self.kind = kind
 
 
 class GitStoreOutcomeUnknown(GitStoreError):
@@ -127,7 +138,7 @@ class RefStore:
     def _run(self, *args: str, data: bytes | None = None) -> bytes:
         res = self._git(*args, data=data)
         if res.returncode != 0:
-            raise GitStoreError(f"git {args[0]} failed: {res.stderr.decode(errors='replace').strip()}")
+            raise GitStoreError(f"git {args[0]} failed: {secrets.redact_urls(res.stderr.decode(errors='replace').strip())}")
         return res.stdout
 
     def _remote_sha(self, ref: str) -> str | None:
@@ -146,7 +157,7 @@ class RefStore:
         if res.returncode != 0:
             if self._remote_sha(ref) is None:  # raises if the remote itself is unreachable
                 return None
-            raise GitStoreError(f"git fetch failed: {res.stderr.decode(errors='replace').strip()}")
+            raise GitStoreError(f"git fetch failed: {secrets.redact_urls(res.stderr.decode(errors='replace').strip())}")
         sha = self._run("rev-parse", tmp).decode().strip()
         self._run("update-ref", "-d", tmp)
         return sha
@@ -213,6 +224,10 @@ class RefStore:
                          message: str) -> str | None:
         for path in changes:
             _check_path(path)
+        try:
+            secrets.check(f"ref {self.ref}", [*changes.items(), ("commit message", message)])
+        except secrets.SecretFound as exc:
+            raise SecretRefused(str(exc), exc.kind) from None
         if parent and not self._has_commit(parent):
             # Read through another store: fetch the tip (and so its history). A parent
             # still unknown is a caller error (typo, wrong ref), not a lost race.
@@ -267,14 +282,14 @@ class RefStore:
         # lands after the fetch above, also ends here, as does a remote that refuses
         # the push (hook, hosting rule). Callers must not read it as "not written".
         raise GitStoreOutcomeUnknown(
-            f"git push failed: {res.stderr.decode(errors='replace').strip()}")
+            f"git push failed: {secrets.redact_urls(res.stderr.decode(errors='replace').strip())}")
 
     def _is_ancestor(self, commit: str, tip: str) -> bool:
         """True when ``commit`` is ``tip`` or in its history."""
         res = self._git("merge-base", "--is-ancestor", commit, tip)
         if res.returncode in (0, 1):
             return res.returncode == 0
-        raise GitStoreError(f"git merge-base failed: {res.stderr.decode(errors='replace').strip()}")
+        raise GitStoreError(f"git merge-base failed: {secrets.redact_urls(res.stderr.decode(errors='replace').strip())}")
 
     def update(self, fn: Callable[[Snapshot], Changes | None], retries: int = 5,
                message: str = "update") -> Snapshot:
@@ -332,7 +347,7 @@ class RefStore:
             return True
         if expect and now != expect:
             return False
-        raise GitStoreError(f"git push (delete) failed: {res.stderr.decode(errors='replace').strip()}")
+        raise GitStoreError(f"git push (delete) failed: {secrets.redact_urls(res.stderr.decode(errors='replace').strip())}")
 
     def fetch_prefix(self, prefix: str) -> dict[str, str]:
         """Fetch every remote ref under ``prefix`` in one round trip.
@@ -347,7 +362,7 @@ class RefStore:
         res = self._git("fetch", "-q", "--no-tags", "--no-write-fetch-head", self.remote,
                         f"+{prefix}*:{scratch}*")
         if res.returncode != 0:
-            raise GitStoreError(f"git fetch failed: {res.stderr.decode(errors='replace').strip()}")
+            raise GitStoreError(f"git fetch failed: {secrets.redact_urls(res.stderr.decode(errors='replace').strip())}")
         out = self._run("for-each-ref", "--format=%(objectname) %(refname)", scratch).decode()
         refs: dict[str, str] = {}
         for line in out.splitlines():

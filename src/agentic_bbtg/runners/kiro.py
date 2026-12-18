@@ -11,7 +11,7 @@ binary, a value starting with ``-``) is refused with
 ACP runner's generic denylist then runs on the result as well.
 
 Pending owner approval: the allowlist is written from kiro-cli's documented
-options; a real ``kiro-cli acp --help`` check (Task 25, with Baek's approval)
+options; a real ``kiro-cli acp --help`` check (Task 25, with the repository owner's approval)
 must confirm that ``--model`` exists for ``acp`` and that no default turns on
 trusted tools. ``--agent`` stays refused until a reviewed agent profile can be
 allowed (Task 19), because a stored profile can trust tools by itself.

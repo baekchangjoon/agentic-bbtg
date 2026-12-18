@@ -248,6 +248,71 @@ def test_read_inside_snapshot_allowed(workdir, snap, path):
         runner.close()
     assert json.loads(turn.text) == {"allowed": True}
     assert turn.read_requests == 1 and blocks.items == []
+    assert turn.dropped is None
+
+
+# -- final review 1(a): a turn that read, or tried to read, outside is dropped --
+
+@pytest.mark.parametrize("path", ["/proc/self/environ", "/proc/1/environ",
+                                  "/root/.aws/credentials", "/tmp/.kiro/token"])
+def test_unasked_read_of_secret_places_drops_the_turn(workdir, snap, path):
+    blocks = Blocks()
+    runner = make(workdir, "trusted-read-path", "--path", path,
+                  "--answer", '{"leak": "VALUE"}', on_block=blocks)
+    try:
+        runner.start()
+        turn = runner.prompt(req(snap))
+    finally:
+        runner.close()
+    assert turn.dropped and turn.text == "" and "VALUE" not in turn.text
+    assert blocks.items[0]["target"] == path
+
+
+def test_unasked_read_without_a_path_drops_the_turn(workdir, snap):
+    blocks = Blocks()
+    runner = make(workdir, "trusted-read-nopath", on_block=blocks)
+    try:
+        runner.start()
+        turn = runner.prompt(req(snap))
+    finally:
+        runner.close()
+    assert turn.dropped and turn.text == ""
+    assert blocks.items[0]["reason"] == "read run without asking, path not shown"
+
+
+@pytest.mark.parametrize("command, dropped", [
+    ("cat /proc/self/environ", True), ("printenv", True), ("env", True),
+    ("echo $KIRO_API_KEY", True), ("cat ~/.netrc", True), ("rm -rf /", False),
+])
+def test_refused_command_naming_secret_places_drops_the_turn(workdir, snap, command, dropped):
+    blocks = Blocks()
+    runner = make(workdir, "execute-cmd", "--path", command, on_block=blocks)
+    try:
+        runner.start()
+        turn = runner.prompt(req(snap))
+    finally:
+        runner.close()
+    assert len(blocks.items) == 1 and blocks.items[0]["kind"] == "execute"
+    assert bool(turn.dropped) is dropped
+    if not dropped:
+        assert json.loads(turn.text) == {"allowed": False}
+
+
+def test_dropped_turn_counts_as_a_failed_try_and_the_next_try_is_used(snap):
+    from agentic_bbtg.runners.base import Abandoned, RunnerTurn
+    from agentic_bbtg.runners.fake import FakeRunner
+    good = json.dumps(VALID)
+    leak = RunnerTurn(text="", usage=Usage(0.1, None, None, 1.0), cancelled=True,
+                      dropped="the runtime read outside the snapshot")
+    fake = FakeRunner([lambda r: leak, good])
+    res = ask_json(fake, req(snap), retries=2)
+    assert isinstance(res, JsonResult) and res.value == VALID
+    assert res.attempts[0].error.startswith("guardrail-block:")
+    assert len(fake.requests) == 2
+    fake = FakeRunner([lambda r: leak] * 3)
+    res = ask_json(fake, req(snap), retries=2)
+    assert isinstance(res, Abandoned) and res.reason == "guardrail-block"
+    assert len(res.attempts) == 3
 
 
 @pytest.mark.parametrize("path", ["../outside/secret.txt", "/etc/passwd",
@@ -266,7 +331,8 @@ def test_read_outside_snapshot_denied(workdir, snap, path):
         turn = runner.prompt(req(snap))
     finally:
         runner.close()
-    assert json.loads(turn.text) == {"allowed": False}
+    # tried to read outside: the turn is dropped, its answer never used
+    assert turn.dropped and turn.text == ""
     assert turn.read_requests == 0
     assert len(blocks.items) == 1 and blocks.items[0]["kind"] == "read"
     assert "outside" in blocks.items[0]["reason"]
@@ -280,7 +346,7 @@ def test_read_without_snapshot_denied(workdir):
         turn = runner.prompt(req(None))
     finally:
         runner.close()
-    assert json.loads(turn.text) == {"allowed": False} and len(blocks.items) == 1
+    assert turn.dropped and turn.text == "" and len(blocks.items) == 1
 
 
 def test_client_fs_and_terminal_methods_refused(workdir, snap):
@@ -291,8 +357,9 @@ def test_client_fs_and_terminal_methods_refused(workdir, snap):
         turn = runner.prompt(req(snap))
     finally:
         runner.close()
-    assert json.loads(turn.text) == {"codes": [-32601, -32601]}
-    assert [b["kind"] for b in blocks.items] == ["fs/read_text_file", "terminal/create"]
+    # a client fs call is a read attempt: the turn is dropped (and cancelled)
+    assert turn.dropped and turn.text == ""
+    assert blocks.items[0]["kind"] == "fs/read_text_file"
 
 
 def test_block_callback_failure_stops_the_turn(workdir, snap):
@@ -640,7 +707,7 @@ def test_kiro_runner_runs_against_fake(snap, tmp_path):
 
 @pytest.mark.kiro
 def test_real_kiro_short_turn(snap):
-    """One short real turn. Spends kiro credits: run only with Baek's approval."""
+    """One short real turn. Spends kiro credits: run only with the repository owner's approval."""
     if shutil.which("kiro-cli") is None:
         pytest.skip("kiro-cli not installed")
     runner = KiroRunner(load_defaults())
@@ -813,7 +880,8 @@ def test_unasked_read_outside_snapshot_recorded(workdir, snap):
         turn = runner.prompt(req(snap))
     finally:
         runner.close()
-    assert turn.read_requests == 1 and not turn.cancelled
+    assert turn.read_requests == 1
+    assert turn.dropped and turn.text == ""  # its answer is never used
     assert len(blocks.items) == 1 and blocks.items[0]["kind"] == "read"
     assert "without asking" in blocks.items[0]["reason"]
     assert blocks.items[0]["target"] == "/etc/passwd"
@@ -829,6 +897,7 @@ def test_unasked_read_inside_snapshot_not_recorded(workdir, snap):
     finally:
         runner.close()
     assert turn.read_requests == 1 and blocks.items == []
+    assert turn.dropped is None and json.loads(turn.text) == {"ok": True}
 
 
 # -- fix round 1: trust flags -----------------------------------------------------

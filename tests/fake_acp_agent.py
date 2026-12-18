@@ -29,6 +29,10 @@ Modes (one per process):
 * ``crash``: exits in the middle of the prompt.
 * ``trusted-read-path``: reports one read of ``--path`` that it ran without
   asking (status ``completed``), then answers.
+* ``trusted-read-nopath``: reports one read it ran without asking and names no
+  path, then answers.
+* ``execute-cmd``: asks permission to run ``--path`` as a command (kind
+  ``execute``), then answers.
 * ``huge-line``: sends one ``session/update`` line of more than ``--size``
   bytes, then answers.
 * ``flood-text``: streams ``--size``-byte chunks until cancelled.
@@ -222,6 +226,15 @@ def handle_prompt(m: dict) -> None:
         update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "t0",
                      "status": "completed"})
         finish(m, sid, args.answer)
+    elif mode == "trusted-read-nopath":
+        update(sid, {"sessionUpdate": "tool_call", "toolCallId": "t0", "title": "Read",
+                     "kind": "read", "status": "in_progress"})
+        update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "t0",
+                     "status": "completed"})
+        finish(m, sid, args.answer)
+    elif mode == "execute-cmd":
+        allowed = ask_permission(sid, "x1", "execute", None, f"Run: {args.path}")
+        finish(m, sid, json.dumps({"allowed": allowed}))
     elif mode == "huge-line":
         chunk(sid, "x" * args.size)
         finish(m, sid, args.answer)

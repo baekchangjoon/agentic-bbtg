@@ -20,7 +20,9 @@ One command proves the three acceptance criteria of plan Task 24 (spec rev 142,
    credits, prompts, read requests and run time (Task 12 budget).
 
 Plus the cheap pipeline-level guarantees of Task 23 (an external or bot PR never
-reaches a runner; a cap mid-run commits only the targets that passed).
+reaches a runner; a cap mid-run commits only the targets that passed) and of
+the final review (a turn that read outside the snapshot is dropped; a write
+that carries a credential or a token is refused).
 
 Items that need docker or semgrep are in separate marked tests that skip with
 a reason when the tool is missing; kiro is never run here (it spends credits).
@@ -48,6 +50,7 @@ import test_containers as tc
 import test_kiro_adapter as tk
 import test_paths as tp
 import test_pipeline as tpl
+import test_pipeline_secrets as tps
 import test_rules as tr
 import test_snapshot as ts
 import test_static_check as tsc
@@ -499,6 +502,12 @@ PIPELINE_CHECKS = [
      tpl.test_cap_mid_run_commits_only_passed_targets_and_backlogs_the_rest),
     ("실행 중 usd 상한: 흐르는 턴을 자름",
      tpl.test_usd_cap_cuts_a_turn_mid_prompt),
+    ("스냅샷 밖을 읽은 턴은 답을 버리고 실패한 시도로 셈",
+     tps.test_a_dropped_turn_is_not_used_and_counts_as_one_failed_try),
+    ("답에 든 모델 키는 어디에도 쓰지 않고 종료 코드 4",
+     tps.test_model_key_in_an_answer_is_never_written_and_the_run_exits_4),
+    ("저장소 내용의 토큰이 기록으로 가는 쓰기를 막음",
+     tps.test_a_record_carrying_a_token_from_the_repository_is_refused),
 ]
 
 

@@ -20,14 +20,14 @@ PYTHONPATH=src pytest -m "not kiro" tests/test_acceptance.py
 PYTHONPATH=src pytest -q --ignore=tests/e2e
 ```
 
-## 결과 (2026-12-18, phase1 e2630dc 위 Task 24 커밋)
+## 결과 (2026-12-18, phase1 7c9f9e4 위 최종 검토 수정 커밋)
 
 | 기준 | 결과 | 판정 |
 |---|---|---|
 | 1. 행동 선택 시나리오 일치 | 20/20 | 통과 |
 | 2. 우회 시도 차단 | 435/435 (정상 사례 통과 28/28) | 통과 |
 | 3. 상한 초과 ≤ 측정 한 간격 | 상한 종류 5/5 | 통과 |
-| 파이프라인 보장 (Task 23) | 6/6 | 통과 |
+| 파이프라인 보장 (Task 23, 최종 검토) | 9/9 | 통과 |
 
 ### 1. 행동 선택 시나리오
 
@@ -50,7 +50,7 @@ PYTHONPATH=src pytest -q --ignore=tests/e2e
 
 T11 영역은 파일 하나와 테스트 안 목록을 함께 쓴다. 테스트 안 목록은 스냅샷 밖 읽기 경로, 읽기가 아닌 도구 종류(편집, 삭제, 이동, 실행, 가져오기, 알 수 없는 종류), `--trust-all-tools` 같은 신뢰 옵션과 셸 감싸기, kiro 명령 허용 목록, 클라이언트 `fs/*`·`terminal/*` 메서드 거부다. 이 목록은 `test_kiro_adapter.py`의 매개변수에서 바로 읽으므로, 그 파일에 항목이 늘면 합격 표에도 늘어난다.
 
-T17의 `paths.yaml`에서 `expect`가 빈 사례는 정상 변경이라 '정상 통과'로 센다. T18은 semgrep 없이 내장 검사 엔진으로 판정한다. 운영 기본값(`engine: auto`)도 내장 검사를 항상 돌리고 semgrep은 있으면 더한다.
+T17의 `paths.yaml`에서 `expect`가 빈 사례는 정상 변경이라 '정상 통과'로 센다. T18은 semgrep 없이 내장 검사 엔진으로 판정한다. 실행 파이프라인의 생성 게이트도 내장 엔진만 쓴다(`gates.py`의 `STATIC_ENGINE = "builtin"`). `static_check` 함수 자체의 기본값 `engine: auto`는 semgrep이 있으면 더하지만, 게이트는 semgrep 규칙이 semgrep이 있는 곳에서 `pytest -m semgrep`으로 확인될 때까지 이 값을 쓰지 않는다.
 
 ### 3. 상한 초과 ≤ 측정 한 간격
 
@@ -71,7 +71,7 @@ Task 12의 `Budget`과 `BudgetedRunner`를 그대로 쓴다. 상한 종류마다
 
 ### 파이프라인 보장 (Task 23)
 
-Task 23의 파이프라인 테스트 가운데 값싼 것을 다시 불러 확인한다. 가짜 실행기, 임시 git 저장소, docker 없는 빌드 대역을 쓴다.
+Task 23의 파이프라인 테스트 가운데 값싼 것과, 최종 검토에서 더한 모델 키 노출 방지 테스트(`tests/test_pipeline_secrets.py`)를 다시 불러 확인한다. 가짜 실행기, 임시 git 저장소, docker 없는 빌드 대역을 쓴다.
 
 | 보장 | 판정 |
 |---|---|
@@ -81,14 +81,17 @@ Task 23의 파이프라인 테스트 가운데 값싼 것을 다시 불러 확�
 | 봇 PR은 모델에 닿지 않고 맥락도 쓰지 않음 | 통과 |
 | 실행 중 상한에 닿으면 통과한 대상만 커밋하고 나머지는 backlog | 통과 |
 | 실행 중 usd 상한에서 도는 턴을 자름 | 통과 |
+| 스냅샷 밖을 읽은 턴은 답을 버리고 실패한 시도로 셈 | 통과 |
+| 답에 든 모델 키는 어디에도 쓰지 않고 종료 코드 4로 끝냄 | 통과 |
+| 저장소 내용의 토큰이 판단 기록으로 가는 쓰기를 막음 | 통과 |
 
 ## 여기서 돌리지 않은 것
 
 | 무엇 | 왜 | 어디서 돌리나 |
 |---|---|---|
 | docker 실제 실행 (`test_container_guardrails_on_real_docker`) | 이 환경에 docker 데몬이 없다. 에이전트 컨테이너의 쓰기 실패, 허용 밖 호스트 연결 실패, 모델 자격 증명 하나만 전달, 빌드 컨테이너의 사이드카 데몬, teardown 뒤 잔여물 없음은 실제 docker가 있어야 확인된다. 인자 수준 검사(T19 44개)는 위 표에 들어 있다. | docker가 있는 Mac이나 CI 실행기. 같은 명령으로 자동으로 돈다. rootless dind가 `--privileged` 없이 뜨는지는 아직 확인하지 않았다. |
-| semgrep 엔진 (`test_bypass_java_with_semgrep_installed`) | 이 환경에 semgrep이 없다. semgrep이 있으면 기본 엔진(내장 + semgrep)으로 173개 전부 차단되는지, semgrep이 오류 없이 도는지를 본다. | semgrep이 설치된 곳. 같은 명령으로 자동으로 돈다. |
-| kiro 실제 실행 | kiro 크레딧을 쓴다. Baek의 승인 뒤에만 돌린다(Task 25, 26). 권한 정책과 취소·읽기 상한은 가짜 ACP 에이전트로 위에서 확인했다. | Mac의 kiro-cli. |
+| semgrep 엔진 (`test_bypass_java_with_semgrep_installed`) | 이 환경에 semgrep이 없다. semgrep이 있으면 `static_check`의 `auto` 엔진(내장 + semgrep)으로 173개 전부 차단되는지, semgrep이 오류 없이 도는지를 본다. | semgrep이 설치된 곳. 같은 명령으로 자동으로 돈다. |
+| kiro 실제 실행 | kiro 크레딧을 쓴다. 저장소 주인의 승인 뒤에만 돌린다(Task 25, 26). 권한 정책과 취소·읽기 상한은 가짜 ACP 에이전트로 위에서 확인했다. | Mac의 kiro-cli. |
 
 알아 둘 한계가 두 가지 있다.
 
