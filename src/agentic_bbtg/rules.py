@@ -375,14 +375,25 @@ def _triage(f: Facts) -> Iterator[Candidate]:
         yield Candidate("triage", NEW, "triage", f.ranked(failed))
 
 
+def baseline_too_old(started_at: Any, built_at: Any, cfg: Mapping | LoadedConfig) -> bool:
+    """Row 73: the TIA baseline cannot be used (no baseline, or older than
+    ``tia.max_baseline_age_days``). Times are ISO 8601 strings with a zone (naive
+    raises :class:`RulesError`); age is the elapsed time between the two instants,
+    and exactly the maximum is not too old. The collector (Task 15) uses this same
+    function, so the two can never disagree."""
+    if built_at is None:
+        return True
+    if isinstance(cfg, LoadedConfig):
+        cfg = cfg.values
+    age = _instant(started_at, "started_at") - _instant(built_at, "tia.baseline_built_at")
+    max_age = timedelta(days=float(_num(_get(cfg, "tia", "max_baseline_age_days"))))
+    return age > max_age
+
+
 def _tia_run(f: Facts) -> Iterator[Candidate]:
     tia = f.ctx.get("tia") or {}
-    built = tia.get("baseline_built_at")
-    run_all = bool(tia.get("run_all_reasons")) or built is None  # no baseline: run-all
-    if not run_all:
-        age = _instant(f.ctx.get("started_at"), "started_at") - _instant(built, "tia.baseline_built_at")
-        max_age = timedelta(days=float(_num(_get(f.cfg, "tia", "max_baseline_age_days"))))
-        run_all = age > max_age  # exactly the maximum is not too old
+    run_all = bool(tia.get("run_all_reasons")) or baseline_too_old(
+        f.ctx.get("started_at"), tia.get("baseline_built_at"), f.cfg)
     if run_all:
         kind = "run-all"
         targets = [f"module:{m}" for m in tia.get("modules") or []] or ["suite"]
