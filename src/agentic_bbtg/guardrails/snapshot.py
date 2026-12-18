@@ -29,15 +29,32 @@ checkout or a working tree:
   the builder opened itself, then made ``0444``; directories end ``0555``,
   ``dest`` included. Executable bits are not kept.
 - ``dest`` may not be inside the repository: not its top level, a worktree, its
-  git directory or common directory, nor under any of them (compared after
-  ``realpath``). Runtimes walk up from their working directory for configs
-  (``CLAUDE.md``, ``GEMINI.md``, ``.gemini/`` ...), so a snapshot there would
-  put the removed configs back in reach.
+  git directory or common directory, nor under any of them. Runtimes walk up
+  from their working directory for configs (``CLAUDE.md``, ``GEMINI.md``,
+  ``.gemini/`` ...), so a snapshot there would put the removed configs back in
+  reach. Paths are compared first (after ``realpath``) for a clear early error;
+  the check that counts is by identity: ``dest``'s parent is opened
+  (``O_DIRECTORY | O_NOFOLLOW``), every directory from it up to the root is
+  reached through ``..`` relative to that handle, and none may have the
+  ``(st_dev, st_ino)`` of a repository place. ``dest`` is then made and opened
+  relative to the same handle, so the parent checked is the parent used. This
+  also catches aliases a path comparison misses: bind mounts, case- or
+  normalization-insensitive file systems (APFS), a parent swapped for a link.
 - ``dest`` is either made fresh (``mkdir`` mode ``0700``, fails if it exists)
   or is an existing empty directory owned by this user, which is locked to
-  ``0700`` before anything is written. An entry the build did not create itself
-  (a concurrent writer) fails the build closed; ``name-collision`` is only for
-  two entries of the same tree that land on one name.
+  ``0700`` before anything is written, so other users cannot add entries.
+  Processes running as this user still can (they could also change the
+  snapshot after the build). Against them the build fails closed when a name
+  it writes already holds an entry it did not create, and, once every
+  directory is sealed, when a final listing finds any entry the build did not
+  create; ``name-collision`` is only for two entries of the same tree that land
+  on one name.
+- macOS: ``chmod`` does not remove extended ACL entries, and new directories
+  inherit inheritable ACEs from ``dest``'s parent. A parent with an inherited
+  "add file / add subdirectory" ACE for another user leaves the snapshot
+  writable by that user during the build (the final listing still catches
+  what is added before it). Python has no portable ``chmod -N``; put ``dest``
+  under a directory without such ACEs (``/tmp`` or ``$TMPDIR`` by default).
 - Names longer than 255 bytes are skipped as ``unsafe-name`` (no file system
   takes them; skipping one file is safe since it only removes). Blob sizes are
   checked with ``cat-file --batch-check`` before ``dest`` is touched, against a
@@ -58,7 +75,7 @@ import tempfile
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Iterable, NoReturn, Sequence
 
 from agentic_bbtg.collect import _GIT_SAFE, _git_env
 from agentic_bbtg.context.digest import _compile, check_glob
@@ -330,34 +347,89 @@ def _repo_places(repo: Path) -> set[Path]:
 
 
 def _check_outside_repo(repo: Path, dest: Path) -> None:
+    """Early, path-string check; ``_open_dest`` repeats it by identity."""
     for place in _repo_places(repo):
         if dest == place or place in dest.parents:
             raise SnapshotError(f"snapshot directory {dest} is inside the repository "
                                 f"({place}); runtimes would find its agent configs")
 
 
-def _open_dest(dest: Path) -> tuple[int, bool]:
-    """A handle on the empty directory ``dest``, locked to 0700, and whether
-    this call made it."""
+def _repo_ids(repo: Path) -> dict[tuple[int, int], Path]:
+    """(st_dev, st_ino) of each repository place that exists."""
+    ids: dict[tuple[int, int], Path] = {}
+    for place in _repo_places(repo):
+        try:
+            st = os.stat(place)
+        except FileNotFoundError:
+            continue  # a pruned worktree
+        ids[(st.st_dev, st.st_ino)] = place
+    return ids
+
+
+def _inside(dest: Path, st: os.stat_result,
+            ids: dict[tuple[int, int], Path]) -> None:
+    place = ids.get((st.st_dev, st.st_ino))
+    if place is not None:
+        raise SnapshotError(f"snapshot directory {dest} is inside the repository "
+                            f"({place}, same directory by device and inode); "
+                            f"runtimes would find its agent configs")
+
+
+def _check_ancestry(parent_fd: int, dest: Path,
+                    ids: dict[tuple[int, int], Path]) -> None:
+    """Refuse if the directory ``parent_fd`` or any directory above it is a
+    repository place. Each step is ``..`` relative to the opened handle (no
+    path string is resolved again); the walk ends where ``..`` is the
+    directory itself (the root). ``fstatat`` needs only search permission."""
+    st = os.fstat(parent_fd)
+    up = ""
+    while True:
+        _inside(dest, st, ids)
+        up += "../"
+        try:
+            nxt = os.stat(up, dir_fd=parent_fd)
+        except OSError as exc:
+            raise SnapshotError(f"cannot check where snapshot directory {dest} "
+                                f"lies: {exc}") from exc
+        if (nxt.st_dev, nxt.st_ino) == (st.st_dev, st.st_ino):
+            return
+        st = nxt
+
+
+def _open_dest(dest: Path, ids: dict[tuple[int, int], Path]) -> tuple[int, int, bool]:
+    """Handles on ``dest``'s parent and on the empty directory ``dest``,
+    locked to 0700, and whether this call made it. Both lie outside the
+    repository by identity (see ``_check_ancestry``)."""
     flags = os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | _O_CLOEXEC
+    name = dest.name
+    if name in ("", ".", ".."):
+        raise SnapshotError(f"not a usable snapshot directory: {dest}")
     try:
-        os.mkdir(dest, 0o700)  # fails if anything is there
-        created = True
-    except FileExistsError:
-        created = False
-        st = os.lstat(dest)
-        if stat.S_ISLNK(st.st_mode):
-            raise SnapshotError(f"snapshot directory is a symbolic link: {dest}")
-        if not stat.S_ISDIR(st.st_mode):
-            raise SnapshotError(f"snapshot directory is not a directory: {dest}")
-    except OSError as exc:
-        raise SnapshotError(f"cannot create snapshot directory {dest}: {exc}") from exc
+        parent_fd = os.open(dest.parent, flags)
+    except OSError as exc:  # missing, or swapped for a link since
+        raise SnapshotError(f"cannot open the parent of snapshot directory "
+                            f"{dest}: {exc}") from exc
+    created = False
+    fd = -1
     try:
-        fd = os.open(dest, flags)
-    except OSError as exc:  # swapped for a link or a file since
-        raise SnapshotError(f"cannot open snapshot directory {dest}: {exc}") from exc
-    try:
+        _check_ancestry(parent_fd, dest, ids)
+        try:
+            os.mkdir(name, 0o700, dir_fd=parent_fd)  # fails if anything is there
+            created = True
+        except FileExistsError:
+            st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+            if stat.S_ISLNK(st.st_mode):
+                raise SnapshotError(f"snapshot directory is a symbolic link: {dest}")
+            if not stat.S_ISDIR(st.st_mode):
+                raise SnapshotError(f"snapshot directory is not a directory: {dest}")
+        except OSError as exc:
+            raise SnapshotError(f"cannot create snapshot directory {dest}: {exc}") from exc
+        try:
+            fd = os.open(name, flags, dir_fd=parent_fd)
+        except OSError as exc:  # swapped for a link or a file since
+            raise SnapshotError(f"cannot open snapshot directory {dest}: {exc}") from exc
         st = os.fstat(fd)
+        _inside(dest, st, ids)  # an existing dest that is itself a repo place
         if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
             raise SnapshotError(f"snapshot directory is not owned by this user: {dest}")
         if os.listdir(fd):
@@ -367,11 +439,16 @@ def _open_dest(dest: Path) -> tuple[int, bool]:
             os.fchmod(fd, stat.S_IMODE(st.st_mode))
             raise SnapshotError(f"snapshot directory is not empty: {dest}")
     except BaseException:
-        os.close(fd)
+        if fd >= 0:
+            os.close(fd)
         if created:
-            os.rmdir(dest)
+            try:
+                os.rmdir(name, dir_fd=parent_fd)
+            except OSError:
+                pass
+        os.close(parent_fd)
         raise
-    return fd, created
+    return parent_fd, fd, created
 
 
 def _clear(fd: int) -> None:
@@ -399,6 +476,7 @@ class _Writer:
     sealed (only in a hand-made tree, or on a case-folding file system) is a
     name collision. An existing entry this build did not create (identified by
     device and inode) is an error: something else writes into the snapshot.
+    ``finish`` lists the whole tree once more for entries under new names.
     """
 
     def __init__(self, root_fd: int) -> None:
@@ -455,9 +533,29 @@ class _Writer:
             os.close(fd)
         return True
 
+    def _check_listing(self, fd: int) -> None:
+        """Every entry under ``fd`` is one this build created."""
+        for name in os.listdir(fd):
+            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if (st.st_dev, st.st_ino) not in self.made:
+                raise SnapshotError(f"snapshot directory changed during the build: "
+                                    f"{_printable(name)} was not written by it")
+            if stat.S_ISDIR(st.st_mode):
+                sub = os.open(name, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | _O_CLOEXEC,
+                              dir_fd=fd)
+                try:
+                    if os.fstat(sub).st_ino != st.st_ino:
+                        raise SnapshotError(f"snapshot directory changed during the "
+                                            f"build: {_printable(name)} was replaced")
+                    self._check_listing(sub)
+                finally:
+                    os.close(sub)
+
     def finish(self) -> None:
         self._seal_to(1)
-        os.fchmod(self.stack[0][1], _DIR_MODE)
+        root = self.stack[0][1]
+        os.fchmod(root, _DIR_MODE)
+        self._check_listing(root)  # after sealing: names added by this user
 
     def abandon(self) -> None:
         for _name, fd in self.stack[1:]:
@@ -492,7 +590,8 @@ def build_snapshot(repo: str | os.PathLike, rev: str, include_globs: Iterable[st
     the result. A selected file over ``max_file_bytes``, or a selection over
     ``max_total_bytes``, fails before ``dest`` is touched. On any error
     ``SnapshotError`` is raised and ``dest`` is removed if this call made it,
-    emptied otherwise.
+    emptied otherwise; if that cleanup fails too, the error says so (and
+    whether ``dest`` was left behind) and chains the original error.
     """
     repo = Path(repo)
     patterns = _patterns(include_globs)
@@ -514,7 +613,7 @@ def build_snapshot(repo: str | os.PathLike, rev: str, include_globs: Iterable[st
             keep.append((sha, parts, path))
     sizes = _sizes(repo, [(sha, path) for sha, _parts, path in keep],
                    max_file_bytes, max_total_bytes)
-    root_fd, created = _open_dest(dest)
+    parent_fd, root_fd, created = _open_dest(dest, _repo_ids(repo))
     writer = _Writer(root_fd)
     blobs: _Blobs | None = None
     try:
@@ -524,22 +623,56 @@ def build_snapshot(repo: str | os.PathLike, rev: str, include_globs: Iterable[st
             if not writer.write(parts, blobs.read(sha, sizes[sha])):
                 removed.append(Removed(path, NAME_COLLISION))
         writer.finish()
-        st, now = os.fstat(root_fd), os.lstat(dest)
-        if (st.st_dev, st.st_ino) != (now.st_dev, now.st_ino):
-            raise SnapshotError(f"snapshot directory was replaced during the build: {dest}")
+        st = os.fstat(root_fd)
+        for now in (os.stat(dest.name, dir_fd=parent_fd, follow_symlinks=False),
+                    os.lstat(dest)):
+            if (st.st_dev, st.st_ino) != (now.st_dev, now.st_ino):
+                raise SnapshotError(f"snapshot directory was replaced during the build: "
+                                    f"{dest}")
     except BaseException as exc:
-        writer.abandon()
-        try:
-            _clear(root_fd)
-        finally:
-            os.close(root_fd)
-        if created:
-            os.rmdir(dest)
-        if isinstance(exc, OSError):
-            raise SnapshotError(f"cannot write snapshot {dest}: {exc}") from exc
-        raise
+        _fail_cleanup(exc, writer, parent_fd, root_fd, dest, created)
     finally:
         if blobs is not None:
             blobs.close()
     os.close(root_fd)
+    os.close(parent_fd)
     return Snapshot(path=dest, commit=commit, removed=tuple(removed))
+
+
+def _fail_cleanup(exc: BaseException, writer: _Writer, parent_fd: int, root_fd: int,
+                  dest: Path, created: bool) -> NoReturn:
+    """Empty ``dest`` (and remove it if this build made it), then raise.
+
+    The original error is what is raised; a failure while cleaning up is added
+    to its message (``SnapshotError ... from`` the original) instead of
+    replacing it, and says whether ``dest`` was left behind.
+    """
+    problems: list[str] = []
+    writer.abandon()
+    try:
+        _clear(root_fd)
+    except OSError as cexc:
+        problems.append(f"could not empty it: {cexc}")
+    os.close(root_fd)
+    if created:
+        try:
+            os.rmdir(dest.name, dir_fd=parent_fd)
+        except OSError as rexc:
+            problems.append(f"the snapshot directory this build created was left "
+                            f"behind at {dest}: {rexc}")
+    elif problems:
+        problems.append(f"the existing snapshot directory {dest} may not be empty")
+    os.close(parent_fd)
+    if isinstance(exc, OSError):
+        msg = f"cannot write snapshot {dest}: {exc}"
+    elif isinstance(exc, SnapshotError):
+        if not problems:
+            raise exc
+        msg = str(exc)
+    else:  # KeyboardInterrupt and the like stay what they are
+        if problems:
+            exc.add_note("snapshot cleanup: " + "; ".join(problems))
+        raise exc
+    if problems:
+        msg += "; cleanup after it failed too: " + "; ".join(problems)
+    raise SnapshotError(msg) from exc

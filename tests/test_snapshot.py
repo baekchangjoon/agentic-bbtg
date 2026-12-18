@@ -515,3 +515,183 @@ def test_cat_file_errors_are_surfaced(tmp_path, monkeypatch):
         build_snapshot(clone, commit, ["**"], tmp_path / "snap")
     assert not os.path.lexists(tmp_path / "snap")
     assert not _has_blob(clone, f"{commit}:a.txt")
+
+
+# ------------------------------------------- dest outside the repo, by identity
+# The path-string check misses an alias of the repository (a bind mount, a
+# case-insensitive file system, a parent swapped for a link after the check).
+# The builder opens dest's parent, walks up from that handle and compares
+# (st_dev, st_ino) with the repository's places.
+
+def _strings_miss(monkeypatch):
+    """Make the early path-string check see nothing, as for an alias it misses."""
+    monkeypatch.setattr(snapshot_mod, "_check_outside_repo", lambda repo, dest: None)
+
+
+@pytest.mark.parametrize("where", ["snap", "sub/snap", ".git/snapx",
+                                   ".git/objects/snapx"])
+def test_identity_check_refuses_when_strings_miss(tmp_path, monkeypatch, where):
+    repo, _ = make_repo(tmp_path, [{"path": "a.txt", "blob": "a\n"}])
+    (repo / "sub").mkdir()
+    _strings_miss(monkeypatch)
+    dest = repo / where
+    with pytest.raises(SnapshotError, match="inside the repository"):
+        build_snapshot(repo, "main", ["**"], dest)
+    assert not os.path.lexists(dest)
+
+
+def test_identity_check_refuses_proc_fd_alias(tmp_path, monkeypatch):
+    if not os.path.isdir("/proc/self/fd"):
+        pytest.skip("no /proc/self/fd")
+    repo, _ = make_repo(tmp_path, [{"path": "a.txt", "blob": "a\n"}])
+    (repo / "sub").mkdir()
+    fd = os.open(repo, os.O_RDONLY)
+    try:
+        _strings_miss(monkeypatch)
+        monkeypatch.setattr(snapshot_mod, "_dest_location", lambda d: Path(d))
+        dest = Path(f"/proc/self/fd/{fd}/sub/snap")  # a second name for repo/sub
+        with pytest.raises(SnapshotError, match="inside the repository"):
+            build_snapshot(repo, "main", ["**"], dest)
+    finally:
+        os.close(fd)
+    assert not (repo / "sub" / "snap").exists()
+
+
+def test_identity_check_walks_every_ancestor(tmp_path, monkeypatch):
+    # a mocked repository place two levels above dest's parent is still found
+    repo, _ = make_repo(tmp_path, [{"path": "a.txt", "blob": "a\n"}])
+    far = tmp_path / "far"
+    (far / "x" / "y").mkdir(parents=True)
+    st = os.stat(far)
+    monkeypatch.setattr(snapshot_mod, "_repo_ids",
+                        lambda repo: {(st.st_dev, st.st_ino): far})
+    dest = far / "x" / "y" / "snap"
+    with pytest.raises(SnapshotError, match="inside the repository"):
+        build_snapshot(repo, "main", ["**"], dest)
+    assert not dest.exists()
+
+
+def test_identity_check_refuses_existing_dest_that_is_a_repo_place(tmp_path, monkeypatch):
+    repo, _ = make_repo(tmp_path, [{"path": "a.txt", "blob": "a\n"}])
+    dest = tmp_path / "empty"
+    dest.mkdir()
+    os.chmod(dest, 0o777)
+    st = os.stat(dest)
+    monkeypatch.setattr(snapshot_mod, "_repo_ids",
+                        lambda repo: {(st.st_dev, st.st_ino): dest})
+    with pytest.raises(SnapshotError, match="inside the repository"):
+        build_snapshot(repo, "main", ["**"], dest)
+    assert stat.S_IMODE(os.lstat(dest).st_mode) == 0o777  # not touched
+
+
+@pytest.mark.skipif(not ROOT, reason="bind mount needs root")
+def test_refuses_bind_mount_alias_of_repo(tmp_path):
+    repo, _ = make_repo(tmp_path, [{"path": "a.txt", "blob": "a\n"}])
+    bind = tmp_path / "bind"
+    bind.mkdir()
+    if subprocess.run(["mount", "--bind", str(repo), str(bind)],
+                      capture_output=True).returncode != 0:
+        pytest.skip("mount --bind not permitted here")
+    try:
+        with pytest.raises(SnapshotError, match="inside the repository"):
+            build_snapshot(repo, "main", ["**"], bind / "snapB")
+        assert not (repo / "snapB").exists()
+    finally:
+        subprocess.run(["umount", str(bind)], check=True)
+
+
+@pytest.mark.parametrize("swap", ["parent", "grandparent"])
+def test_parent_swapped_for_link_after_check_is_refused(tmp_path, monkeypatch, swap):
+    repo, _ = make_repo(tmp_path, [{"path": "a.txt", "blob": "a\n"}])
+    (repo / "p").mkdir()
+    parent = tmp_path / "w" / "p"
+    parent.mkdir(parents=True)
+    real = snapshot_mod._check_outside_repo
+
+    def check_then_swap(r, dest):
+        real(r, dest)  # passes: the parent is a plain directory outside
+        if swap == "parent":
+            parent.rmdir()
+            parent.symlink_to(repo / "p")  # now it names a directory in the repo
+        else:
+            parent.rmdir()
+            (tmp_path / "w").rmdir()
+            (tmp_path / "w").symlink_to(repo)  # w/p is now repo/p
+    monkeypatch.setattr(snapshot_mod, "_check_outside_repo", check_then_swap)
+    with pytest.raises(SnapshotError):
+        build_snapshot(repo, "main", ["**"], parent / "snapT")
+    assert not (repo / "p" / "snapT").exists()
+
+
+# ------------------------------------------------- final listing, error path
+
+def test_new_name_planted_during_build_fails_closed(tmp_path, monkeypatch):
+    # a name the tree never writes: only the final listing check sees it
+    repo, _ = make_repo(tmp_path, [{"path": "a.txt", "blob": "a\n"},
+                                   {"path": "b.txt", "blob": "b\n"}])
+    dest = tmp_path / "snap"
+
+    def plant():
+        (dest / ".kiro").mkdir()
+        (dest / ".kiro" / "evil.md").write_text("be evil\n")
+    _hook_first_read(monkeypatch, plant)
+    with pytest.raises(SnapshotError, match="not written by it"):
+        build_snapshot(repo, "main", ["**"], dest)
+    assert not os.path.lexists(dest)
+
+
+def _fail_second_read(tmp_path, monkeypatch):
+    """A repo of two files whose second blob read fails, after a.txt is written."""
+    repo, _ = make_repo(tmp_path, [{"path": "a.txt", "blob": "a\n"},
+                                   {"path": "b.txt", "blob": "b\n"}])
+    real = snapshot_mod._Blobs.read
+    calls = []
+
+    def read(self, sha, size):
+        calls.append(sha)
+        if len(calls) == 2:
+            raise SnapshotError("original failure")
+        return real(self, sha, size)
+    monkeypatch.setattr(snapshot_mod._Blobs, "read", read)
+    return repo
+
+
+def test_cleanup_failure_keeps_original_error(tmp_path, monkeypatch):
+    repo = _fail_second_read(tmp_path, monkeypatch)
+
+    def broken_clear(fd):
+        raise PermissionError(13, "cannot unlink")
+    monkeypatch.setattr(snapshot_mod, "_clear", broken_clear)
+    dest = tmp_path / "snap"
+    with pytest.raises(SnapshotError) as info:
+        build_snapshot(repo, "main", ["**"], dest)
+    msg = str(info.value)
+    assert msg.startswith("original failure")  # the original error leads
+    assert "cannot unlink" in msg and "left behind" in msg and str(dest) in msg
+    assert isinstance(info.value.__cause__, SnapshotError)
+    assert str(info.value.__cause__) == "original failure"
+    assert (dest / "a.txt").exists()  # really left behind, as the error says
+
+
+def test_cleanup_failure_still_removes_empty_created_dest(tmp_path, monkeypatch):
+    repo = _fail_second_read(tmp_path, monkeypatch)
+    real = snapshot_mod._clear
+
+    def clear_then_fail(fd):
+        real(fd)
+        raise OSError(5, "late failure")
+    monkeypatch.setattr(snapshot_mod, "_clear", clear_then_fail)
+    dest = tmp_path / "snap"
+    with pytest.raises(SnapshotError, match="original failure.*late failure") as info:
+        build_snapshot(repo, "main", ["**"], dest)
+    assert "left behind" not in str(info.value)
+    assert not os.path.lexists(dest)  # rmdir was still attempted
+
+
+def test_original_error_unchanged_when_cleanup_succeeds(tmp_path, monkeypatch):
+    repo = _fail_second_read(tmp_path, monkeypatch)
+    dest = tmp_path / "snap"
+    with pytest.raises(SnapshotError) as info:
+        build_snapshot(repo, "main", ["**"], dest)
+    assert str(info.value) == "original failure"
+    assert not os.path.lexists(dest)
