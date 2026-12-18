@@ -2,35 +2,138 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:agentic-bbtg:schema:gates",
   "title": "Gate results",
-  "description": "runs/<run-id>/gates.json: pass/fail per gate per target attempt.",
+  "description": "runs/<run-id>/gates.json: every gate of every attempt of every target, in run order (spec stage 5; plan Task 22). One entry per (target, attempt); the entry with final=true says how the target ended.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["run_id", "targets"],
+  "required": [
+    "run_id",
+    "targets"
+  ],
   "properties": {
-    "run_id": {"type": "string", "minLength": 1},
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "settings": {
+      "description": "What the gates ran with.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "green_runs": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_attempts": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "static_engine": {
+          "enum": [
+            "auto",
+            "builtin",
+            "semgrep"
+          ]
+        }
+      }
+    },
     "targets": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["target", "attempt", "passed", "gates"],
+        "required": [
+          "target",
+          "attempt",
+          "passed",
+          "gates"
+        ],
         "properties": {
-          "target": {"type": "string", "minLength": 1},
-          "attempt": {"type": "integer", "minimum": 1},
-          "passed": {"type": "boolean"},
+          "target": {
+            "type": "string",
+            "minLength": 1
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "final": {
+            "description": "The target's last attempt in this run.",
+            "type": "boolean"
+          },
+          "abandoned": {
+            "description": "Given up in this run (only on the final entry).",
+            "type": "boolean"
+          },
+          "reason": {
+            "description": "Why the attempt failed: <gate>:<reason>, or regenerate-failed.",
+            "type": "string"
+          },
+          "head": {
+            "description": "Commit the attempt was checked at (absent when no commit was made).",
+            "type": "string",
+            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+          },
+          "record": {
+            "description": "Decision record of a give-up.",
+            "type": "string",
+            "minLength": 1
+          },
+          "started_at": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+          },
+          "seconds": {
+            "type": "number",
+            "minimum": 0
+          },
           "gates": {
             "type": "array",
             "items": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["name", "status"],
+              "required": [
+                "name",
+                "status"
+              ],
               "properties": {
                 "name": {
-                  "enum": ["paths", "static", "compile", "template", "green", "coverage", "mutation", "contract", "unslop"]
+                  "enum": [
+                    "paths",
+                    "static",
+                    "compile",
+                    "template",
+                    "green",
+                    "coverage",
+                    "mutation",
+                    "contract",
+                    "unslop"
+                  ]
                 },
-                "status": {"enum": ["pass", "fail", "skipped"]},
-                "detail": {"type": ["string", "object"]},
-                "seconds": {"type": "number", "minimum": 0}
+                "status": {
+                  "description": "not-run: an earlier gate failed; skipped: outside this phase or this trigger.",
+                  "enum": [
+                    "pass",
+                    "fail",
+                    "skipped",
+                    "not-run"
+                  ]
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "detail": {
+                  "type": [
+                    "string",
+                    "object"
+                  ]
+                },
+                "seconds": {
+                  "type": "number",
+                  "minimum": 0
+                }
               }
             }
           }
