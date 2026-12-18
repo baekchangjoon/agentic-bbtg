@@ -189,8 +189,9 @@ class FakeCoverage:
         self.by_id = by_id or {}
         self.calls = []
 
-    def read(self, runner, tree, module, test_ids):
+    def read(self, runner, tree, module, test_ids, *, classes_tree):
         self.calls.append((tree, module, tuple(test_ids)))
+        self.classes_trees = getattr(self, "classes_trees", []) + [classes_tree]
         return {t: self.by_id.get(t, self.cov) for t in test_ids}
 
 
@@ -234,16 +235,33 @@ def _now():
     return datetime(2026, 12, 18, 9, 0, tzinfo=timezone.utc)
 
 
+def _recorder(base, writer=None):
+    return gates.GiveUpRecorder(writer or FakeWriter(), gates.RecordContext(
+        trigger="pr", requester="member", repo="example/petclinic", commit=base))
+
+
+def _cfg(cfg=None, max_attempts=None):
+    """The config with ``limits.regenerate_loop`` set (total attempts per target)."""
+    cfg = copy.deepcopy(cfg or DEFAULTS)
+    if max_attempts is not None:
+        cfg["limits"]["regenerate_loop"] = max_attempts
+    return cfg
+
+
+_UNSET = object()
+
+
 def _run(repo, base, tmp_path, targets, *, runner=None, coverage=None, regenerate=None,
-         cfg=None, recorder=None, **kw):
+         cfg=None, recorder=None, max_attempts=None, base_coverage=_UNSET, **kw):
     work = tmp_path / "work"
     work.mkdir(exist_ok=True)
     runner = runner or FakeRunner(work)
     result = gates.run_gates(
-        work, targets, cfg or DEFAULTS, runner, run_id="run-1", repo=repo, base=base,
+        work, targets, _cfg(cfg, max_attempts), runner, run_id="run-1", repo=repo, base=base,
         regenerate=regenerate or Regen([]),
-        coverage_reader=coverage or FakeCoverage(NEW_COV), base_coverage=BASE_COV,
-        recorder=recorder, **kw)
+        coverage_reader=coverage or FakeCoverage(NEW_COV),
+        base_coverage=BASE_COV if base_coverage is _UNSET else base_coverage,
+        recorder=recorder or _recorder(base), **kw)
     return result, runner
 
 
@@ -305,6 +323,8 @@ def test_coverage_is_read_from_the_last_green_tree(repo, base, tpl, tmp_path):
     result, runner = _run(repo, base, tmp_path, [_gate_target(tpl, base)], coverage=cov)
     [(tree, module, ids)] = cov.calls
     assert tree == runner.trees[-1]
+    # class files come from the compile tree, where no test has run
+    assert cov.classes_trees == [runner.trees[0]]
     assert module == "" and set(ids) == set(TEST_IDS)
 
 
@@ -516,12 +536,23 @@ def test_coverage_without_increase_fails(repo, base, tpl, tmp_path):
     assert by["coverage"]["detail"]["new_lines"] == 0 and by["coverage"]["detail"]["new_branches"] == 0
 
 
-def test_missing_per_test_exec_counts_as_no_coverage(repo, base, tpl, tmp_path):
+def test_missing_per_test_exec_fails_and_is_not_regenerated(repo, base, tpl, tmp_path):
+    regen = Regen([])
     result, _ = _run(repo, base, tmp_path, [_gate_target(tpl, base)], coverage=FakeCoverage(None),
-                     max_attempts=1)
+                     regenerate=regen)
     by = _gates_of(result.document()["targets"][0])
-    assert by["coverage"]["reason"] == "no-increase"
+    assert by["coverage"]["status"] == "fail" and by["coverage"]["reason"] == "coverage-missing"
     assert sorted(by["coverage"]["detail"]["missing"]) == sorted(TEST_IDS)
+    assert regen.calls == [] and result.targets[0].abandoned
+
+
+def test_one_test_without_its_own_exec_fails_the_gate(repo, base, tpl, tmp_path):
+    # the class union gains, but one case's per-test exec is missing: attribution broke
+    cov = FakeCoverage(by_id={TEST_IDS[0]: NEW_COV, TEST_IDS[1]: None})
+    result, _ = _run(repo, base, tmp_path, [_gate_target(tpl, base)], coverage=cov, max_attempts=1)
+    by = _gates_of(result.document()["targets"][0])
+    assert by["coverage"]["status"] == "fail" and by["coverage"]["reason"] == "coverage-missing"
+    assert by["coverage"]["detail"]["missing"] == [TEST_IDS[1]]
 
 
 def test_a_new_branch_alone_is_an_increase(repo, base, tpl, tmp_path):
@@ -532,31 +563,61 @@ def test_a_new_branch_alone_is_an_increase(repo, base, tpl, tmp_path):
     work.mkdir()
     result = gates.run_gates(work, [_gate_target(tpl, base)], DEFAULTS, FakeRunner(work), run_id="run-1",
                              repo=repo, base=base, regenerate=Regen([]), coverage_reader=cov,
-                             base_coverage=base_cov)
+                             base_coverage=base_cov, recorder=_recorder(base))
     by = _gates_of(result.document()["targets"][0])
     assert by["coverage"]["status"] == "pass"
     assert by["coverage"]["detail"]["new_lines"] == 0 and by["coverage"]["detail"]["new_branches"] == 1
 
 
-def test_per_test_contribution_is_reported(repo, base, tpl, tmp_path):
+def test_every_test_must_add_coverage_of_its_own(repo, base, tpl, tmp_path):
+    # the union gains (through the second case), but the first case only re-covers base lines
     only_base = BASE_COV
     cov = FakeCoverage(by_id={TEST_IDS[0]: only_base, TEST_IDS[1]: NEW_COV})
-    result, _ = _run(repo, base, tmp_path, [_gate_target(tpl, base)], coverage=cov)
+    files = _files(tpl, base)
+    regen = Regen([files])
+    work = tmp_path / "work"
+    work.mkdir()
+    result, _ = _run(repo, base, tmp_path, [_gate_target(tpl, base, files=files)], coverage=cov,
+                     regenerate=regen, max_attempts=2,
+                     runner=FakeRunner(work, outcomes=[True] * 6))
     by = _gates_of(result.document()["targets"][0])
+    assert by["coverage"]["status"] == "fail" and by["coverage"]["reason"] == "no-increase"
     per = by["coverage"]["detail"]["per_test"]
     assert per[TEST_IDS[0]] == {"new_lines": 0, "new_branches": 0}
     assert per[TEST_IDS[1]] == {"new_lines": 1, "new_branches": 0}
+    # the offending test ids are named, so the regenerate prompt can name them
+    assert by["coverage"]["detail"]["no_increase"] == [TEST_IDS[0]]
+    [(_, attempt, feedback)] = regen.calls
+    assert attempt == 2 and feedback.failed_gate().detail["no_increase"] == [TEST_IDS[0]]
 
 
-def test_no_baseline_counts_everything_covered(repo, base, tpl, tmp_path):
+def test_no_baseline_fails_the_coverage_gate(repo, base, tpl, tmp_path):
+    regen = Regen([])
+    result, _ = _run(repo, base, tmp_path, [_gate_target(tpl, base)], base_coverage=None,
+                     regenerate=regen)
+    by = _gates_of(result.document()["targets"][0])
+    assert by["coverage"]["status"] == "fail" and by["coverage"]["reason"] == "no-baseline"
+    assert regen.calls == [] and result.targets[0].abandoned
+
+
+def test_base_coverage_must_be_given(repo, base, tpl, tmp_path):
     work = tmp_path / "work"
     work.mkdir()
-    result = gates.run_gates(work, [_gate_target(tpl, base)], DEFAULTS, FakeRunner(work), run_id="run-1",
-                             repo=repo, base=base, regenerate=Regen([]),
-                             coverage_reader=FakeCoverage(NEW_COV), base_coverage=None)
+    with pytest.raises(TypeError):
+        gates.run_gates(work, [_gate_target(tpl, base)], DEFAULTS, FakeRunner(work), run_id="run-1",
+                        repo=repo, base=base, regenerate=Regen([]),
+                        coverage_reader=FakeCoverage(NEW_COV), recorder=_recorder(base))
+    with pytest.raises(gates.GateError):
+        _run(repo, base, tmp_path, [_gate_target(tpl, base)], base_coverage={"lines": []})
+
+
+def test_an_explicit_empty_baseline_counts_everything_covered(repo, base, tpl, tmp_path):
+    result, _ = _run(repo, base, tmp_path, [_gate_target(tpl, base)], base_coverage=gates.EMPTY_COVERAGE)
     by = _gates_of(result.document()["targets"][0])
     assert by["coverage"]["status"] == "pass"
-    assert by["coverage"]["detail"]["baseline"] is False and by["coverage"]["detail"]["new_lines"] == 2
+    assert by["coverage"]["detail"]["baseline"] == "empty" and by["coverage"]["detail"]["new_lines"] == 2
+    result, _ = _run(repo, base, tmp_path, [_gate_target(tpl, base)])
+    assert _gates_of(result.document()["targets"][0])["coverage"]["detail"]["baseline"] == "present"
 
 
 def test_coverage_gain_arithmetic():
@@ -565,7 +626,9 @@ def test_coverage_gain_arithmetic():
     base_cov = _cov([a], {a: 1})
     new = _cov([a, b], {a: 3, b: 1})
     assert new.gain_over(base_cov) == (1, 3)
-    assert new.gain_over(None) == (2, 4)
+    assert new.gain_over(gates.EMPTY_COVERAGE) == (2, 4)
+    with pytest.raises(gates.CoverageError):
+        new.gain_over(None)  # a missing baseline is never "nothing covered"
     assert gates.Coverage.union([base_cov, _cov([b], {a: 2})]) == _cov([a, b], {a: 2})
 
 
@@ -602,7 +665,7 @@ def test_give_up_after_three_attempts_and_record(repo, base, tpl, tmp_path):
                      regenerate=regen, recorder=recorder)
     outcome = result.targets[0]
     assert outcome.abandoned and not outcome.passed
-    assert len(outcome.attempts) == gates.MAX_ATTEMPTS == 3
+    assert len(outcome.attempts) == DEFAULTS["limits"]["regenerate_loop"] == 3
     assert len(regen.calls) == 2  # attempts 2 and 3 only
     assert outcome.reason == "compile:compile-error"
     [(record, body)] = writer.written
@@ -610,6 +673,7 @@ def test_give_up_after_three_attempts_and_record(repo, base, tpl, tmp_path):
     assert record.result.startswith("abandoned")
     assert record.evidence_stats.basis == frozenset({records.CODE})
     assert "compile" in body.evidence
+    assert "attempt limit (3)" in body.rejected
     assert outcome.record == "decisions/2026-12-18/run-1-001-generate.md"
     doc = result.document()
     assert doc["targets"][-1]["abandoned"] is True and doc["targets"][-1]["reason"] == outcome.reason
@@ -751,7 +815,7 @@ def test_export_tree_writes_the_commit_exactly(repo, base, tmp_path):
     head = _git(repo, "rev-parse", "HEAD")
     (repo / "pom.xml").write_text("dirty work tree, not in the commit")
     dest = tmp_path / "out"
-    gates.export_tree(repo, head, dest)
+    gates.export_tree(repo, head, dest, links="keep")
     assert (dest / "pom.xml").read_bytes() == (FIXTURE / "pom.xml").read_bytes()
     assert os.access(dest / "run.sh", os.X_OK)
     assert os.readlink(dest / "link") == "pom.xml"
@@ -779,7 +843,8 @@ def test_repo_inside_the_build_root_is_refused(repo, base, tpl, tmp_path):
     with pytest.raises(gates.GateError):
         gates.run_gates(repo.parent, [_gate_target(tpl, base)], DEFAULTS, FakeRunner(repo.parent),
                         run_id="run-1", repo=repo, base=base, regenerate=Regen([]),
-                        coverage_reader=FakeCoverage(NEW_COV))
+                        coverage_reader=FakeCoverage(NEW_COV), base_coverage=BASE_COV,
+                        recorder=_recorder(base))
 
 
 # ------------------------------------------------------------------ reports and coverage parsing
@@ -840,20 +905,21 @@ def test_jacoco_cli_reader_builds_one_report_per_test(tmp_path):
             return gates.BuildResult(returncode=0)
 
     reader = gates.JacocoCliReader(cli_jar="/opt/jacoco/jacococli.jar", root=work)
-    got = reader.read(R(), tree, "", TEST_IDS)
+    got = reader.read(R(), tree, "", TEST_IDS, classes_tree="c-0123456789abcdef")
     assert got[TEST_IDS[1]] is None  # no exec for that test: nothing attributed to it
     assert got[TEST_IDS[0]].lines
     [cmd] = calls
     assert cmd[:4] == ["java", "-jar", "/opt/jacoco/jacococli.jar", "report"]
     assert cmd[4] == f"{tree}/target/pjacoco/{TEST_IDS[0]}.exec"
-    assert cmd[cmd.index("--classfiles") + 1] == f"{tree}/target/classes"
+    # classes come from the clean compile tree, never from the tree the tests ran in
+    assert cmd[cmd.index("--classfiles") + 1] == "c-0123456789abcdef/target/classes"
 
 
 @pytest.mark.parametrize("bad", ["a/b#c", "Foo#..", "Foo", "#x", "a.b#c d"])
 def test_bad_test_ids_are_refused(bad, tmp_path):
     reader = gates.JacocoCliReader(cli_jar="/x.jar", root=tmp_path)
     with pytest.raises(gates.CoverageError):
-        reader.read(None, "t", "", [bad])
+        reader.read(None, "t", "", [bad], classes_tree="c")
 
 
 # ------------------------------------------------------------------ build runners
@@ -892,9 +958,11 @@ def test_run_gates_takes_a_build_plan(repo, base, tpl, tmp_path):
                                               user="1000:1000")
     with pytest.raises(gates.GateError):
         gates.run_gates(work, [], DEFAULTS, object(), run_id="run-1", repo=repo, base=base,
-                        regenerate=Regen([]), coverage_reader=FakeCoverage(NEW_COV))
+                        regenerate=Regen([]), coverage_reader=FakeCoverage(NEW_COV),
+                        base_coverage=BASE_COV, recorder=_recorder(base))
     res = gates.run_gates(work, [], DEFAULTS, plan, run_id="run-1", repo=repo, base=base,
-                          regenerate=Regen([]), coverage_reader=FakeCoverage(NEW_COV))
+                          regenerate=Regen([]), coverage_reader=FakeCoverage(NEW_COV),
+                          base_coverage=BASE_COV, recorder=_recorder(base))
     assert res.document()["targets"] == []
 
 
@@ -930,6 +998,216 @@ def test_document_is_schema_checked(repo, base, tpl, tmp_path):
     with pytest.raises(SchemaError):
         schemas.validate("gates", doc)
     assert json.loads(json.dumps(result.document())) == result.document()
+
+
+# ------------------------------------------------------------------ review fixes (Task 22 review)
+
+@pytest.mark.parametrize("loop", [1, 2, 5])
+def test_attempt_limit_comes_from_limits_regenerate_loop(repo, base, tpl, tmp_path, loop):
+    files = _files(tpl, base)
+    work = tmp_path / "work"
+    work.mkdir()
+    writer = FakeWriter()
+    regen = Regen([files] * 10)
+    cfg = _cfg(max_attempts=loop)
+    result, _ = _run(repo, base, tmp_path, [_gate_target(tpl, base, files=files)], cfg=cfg,
+                     runner=FakeRunner(work, compile_rc=1), regenerate=regen,
+                     recorder=_recorder(base, writer))
+    outcome = result.targets[0]
+    assert len(outcome.attempts) == loop and outcome.abandoned
+    assert len(regen.calls) == loop - 1
+    assert result.document()["settings"]["max_attempts"] == loop
+    [(record, body)] = writer.written
+    assert record.iterations == loop
+    assert f"attempt limit ({loop})" in body.rejected
+
+
+@pytest.mark.parametrize("value", [0, -1, True, "3", 1.5, None, 101])
+def test_bad_regenerate_loop_is_refused(repo, base, tpl, tmp_path, value):
+    cfg = copy.deepcopy(DEFAULTS)
+    cfg["limits"]["regenerate_loop"] = value  # 0 too: it counts every attempt, the first included
+    with pytest.raises(gates.GateError):
+        _run(repo, base, tmp_path, [_gate_target(tpl, base)], cfg=cfg)
+
+
+def test_missing_regenerate_loop_is_refused(repo, base, tpl, tmp_path):
+    cfg = copy.deepcopy(DEFAULTS)
+    del cfg["limits"]["regenerate_loop"]
+    with pytest.raises(gates.GateError):
+        _run(repo, base, tmp_path, [_gate_target(tpl, base)], cfg=cfg)
+
+
+def test_attempt_limit_has_no_override_besides_config(repo, base, tpl, tmp_path):
+    assert not hasattr(gates, "MAX_ATTEMPTS")
+    with pytest.raises(TypeError):
+        _run(repo, base, tmp_path, [_gate_target(tpl, base)], max_attempts_override=1)
+    work = tmp_path / "w2"
+    work.mkdir()
+    with pytest.raises(TypeError):
+        gates.run_gates(work, [], DEFAULTS, FakeRunner(work), run_id="run-1", repo=repo, base=base,
+                        regenerate=Regen([]), coverage_reader=FakeCoverage(NEW_COV),
+                        base_coverage=BASE_COV, recorder=_recorder(base), max_attempts=1)
+
+
+class CrashingCoverage:
+    def __init__(self, exc):
+        self.exc = exc
+
+    def read(self, runner, tree, module, test_ids, *, classes_tree):
+        raise self.exc
+
+
+def test_a_crashing_gate_is_a_recorded_fail(repo, base, tpl, tmp_path):
+    writer = FakeWriter()
+    regen = Regen([])
+    result, _ = _run(repo, base, tmp_path, [_gate_target(tpl, base)],
+                     coverage=CrashingCoverage(RuntimeError("reader blew up")), regenerate=regen,
+                     recorder=_recorder(base, writer))
+    doc = result.document()  # gates.json is still written (and schema-valid)
+    by = _gates_of(doc["targets"][0])
+    assert by["coverage"]["status"] == "fail" and by["coverage"]["reason"] == "gate-crashed"
+    assert "RuntimeError" in by["coverage"]["detail"] and "reader blew up" in by["coverage"]["detail"]
+    assert regen.calls == []
+    outcome = result.targets[0]
+    assert outcome.abandoned and outcome.reason == "coverage:gate-crashed"
+    assert len(writer.written) == 1  # the give-up path still ran
+
+
+def test_a_crashing_static_check_fails_and_stops_later_gates(repo, base, tpl, tmp_path, monkeypatch):
+    def boom(*a, **kw):
+        raise ValueError("odd input")
+
+    monkeypatch.setattr(gates.static_check, "scan", boom)
+    result, runner = _run(repo, base, tmp_path, [_gate_target(tpl, base)])
+    by = _gates_of(result.document()["targets"][0])
+    assert by["static"]["status"] == "fail" and by["static"]["reason"] == "gate-crashed"
+    assert "ValueError" in by["static"]["detail"]
+    assert by["compile"]["status"] == "not-run" and runner.calls == []
+
+
+def test_a_crash_in_one_target_does_not_lose_the_others(repo, base, tpl, tmp_path):
+    class OnceBroken:
+        n = 0
+
+        def read(self, runner, tree, module, test_ids, *, classes_tree):
+            self.n += 1
+            if self.n == 1:
+                raise KeyError("x")
+            return {t: NEW_COV for t in test_ids}
+
+    work = tmp_path / "work"
+    work.mkdir()
+    result, _ = _run(repo, base, tmp_path, [_gate_target(tpl, base), _gate_target(tpl, base)],
+                     coverage=OnceBroken(), runner=FakeRunner(work, outcomes=[True] * 6))
+    assert [t.passed for t in result.targets] == [False, True]
+
+
+@pytest.mark.parametrize("exc", [KeyboardInterrupt(), SystemExit(3),
+                                 records.RecordWriteError("push failed")])
+def test_stop_signals_inside_a_gate_still_propagate(repo, base, tpl, tmp_path, exc):
+    with pytest.raises(type(exc)):
+        _run(repo, base, tmp_path, [_gate_target(tpl, base)], coverage=CrashingCoverage(exc))
+
+
+@pytest.mark.parametrize("drop", ["static", "green", "coverage", "template"])
+def test_a_template_cannot_switch_a_gate_off(repo, base, tpl, tmp_path, drop):
+    desc = copy.deepcopy(tpl.descriptor)
+    desc["gates"] = [g for g in desc["gates"] if g != drop]
+    weak = dataclasses.replace(tpl, descriptor=desc)
+    files = _files(tpl, base)
+    target = gates.GateTarget(target="GET /owners/{ownerId}", action="generate", template=weak,
+                              render_target=_target(base), allow_hosts=ALLOW, files=tuple(files))
+    result, _ = _run(repo, base, tmp_path, [target])
+    by = _gates_of(result.document()["targets"][0])
+    assert not result.targets[0].passed
+    assert all(by[n]["status"] != "skipped" for n in gates.BUILD_GATES)
+    assert by["template"]["status"] == "fail"
+    assert any(drop in p and "gate" in p for p in by["template"]["detail"]["problems"])
+
+
+def test_the_give_up_recorder_is_required(repo, base, tpl, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    kw = {"run_id": "run-1", "repo": repo, "base": base, "regenerate": Regen([]),
+          "coverage_reader": FakeCoverage(NEW_COV), "base_coverage": BASE_COV}
+    with pytest.raises(TypeError):
+        gates.run_gates(work, [], DEFAULTS, FakeRunner(work), **kw)
+    with pytest.raises(gates.GateError):
+        gates.run_gates(work, [], DEFAULTS, FakeRunner(work), recorder=None, **kw)
+
+
+def test_build_trees_carry_no_symbolic_links(repo, base, tpl, tmp_path):
+    os.symlink("/etc", repo / "escape")
+    os.symlink("pom.xml", repo / "inside")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "links")
+    base2 = _git(repo, "rev-parse", "HEAD")
+    work = tmp_path / "work"
+    work.mkdir()
+    runner = FakeRunner(work)
+    result, _ = _run(repo, base2, tmp_path, [_gate_target(tpl, base2)], runner=runner)
+    assert result.targets[0].passed
+    for t in runner.trees:
+        assert not os.path.lexists(work / t / "escape") and not os.path.lexists(work / t / "inside")
+    by = _gates_of(result.document()["targets"][0])
+    assert by["compile"]["detail"]["skipped_links"] == ["escape", "inside"]
+    # the generated commit itself keeps the repository's links (only objects are written)
+    assert _git(repo, "cat-file", "-p", f"{result.targets[0].head}:escape") == "/etc"
+
+
+def test_export_tree_can_skip_links(repo, base, tmp_path):
+    os.symlink("pom.xml", repo / "link")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "link")
+    head = _git(repo, "rev-parse", "HEAD")
+    skipped = gates.export_tree(repo, head, tmp_path / "out", links="skip")
+    assert skipped == ["link"] and not os.path.lexists(tmp_path / "out" / "link")
+    with pytest.raises(gates.GateError):
+        gates.export_tree(repo, head, tmp_path / "out2", links="follow")
+
+
+def test_local_build_runner_kills_what_the_build_left_running(tmp_path):
+    runner = gates.LocalBuildRunner(tmp_path)
+    res = runner.run(["sh", "-c", "sleep 60 >/dev/null 2>&1 & echo $!"], 30)
+    assert res.returncode == 0
+    pid = int(res.output.strip())
+
+    def alive(p):
+        try:
+            with open(f"/proc/{p}/stat") as fh:
+                return fh.read().rsplit(")", 1)[1].split()[0] not in ("Z", "X")
+        except FileNotFoundError:
+            return False
+
+    import time
+    for _ in range(50):
+        if not alive(pid):
+            break
+        time.sleep(0.05)
+    assert not alive(pid)
+
+
+def test_jacoco_cli_reader_refuses_an_incomplete_pjacoco_exec(tmp_path):
+    work = tmp_path / "work"
+    tree = "t-0123456789abcdef"
+    exec_dir = work / tree / "target" / "pjacoco"
+    exec_dir.mkdir(parents=True)
+    for tid, status in zip(TEST_IDS, ("partial", "complete")):
+        (exec_dir / f"{tid}.exec").write_bytes(b"\x01\xc0\xc0")
+        (exec_dir / f"{tid}.json").write_text(json.dumps({"status": status}))
+    calls = []
+
+    class R:
+        def run(self, command, timeout):
+            calls.append(list(command))
+            out = command[command.index("--xml") + 1]
+            (work / out).write_bytes(JACOCO_XML)
+            return gates.BuildResult(returncode=0)
+
+    got = gates.JacocoCliReader(cli_jar="/x.jar", root=work).read(R(), tree, "", TEST_IDS,
+                                                                  classes_tree="c")
+    assert got[TEST_IDS[0]] is None  # partial: not this test's whole coverage
+    assert got[TEST_IDS[1]] is not None and len(calls) == 1
 
 
 # ------------------------------------------------------------------ real JDK / Maven (deselected by default)
@@ -1032,7 +1310,8 @@ def test_local_jacoco_cli_reader_reads_real_exec(tmp_path):
                     str(work / tree / "target" / "classes"), "org.example.petclinic.OwnerService", "7"],
                    check=True, capture_output=True)
     reader = gates.JacocoCliReader(cli_jar=str(cli), root=work)
-    got = reader.read(runner, tree, "", [tid, "org.example.petclinic.OwnerServiceTest#existingOwner"])
+    got = reader.read(runner, tree, "", [tid, "org.example.petclinic.OwnerServiceTest#existingOwner"],
+                      classes_tree=tree)
     cov = got[tid]
     assert cov is not None and got["org.example.petclinic.OwnerServiceTest#existingOwner"] is None
     k = "org/example/petclinic/OwnerService.java"

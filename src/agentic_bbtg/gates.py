@@ -18,30 +18,52 @@ A generated test is accepted only when every gate passes, in this order:
    consecutive runs on the same commit. A failure after a pass is ``flaky``
    (불안정), a failure on the first run ``failing``; a skipped or missing case
    fails too (a test that did not run proves nothing).
-6. ``coverage``: pjacoco's per-test coverage (one ``<FQCN>#<case>.exec`` per
-   test id) covers at least one line or branch that the base run did not.
+6. ``coverage``: pjacoco's per-test coverage. Every test id must have its own
+   ``<FQCN>#<case>.exec`` (a missing one, or one whose pjacoco sidecar is not
+   ``complete``, fails: attribution broke and the test's coverage cannot be
+   trusted), and each test id on its own must cover at least one line or
+   branch that the base did not (the ids that do not are named in the detail,
+   so the regenerate prompt can name them). The base coverage is a required
+   argument: ``None`` fails the gate (``no-baseline``); a caller whose base
+   really has no coverage yet passes :data:`EMPTY_COVERAGE`.
 
 ``mutation``, ``contract`` and ``unslop`` are recorded as ``skipped``
 (``phase-1-scope``): the spec runs mutation on scheduled runs only and the
 contract filter and unslop rules come in later phases.
 
-A failing gate stops the later ones (they are ``not-run``), so nothing is ever
-built after a path or static failure. The target then goes back to generation:
-:func:`gate_target` calls the injected ``regenerate(target, attempt, feedback)``
-(Task 23 wires the LLM) and checks the new files, up to :data:`MAX_ATTEMPTS`
-(3) attempts in all. Failures that new slot values cannot fix are not
-regenerated: a path violation or a refused write (the template decides where
-files go), a template mismatch, and environment problems (build timeouts,
-missing reports, git or reader failures). A target that is given up gets a
-decision record (:class:`GiveUpRecorder`); a failure to write it propagates
-(fail-closed).
+All six gates always run for every template: a template's ``gates`` list
+cannot switch one off (a template that leaves one out fails the ``template``
+gate). A failing gate stops the later ones (they are ``not-run``), so nothing
+is ever built after a path or static failure. A gate that crashes (any
+``Exception``) is that gate's fail (``gate-crashed``, with the exception's
+type and message, not regenerated), so gates.json is still complete and the
+give-up path still runs; only stop signals propagate (``KeyboardInterrupt``,
+``SystemExit``, a failed record or ledger write).
+
+The target then goes back to generation: :func:`gate_target` calls the
+injected ``regenerate(target, attempt, feedback)`` (Task 23 wires the LLM) and
+checks the new files. The number of tries comes from config
+``limits.regenerate_loop`` (default 3), read as the total number of attempts
+per target, first try included: spec stage 5 says a target that does not pass
+"정해진 횟수(3회) 안에" is given up, so 3 means at most three checked attempts
+(the first one and two regenerations), and 0 is refused. Failures that new
+slot values cannot fix are not regenerated: a path violation or a refused
+write (the template decides where files go), a template mismatch, missing
+per-test coverage or baseline, crashes, and environment problems (build
+timeouts, missing reports, git or reader failures). A target that is given up
+gets a decision record (:class:`GiveUpRecorder`, a required argument); a
+failure to write it propagates (fail-closed).
 
 Where builds happen. ``workdir`` is the build root, the build container's
 only writable mount. Every build step (compile, each GREEN run) gets its own
 fresh tree: a new, randomly named directory holding an export of the checked
 commit (:func:`export_tree`, from git's object store, never a work tree), so a
 build never runs in a tree that tests already wrote to, and a test cannot
-plant files in the next tree. The commit itself is made by
+plant files in the next tree. Build trees carry no symbolic links: the
+repository's links are left out (and listed in the compile gate's detail), so
+a build cannot follow one out of its tree. Coverage reports read class files
+from the compile tree, where no test has run, not from the GREEN tree the
+tests wrote to. The commit itself is made by
 :class:`GitMaterializer` in a private scratch directory outside the build root:
 an export of ``base``, :func:`render.write_generated` (which refuses files
 render() did not make, so agent output is never written), then a commit object
@@ -56,7 +78,11 @@ entity declarations is refused.
 Build commands go through an injectable :class:`BuildRunner` with the build
 root as working directory: :class:`ContainerBuildRunner` (``docker exec`` in
 the run's build container, :mod:`guardrails.containers`), :class:`LocalBuildRunner`
-(local Maven, for development and the ``maven`` tests), or a fake in tests.
+(local Maven, for development and the ``maven`` tests; it kills the build's
+process group after every step, so nothing a test started in it outlives the
+step), or a fake in tests. In the build container, processes a test leaves
+behind survive ``docker exec`` (Task 23: stop them after each step or use a
+fresh container per GREEN run).
 """
 
 from __future__ import annotations
@@ -87,13 +113,14 @@ from agentic_bbtg.generate.render import (GeneratedFile, RenderError, Template, 
 from agentic_bbtg.guardrails import containers as containers_mod
 from agentic_bbtg.guardrails import static_check
 from agentic_bbtg.guardrails.paths import DEFAULT_ALLOWED_GLOBS, PathCheckError, check_changed_paths
-from agentic_bbtg.records import CODE, Body, DecisionRecord, EvidenceStats
+from agentic_bbtg.ledger import LedgerUnavailable
+from agentic_bbtg.records import CODE, Body, DecisionRecord, EvidenceStats, RecordWriteError
 
 GATE_NAMES = ("paths", "static", "compile", "template", "green", "coverage",
               "mutation", "contract", "unslop")
 BUILD_GATES = GATE_NAMES[:6]
 PHASE1_SKIPPED = GATE_NAMES[6:]
-MAX_ATTEMPTS = 3  # spec cap table: 재생성 루프 대상당 3회, then give up and record
+MAX_REGENERATE_LOOP = 100  # sanity bound on limits.regenerate_loop (attempts per target)
 DEFAULT_GREEN_RUNS = 3
 MAX_GREEN_RUNS = 100
 ACTIONS = ("generate", "augment", "regenerate")
@@ -130,6 +157,10 @@ class CoverageError(Exception):
 
 class _EnvironmentProblem(Exception):
     """A build-side failure that new slot values cannot fix."""
+
+
+# raised inside a gate, these stop the run instead of becoming the gate's fail
+_STOP_SIGNALS = (RecordWriteError, LedgerUnavailable)
 
 
 # ------------------------------------------------------------------ build runners
@@ -212,7 +243,15 @@ class LocalBuildRunner:
                 pass
             out, _ = proc.communicate()
             return BuildResult(-1, _tail(out or ""), self.clock() - start, True)
+        _kill_group(proc.pid)  # whatever the build left running in its session
         return BuildResult(proc.returncode, _tail(out or ""), self.clock() - start)
+
+
+def _kill_group(pgid: int) -> None:
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
 
 
 @dataclass(frozen=True)
@@ -441,12 +480,21 @@ class Coverage:
                 branches[k] = max(branches.get(k, 0), v)
         return Coverage(frozenset(lines), branches)
 
-    def gain_over(self, base: "Coverage | None") -> tuple[int, int]:
-        """(new lines, new branches) compared with ``base`` (None: nothing covered)."""
-        base = base or Coverage(frozenset(), {})
+    def gain_over(self, base: "Coverage") -> tuple[int, int]:
+        """(new lines, new branches) compared with ``base``.
+
+        ``base`` must be a :class:`Coverage`; a base with nothing covered is
+        :data:`EMPTY_COVERAGE`, never ``None`` (a missing baseline must not
+        turn into "everything counts")."""
+        if not isinstance(base, Coverage):
+            raise CoverageError("no baseline coverage to compare with")
         new_lines = len(self.lines - base.lines)
         new_branches = sum(max(0, v - base.branches.get(k, 0)) for k, v in self.branches.items())
         return new_lines, new_branches
+
+
+EMPTY_COVERAGE = Coverage(frozenset(), {})
+"""The base coverage of a base that has no coverage yet (an explicit choice)."""
 
 
 def parse_jacoco_xml(data: bytes) -> Coverage:
@@ -475,9 +523,11 @@ def parse_jacoco_xml(data: bytes) -> Coverage:
 
 
 class CoverageReader(Protocol):
-    def read(self, runner: BuildRunner, tree: str, module: str,
-             test_ids: Sequence[str]) -> Mapping[str, Coverage | None]:
-        """Per-test coverage in ``tree`` (after a GREEN run); None: no exec for that id."""
+    def read(self, runner: BuildRunner, tree: str, module: str, test_ids: Sequence[str], *,
+             classes_tree: str) -> Mapping[str, Coverage | None]:
+        """Per-test coverage of the exec files in ``tree`` (after a GREEN run), with the
+        class files of ``classes_tree`` (the compile tree, where no test ran);
+        None: no (complete) exec for that id."""
 
 
 def check_test_id(test_id: Any) -> str:
@@ -490,11 +540,16 @@ class JacocoCliReader:
     """Reads pjacoco's per-test ``<exec_dir>/<test id>.exec`` with the JaCoCo CLI.
 
     For every test id with an exec file it runs, through the build runner,
-    ``java -jar <cli_jar> report <exec> --classfiles <module>/target/classes
-    --xml <tree>/agentic-bbtg-coverage-<n>-<random>.xml`` and parses the XML. pjacoco
+    ``java -jar <cli_jar> report <exec> --classfiles
+    <classes_tree>/<module>target/classes --xml
+    <tree>/agentic-bbtg-coverage-<n>-<random>.xml`` and parses the XML. pjacoco
     2.0.0's Maven plugin writes per-test files to ``target/pjacoco`` by default
-    (``destfile``), named ``<testId>.exec``. ``root`` is the build root on this
-    machine (the runner's working directory).
+    (``destfile``), named ``<testId>.exec``, with a ``<testId>.json`` sidecar
+    whose ``status`` is ``complete``, ``partial`` or ``flush-error``; an exec
+    whose sidecar is there but not ``complete`` counts as missing (None). The
+    class files come from ``classes_tree`` (the clean compile tree), not from
+    the tree the tests wrote to. ``root`` is the build root on this machine
+    (the runner's working directory).
     """
 
     def __init__(self, cli_jar: str, root: Path | str, *, exec_dir: str = "target/pjacoco",
@@ -506,8 +561,23 @@ class JacocoCliReader:
         self.java = java
         self.timeout = timeout
 
-    def read(self, runner, tree, module, test_ids):
+    def _complete(self, tid: str, sidecar_rel: str) -> bool:
+        try:
+            data = read_in_tree(self.root, sidecar_rel, limit=1 << 20)
+        except OSError as exc:
+            raise CoverageError(f"{tid}: {exc}") from None
+        if data is None:
+            return True  # no sidecar (plain JaCoCo agent): the exec stands alone
+        try:
+            meta = json.loads(data)
+        except ValueError:
+            return False
+        return isinstance(meta, dict) and str(meta.get("status", "")).lower() == "complete"
+
+    def read(self, runner, tree, module, test_ids, *, classes_tree):
         ids = [check_test_id(t) for t in test_ids]
+        if not isinstance(classes_tree, str) or not _TREE.fullmatch(classes_tree):
+            raise CoverageError(f"bad classes tree {str(classes_tree)[:120]!r}")
         out: dict[str, Coverage | None] = {}
         for n, tid in enumerate(ids, 1):
             exec_rel = f"{tree}/{module}{self.exec_dir}/{tid}.exec"
@@ -515,14 +585,15 @@ class JacocoCliReader:
                 present = _exists_in_tree(self.root, exec_rel)
             except OSError as exc:
                 raise CoverageError(f"{tid}: {exc}") from None
-            if not present:
+            if not present or not self._complete(
+                    tid, f"{tree}/{module}{self.exec_dir}/{tid}.json"):
                 out[tid] = None
                 continue
             # in the tree root: the CLI does not create directories; the name is
             # unguessable so a test cannot plant a report there beforehand
             xml_rel = f"{tree}/{new_tree_name(f'agentic-bbtg-coverage-{n}')}.xml"
             res = runner.run([self.java, "-jar", self.cli_jar, "report", exec_rel,
-                              "--classfiles", f"{tree}/{module}{self.classfiles}",
+                              "--classfiles", f"{classes_tree}/{module}{self.classfiles}",
                               "--xml", xml_rel], self.timeout)
             if res.returncode != 0 or res.timed_out:
                 raise CoverageError(f"{tid}: jacoco report failed: {res.output[-500:]}")
@@ -595,16 +666,22 @@ def _cat_blobs(repo: Path, oids: Sequence[str]) -> dict[str, bytes]:
     return out
 
 
-def export_tree(repo: Path | str, commit: str, dest: Path | str) -> None:
+def export_tree(repo: Path | str, commit: str, dest: Path | str, *, links: str = "skip") -> list[str]:
     """Write ``commit``'s tree into the new directory ``dest`` exactly as stored.
+
+    ``links``: ``skip`` (default) leaves the commit's symbolic links out, so a
+    build in ``dest`` cannot follow one out of the tree; ``keep`` recreates
+    them (only for the materializer's private scratch tree, where nothing is
+    built). Returns the paths of the links left out, sorted.
 
     Reads git's object store (``ls-tree`` and ``cat-file``), not a work tree,
     an index or ``git archive`` (whose ``export-ignore``/``export-subst``
     attributes could change what is written). ``dest`` must not exist; every
     write goes through directory descriptors with ``O_NOFOLLOW`` and
-    ``O_EXCL``. Symbolic links are recreated as links, submodules as empty
-    directories.
+    ``O_EXCL``. Submodules become empty directories.
     """
+    if links not in ("skip", "keep"):
+        raise GateError(f"links must be 'skip' or 'keep', not {links!r}")
     repo = Path(repo)
     sha = _full_commit(repo, commit, "commit")
     raw = _git(repo, "ls-tree", "-r", "-z", "--full-tree", sha)
@@ -619,6 +696,9 @@ def export_tree(repo: Path | str, commit: str, dest: Path | str) -> None:
         if any(p in ("", ".", "..") or p.casefold() == ".git" for p in parts):
             raise GateError(f"commit {sha} holds an unsafe path {name!r}")
         entries.append((parts, mode, kind, oid))
+    skipped = sorted("/".join(parts) for parts, mode, _, _ in entries if mode == "120000")
+    if links == "skip":
+        entries = [e for e in entries if e[1] != "120000"]
     blobs = _cat_blobs(repo, [oid for _, mode, kind, oid in entries if kind == "blob"])
     dest = Path(dest)
     try:
@@ -665,6 +745,7 @@ def export_tree(repo: Path | str, commit: str, dest: Path | str) -> None:
         raise GateError(f"exporting {sha}: {exc.strerror or exc}") from None
     finally:
         os.close(root)
+    return skipped if links == "skip" else []
 
 
 class Materializer(Protocol):
@@ -696,7 +777,7 @@ class GitMaterializer:
         scratch = Path(tempfile.mkdtemp(prefix="agentic-bbtg-gen-", dir=self.scratch_root))
         try:
             tree = scratch / "tree"
-            export_tree(self.repo, self.base, tree)
+            export_tree(self.repo, self.base, tree, links="keep")
             try:
                 places = output_places(target.template, target.render_target)
                 written = write_generated(files, tree, places)
@@ -800,6 +881,7 @@ class AttemptResult:
 class TargetOutcome:
     target: GateTarget
     attempts: list[AttemptResult]
+    max_attempts: int = 1  # the attempt limit this target ran with (limits.regenerate_loop)
     passed: bool = False
     abandoned: bool = False
     reason: str = ""
@@ -907,10 +989,18 @@ class GiveUpRecorder:
             outcome=f"The target is given up in this run ({outcome.reason}). Nothing of it is "
                     "committed to the work branch.",
             rejected="Keeping a test that failed a gate: the spec accepts a generated test only "
-                     "when every gate passes. Trying again: "
-                     + ("the attempt limit was reached." if len(outcome.attempts) >= MAX_ATTEMPTS
-                        else "new slot values cannot fix this failure."))
+                     "when every gate passes. Trying again: " + _why_not_again(outcome))
         return self.writer.write(record, body)
+
+
+def _why_not_again(outcome: TargetOutcome) -> str:
+    if outcome.reason == "regenerate-failed":
+        return "regeneration failed (" + (outcome.error or "no detail") + ")."
+    if outcome.attempts and outcome.attempts[-1].retryable:
+        n = outcome.max_attempts
+        return (f"the attempt limit ({n}) was reached: limits.regenerate_loop counts every "
+                f"attempt, the first one included ({n} in all).")
+    return "new slot values cannot fix this failure."
 
 
 def _summary(detail: Any) -> str:
@@ -959,6 +1049,12 @@ def check_template(template: Template, files: Sequence[GeneratedFile], tree: Pat
     """
     problems: list[str] = []
     desc = template.descriptor
+    listed_gates = desc.get("gates")
+    listed_gates = list(listed_gates) if isinstance(listed_gates, (list, tuple)) else []
+    for g in BUILD_GATES:
+        if g not in listed_gates:
+            problems.append(f"template does not list the required gate {g!r} "
+                            "(no template can switch a gate off)")
     by_role: dict[str, list[GeneratedFile]] = {}
     committed: dict[str, str] = {}
     for f in files:
@@ -1049,7 +1145,7 @@ class _Ctx:
     runner: BuildRunner
     commands: BuildCommands
     coverage_reader: CoverageReader
-    base_coverage: Coverage | None
+    base_coverage: Coverage | None  # None: no baseline, the coverage gate fails
     green_runs: int
     static_engine: str
     allowed_globs: tuple[str, ...]
@@ -1064,7 +1160,8 @@ def _timed(ctx: _Ctx, fn: Callable[[], GateResult]) -> GateResult:
     return GateResult(res.name, res.status, res.reason, res.detail, ctx.clock() - start, res.retryable)
 
 
-def _fresh_tree(ctx: _Ctx, target_dir: str, step: str, head: str) -> str:
+def _fresh_tree(ctx: _Ctx, target_dir: str, step: str, head: str,
+                skipped_links: list[str] | None = None) -> str:
     try:
         os.mkdir(ctx.root / target_dir, 0o755)
     except FileExistsError:
@@ -1074,7 +1171,9 @@ def _fresh_tree(ctx: _Ctx, target_dir: str, step: str, head: str) -> str:
     except OSError as exc:
         raise GateError(f"cannot create {target_dir}: {exc.strerror}") from None
     rel = f"{target_dir}/{new_tree_name(step)}"
-    export_tree(ctx.repo, head, ctx.root / rel)
+    skipped = export_tree(ctx.repo, head, ctx.root / rel, links="skip")
+    if skipped_links is not None:
+        skipped_links[:] = skipped
     return rel
 
 
@@ -1123,9 +1222,13 @@ def check_attempt(target: GateTarget, files: Sequence[GeneratedFile], attempt: i
         return GateResult("static", "pass", detail=detail)
 
     def compile_() -> GateResult:
-        tree = _fresh_tree(ctx, target_dir, "compile", head)
+        links: list[str] = []
+        tree = _fresh_tree(ctx, target_dir, "compile", head, links)
+        state["compile_tree"] = tree
         res = ctx.runner.run(ctx.commands.compile(tree, state["module"]), ctx.commands.compile_timeout)
         detail = {"tree": tree, "returncode": res.returncode, "output": res.output[-2000:]}
+        if links:
+            detail["skipped_links"] = links[:50]
         if res.timed_out:
             return GateResult("compile", "fail", "environment", {**detail, "timed_out": True},
                               retryable=False)
@@ -1134,7 +1237,10 @@ def check_attempt(target: GateTarget, files: Sequence[GeneratedFile], attempt: i
             if reason == "missing-test-dependency":
                 detail["packages"] = sorted(set(_MISSING_PACKAGE.findall(res.output)))
             return GateResult("compile", "fail", reason, detail, retryable=reason == "compile-error")
-        return GateResult("compile", "pass", detail={"tree": tree})
+        ok = {"tree": tree}
+        if links:
+            ok["skipped_links"] = detail["skipped_links"]
+        return GateResult("compile", "pass", detail=ok)
 
     def template() -> GateResult:
         return check_template(target.template, files, ctx.root / state["source"])
@@ -1159,39 +1265,58 @@ def check_attempt(target: GateTarget, files: Sequence[GeneratedFile], attempt: i
         return GateResult("green", "pass", detail={"runs": runs})
 
     def coverage() -> GateResult:
+        base_cov = ctx.base_coverage
+        if base_cov is None:
+            return GateResult("coverage", "fail", "no-baseline",
+                              "no base coverage to compare with (pass EMPTY_COVERAGE when the "
+                              "base has no coverage yet)", retryable=False)
         try:
-            got = ctx.coverage_reader.read(ctx.runner, state["last_tree"], state["module"], state["ids"])
+            got = ctx.coverage_reader.read(ctx.runner, state["last_tree"], state["module"], state["ids"],
+                                           classes_tree=state["compile_tree"])
             covs = {tid: got.get(tid) for tid in state["ids"]}
         except CoverageError as exc:
             return GateResult("coverage", "fail", "environment", str(exc)[:500], retryable=False)
+        for tid, c in covs.items():
+            if c is not None and not isinstance(c, Coverage):
+                raise CoverageError(f"{tid}: the reader returned {type(c).__name__}, not Coverage")
+        missing = sorted(t for t, c in covs.items() if c is None)
         total = Coverage.union(covs.values())
-        new_lines, new_branches = total.gain_over(ctx.base_coverage)
+        new_lines, new_branches = total.gain_over(base_cov)
         per_test = {}
         for tid, c in covs.items():
-            nl, nb = (c.gain_over(ctx.base_coverage) if c is not None else (0, 0))
+            nl, nb = (c.gain_over(base_cov) if c is not None else (0, 0))
             per_test[tid] = {"new_lines": nl, "new_branches": nb}
+        no_increase = sorted(t for t, c in covs.items()
+                             if c is not None and sum(per_test[t].values()) <= 0)
         detail = {"new_lines": new_lines, "new_branches": new_branches,
-                  "baseline": ctx.base_coverage is not None, "per_test": per_test,
-                  "missing": sorted(t for t, c in covs.items() if c is None)}
-        if new_lines + new_branches <= 0:
+                  "baseline": "present" if base_cov.lines or any(base_cov.branches.values())
+                  else "empty",
+                  "per_test": per_test, "missing": missing, "no_increase": no_increase}
+        if missing:  # a test ran but pjacoco did not see it: its coverage cannot be trusted
+            return GateResult("coverage", "fail", "coverage-missing", detail, retryable=False)
+        if no_increase:  # every test must add a line or branch of its own
             return GateResult("coverage", "fail", "no-increase", detail)
         return GateResult("coverage", "pass", detail=detail)
 
     steps = {"paths": paths, "static": static, "compile": compile_, "template": template,
              "green": green, "coverage": coverage}
-    gate_set = set((target.template.descriptor.get("gates") or BUILD_GATES))
     failed = False
-    for name in BUILD_GATES:
+    for name in BUILD_GATES:  # always all of them: a template cannot switch one off
         if failed:
             results.append(GateResult(name, "not-run", "earlier-gate-failed"))
             continue
-        if name not in gate_set and name != "paths":
-            results.append(GateResult(name, "skipped", "not-in-template"))
-            continue
+        start = ctx.clock()
         try:
             res = _timed(ctx, steps[name])
         except GateError as exc:  # export or git failure while building trees
-            res = GateResult(name, "fail", "environment", str(exc)[:500], retryable=False)
+            res = GateResult(name, "fail", "environment", str(exc)[:500], ctx.clock() - start,
+                             retryable=False)
+        except _STOP_SIGNALS:
+            raise
+        # a crashing gate is a fail, never a pass or an abort of the whole run
+        except Exception as exc:  # noqa: BLE001
+            res = GateResult(name, "fail", "gate-crashed", f"{type(exc).__name__}: {exc}"[:500],
+                             ctx.clock() - start, retryable=False)
         results.append(res)
         failed = res.status == "fail"
     for name in PHASE1_SKIPPED:
@@ -1201,10 +1326,14 @@ def check_attempt(target: GateTarget, files: Sequence[GeneratedFile], attempt: i
 
 
 def gate_target(target: GateTarget, ctx: _Ctx, *, regenerate: Callable[..., Sequence[GeneratedFile]],
-                recorder: Callable[[TargetOutcome], str] | None = None,
-                max_attempts: int = MAX_ATTEMPTS) -> TargetOutcome:
-    """Gate ``target``; regenerate and re-check up to ``max_attempts`` attempts."""
-    outcome = TargetOutcome(target, [])
+                recorder: Callable[[TargetOutcome], str], max_attempts: int) -> TargetOutcome:
+    """Gate ``target``; regenerate and re-check, ``max_attempts`` attempts in all
+    (``limits.regenerate_loop``), then give up and record."""
+    if type(max_attempts) is not int or max_attempts < 1:
+        raise GateError("max_attempts must be a positive integer")
+    if not callable(recorder):
+        raise GateError("a give-up recorder is required")
+    outcome = TargetOutcome(target, [], max_attempts=max_attempts)
     files: Sequence[GeneratedFile] = target.files
     attempt = 1
     while True:
@@ -1224,8 +1353,7 @@ def gate_target(target: GateTarget, ctx: _Ctx, *, regenerate: Callable[..., Sequ
             break
         attempt += 1
     outcome.abandoned = True
-    if recorder is not None:
-        outcome.record = recorder(outcome)
+    outcome.record = recorder(outcome)
     return outcome
 
 
@@ -1237,6 +1365,18 @@ def _green_runs(cfg: Mapping[str, Any]) -> int:
     return value
 
 
+def _max_attempts(cfg: Mapping[str, Any]) -> int:
+    """Attempts per target, first try included: ``limits.regenerate_loop`` (required)."""
+    limits = (cfg or {}).get("limits")
+    if not isinstance(limits, Mapping) or "regenerate_loop" not in limits:
+        raise GateError("limits.regenerate_loop is missing from the config")
+    value = limits["regenerate_loop"]
+    if type(value) is not int or not 1 <= value <= MAX_REGENERATE_LOOP:
+        raise GateError("limits.regenerate_loop (attempts per target, first try included) must be "
+                        f"an integer from 1 to {MAX_REGENERATE_LOOP}, not {value!r}")
+    return value
+
+
 def _inside(a: Path, b: Path) -> bool:
     return a == b or b in a.parents
 
@@ -1244,12 +1384,11 @@ def _inside(a: Path, b: Path) -> bool:
 def run_gates(workdir: Path | str, generated: Sequence[GateTarget], cfg: Mapping[str, Any],
               containers: BuildRunner | containers_mod.ContainerPlan, *, run_id: str,
               repo: Path | str, base: str, regenerate: Callable[..., Sequence[GeneratedFile]],
-              coverage_reader: CoverageReader, base_coverage: Coverage | None = None,
-              recorder: Callable[[TargetOutcome], str] | None = None,
+              coverage_reader: CoverageReader, base_coverage: Coverage | None,
+              recorder: Callable[[TargetOutcome], str],
               materializer: Materializer | None = None, static_engine: str = STATIC_ENGINE,
               commands: BuildCommands | None = None,
               allowed_globs: Iterable[str] = DEFAULT_ALLOWED_GLOBS,
-              max_attempts: int = MAX_ATTEMPTS,
               clock: Callable[[], float] = time.monotonic,
               now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> GatesResult:
     """Gate every target in ``generated`` (in order) and return the results.
@@ -1260,8 +1399,12 @@ def run_gates(workdir: Path | str, generated: Sequence[GateTarget], cfg: Mapping
     and ``base`` the full id of the commit the orchestrator started from.
     ``regenerate(target, attempt, feedback)`` returns new rendered files for
     the next attempt or raises :class:`RegenerationError`. ``base_coverage``
-    is the base run's suite coverage (None: no baseline, so everything the new
-    tests cover counts). gates.json is ``result.document()``.
+    is the base run's suite coverage and must be given: :data:`EMPTY_COVERAGE`
+    when the base has no coverage yet; ``None`` (no baseline could be read)
+    fails every target's coverage gate. ``recorder`` writes the decision
+    record of a target given up (:class:`GiveUpRecorder`). The attempts per
+    target come from ``cfg["limits"]["regenerate_loop"]`` (total tries, see
+    the module docstring). gates.json is ``result.document()``.
     """
     if isinstance(containers, containers_mod.ContainerPlan):
         runner: BuildRunner = ContainerBuildRunner(containers)
@@ -1273,11 +1416,14 @@ def run_gates(workdir: Path | str, generated: Sequence[GateTarget], cfg: Mapping
         raise GateError("run_id must be a non-empty string")
     if static_engine not in static_check.ENGINES:
         raise GateError(f"unknown static engine {static_engine!r}")
-    if type(max_attempts) is not int or max_attempts < 1:
-        raise GateError("max_attempts must be a positive integer")
+    if not callable(recorder):
+        raise GateError("a give-up recorder is required (a target given up needs a decision record)")
+    if base_coverage is not None and not isinstance(base_coverage, Coverage):
+        raise GateError("base_coverage must be a Coverage (EMPTY_COVERAGE for none) or None")
     if coverage_reader is None or not callable(getattr(coverage_reader, "read", None)):
         raise GateError("a coverage reader is required")
     green_runs = _green_runs(cfg)
+    max_attempts = _max_attempts(cfg)
     root = Path(workdir).resolve()
     if not root.is_dir() or Path(workdir).is_symlink():
         raise GateError(f"build root {workdir} must be an existing directory, not a link")
