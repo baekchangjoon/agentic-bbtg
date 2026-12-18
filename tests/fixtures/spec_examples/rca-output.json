@@ -1,0 +1,11 @@
+{
+  "test_id": "OrderApiTest#cancelPaidOrder",
+  "assertion": "$.status",
+  "test_expected": "CANCELLED",
+  "actual": "REFUND_PENDING",
+  "predicted_expected": "REFUND_PENDING",
+  "suspect": "test",
+  "root_cause": {"file": "OrderService.java", "line": 142, "summary": "결제된 주문 취소가 환불 대기 상태를 거치도록 바뀜"},
+  "basis": [{"evidence": "E5", "source": "pr-description", "quote": "결제 완료 주문을 취소하면 REFUND_PENDING으로 바꾼다"}],
+  "llm_confidence": 0.8
+}

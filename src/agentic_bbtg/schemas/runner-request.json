@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentic-bbtg:schema:runner-request",
+  "title": "Runner request",
+  "description": "One job for one prompt: structured input plus the name of the schema the JSON answer must match (spec '연결 방식: ACP').",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["task_kind", "schema_name", "instructions", "inputs"],
+  "properties": {
+    "task_kind": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+    "schema_name": {
+      "description": "Schema (agentic_bbtg/schemas/<name>.json) the answer is validated against.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "instructions": {"type": "string", "minLength": 1},
+    "inputs": {"type": "object"},
+    "snapshot_dir": {
+      "description": "Read-only context snapshot; null for runners without tools (HTTP).",
+      "type": ["string", "null"]
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "read_requests_per_prompt": {"type": "integer", "minimum": 0},
+        "prompt_timeout_sec": {"type": "number", "minimum": 0}
+      }
+    }
+  }
+}

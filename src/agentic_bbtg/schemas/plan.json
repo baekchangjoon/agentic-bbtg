@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentic-bbtg:schema:plan",
+  "title": "Run plan",
+  "description": "runs/<run-id>/plan.json: actions chosen from the allowed list, with targets (spec '중간 산출물과 시각화').",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run_id", "actions"],
+  "properties": {
+    "run_id": {"type": "string", "minLength": 1},
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["rank", "kind", "targets"],
+        "properties": {
+          "rank": {
+            "description": "Priority rank set by the rule table (1 = first).",
+            "type": "integer",
+            "minimum": 1
+          },
+          "kind": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+          "targets": {"type": "array", "items": {"type": "string", "minLength": 1}},
+          "required": {"type": "boolean"},
+          "limit": {
+            "description": "Scope chosen by the planner, e.g. top N targets.",
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "backlog": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["target", "kind", "reason"],
+        "properties": {
+          "target": {"type": "string", "minLength": 1},
+          "kind": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+          "reason": {"enum": ["budget", "cap", "failed"]}
+        }
+      }
+    },
+    "rationale": {"type": "string"}
+  }
+}

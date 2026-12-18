@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentic-bbtg:schema:decision-record",
+  "title": "Decision record front matter",
+  "description": "YAML front matter of one decision record md (spec '판단 기록'). The body (five fixed sections) is not covered here.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "decision_id", "run_id", "trigger", "requester", "repo", "commit",
+    "kind", "result", "confidence", "approval", "created_at"
+  ],
+  "properties": {
+    "decision_id": {
+      "description": "<YYYY-MM-DD>-<run-id>-<seq>, seq at least 3 digits.",
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}-.+-\\d{3,}$"
+    },
+    "run_id": {"type": "string", "minLength": 1},
+    "trigger": {"enum": ["pr", "schedule", "release_tag", "manual"]},
+    "requester": {"enum": ["member", "bot", "external", "instructor"]},
+    "repo": {"type": "string", "minLength": 1},
+    "service": {"type": "string"},
+    "commit": {"type": "string", "minLength": 1},
+    "kind": {
+      "enum": [
+        "action-select", "generate", "augment", "failure-triage", "quarantine",
+        "regenerate", "delete", "bug-report", "coverage-exception",
+        "confirm-request", "guardrail-block", "cap-reached", "config-change"
+      ]
+    },
+    "result": {"type": "string", "minLength": 1},
+    "confidence": {
+      "description": "Set by code, never by the LLM.",
+      "enum": ["high", "medium", "low"]
+    },
+    "llm_confidence": {
+      "description": "What the agent said; display only.",
+      "type": ["number", "null"],
+      "minimum": 0,
+      "maximum": 1
+    },
+    "predicted_expected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["assertion", "value"],
+      "properties": {
+        "assertion": {"type": "string", "minLength": 1},
+        "value": {}
+      }
+    },
+    "failure_signature": {"type": "string"},
+    "confirmed_by": {
+      "description": "Empty object when nobody confirmed.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account": {"type": "string", "minLength": 1},
+        "role": {"enum": ["confirmer", "author"]},
+        "at": {"$ref": "#/$defs/timestamp"},
+        "source": {"enum": ["github", "jira"]},
+        "comment_id": {"type": "string", "minLength": 1}
+      },
+      "anyOf": [
+        {"maxProperties": 0},
+        {"required": ["account", "role", "at"]}
+      ]
+    },
+    "approval": {"enum": ["auto", "pr", "draft", "human-approved", "human-rejected"]},
+    "evidence": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"enum": ["E1", "E2", "E3", "E4", "E5", "E6", "E7", "E8"]}
+    },
+    "context_cache": {
+      "type": "object",
+      "additionalProperties": {"enum": ["hit", "miss", "refresh"]}
+    },
+    "cost": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "usd": {"type": "number", "minimum": 0},
+        "credits": {"type": "number", "minimum": 0}
+      }
+    },
+    "iterations": {"type": "integer", "minimum": 0},
+    "links": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pr": {"type": "string"},
+        "jira": {"type": "string"},
+        "run": {"type": "string"}
+      }
+    },
+    "created_at": {"$ref": "#/$defs/timestamp"}
+  },
+  "$defs": {
+    "timestamp": {
+      "description": "ISO 8601 date-time with an explicit offset.",
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+    }
+  }
+}

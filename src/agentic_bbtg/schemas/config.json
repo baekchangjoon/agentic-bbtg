@@ -1,0 +1,348 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentic-bbtg:schema:config",
+  "title": "agentic-bbtg configuration",
+  "description": "agentic-bbtg.yaml and the org policy file (spec '설정 파일', '0단계 PoC 반영'). Every key is optional so a single layer validates; unknown keys and out-of-range values are errors. YAML 1.1 reads bare on/off as true/false, so on/off switches accept both spellings.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default": {"$ref": "#/$defs/runner_key"},
+        "json_retries": {"type": "integer", "minimum": 0},
+        "fallback": {
+          "anyOf": [{"const": "none"}, {"$ref": "#/$defs/runner_key"}]
+        },
+        "runners": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kiro": {"$ref": "#/$defs/runner"},
+            "opencode": {"$ref": "#/$defs/runner"},
+            "claude-acp": {"$ref": "#/$defs/runner"},
+            "local-http": {"$ref": "#/$defs/runner"},
+            "bedrock": {"$ref": "#/$defs/runner"},
+            "headless": {"$ref": "#/$defs/runner"}
+          }
+        }
+      }
+    },
+    "triggers": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "release_tag_pattern": {"$ref": "#/$defs/strings"},
+        "trust": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "members": {"type": "string", "minLength": 1},
+            "bots": {"$ref": "#/$defs/strings"},
+            "external": {"type": "string", "minLength": 1},
+            "instructors": {"$ref": "#/$defs/strings"}
+          }
+        }
+      }
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "currency": {"type": "string", "pattern": "^[A-Z]{3}$"},
+        "per_run": {"$ref": "#/$defs/per_trigger_amount"},
+        "daily": {"$ref": "#/$defs/amount"},
+        "monthly": {"$ref": "#/$defs/amount"},
+        "credits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "per_run": {"$ref": "#/$defs/per_trigger_amount"},
+            "daily": {"$ref": "#/$defs/amount"},
+            "monthly": {"$ref": "#/$defs/amount"}
+          }
+        },
+        "on_exceed": {"enum": ["run-only", "stop"]},
+        "ledger": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "path": {"type": "string", "minLength": 1},
+            "lease_min": {"type": "integer", "minimum": 1},
+            "write": {
+              "description": "per_run_ref: one ref per run, summed on read (phase 0 item 13). single: one shared ledger.json.",
+              "enum": ["per_run_ref", "single"]
+            },
+            "push_retries": {"type": "integer", "minimum": 1}
+          }
+        },
+        "rates": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kiro_credit": {"$ref": "#/$defs/amount"},
+            "tokens": {
+              "description": "Per-model token prices.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "input": {"$ref": "#/$defs/amount"},
+                  "output": {"$ref": "#/$defs/amount"}
+                }
+              }
+            },
+            "gpu_second": {"$ref": "#/$defs/amount"}
+          }
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "prompts_per_run": {"$ref": "#/$defs/count"},
+        "read_requests_per_prompt": {"$ref": "#/$defs/count"},
+        "read_requests_per_run": {"$ref": "#/$defs/count"},
+        "prompt_timeout_sec": {"$ref": "#/$defs/count"},
+        "regenerate_loop": {"$ref": "#/$defs/count"},
+        "mutation_rounds": {"$ref": "#/$defs/count"},
+        "rerun_on_failure": {"$ref": "#/$defs/count"},
+        "hotspot_top_n": {"$ref": "#/$defs/count"},
+        "backlog_max_attempts": {"$ref": "#/$defs/count"},
+        "run_timeout_min": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "pr": {"$ref": "#/$defs/count"},
+            "schedule": {"$ref": "#/$defs/count"},
+            "release": {"$ref": "#/$defs/count"}
+          }
+        },
+        "env_failure_ratio": {"$ref": "#/$defs/ratio"},
+        "quarantine_per_pr": {"$ref": "#/$defs/count"}
+      }
+    },
+    "tia": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_baseline_age_days": {"$ref": "#/$defs/count"},
+        "uncovered_change_fallback": {
+          "description": "off | package | module (phase 0 item 6). YAML false means off.",
+          "enum": ["off", false, "package", "module"]
+        }
+      }
+    },
+    "gates": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "green_runs": {"type": "integer", "minimum": 1},
+        "mutation": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "pr": {"$ref": "#/$defs/switch"},
+            "schedule": {"$ref": "#/$defs/switch"},
+            "release": {"$ref": "#/$defs/switch"},
+            "min_score": {"$ref": "#/$defs/ratio"}
+          }
+        },
+        "fault": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "schedule": {"$ref": "#/$defs/switch"},
+            "release": {"$ref": "#/$defs/switch"}
+          }
+        },
+        "contract_filter": {
+          "anyOf": [{"const": "when-contract"}, {"$ref": "#/$defs/switch"}]
+        }
+      }
+    },
+    "jira": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "base_url_env": {"$ref": "#/$defs/env_name"},
+        "auth_type": {"enum": ["cloud-basic", "dc-pat"]},
+        "user_env": {"$ref": "#/$defs/env_name"},
+        "token_env": {"$ref": "#/$defs/env_name"},
+        "project_key": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"},
+        "issue_type": {"type": "string", "minLength": 1},
+        "labels": {"$ref": "#/$defs/strings"},
+        "components": {"$ref": "#/$defs/strings"},
+        "priority_map": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "high": {"type": "string"},
+            "medium": {"type": "string"},
+            "low": {"type": "string"}
+          }
+        },
+        "fields": {"description": "Site-specific required field mapping.", "type": "object"},
+        "dedupe": {"type": "boolean"},
+        "reopen_within_days": {"$ref": "#/$defs/count"}
+      }
+    },
+    "approval": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "generate": {"$ref": "#/$defs/auto_or_pr"},
+        "quarantine": {"$ref": "#/$defs/auto_or_pr"},
+        "regenerate": {"$ref": "#/$defs/auto_or_pr"},
+        "delete": {"$ref": "#/$defs/auto_or_pr"},
+        "bug_report": {"enum": ["auto", "draft"]},
+        "precision_floor": {"$ref": "#/$defs/ratio"},
+        "precision_source": {"enum": ["seeded", "human-sample"]},
+        "recover_after": {"type": "integer", "minimum": 1}
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "branch_target": {"$ref": "#/$defs/ratio"},
+        "drop_threshold_pp": {"$ref": "#/$defs/percentage_points"},
+        "pr_drop_pp": {"$ref": "#/$defs/percentage_points"},
+        "require_exception_reason": {"type": "boolean"},
+        "llm_reason_cap_pp": {"$ref": "#/$defs/percentage_points"}
+      }
+    },
+    "triage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rca": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "provider": {"enum": ["builtin", "command"]},
+            "command": {"$ref": "#/$defs/strings"}
+          }
+        },
+        "intent_sources": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"enum": ["contract-diff", "spec-change-trailer", "pr-description"]}
+        },
+        "confidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "high_floor": {"$ref": "#/$defs/ratio"},
+            "min_samples": {"type": "integer", "minimum": 1}
+          }
+        },
+        "confirm_sources": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "github": {"enum": ["issue_comment"]},
+            "jira_poll_min": {"type": "integer", "minimum": 1}
+          }
+        },
+        "confirmers": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "github_users": {"$ref": "#/$defs/strings"},
+            "github_teams": {"$ref": "#/$defs/strings"},
+            "jira_users": {"$ref": "#/$defs/strings"},
+            "jira_groups": {"$ref": "#/$defs/strings"}
+          }
+        },
+        "allow_author": {"type": "boolean"},
+        "allow_author_requesters": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/requester"}
+        },
+        "pr_description_only": {"$ref": "#/$defs/auto_or_pr"},
+        "author_only": {"$ref": "#/$defs/auto_or_pr"},
+        "confirm_timeout_days": {"$ref": "#/$defs/count"},
+        "confirm_per_pr": {"$ref": "#/$defs/count"}
+      }
+    },
+    "quarantine_days": {"$ref": "#/$defs/count"},
+    "records": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "store": {"enum": ["branch", "repo"]},
+        "refs": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ledger": {"$ref": "#/$defs/ref_name"},
+            "records": {"$ref": "#/$defs/ref_name"},
+            "context": {"$ref": "#/$defs/ref_name"}
+          }
+        },
+        "repo": {"type": "string"}
+      }
+    },
+    "context": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "store": {"enum": ["git", "s3", "path"]},
+        "refresh": {"enum": ["changed_only", "never", "always"]},
+        "max_age_days": {"$ref": "#/$defs/count"},
+        "s3_uri": {"type": "string", "pattern": "^(s3://.+)?$"},
+        "path": {"type": "string"},
+        "writers": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/trigger"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "trigger": {"enum": ["pr", "schedule", "release_tag", "manual"]},
+    "requester": {"enum": ["member", "bot", "external", "instructor"]},
+    "runner_key": {"enum": ["kiro", "opencode", "claude-acp", "local-http", "bedrock", "headless"]},
+    "runner": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": {"$ref": "#/$defs/strings"},
+        "model": {"type": "string"},
+        "api_key_env": {"$ref": "#/$defs/env_name"},
+        "base_url_env": {"$ref": "#/$defs/env_name"},
+        "region": {"type": "string"},
+        "aws_profile_env": {"$ref": "#/$defs/env_name"}
+      }
+    },
+    "strings": {"type": "array", "items": {"type": "string"}},
+    "env_name": {
+      "description": "Name of an environment variable, never the secret itself.",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "ref_name": {"type": "string", "pattern": "^[A-Za-z0-9._/-]+$"},
+    "amount": {"type": "number", "minimum": 0},
+    "count": {"type": "integer", "minimum": 0},
+    "ratio": {"type": "number", "minimum": 0, "maximum": 1},
+    "percentage_points": {"type": "number", "minimum": 0, "maximum": 100},
+    "switch": {"enum": [true, false, "on", "off"]},
+    "auto_or_pr": {"enum": ["auto", "pr"]},
+    "per_trigger_amount": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pr": {"$ref": "#/$defs/amount"},
+        "schedule": {"$ref": "#/$defs/amount"},
+        "release": {"$ref": "#/$defs/amount"}
+      }
+    }
+  }
+}

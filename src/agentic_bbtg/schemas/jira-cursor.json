@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentic-bbtg:schema:jira-cursor",
+  "title": "Jira receiver cursor",
+  "description": "receiver/jira-cursor.json in the records ref (spec '핵심 데이터 계약 초안').",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["site", "project_key", "last_comment_id", "last_seen_at", "processed_ids"],
+  "properties": {
+    "site": {"type": "string", "minLength": 1},
+    "project_key": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"},
+    "last_comment_id": {
+      "description": "null before the first processed comment.",
+      "type": ["string", "null"],
+      "minLength": 1
+    },
+    "last_seen_at": {
+      "type": ["string", "null"],
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+    },
+    "processed_ids": {
+      "description": "Most recent N processed comment ids.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"type": "string", "minLength": 1}
+    }
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentic-bbtg:schema:rca-input",
+  "title": "RCA bundle",
+  "description": "Bundle the code builds for one failing assertion (spec '원인 분석과 예상값 제시' step 1). Also the stdin of triage.rca.provider: command.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["test_id", "assertion", "test_expected", "actual"],
+  "properties": {
+    "test_id": {"type": "string", "minLength": 1},
+    "assertion": {"type": "string", "minLength": 1},
+    "test_expected": {},
+    "actual": {},
+    "stack_trace": {"type": "string"},
+    "changed_lines": {
+      "description": "E3: lines in both the test's coverage and the diff, with diff and blame.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "line"],
+        "properties": {
+          "file": {"type": "string", "minLength": 1},
+          "line": {"type": "integer", "minimum": 1},
+          "diff": {"type": "string"},
+          "blame": {"type": "string"}
+        }
+      }
+    },
+    "base_result": {
+      "description": "E4: the same test on the base commit.",
+      "enum": ["pass", "fail", "not_run"]
+    },
+    "contract_diff": {"type": "string"},
+    "assertion_source": {
+      "description": "E6.",
+      "enum": ["spec", "contract", "observed"]
+    },
+    "co_failures": {
+      "description": "E7: other tests on the same endpoint, topic or job.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["test_id", "status"],
+        "properties": {
+          "test_id": {"type": "string", "minLength": 1},
+          "status": {"enum": ["pass", "fail", "error", "skipped"]}
+        }
+      }
+    },
+    "pr_description": {"type": "string"}
+  }
+}

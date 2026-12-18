@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentic-bbtg:schema:context",
+  "title": "Run context snapshot",
+  "description": "runs/<run-id>/context.json (spec '중간 산출물과 시각화'). Listed fields are typed; the collector (Task 15) may add more.",
+  "type": "object",
+  "required": ["run_id", "commit_sha", "trigger", "requester", "gaps"],
+  "properties": {
+    "run_id": {"type": "string", "minLength": 1},
+    "commit_sha": {"type": "string", "minLength": 1},
+    "trigger": {"enum": ["pr", "schedule", "release_tag", "manual"]},
+    "requester": {"enum": ["member", "bot", "external", "instructor"]},
+    "changed_files": {"type": "array", "items": {"type": "string"}},
+    "baseline_coverage": {"type": "object"},
+    "hotspot": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["target", "rank"],
+        "properties": {
+          "target": {"type": "string", "minLength": 1},
+          "rank": {"type": "number", "minimum": 0}
+        }
+      }
+    },
+    "tia": {"type": "object"},
+    "gaps": {"type": "array", "items": {"$ref": "#/$defs/gap"}}
+  },
+  "$defs": {
+    "gap": {
+      "description": "Spec '핵심 데이터 계약 초안', context.json gaps[].",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "target", "detail", "rank", "reason"],
+      "properties": {
+        "kind": {"enum": ["branch", "input_combo", "pairwise"]},
+        "target": {
+          "description": "Class, endpoint, topic or job.",
+          "type": "string",
+          "minLength": 1
+        },
+        "detail": {
+          "description": "Branch location (string) or value set (object/array).",
+          "type": ["string", "object", "array"]
+        },
+        "rank": {
+          "description": "Hotspot rank; null when the target is not ranked.",
+          "type": ["number", "null"],
+          "minimum": 0
+        },
+        "reason": {
+          "description": "Recorded exception reason; empty string when none.",
+          "type": "string"
+        }
+      }
+    }
+  }
+}

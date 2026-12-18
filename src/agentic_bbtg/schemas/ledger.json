@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentic-bbtg:schema:ledger",
+  "title": "Budget ledger (one run)",
+  "description": "ledger.json written by one run on its own ref (budget.ledger.write: per_run_ref). Totals are the sum over all run refs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "run_id", "reservations"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "run_id": {"type": "string", "minLength": 1},
+    "reservations": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/reservation"}
+    }
+  },
+  "$defs": {
+    "reservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "run_id", "unit", "amount", "scope", "created_at", "expires_at", "settled_amount"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "run_id": {"type": "string", "minLength": 1},
+        "unit": {
+          "description": "Units with cross-run (daily, monthly) caps. Prompts, read requests and time are per-run only and not kept here.",
+          "enum": ["usd", "credits"]
+        },
+        "amount": {"type": "number", "minimum": 0},
+        "scope": {
+          "description": "Caps this reservation counts against.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"enum": ["per_run", "daily", "monthly"]}
+        },
+        "created_at": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"},
+        "expires_at": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"},
+        "settled_amount": {
+          "description": "null while only reserved; the actual amount once settled.",
+          "type": ["number", "null"],
+          "minimum": 0
+        },
+        "settled_at": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"}
+      }
+    }
+  }
+}

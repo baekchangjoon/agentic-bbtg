@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentic-bbtg:schema:runner-response",
+  "title": "Runner turn",
+  "description": "Envelope of one runner turn. text holds the agent's answer, which is validated separately against the request's schema_name.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["text", "usage", "read_requests", "denied_requests"],
+  "properties": {
+    "text": {"type": "string"},
+    "usage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["credits", "input_tokens", "output_tokens", "seconds"],
+      "properties": {
+        "credits": {
+          "description": "null when the runtime did not report (e.g. a cancelled kiro turn).",
+          "type": ["number", "null"],
+          "minimum": 0
+        },
+        "input_tokens": {"type": ["integer", "null"], "minimum": 0},
+        "output_tokens": {"type": ["integer", "null"], "minimum": 0},
+        "seconds": {"type": "number", "minimum": 0}
+      }
+    },
+    "read_requests": {
+      "description": "Snapshot read requests the agent made in this turn.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "denied_requests": {
+      "description": "Tool requests refused by the permission policy (guardrail-block material).",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind"],
+        "properties": {
+          "kind": {"type": "string", "minLength": 1},
+          "target": {"type": "string"},
+          "reason": {"type": "string"}
+        }
+      }
+    },
+    "cancelled": {"type": "boolean"}
+  }
+}

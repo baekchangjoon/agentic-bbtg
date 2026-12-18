@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentic-bbtg:schema:cost",
+  "title": "Run cost",
+  "description": "runs/<run-id>/cost.json: spend per unit, the caps in force, which cap stopped the run, and context collection time per item.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run_id", "trigger", "totals", "caps", "cap_reached"],
+  "properties": {
+    "run_id": {"type": "string", "minLength": 1},
+    "trigger": {"enum": ["pr", "schedule", "release_tag", "manual"]},
+    "totals": {"$ref": "#/$defs/units"},
+    "caps": {"$ref": "#/$defs/units"},
+    "cap_reached": {
+      "anyOf": [{"type": "null"}, {"$ref": "#/$defs/unit"}]
+    },
+    "context_seconds": {
+      "type": "object",
+      "additionalProperties": {"type": "number", "minimum": 0}
+    }
+  },
+  "$defs": {
+    "unit": {"enum": ["usd", "credits", "prompts", "read_requests", "seconds"]},
+    "units": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "usd": {"type": ["number", "null"], "minimum": 0},
+        "credits": {"type": ["number", "null"], "minimum": 0},
+        "prompts": {"type": ["number", "null"], "minimum": 0},
+        "read_requests": {"type": ["number", "null"], "minimum": 0},
+        "seconds": {"type": ["number", "null"], "minimum": 0}
+      }
+    }
+  }
+}

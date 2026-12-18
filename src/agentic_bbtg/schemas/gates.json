@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentic-bbtg:schema:gates",
+  "title": "Gate results",
+  "description": "runs/<run-id>/gates.json: pass/fail per gate per target attempt.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run_id", "targets"],
+  "properties": {
+    "run_id": {"type": "string", "minLength": 1},
+    "targets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["target", "attempt", "passed", "gates"],
+        "properties": {
+          "target": {"type": "string", "minLength": 1},
+          "attempt": {"type": "integer", "minimum": 1},
+          "passed": {"type": "boolean"},
+          "gates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "status"],
+              "properties": {
+                "name": {
+                  "enum": ["paths", "static", "compile", "template", "green", "coverage", "mutation", "contract", "unslop"]
+                },
+                "status": {"enum": ["pass", "fail", "skipped"]},
+                "detail": {"type": ["string", "object"]},
+                "seconds": {"type": "number", "minimum": 0}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

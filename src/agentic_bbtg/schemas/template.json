@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentic-bbtg:schema:template",
+  "title": "Template descriptor",
+  "description": "templates/<kind>/template.yaml (spec '템플릿 계약', '핵심 데이터 계약 초안').",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "kind", "version", "slots", "setup", "teardown", "isolation_key",
+    "parallel", "coverage_link", "gates", "requires"
+  ],
+  "properties": {
+    "kind": {
+      "description": "rest, message-publisher, message-consumer, batch-job, fault, or a new kind.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "version": {"type": ["string", "integer"]},
+    "slots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "type", "required"],
+        "properties": {
+          "name": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+          "type": {"enum": ["string", "integer", "number", "boolean", "object", "array"]},
+          "required": {"type": "boolean"},
+          "description": {"type": "string"}
+        }
+      }
+    },
+    "setup": {"$ref": "#/$defs/steps"},
+    "teardown": {"$ref": "#/$defs/steps"},
+    "isolation_key": {"type": "string", "minLength": 1},
+    "parallel": {"type": "boolean"},
+    "coverage_link": {"type": "string", "minLength": 1},
+    "gates": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": ["paths", "static", "compile", "template", "green", "coverage", "mutation", "contract", "unslop"]
+      }
+    },
+    "requires": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"enum": ["db", "broker", "docker-daemon"]}
+    }
+  },
+  "$defs": {
+    "steps": {
+      "description": "Skeleton files or step names run before/after each test.",
+      "type": "array",
+      "items": {"type": "string", "minLength": 1}
+    }
+  }
+}

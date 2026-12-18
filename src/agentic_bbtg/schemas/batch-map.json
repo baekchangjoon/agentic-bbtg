@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentic-bbtg:schema:batch-map",
+  "title": "Batch exec to per-test mapping",
+  "description": "runs/<run-id>/coverage/batch-map.json (spec '핵심 데이터 계약 초안'). Not bbtg's inspect-batch batch-map.",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["tid", "test_id", "job_name", "exec_file", "runs"],
+    "properties": {
+      "tid": {"type": "string", "minLength": 1},
+      "test_id": {"type": "string", "minLength": 1},
+      "job_name": {"type": "string", "minLength": 1},
+      "exec_file": {"type": "string", "pattern": "^batch-.+\\.exec$"},
+      "runs": {
+        "description": "Executions appended under the same tid (restart check).",
+        "type": "integer",
+        "minimum": 1
+      }
+    }
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentic-bbtg:schema:rca-output",
+  "title": "RCA answer",
+  "description": "The JSON the agent returns for one RCA bundle (spec '원인 분석과 예상값 제시' step 2). A prediction without basis is invalid; whether the basis points into the bundle is checked by code.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["test_id", "assertion", "predicted_expected", "suspect", "basis", "llm_confidence"],
+  "properties": {
+    "test_id": {"type": "string", "minLength": 1},
+    "assertion": {"type": "string", "minLength": 1},
+    "test_expected": {},
+    "actual": {},
+    "predicted_expected": {},
+    "suspect": {"enum": ["test", "code", "infra"]},
+    "root_cause": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["summary"],
+      "properties": {
+        "file": {"type": "string"},
+        "line": {"type": "integer", "minimum": 1},
+        "summary": {"type": "string", "minLength": 1}
+      }
+    },
+    "basis": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["evidence", "source", "quote"],
+        "properties": {
+          "evidence": {"enum": ["E1", "E2", "E3", "E4", "E5", "E6", "E7", "E8"]},
+          "source": {"type": "string", "minLength": 1},
+          "quote": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "llm_confidence": {"type": "number", "minimum": 0, "maximum": 1}
+  }
+}

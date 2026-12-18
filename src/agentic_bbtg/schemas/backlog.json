@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentic-bbtg:schema:backlog",
+  "title": "Backlog",
+  "description": "backlog.json at the root of the records ref; kept across runs (spec '중간 산출물과 시각화').",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["target", "kind", "reason", "score", "first_seen", "attempts", "last_run"],
+    "properties": {
+      "target": {"type": "string", "minLength": 1},
+      "kind": {
+        "description": "Original action kind that was deferred (generate, augment, ...).",
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]*$"
+      },
+      "reason": {"enum": ["budget", "cap", "failed"]},
+      "score": {
+        "description": "Hotspot compositeRank; null when unranked.",
+        "type": ["number", "null"]
+      },
+      "first_seen": {
+        "type": "string",
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+      },
+      "attempts": {"type": "integer", "minimum": 0},
+      "last_run": {
+        "description": "run_id of the last run that touched this item.",
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  }
+}
