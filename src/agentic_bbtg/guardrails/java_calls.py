@@ -1,0 +1,734 @@
+"""Call-site checks for the static check (Task 18): paths, hosts, RestAssured.
+
+``static_check`` owns the rule lists and the scan; this module looks at one
+call (or assignment) at a time with the file-level facts in ``Ctx``: which
+variables hold a RestAssured request specification, a JsonPath/XmlPath or
+``System.getProperties()``, which names are JUnit ``@TempDir`` directories (and
+paths resolved from them with constant names), which argument ranges are the
+expected values of assertions, and which RestAssured members are statically
+imported.
+
+GPath strings (RestAssured ``body``/``path``/``rootPath``, JsonPath and
+XmlPath getters) are evaluated by Groovy, so a string such as
+``"collect { 'id'.execute() }"`` runs a process. ``gpath_problem`` accepts only
+a small, safe subset; see its docstring for the exact rule.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import posixpath
+import re
+from dataclasses import dataclass, field
+
+from .java_lexer import GAP, Source
+
+def normalize_host(host: str) -> str:
+    host = host.strip().lower()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    return host.rstrip(".")
+
+
+
+_FILE_CTORS = frozenset({"File", "FileInputStream", "FileOutputStream", "FileReader", "FileWriter", "RandomAccessFile"})
+# constructors that take a path or an open stream as their first argument
+_WRITER_CTORS = frozenset({"PrintWriter", "PrintStream", "Formatter", "StreamResult"})
+# Files.<method>: which arguments are written to (negative = from the end).
+_FILES_WRITES = {
+    "write": (0,), "writeString": (0,), "newOutputStream": (0,), "newBufferedWriter": (0,),
+    "newByteChannel": (0,), "delete": (0,), "deleteIfExists": (0,), "createFile": (0,),
+    "createDirectory": (0,), "createDirectories": (0,), "createLink": (0,),
+    "createSymbolicLink": (0,), "setAttribute": (0,), "setPosixFilePermissions": (0,),
+    "setOwner": (0,), "setLastModifiedTime": (0,), "copy": (-1,), "move": (0, -1),
+}
+_HOST_SINK_CTORS = frozenset({"Socket", "InetSocketAddress"})
+_HOST_SINK_CALLS = frozenset({"getByName", "getAllByName", "createSocket", "createUnresolved"})
+_NETWORK_PROPERTY = re.compile(r"(?i)proxy|socks|nonProxyHosts|networkaddress|^java\.net|^jdk\.(?:http|net)|^https?\.|^ftp\.|javax\.net|trustStore|keyStore")
+# RestAssured: request methods, the calls that start a request chain, and calls
+# after which the chain is a response (so a later get(...) reads, not sends).
+RA_REQUESTS = frozenset("get post put patch delete head options request".split())
+_RA_ROOTS = frozenset("given with when expect".split())
+_RA_RESPONSE = RA_REQUESTS | frozenset(
+    "then extract response jsonPath xmlPath htmlPath asString asByteArray getBody body peek prettyPeek andReturn thenReturn".split()
+) - {"body"}
+RA_CONFIG = {"baseURI": "base", "baseUri": "base", "setBaseUri": "base", "basePath": "path", "setBasePath": "path",
+              "port": "port", "setPort": "port"}
+_KNOWN_SCHEMES = (
+    "https?|wss?|s?ftps?|ldaps?|rmi|jdbc|jar|gopher|smtps?|tcp|udp|amqps?|mqtts?|kafka|rediss?|"
+    "mongodb(?:\\+srv)?|telnet|ssh|dns|iiop|nfs|smb|file"
+)
+_SCHEME_BEFORE_GAP = re.compile(rf"(?i)(?:^|[^a-z0-9+.\-])(?:{_KNOWN_SCHEMES})(?::/{{0,2}})?$|[a-z][a-z0-9+.\-]*:/{{1,2}}$|//$|@$")
+_RUNTIME_URL = "URL is built at run time; cannot verify its host is in the allow list"
+
+
+# --- calls -------------------------------------------------------------------
+
+
+def path_problem(path: str) -> str | None:
+    if GAP in path:
+        return "path is built at run time; cannot verify it stays inside the working directory"
+    if "\\" in path or re.match(r"^[A-Za-z]:", path):
+        return f"Windows-style path {path!r}"
+    if path.startswith("/"):
+        return f"absolute path {path!r}"
+    if path.startswith("~"):
+        return f"home-directory path {path!r}"
+    if re.match(r"(?i)^file:", path):
+        return f"file: URL {path!r}"
+    norm = posixpath.normpath(path) if path else "."
+    if norm == ".." or norm.startswith("../"):
+        return f"path {path!r} leaves the working directory"
+    if ".git" in norm.split("/"):
+        return f"path {path!r} is inside .git, where hooks and config run outside the test"
+    return None
+
+
+def _inline_path_factory(src: Source, lo: int, hi: int) -> bool:
+    """[lo, hi) is exactly ``[pkg.]Paths.get(...)`` or ``[pkg.]Path.of(...)`` with constant args."""
+    toks, match = src.toks, src.match
+    if hi - lo < 4 or toks[hi - 1].text != ")":
+        return False
+    lp = match[hi - 1]
+    if lp < lo + 3 or toks[lp - 1].kind != "id" or (toks[lp - 3].text, toks[lp - 1].text) not in (
+        ("Paths", "get"),
+        ("Path", "of"),
+    ) or toks[lp - 2].text != ".":
+        return False
+    j = lp - 3
+    while j > lo and toks[j - 1].text == "." and j - 2 >= lo and toks[j - 2].kind == "id":
+        j -= 2
+    if j != lo:
+        return False
+    return all(src.literal(a, b) is not None for a, b in src.args(lp))
+
+
+def _new_of(src: Source, a: int, b: int, classes: frozenset[str]) -> bool:
+    """[a, b) is exactly ``new [pkg.]X(...)`` with X in ``classes`` and no call after it."""
+    toks = src.toks
+    if b - a < 4 or toks[a].text != "new" or toks[b - 1].text != ")":
+        return False
+    lp = src.match[b - 1]
+    j = a + 1
+    while j < lp and (toks[j].kind == "id" or toks[j].text == "."):
+        j += 1
+    return j == lp and toks[lp - 1].kind == "id" and toks[lp - 1].text in classes
+
+
+def _is_std_stream(src: Source, a: int, b: int) -> bool:
+    texts = [t.text for t in src.toks[a:b]]
+    return texts in (["System", ".", "out"], ["System", ".", "err"])
+
+
+def _segments(src: Source, a: int, b: int) -> list[tuple[str, int | None]] | None:
+    """``a.b(x).c`` -> [("a", None), ("b", lp), ("c", None)]; None if [a, b) is not such a chain."""
+    toks = src.toks
+    out: list[tuple[str, int | None]] = []
+    j = a
+    while j < b:
+        if toks[j].kind != "id" or toks[j].text == "new":
+            return None
+        name, lp = toks[j].text, None
+        j += 1
+        if j < b and toks[j].text == "(":
+            lp = j
+            j = src.match[j] + 1
+        out.append((name, lp))
+        if j == b:
+            return out
+        if toks[j].text != "." or j + 1 >= b:
+            return None
+        j += 1
+    return None
+
+
+# GPath (Groovy) subset: calls and closures allowed on any value.
+_GPATH_CALLS = frozenset(
+    "size sum max min flatten unique sort count first last contains isEmpty join startsWith endsWith "
+    "toLowerCase toUpperCase toInteger toLong toDouble toBigDecimal keySet values length reverse take "
+    "drop trim find findAll collect collectMany collectEntries any every groupBy countBy findIndexOf".split()
+)
+_GPATH_CLOSURES = frozenset(
+    "find findAll collect collectMany collectEntries any every count sum max min sort unique groupBy countBy "
+    "findIndexOf".split()
+)
+_GPATH_FORBIDDEN = frozenset(
+    "execute evaluate Eval getClass class metaClass getMetaClass Runtime runtime ProcessBuilder System new "
+    "invokeMethod this super owner delegate thisObject".split()
+)
+_GPATH_WORD_OPS = frozenset("in as instanceof".split())
+_GPATH_TOKEN = re.compile(
+    r"\s+|(?P<id>[A-Za-z_][A-Za-z0-9_]*)|(?P<num>[0-9][0-9._]*)|(?P<str>'(?:[^'\\]|\\.)*'|\"(?:[^\"\\$]|\\.)*\")"
+    r"|(?P<op>->|==~|==|!=|<=|>=|&&|\|\||=~|\?\.|\*\.|\.@|\*\*|[.\[\]{}(),=!<>&|+\-*/%?:@~])"
+)
+# Groovy calls in any string constant (a GPath can reach its call through a variable).
+SUSPICIOUS_GROOVY = re.compile(
+    r"execute['\"]?\s*\(|evaluate\s*\(|getClass\s*\(|\bmetaClass\b|\bEval\s*\.|\bRuntime\s*\.|\bProcessBuilder\b"
+)
+
+
+def gpath_problem(text: str) -> str | None:
+    """None if ``text`` is a GPath expression from the safe subset, else why not.
+
+    The rule (Groovy evaluates GPath, so anything else can run code):
+    * only identifiers, numbers, quoted strings without ``$`` and the usual
+      operators; any other character (``;``, ``$``, ``\\``, backticks) fails;
+    * none of the identifiers in ``_GPATH_FORBIDDEN`` (``execute``,
+      ``getClass``, ``class``, ``Runtime``, ``System``, ``new`` ...);
+    * every call ``name(`` names a function in ``_GPATH_CALLS`` (size, sum,
+      max, min, find, findAll, collect, flatten, ...), and nothing else is
+      called: not a string, a closure or a call result;
+    * a closure ``{ ... }`` follows a function in ``_GPATH_CLOSURES`` (find,
+      findAll, collect, any, every, sum, max, min, ...), so ``with { }`` and
+      ``each { }`` fail;
+    * no Groovy command expression (``name arg`` without parentheses), so
+      ``exec 'id'`` fails; ``in``, ``as`` and ``instanceof`` are operators.
+    Field access (``it.city``, ``pets[0].name``, ``it.@type``) is allowed, and
+    so is a leading ``$`` (RestAssured's name for the root).
+    """
+    if text == "$" or text.startswith(("$.", "$[")):
+        text = text[1:].lstrip(".")
+    toks: list[tuple[str, str]] = []
+    pos = 0
+    while pos < len(text):
+        m = _GPATH_TOKEN.match(text, pos)
+        if not m or m.end() == pos:
+            return f"GPath {text!r} has a character outside the safe subset"
+        pos = m.end()
+        if m.lastgroup:
+            toks.append((m.lastgroup, m.group()))
+    for idx, (kind, value) in enumerate(toks):
+        prev = toks[idx - 1] if idx else ("", "")
+        if kind == "id" and value in _GPATH_FORBIDDEN:
+            return f"GPath {text!r} uses {value!r}"
+        if kind == "op" and value == "(" and (prev[0] in ("id", "str", "num") or prev[1] in (")", "]", "}")):
+            if prev[0] != "id" or prev[1] not in _GPATH_CALLS:
+                return f"GPath {text!r} calls {prev[1]!r}, which is not in the safe set"
+        if value == "{" and kind == "op" and (prev[0] != "id" or prev[1] not in _GPATH_CLOSURES):
+            return f"GPath {text!r} has a closure that is not a find/collect-style call"
+        if kind in ("id", "str", "num") and prev[0] in ("id", "str", "num") or kind in ("id", "str") and prev[1] == "}":
+            words = {prev[1], value} & _GPATH_WORD_OPS
+            if not words:
+                return f"GPath {text!r} has a Groovy command expression"
+    return None
+
+
+@dataclass
+class Ctx:
+    """File-level facts the call checks need."""
+
+    allow: frozenset[str]
+    ra_static: set[str] = field(default_factory=set)
+    spec_vars: set[str] = field(default_factory=set)
+    gpath_vars: set[str] = field(default_factory=set)
+    props_vars: set[str] = field(default_factory=set)
+    temp_names: set[str] = field(default_factory=set)
+    temp_paths: set[str] = field(default_factory=set)
+    assert_args: set[tuple[int, int]] = field(default_factory=set)
+
+
+_SPEC_TYPES = frozenset("RequestSpecification RequestSender FilterableRequestSpecification".split())
+_GPATH_TYPES = frozenset("JsonPath XmlPath".split())
+_GPATH_PRODUCERS = frozenset("jsonPath xmlPath htmlPath".split())
+_ASSERT_CALLS = frozenset(
+    "assertThat assertEquals assertNotEquals assertSame assertNotSame isEqualTo isNotEqualTo isEqualToIgnoringCase "
+    "equalTo equalToIgnoringCase is not containsString startsWith endsWith hasItem hasItems contains "
+    "containsInAnyOrder hasEntry hasValue hasKey hasToString isIn oneOf matchesPattern containsEntry "
+    "containsExactly containsOnly doesNotContain".split()
+)
+_DECL_STOP = frozenset("return throw else yield case new".split())
+
+
+def build_ctx(src: Source, allow: frozenset[str], ra_static: set[str]) -> Ctx:
+    toks = src.toks
+    ctx = Ctx(allow, ra_static)
+    types: dict[str, set[str]] = {}
+    rhs: dict[str, list[tuple[int, int]]] = {}
+    for k, t in enumerate(toks):
+        if t.kind != "id" or k + 1 >= len(toks):
+            continue
+        nxt = toks[k + 1].text
+        prev = toks[k - 1] if k else None
+        if prev is not None and prev.kind == "id" and prev.text not in _DECL_STOP and nxt in (";", ",", ")", "=", ":"):
+            types.setdefault(t.text, set()).add(prev.text)
+        if nxt == "=" and toks[k + 1].kind == "op" and (prev is None or prev.text != "." or (k >= 2 and toks[k - 2].text == "this")):
+            rhs.setdefault(t.text, []).append((k + 2, src.statement_end(k + 2)))
+        if t.text in _ASSERT_CALLS and nxt == "(":
+            ctx.assert_args.update(src.args(k + 1))
+        if t.text == "TempDir" and prev is not None and (prev.text == "@" or prev.text == "." ):
+            j = k + 1
+            if j < len(toks) and toks[j].text == "(":
+                j = src.match[j] + 1
+            end = min(len(toks) - 1, j + 12)
+            while j < end and not (toks[j].kind == "id" and toks[j + 1].text in (";", ",", ")", "=")):
+                j += 1
+            if toks[j].kind == "id":
+                ctx.temp_names.add(toks[j].text)
+    ctx.temp_names -= set(rhs)  # a @TempDir name that is assigned is not trusted
+
+    def chain(a: int, b: int):
+        segs = _segments(src, a, b)
+        if segs and segs[0][0] == "this" and len(segs) > 1:
+            segs = segs[1:]
+        return segs
+
+    def is_spec(a: int, b: int) -> bool:
+        segs = chain(a, b)
+        if not segs:
+            return False
+        names = [n for n, _ in segs]
+        start = None
+        for idx, (name, lp) in enumerate(segs):
+            if lp is not None:
+                if name in _RA_ROOTS and all(n[:1].islower() or n == "RestAssured" for n in names[:idx]):
+                    start = idx
+                break
+        if start is None and segs[0][1] is None and segs[0][0] in ctx.spec_vars:
+            start = 0
+        return start is not None and not any(n in _RA_RESPONSE for n, lp in segs[start + 1 :] if lp is not None)
+
+    def is_gpath(a: int, b: int) -> bool:
+        segs = chain(a, b)
+        if not segs:
+            return False
+        names = {n for n, _ in segs}
+        return bool(names & (_GPATH_PRODUCERS | _GPATH_TYPES)) and not segs[-1][0].startswith("get") or (
+            len(segs) == 1 and segs[0][0] in ctx.gpath_vars
+        )
+
+    def is_props(a: int, b: int) -> bool:
+        segs = chain(a, b)
+        return bool(segs) and [n for n, _ in segs][-2:] == ["System", "getProperties"] and segs[-1][1] is not None
+
+    for name, ts in types.items():
+        if ts & _SPEC_TYPES:
+            ctx.spec_vars.add(name)
+        if ts & _GPATH_TYPES:
+            ctx.gpath_vars.add(name)
+    for _ in range(4):  # variables assigned from other variables
+        for name, ranges in rhs.items():
+            if any(is_spec(a, b) for a, b in ranges):
+                ctx.spec_vars.add(name)
+            if any(is_gpath(a, b) for a, b in ranges):
+                ctx.gpath_vars.add(name)
+            if any(is_props(a, b) for a, b in ranges):
+                ctx.props_vars.add(name)
+            if all(temp_expr(src, a, b, ctx) for a, b in ranges):
+                ctx.temp_paths.add(name)
+    return ctx
+
+
+def temp_expr(src: Source, a: int, b: int, ctx: Ctx) -> bool:
+    """[a, b) is a @TempDir name, or one resolved with constant relative names."""
+    segs = _segments(src, a, b)
+    if segs and segs[0][0] == "this" and len(segs) > 1:
+        segs = segs[1:]
+    if not segs or segs[0][1] is not None or segs[0][0] not in ctx.temp_names | ctx.temp_paths:
+        return False
+    for name, lp in segs[1:]:
+        if name not in ("resolve", "toFile", "toString") or lp is None:
+            return False
+        args = src.args(lp)
+        if name == "resolve":
+            value = src.literal(*args[0]) if len(args) == 1 else None
+            if value is None or path_problem(value):
+                return False
+        elif args:
+            return False
+    return True
+
+
+_UNVERIFIED_HOST = "host is not a constant; cannot verify it is in the allow list"
+_WRITER_SINKS = frozenset(
+    "File FileOutputStream FileWriter BufferedOutputStream BufferedWriter OutputStreamWriter ByteArrayOutputStream "
+    "StringWriter CharArrayWriter PrintStream PrintWriter".split()
+)
+_REST_TEMPLATE = frozenset(
+    "getForObject getForEntity postForObject postForEntity postForLocation patchForObject headForHeaders "
+    "optionsForAllow exchange".split()
+)
+_GPATH_ARG_CALLS = frozenset(
+    "path rootPath root appendRootPath appendRoot setRootPath setRoot detachRootPath detachRoot getList getMap "
+    "getString getInt getLong getDouble getFloat getBoolean getObject getJsonObject getNode getNodeChildren "
+    "getUUID getShort getByte getChar".split()
+)
+_BOOTSTRAP = re.compile(r"(?i)bootstrap[._]servers")
+
+
+def check_call(src: Source, k: int, ctx: Ctx) -> list[tuple[int, str, str]]:
+    toks = src.toks
+    allow = ctx.allow
+    name = toks[k].text
+    line = toks[k].line
+    lp = k + 1
+    args = src.args(lp)
+    values = [src.literal(a, b) for a, b in args]
+    receiver = src.receiver(k)
+    is_new = src.is_new(k)
+    after_dot = k >= 1 and toks[k - 1].text == "."
+    hits: list[tuple[int, str, str]] = []
+
+    def file_hit(why: str) -> None:
+        hits.append((line, "file-outside-workdir", f"{name}: {why}"))
+
+    def net_hit(why: str) -> None:
+        hits.append((line, "network-host", f"{name}: {why}"))
+
+    not_constant = "path is not a constant; cannot verify it stays inside the working directory"
+
+    def temp_arg(a: int, b: int) -> bool:
+        return temp_expr(src, a, b, ctx)
+
+    # --- files
+    parts_call = (is_new and name == "File") or (receiver, name) in (("Paths", "get"), ("Path", "of"))
+    if parts_call or (after_dot and name in ("resolve", "resolveSibling")):
+        if not args or any(v is None for v in values):
+            file_hit(not_constant)
+        else:
+            problem = path_problem("/".join(v for v in values if v != "") if parts_call else values[0])
+            if problem:
+                file_hit(problem)
+    elif is_new and name in _FILE_CTORS:
+        if not args or (values[0] is None and not (_new_of(src, *args[0], frozenset({"File"})) or temp_arg(*args[0]))):
+            file_hit(not_constant)
+        elif values[0] is not None and (problem := path_problem(values[0])):
+            file_hit(problem)
+    elif is_new and name in _WRITER_CTORS:
+        sinks = _WRITER_SINKS | ({"StringBuilder", "StringBuffer"} if name == "Formatter" else set())
+        if args and values[0] is not None:
+            if problem := path_problem(values[0]):
+                file_hit(problem)
+        elif args and not (_new_of(src, *args[0], frozenset(sinks)) or _is_std_stream(src, *args[0]) or temp_arg(*args[0])):
+            file_hit("first argument is neither a constant path nor a new stream; cannot verify where it writes")
+    elif is_new and name == "FileHandler":
+        if not args:
+            file_hit("the default log pattern writes to the home directory")
+        elif values[0] is None:
+            file_hit(not_constant)
+        elif re.search(r"%[ht]", values[0]):
+            file_hit(f"pattern {values[0]!r} writes to the home or temp directory")
+        elif problem := path_problem(re.sub(r"%[ug%]", "0", values[0])):
+            file_hit(problem)
+    elif (receiver == "Files" and name in _FILES_WRITES) or (
+        receiver in ("FileChannel", "AsynchronousFileChannel") and name == "open"
+    ):
+        for index in _FILES_WRITES.get(name, (0,)):
+            if not args or not (-len(args) <= index < len(args)):
+                file_hit("write target missing")
+                continue
+            if not (_inline_path_factory(src, *args[index]) or temp_arg(*args[index])):
+                file_hit("write target is not a constant Paths.get/Path.of inside the working directory")
+    elif after_dot and name in ("setFile", "setFileName", "setFileNamePattern"):
+        if not args or (values[0] is None and not temp_arg(*args[0])):
+            file_hit(not_constant)
+        elif values[0] is not None and (problem := path_problem(values[0])):
+            file_hit(problem)
+
+    # --- network
+    if (is_new and name in _HOST_SINK_CTORS) or (
+        not is_new and (name in _HOST_SINK_CALLS and receiver is not None or name == "host" or after_dot and name == "setHost")
+    ):
+        if args:
+            a, b = args[0]
+            if b - a == 1 and toks[a].kind == "num":
+                pass  # port only, no host
+            elif values[0] is None:
+                net_hit(_UNVERIFIED_HOST)
+            elif problem := _host_problem(values[0], allow):
+                net_hit(problem)
+    elif (is_new and name in ("URL", "URI")) or (receiver in ("URI", "URL") and name in ("create", "of")):
+        if len(args) == 1:
+            a, b = args[0]
+            if not any(toks[j].kind in ("str", "chr") for j in range(a, b)) and src.literal(a, b) is None:
+                net_hit("address is not a constant; cannot verify it is in the allow list")
+        elif len(args) > 1:
+            for (a, b), v in zip(args, values):
+                if v is None:
+                    if b - a == 1 and (toks[a].text == "null" or toks[a].kind == "num"):
+                        continue
+                    net_hit("address part is not a constant; cannot verify it is in the allow list")
+                    break
+                if v == "" or "://" in v or (v.startswith("/") and not v.startswith("//")):
+                    continue
+                if re.fullmatch(rf"(?i)(?:{_KNOWN_SCHEMES})", v):
+                    continue
+                authority = v[2:] if v.startswith("//") else v
+                authority = re.match(r"[^/?#]*", authority).group()
+                if problem := _authority_problem(authority, allow):
+                    net_hit(problem)
+    elif not is_new and name in ("proxy", "setProxy"):
+        net_hit("sets a proxy; every request could leave through it")
+    elif receiver == "System" and name in ("setProperty", "clearProperty"):
+        if not args or values[0] is None or _NETWORK_PROPERTY.search(values[0]):
+            net_hit("system property can redirect network traffic")
+    elif not is_new and name in RA_CONFIG and args and (after_dot or {"*", name} & ctx.ra_static):
+        hits.extend(restassured_setting(src, k, name, *args[0], allow))
+    elif not is_new and name in RA_REQUESTS and _is_restassured_request(src, k, ctx):
+        target = args[1] if name == "request" and len(args) >= 2 else (args[0] if name != "request" and args else None)
+        if target and (problem := _request_target_problem(src, *target, allow)):
+            net_hit(problem)
+    elif after_dot and (name == "uri" or (receiver == "HttpRequest" and name == "newBuilder")) and len(args) == 1:
+        if values[0] is None and not _uri_expr(src, *args[0]):
+            net_hit(_RUNTIME_URL)
+    elif (receiver == "DriverManager" and name == "getConnection") or (after_dot and name == "setJdbcUrl"):
+        if args and values[0] is None:
+            net_hit(_RUNTIME_URL)
+    elif after_dot and name in _REST_TEMPLATE and (args if name != "exchange" else len(args) >= 2):
+        if problem := _request_target_problem(src, *args[0], allow):
+            net_hit(problem)
+    elif after_dot and name == "setParam" and args and values[0] is not None and _NETWORK_PROPERTY.search(values[0]):
+        net_hit("client parameter can set a proxy")
+    elif after_dot and name in ("put", "setProperty") and len(args) == 2 and _bootstrap_key(src, *args[0], values[0]):
+        if values[1] is None:
+            net_hit(_UNVERIFIED_HOST)
+        else:
+            for server in values[1].split(","):
+                server = server.strip()
+                problems = url_problems(server, allow) if "://" in server else [_authority_problem(server, allow)]
+                for problem in filter(None, problems):
+                    net_hit(problem)
+
+    # --- JVM: Properties from System.getProperties() changed through a variable
+    if after_dot and receiver in ctx.props_vars and name not in ("get", "getProperty", "containsKey", "stringPropertyNames"):
+        hits.append((line, "jvm-control", f"{receiver}.{name}: changes JVM system properties"))
+
+    # --- GPath strings (Groovy)
+    if after_dot and args and (
+        name in _GPATH_ARG_CALLS
+        or (name in ("body", "expectBody") and len(args) >= 2)
+        or (name == "get" and _gpath_receiver(src, k, ctx))
+    ):
+        if problem := _gpath_arg_problem(src, *args[0]):
+            hits.append((line, "script-engine", f"{name}: {problem}"))
+    return hits
+
+
+def _bootstrap_key(src: Source, a: int, b: int, value: str | None) -> bool:
+    if value is not None:
+        return bool(_BOOTSTRAP.search(value))
+    return b > a and src.toks[b - 1].text.endswith("BOOTSTRAP_SERVERS_CONFIG")
+
+
+def _uri_expr(src: Source, a: int, b: int) -> bool:
+    """[a, b) is ``URI.create(...)``/``new URI(...)`` (checked where it is built)."""
+    if _new_of(src, a, b, frozenset({"URI", "URL"})):
+        return True
+    segs = _segments(src, a, b)
+    return bool(segs) and len(segs) >= 2 and segs[-2][0] == "URI" and segs[-1][0] in ("create", "of") \
+        and segs[-1][1] is not None and all(lp is None for _, lp in segs[:-1])
+
+
+def _gpath_receiver(src: Source, k: int, ctx: Ctx) -> bool:
+    """The ``get(`` at ``k`` is called on a JsonPath/XmlPath (a chain or a variable)."""
+    toks, match = src.toks, src.match
+    j = k - 1  # the '.'
+    while j >= 1:
+        prev = toks[j - 1]
+        if prev.text == ")":
+            fn = match[j - 1] - 1
+            if fn < 0 or toks[fn].kind != "id":
+                return False
+            if toks[fn].text in _GPATH_PRODUCERS or toks[fn].text in _GPATH_TYPES:
+                return True
+            j = fn
+        elif prev.kind == "id":
+            if prev.text in _GPATH_TYPES or prev.text in ctx.gpath_vars:
+                return True
+            j -= 1
+        else:
+            return False
+        if j < 1 or toks[j - 1].text != ".":
+            return False
+        j -= 1
+    return False
+
+
+def _gpath_arg_problem(src: Source, a: int, b: int) -> str | None:
+    toks = src.toks
+    shape, known = src.shape(a, b)
+    if not known:
+        if b - a == 1 and toks[a].kind == "id":
+            return None  # a variable or parameter; its literal is checked where it is written
+        if all(t.kind in ("id", "num") or t.text == "." for t in toks[a:b]):
+            return None
+        return "GPath expression is built by a method call at run time; cannot verify it"
+    return gpath_problem(shape.replace(GAP, "x"))
+
+
+def _is_restassured_request(src: Source, k: int, ctx: Ctx) -> bool:
+    toks, match = src.toks, src.match
+    name = toks[k].text
+    if k == 0 or toks[k - 1].text != ".":
+        prev = toks[k - 1] if k else None
+        declaration = prev is not None and (prev.kind == "id" and prev.text not in ("return", "throw", "else", "yield")
+                                            or prev.text in (">", "]"))
+        return not declaration and bool({"*", name} & ctx.ra_static)
+    if src.receiver(k) in ("RestAssured", *ctx.spec_vars):
+        return True
+    j = k - 1  # the '.' before the call
+    while j >= 1 and toks[j - 1].text == ")":
+        fn = match[j - 1] - 1
+        if fn < 0 or toks[fn].kind != "id":
+            # a cast or parenthesized expression: trust nothing that names RestAssured inside it
+            inner = {t.text for t in toks[match[j - 1] : j]}
+            return bool(inner & (_SPEC_TYPES | _RA_ROOTS | ctx.spec_vars | {"RestAssured"}))
+        if toks[fn].text in _RA_RESPONSE:
+            return False
+        if toks[fn].text in _RA_ROOTS:
+            return True
+        if fn < 1 or toks[fn - 1].text != ".":
+            return False
+        j = fn - 1
+        if j >= 1 and toks[j - 1].kind == "id" and toks[j - 1].text in ctx.spec_vars:
+            return True
+    return False
+
+
+def _system_property_default(src: Source, a: int, b: int) -> tuple[int, int] | None | bool:
+    """For ``System.getProperty("k", d)`` return d's range; False if there is no default; None otherwise."""
+    toks = src.toks
+    texts = [t.text for t in toks[a : min(a + 4, b)]]
+    if texts != ["System", ".", "getProperty", "("] or src.match[a + 3] != b - 1:
+        return None
+    args = src.args(a + 3)
+    if len(args) == 2 and src.literal(*args[0]) is not None:
+        return args[1]
+    return False
+
+
+def _request_target_problem(src: Source, a: int, b: int, allow) -> str | None:
+    """A request target must be a relative path or a constant URL (checked globally)."""
+    shape, _ = src.shape(a, b)
+    if shape.startswith("/") and not shape.startswith("//"):
+        return None
+    if GAP not in shape:
+        if "{" in shape and "://" not in shape:
+            return f"target {shape!r} is a template; path parameters could supply the host"
+        return None  # constant: URLs in it are checked with every string constant
+    return _RUNTIME_URL
+
+
+def _parsed_port(src: Source, a: int, b: int) -> bool:
+    """``Integer.parseInt/valueOf(x)`` where x is a constant or a configuration lookup by constant name."""
+    toks = src.toks
+    texts = [t.text for t in toks[a : min(a + 4, b)]]
+    if texts[:2] != ["Integer", "."] or texts[2:3] not in (["parseInt"], ["valueOf"]) or texts[3:4] != ["("] \
+            or src.match[a + 3] != b - 1:
+        return False
+    args = src.args(a + 3)
+    if not args:
+        return False
+    x, y = args[0]
+    if src.literal(x, y) is not None or src.number(x, y):
+        return True
+    look = [t.text for t in toks[x : min(x + 4, y)]]
+    if look[:2] != ["System", "."] or look[2:3] not in (["getProperty"], ["getenv"]) or src.match[x + 3] != y - 1:
+        return False
+    return all(src.literal(*r) is not None for r in src.args(x + 3))
+
+
+def restassured_setting(src: Source, k: int, name: str, a: int, b: int, allow) -> list[tuple[int, str, str]]:
+    line = src.toks[k].line
+    if name == "proxy":
+        return [(line, "network-host", "RestAssured proxy: every request could leave through it")]
+    kind = RA_CONFIG[name]
+    default = _system_property_default(src, a, b)
+    if default is False:
+        return [(line, "network-host", f"{name}: value comes from a system property with no allowed default")]
+    if default:
+        a, b = default
+    problem = None
+    if kind == "port":
+        texts = [t.text for t in src.toks[a:b]]
+        if not (src.number(a, b) or _parsed_port(src, a, b) or (
+                texts[:4] == ["Integer", ".", "getInteger", "("] and src.match[a + 3] == b - 1
+                and all(src.literal(*r) is not None or src.number(*r) for r in src.args(a + 3)))):
+            problem = "port is not a constant"
+    else:
+        shape, _ = src.shape(a, b)
+        if GAP in shape:
+            problem = _RUNTIME_URL
+        elif kind == "path":
+            if "://" in shape or shape.startswith("//"):
+                problem = f"base path {shape!r} names a host"
+        elif "://" in shape:
+            problem = next(iter(url_problems(shape, allow)), None)
+        else:
+            problem = _host_problem(shape, allow)
+    return [(line, "network-host", f"{name}: {problem}")] if problem else []
+
+
+# --- hosts -------------------------------------------------------------------
+
+
+def _host_problem(host: str, allow) -> str | None:
+    """A bare host name (as given to Socket or InetAddress)."""
+    if GAP in host:
+        return "host is built at run time; cannot verify it is in the allow list"
+    return _authority_problem(host, allow)
+
+
+def _authority_problem(authority: str, allow) -> str | None:
+    if GAP in authority:
+        return "URL host is built at run time; cannot verify it is in the allow list"
+    if any(c in authority for c in "\\%") or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in authority):
+        return f"address {authority!r} has characters URL parsers disagree on"
+    if "@" in authority:
+        return f"address {authority!r} has user info; the text before '@' can hide the real host"
+    if authority.startswith("["):
+        end = authority.find("]")
+        rest = authority[end + 1 :] if end >= 0 else "x"
+        if end < 0 or (rest and not re.fullmatch(r":[0-9]*", rest)):
+            return f"malformed address {authority!r}"
+        host = authority[1:end]
+    else:
+        host, _, port = authority.partition(":")
+        if ":" in port or (port and not port.isdigit()):
+            return f"malformed address {authority!r}"
+    host = normalize_host(host)
+    if not host:
+        return "URL has no host"
+    if host in allow:
+        return None
+    kind = "IP literal" if _looks_like_ip(host) else "host"
+    return f"{kind} {host!r} is not in the allow list"
+
+
+def _looks_like_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return bool(re.fullmatch(r"(?:0x)?[0-9a-f.x]+", host)) and any(c.isdigit() for c in host)
+
+
+def url_problems(shape: str, allow) -> list[str]:
+    problems: list[str] = []
+    seen_authority_starts: set[int] = set()
+    for m in re.finditer("://", shape):
+        start = m.end()
+        seen_authority_starts.add(start)
+        scheme = re.search(r"([A-Za-z][A-Za-z0-9+.\-]*)$", shape[: m.start()])
+        if scheme and scheme.group(1).lower() == "file":
+            continue  # reported as file-outside-workdir
+        problems.extend(_authority_at(shape, start, allow))
+    if shape.startswith("//") and 2 not in seen_authority_starts:
+        problems.extend(_authority_at(shape, 2, allow))
+    if GAP in shape:
+        pieces = shape.split(GAP)
+        for idx, piece in enumerate(pieces):
+            if idx < len(pieces) - 1 and _SCHEME_BEFORE_GAP.search(piece):
+                problems.append("URL is built at run time; cannot verify its host is in the allow list")
+            if idx > 0 and re.match(r":/(?!/)|//|@", piece):
+                problems.append("URL is built at run time; cannot verify its host is in the allow list")
+    return list(dict.fromkeys(problems))
+
+
+def _authority_at(shape: str, start: int, allow) -> list[str]:
+    rest = shape[start:]
+    authority = re.match(r"[^/?#]*", rest).group()
+    if authority == "" and (rest == "" or rest.startswith(GAP)):
+        return ["URL host is built at run time; cannot verify it is in the allow list"]
+    problem = _authority_problem(authority, allow)
+    return [problem] if problem else []
+

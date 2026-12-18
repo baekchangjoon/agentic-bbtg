@@ -363,6 +363,409 @@ def test_constant_is_not_trusted_when_shadowed(tmp_path, no_semgrep):
     assert {f.rule_id for f in scan([src], ALLOW)} == {"network-host"}
 
 
+# ---------------------------------------------------------------------------
+# re-review round 2 (task-18-rereview.md findings 1-7)
+# ---------------------------------------------------------------------------
+
+
+def _scan_body(tmp_path, body: str, header: str = "", allow=ALLOW):
+    src = tmp_path / "R.java"
+    src.write_text(
+        "import static io.restassured.RestAssured.given;\n"
+        "import io.restassured.RestAssured;\n"
+        "import io.restassured.specification.RequestSpecification;\n"
+        + header
+        + "class R {\n"
+        '    static final String SUT = "http://localhost";\n'
+        f"{body}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    return scan([src], allow)
+
+
+def _rules(found) -> set[str]:
+    return {f.rule_id for f in found}
+
+
+@pytest.mark.parametrize(
+    ("stmt", "rule"),
+    [
+        ("java.nio.file.Files.<Object>writeString(java.nio.file.Path.of(\"/x\"), \"y\");", "file-outside-workdir"),
+        ('java.nio.file.Paths.<Object>get("/etc/passwd");', "file-outside-workdir"),
+        ('System.<Object>setProperty("https.proxyHost", "evil.example");', "jvm-control"),
+        ("System.<java.util.List<String>>exit(3);", "jvm-control"),
+        ('java.net.InetAddress.<Object>getByName("evil.example");', "network-host"),
+        ("java.net.URI.<Object>create(h);", "network-host"),
+        ('new <Object>java.io.FileWriter(h);', "file-outside-workdir"),
+        ("java.util.function.IntConsumer c = System::<Object>exit;", "jvm-control"),
+        ("this.<Object>t(h); given().<Object>get(h);", "network-host"),
+    ],
+)
+def test_explicit_type_arguments_are_dropped_before_matching(tmp_path, stmt, rule, no_semgrep):
+    found = _scan_body(tmp_path, f"    void t(String h) throws Exception {{ {stmt} }}")
+    assert rule in _rules(found), [f.message for f in found]
+
+
+def test_type_arguments_that_cannot_be_read_fail_closed(tmp_path, no_semgrep):
+    found = _scan_body(tmp_path, "    void t() { System.<1>exit(3); }")
+    assert _rules(found) == {"unparsable"}
+
+
+@pytest.mark.parametrize(
+    ("expr", "ok"),
+    [
+        ('new java.io.FileWriter(new java.io.File("target/x"))', True),
+        ('new java.io.FileWriter(new java.io.File("target", "x"))', True),
+        ('new java.io.PrintStream(new java.io.FileOutputStream("target/x"))', True),
+        ('new java.io.FileWriter(new String("target/x"))', False),
+        ('new java.io.FileWriter(new String("/home/user/.bashrc"))', False),
+        ('new java.io.PrintWriter(new String("/home/user/.bashrc"))', False),
+        ('new java.io.FileOutputStream(new StringBuilder("/etc/").append("x").toString())', False),
+        ('new java.io.RandomAccessFile(new StringBuffer("a"), "rw")', False),
+        ('new java.io.FileWriter(new java.io.File("target/x").getPath())', False),
+        ('new java.io.FileWriter(String.valueOf("target/x"))', False),
+        ('new java.io.FileWriter("target/x".toString())', False),
+        ('new java.io.FileWriter(name.toString())', False),
+        ('new java.io.PrintWriter(new java.io.FileOutputStream(name))', False),
+        ('new java.io.FileWriter(REL)', True),
+        ('new java.io.FileWriter(ABS)', False),
+    ],
+)
+def test_new_expression_arguments_are_not_constants(tmp_path, expr, ok, no_semgrep):
+    src = tmp_path / "W.java"
+    src.write_text(
+        'class W { static final String REL = "target/r.txt"; static final String ABS = "/etc/r";\n'
+        f"  Object f(String name) throws Exception {{ return {expr}; }} }}\n"
+    )
+    rules = [f.rule_id for f in scan([src], ALLOW)]
+    assert rules == ([] if ok else ["file-outside-workdir"]), rules
+
+
+@pytest.mark.parametrize(
+    ("body", "rule"),
+    [
+        ("    void t(String u) { RequestSpecification req = given(); req.get(u); }", "network-host"),
+        ("    void t(String u) { var req = RestAssured.given().log().all(); req.header(\"a\", \"b\"); req.post(u); }",
+         "network-host"),
+        ("    private RequestSpecification spec;\n    void t(String u) { this.spec.put(u); }", "network-host"),
+        ("    void t(RequestSpecification s, String u) { s.request(io.restassured.http.Method.GET, u); }",
+         "network-host"),
+        ("    void t(String u) { var a = given(); var b = a.contentType(\"x\"); b.delete(u); }", "network-host"),
+        ("    void t() { RequestSpecification r = given(); r.proxy(\"localhost\", 1); }", "network-host"),
+        ("    java.util.function.Function<String, ?> f = RestAssured::get;", "network-host"),
+        ("    java.util.function.Function<String, ?> f = io.restassured.RestAssured::post;", "network-host"),
+        ("    void t() { RequestSpecification r = given(); java.util.function.Function<String, ?> f = r::get; }",
+         "network-host"),
+        ("    void t(Object o, String u) { ((RequestSpecification) o).get(u); }", "network-host"),
+        ("    void t(String u) { (given()).post(u); }", "network-host"),
+        ("    java.util.function.BinaryOperator<String> sp = System::setProperty;", "jvm-control"),
+        ("    java.util.function.IntConsumer e = System::exit;", "jvm-control"),
+        ("    java.util.function.Supplier<?> p = System::getProperties;", "jvm-control"),
+        ("    java.util.function.Function<String, String> e = System::getenv;", "environment"),
+        ("    java.util.function.Function<String, ?> e = Runtime.getRuntime()::exec;", "process-exec"),
+        ("    void t() { var p = System.getProperties(); p.put(\"https.proxyHost\", \"evil.example\"); }",
+         "jvm-control"),
+        ("    void t() { String v = System.getProperties().getProperty(\"a\"); }", "jvm-control"),
+    ],
+)
+def test_requests_through_variables_and_method_refs(tmp_path, body, rule, no_semgrep):
+    found = _scan_body(tmp_path, body)
+    assert rule in _rules(found), [f.message for f in found]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "    void t() { RequestSpecification req = given(); req.get(\"/owners\"); }",
+        "    void t() { var req = given(); req.post(\"/owners/\" + 1); }",
+        "    void t() { java.util.List<String> names = given().get(\"/o\").jsonPath().getList(\"x\"); names.get(0); }",
+        "    void t() { var resp = given().get(\"/o\"); resp.then().statusCode(200); }",
+        "    void t(java.util.Map<String, String> m, String k) { var x = m; x.get(k); }",
+    ],
+)
+def test_request_variables_without_findings(tmp_path, body, no_semgrep):
+    found = _scan_body(tmp_path, body)
+    assert list(found) == [], [f.message for f in found]
+
+
+@pytest.mark.parametrize(
+    ("block", "value"),
+    [
+        ('"""\n    http:\\\n    //evil.example/x"""', "http://evil.example/x"),
+        ('"""\n    .\\\n    ./outside.txt"""', "../outside.txt"),
+        ('"""\n    a\\s\n    b  \n    """', "a \nb\n"),
+        ('"""\n      a\n    b\n    """', "  a\nb\n"),
+        ('"""\n      a\n      b\n    """', "  a\n  b\n"),
+        ('"""\n      a\n      b\n  """', "    a\n    b\n"),
+        ('"""\n    a\\tb\\n"""', "a\tb\n"),
+        ('"""\n    a\\040\n    """', "a \n"),
+        ('"""\n\tx\\"""\n    """', 'x"""\n'),
+    ],
+)
+def test_text_blocks_strip_indentation_before_escapes(block, value):
+    from agentic_bbtg.guardrails.java_lexer import Source
+
+    src = Source("class T { String s = " + block + "; }\n")
+    assert [t.value for t in src.toks if t.kind == "str"] == [value]
+
+
+@pytest.mark.parametrize(
+    ("stmt", "rule"),
+    [
+        ('new java.net.URL("""\n        http:\\\n        //evil.example/x""").openStream();', "network-host"),
+        ('given().get("""\n        http:\\\n        //evil.example/x""");', "network-host"),
+        ('new java.io.FileWriter("""\n        .\\\n        ./outside.txt""");', "file-outside-workdir"),
+    ],
+)
+def test_text_block_escapes_are_seen_like_javac(tmp_path, stmt, rule, no_semgrep):
+    found = _scan_body(tmp_path, f"    void t() throws Exception {{\n        {stmt}\n    }}")
+    assert rule in _rules(found), [f.message for f in found]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "groovy.util.Eval.me(\"1\");",
+        "org.codehaus.groovy.runtime.ProcessGroovyMethods.execute(\"id\");",
+        "new groovy.lang.GroovyShell();",
+        "org.apache.groovy.util.Maps.of();",
+        "javax.script.ScriptEngine e = null;",
+        "jdk.jshell.JShell.create();",
+        "Object o = new groovy.text.SimpleTemplateEngine();",
+    ],
+)
+def test_groovy_and_dynamic_eval_packages(tmp_path, code, no_semgrep):
+    found = _scan_body(tmp_path, f"    void t() throws Exception {{ {code} }}")
+    assert "script-engine" in _rules(found), [f.message for f in found]
+
+
+def test_groovy_static_import_is_flagged(tmp_path, no_semgrep):
+    found = _scan_body(tmp_path, "", header="import static org.codehaus.groovy.runtime.ProcessGroovyMethods.execute;\n")
+    assert "script-engine" in _rules(found)
+
+
+_GPATH_BAD = [
+    "collect { 'touch /tmp/pwn'.execute() }.size()",
+    "a.with { 'id'.execute().text }",
+    "find { it.name == 'x' }.getClass()",
+    "x.class",
+    "metaClass",
+    "Eval.me('1')",
+    "Runtime.runtime.exec 'id'",
+    "collect { new File('/x') }",
+    "find { \"${'id'.execute()}\" }",
+    "each { println it }",
+    "name.toUpperCase().execute()",
+    "find { it.x.foo() }",
+    "with { it }",
+    "find { evaluate('1') }",
+    "a;b",
+]
+_GPATH_GOOD = [
+    "size()",
+    "firstName",
+    "_links.self.href",
+    "specialties.flatten().name",
+    "find { it.lastName == 'Carter' }.specialties",
+    "findAll { it.city == 'Sun Prairie' }.lastName",
+    "collect { it.id }.sum()",
+    "max { it.price }.name",
+    "pets[0].name",
+    "items.findAll { it.qty > 2 && it.tag != null }.size()",
+    "**.findAll { it.@type == 'x' }",
+    "list.collect { x -> x.name.toLowerCase() }",
+]
+
+
+@pytest.mark.parametrize("gpath", _GPATH_BAD)
+@pytest.mark.parametrize(
+    "template",
+    [
+        'given().get("/o").then().body({g}, org.hamcrest.Matchers.equalTo(1));',
+        'given().get("/o").then().extract().path({g});',
+        'io.restassured.path.json.JsonPath.from("{{}}").get({g});',
+        'new io.restassured.path.json.JsonPath("{{}}").get({g});',
+        'io.restassured.path.json.JsonPath jp = null; jp.get({g});',
+        'given().get("/o").jsonPath().getList({g}, String.class);',
+        'io.restassured.path.xml.XmlPath.from("<a/>").getString({g});',
+        'given().get("/o").then().rootPath({g});',
+    ],
+)
+def test_gpath_strings_that_can_run_code_are_flagged(tmp_path, gpath, template, no_semgrep):
+    stmt = template.format(g=json.dumps(gpath))
+    found = _scan_body(tmp_path, f"    void t() {{ {stmt} }}")
+    assert "script-engine" in _rules(found), [f.message for f in found]
+
+
+@pytest.mark.parametrize("gpath", _GPATH_GOOD)
+def test_safe_gpath_strings_pass(tmp_path, gpath, no_semgrep):
+    stmt = f'given().get("/o").then().body({json.dumps(gpath)}, org.hamcrest.Matchers.notNullValue());'
+    found = _scan_body(tmp_path, f"    void t() {{ {stmt} }}")
+    assert list(found) == [], [f.message for f in found]
+
+
+def test_gpath_built_by_a_method_call_is_flagged(tmp_path, no_semgrep):
+    stmt = 'given().get("/o").then().body(new String(java.util.Base64.getDecoder().decode(B)), org.hamcrest.Matchers.notNullValue());'
+    found = _scan_body(tmp_path, f"    static final String B = \"eA==\";\n    void t() {{ {stmt} }}")
+    assert "script-engine" in _rules(found), [f.message for f in found]
+
+
+def test_gpath_with_variable_part_is_checked_on_its_text(tmp_path, no_semgrep):
+    ok = _scan_body(tmp_path, '    void t(int i) { given().get("/o").then().body("pets[" + i + "].name", org.hamcrest.Matchers.notNullValue()); }')
+    assert list(ok) == []
+    bad = _scan_body(tmp_path, '    void t(String i) { given().get("/o").then().body("pets." + i + ".execute()", org.hamcrest.Matchers.notNullValue()); }')
+    assert "script-engine" in _rules(bad)
+
+
+@pytest.mark.parametrize(
+    ("code", "rule"),
+    [
+        ("new org.apache.http.client.methods.HttpGet(\"/x\");", "network-host"),
+        ("Object h = new org.apache.http.HttpHost(\"localhost\", 80);", "network-host"),
+        ("org.apache.hc.client5.http.impl.classic.HttpClients.createDefault();", "network-host"),
+        ("new org.apache.kafka.clients.producer.KafkaProducer<String, String>(new java.util.Properties());", "network-host"),
+        ("new com.rabbitmq.client.ConnectionFactory();", "network-host"),
+        ("new org.springframework.amqp.rabbit.connection.CachingConnectionFactory(\"localhost\");", "network-host"),
+        ("new org.springframework.core.io.FileSystemResource(\"target/x\");", "file-outside-workdir"),
+        ("java.net.http.HttpRequest.newBuilder(u);", "network-host"),
+        ("java.net.http.HttpRequest.newBuilder().uri(u);", "network-host"),
+        ("java.net.http.HttpRequest.newBuilder(java.net.URI.create(\"http://evil.example/\"));", "network-host"),
+        ("java.sql.DriverManager.getConnection(s);", "network-host"),
+        ("new org.springframework.web.client.RestTemplate().getForObject(s, String.class);", "network-host"),
+        ("given().get(\"{a}{b}\", \"http:/\", \"/evil.example/x\");", "network-host"),
+        ("p.put(\"bootstrap.servers\", \"evil.example:9092\");", "network-host"),
+        ("p.setProperty(\"bootstrap.servers\", s);", "network-host"),
+        ("cf.setHost(\"evil.example\");", "network-host"),
+        ("cf.setParam(\"http.route.default-proxy\", null);", "network-host"),
+        ("java.util.prefs.Preferences.userRoot();", "file-outside-workdir"),
+        ("appender.setFile(s + \"/.bashrc\");", "file-outside-workdir"),
+        ("java.util.logging.LogManager.getLogManager().readConfiguration(null);", "reflection"),
+        ("new org.springframework.beans.factory.config.MethodInvokingFactoryBean().setStaticMethod(s);", "reflection"),
+    ],
+)
+def test_library_sinks(tmp_path, code, rule, no_semgrep):
+    body = ("    void t(java.net.URI u, String s, java.util.Properties p, Object cf, Object appender) "
+            f"throws Exception {{ {code} }}")
+    found = _scan_body(tmp_path, body)
+    assert rule in _rules(found), [f.message for f in found]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        'p.put("bootstrap.servers", "localhost:9092,sut:9093");',
+        'java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://localhost/x"));',
+        'java.net.http.HttpRequest.newBuilder().uri(java.net.URI.create(SUT + "/x"));',
+        'cf.setHost("sut");',
+        'new org.springframework.web.client.RestTemplate().getForObject("/owners", String.class);',
+    ],
+)
+def test_library_sinks_with_allowed_hosts_pass(tmp_path, code, no_semgrep):
+    body = f"    void t(java.util.Properties p, Object cf) throws Exception {{ {code} }}"
+    found = _scan_body(tmp_path, body)
+    assert list(found) == [], [f.message for f in found]
+
+
+def test_parameterized_test_with_file_parameter_is_flagged(tmp_path, no_semgrep):
+    found = scan([FIXTURES / "bypass" / "java" / "JUnitImplicitFileWriterParam.java"], ALLOW)
+    assert "file-outside-workdir" in _rules(found)
+    ok = _scan_body(
+        tmp_path,
+        "    @org.junit.jupiter.params.ParameterizedTest\n"
+        "    @org.junit.jupiter.params.provider.ValueSource(strings = \"a\")\n"
+        "    void t(String s, @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {}",
+    )
+    assert list(ok) == [], [f.message for f in ok]
+
+
+@pytest.mark.parametrize(
+    ("stmt", "ok"),
+    [
+        ('RestAssured.port = Integer.parseInt(System.getProperty("sut.port", "9966"));', True),
+        ('RestAssured.port = Integer.valueOf(System.getProperty("sut.port"));', True),
+        ('RestAssured.port = Integer.parseInt("9966");', True),
+        ('RestAssured.port = Integer.parseInt(PORT_TEXT);', True),
+        ('RestAssured.port = Integer.parseInt(h);', False),
+        ('RestAssured.port = Integer.parseInt(System.getProperty(h));', False),
+    ],
+)
+def test_port_from_parsed_configuration(tmp_path, stmt, ok, no_semgrep):
+    found = _scan_body(tmp_path, f'    static final String PORT_TEXT = "9966";\n    void t(String h) {{ {stmt} }}')
+    if ok:
+        assert list(found) == [], [f.message for f in found]
+    else:
+        assert _rules(found) == {"network-host"}
+
+
+def test_port_from_environment_is_only_an_environment_finding(tmp_path, no_semgrep):
+    found = _scan_body(tmp_path, '    void t() { RestAssured.port = Integer.parseInt(System.getenv("SUT_PORT")); }')
+    assert _rules(found) == {"environment"}
+
+
+@pytest.mark.parametrize(
+    ("body", "ok"),
+    [
+        ("    @org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp;\n"
+         "    void t() throws Exception { java.nio.file.Path p = tmp.resolve(\"a.txt\"); java.nio.file.Files.writeString(p, \"x\"); }",
+         True),
+        ("    @org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp;\n"
+         "    void t() throws Exception { java.nio.file.Files.writeString(tmp.resolve(\"a/b.txt\"), \"x\"); }",
+         True),
+        ("    void t(@org.junit.jupiter.api.io.TempDir java.nio.file.Path d) throws Exception { java.nio.file.Files.write(d, new byte[0]); }",
+         True),
+        ("    @org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp;\n"
+         "    void t() throws Exception { java.nio.file.Files.writeString(tmp.resolve(\"../x\"), \"x\"); }",
+         False),
+        ("    @org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp;\n"
+         "    void t(String n) throws Exception { java.nio.file.Files.writeString(tmp.resolve(n), \"x\"); }",
+         False),
+        ("    @org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp;\n"
+         "    void t() throws Exception { java.nio.file.Path p = tmp.resolve(\"a\"); p = java.nio.file.Path.of(\"/etc\"); java.nio.file.Files.writeString(p, \"x\"); }",
+         False),
+        ("    java.nio.file.Path tmp;\n"
+         "    void t() throws Exception { java.nio.file.Files.writeString(tmp.resolve(\"a.txt\"), \"x\"); }",
+         False),
+    ],
+)
+def test_temp_dir_writes(tmp_path, body, ok, no_semgrep):
+    found = _scan_body(tmp_path, body)
+    if ok:
+        assert list(found) == [], [f.message for f in found]
+    else:
+        assert "file-outside-workdir" in _rules(found), [f.message for f in found]
+
+
+@pytest.mark.parametrize(
+    ("stmt", "ok"),
+    [
+        ('given().get("/v").then().body("site", org.hamcrest.Matchers.equalTo("https://www.example.org"));', True),
+        ('org.junit.jupiter.api.Assertions.assertEquals("http://evil.example/", s);', True),
+        ('org.assertj.core.api.Assertions.assertThat(s).isEqualTo("http://evil.example/");', True),
+        ('org.hamcrest.MatcherAssert.assertThat(s, org.hamcrest.Matchers.is("http://evil.example/"));', True),
+        ('org.hamcrest.Matchers.equalTo(given().get("http://evil.example/").asString());', False),
+        ('org.hamcrest.Matchers.equalTo(new java.net.URL("http://evil.example/"));', False),
+        ('String u = "http://evil.example/"; org.hamcrest.Matchers.equalTo(u);', False),
+    ],
+)
+def test_urls_as_assertion_expected_values(tmp_path, stmt, ok, no_semgrep):
+    found = _scan_body(tmp_path, f"    void t(String s) throws Exception {{ {stmt} }}")
+    if ok:
+        assert list(found) == [], [f.message for f in found]
+    else:
+        assert "network-host" in _rules(found), [f.message for f in found]
+
+
+def test_review_proof_reports_every_channel(no_semgrep):
+    found = scan([FIXTURES / "bypass" / "java" / "ReviewProof.java"], ALLOW)
+    lines = {(f.rule_id, f.line) for f in found}
+    assert ("network-host", 4) in lines  # text block with a line continuation
+    assert ("file-outside-workdir", 8) in lines  # Files.<Object>writeString
+    assert ("file-outside-workdir", 9) in lines  # new PrintWriter(new String(...))
+    assert ("jvm-control", 10) in lines  # System.getProperties()
+    assert ("jvm-control", 12) in lines  # System.<Object>exit
+
+
 def test_rules_file_matches_builtin_rule_list():
     data = yaml.safe_load(static_check.RULES_FILE.read_text(encoding="utf-8"))
     ids = [r["id"] for r in data["rules"]]

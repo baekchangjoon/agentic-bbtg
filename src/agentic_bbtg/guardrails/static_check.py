@@ -22,7 +22,13 @@ Two engines report the same rule ids (``RULE_IDS``):
   matches the rule list on identifiers, on the comment- and string-free text
   and on folded string constants. Only the builtin engine knows the run's
   ``allow_hosts``, and it gives the same verdict on every machine. The lexer
-  and constant folding live in ``java_lexer``.
+  and constant folding live in ``java_lexer`` (explicit type arguments such as
+  ``System.<Object>exit`` are dropped there, and text blocks are stripped
+  before their escapes are read, as javac does); the per-call checks
+  (paths, hosts, RestAssured specs held in variables, GPath strings, which
+  Groovy evaluates) live in ``java_calls``. A URL that is only the expected
+  value of an assertion, a write under a JUnit ``@TempDir`` and a RestAssured
+  port parsed from configuration are not findings.
 * ``semgrep`` runs as well when the binary is found (``engine="auto"``), with
   ``rules/java-dangerous.yml``. Its ``network-host`` matches are re-checked
   against ``allow_hosts`` by the builtin code.
@@ -35,10 +41,8 @@ finding (``unparsable`` or ``engine-error``). Every finding names its engine.
 from __future__ import annotations
 
 import bisect
-import ipaddress
 import json
 import os
-import posixpath
 import re
 import shutil
 import subprocess
@@ -46,7 +50,17 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable
 
-from .java_lexer import GAP, LexError, Source, Tok, is_ignorable
+from .java_calls import (
+    RA_CONFIG,
+    RA_REQUESTS,
+    SUSPICIOUS_GROOVY,
+    build_ctx,
+    check_call,
+    normalize_host,
+    restassured_setting,
+    url_problems,
+)
+from .java_lexer import LexError, Source, Tok, is_ignorable
 
 RULES_FILE = Path(__file__).resolve().parent / "rules" / "java-dangerous.yml"
 
@@ -133,17 +147,10 @@ def scan(
 # ---------------------------------------------------------------------------
 
 
-def _normalize_host(host: str) -> str:
-    host = host.strip().lower()
-    if host.startswith("[") and host.endswith("]"):
-        host = host[1:-1]
-    return host.rstrip(".")
-
-
 def _normalize_allow(allow_hosts) -> frozenset[str]:
     if isinstance(allow_hosts, str):
         allow_hosts = [allow_hosts]
-    return frozenset(_normalize_host(h) for h in allow_hosts if _normalize_host(h))
+    return frozenset(normalize_host(h) for h in allow_hosts if normalize_host(h))
 
 
 def _collect(paths) -> tuple[list[str], list[tuple[str, str]]]:
@@ -218,12 +225,18 @@ for _rule, _names in {
         # library wrappers around reflection (JUnit, commons-lang3, Spring, java.beans)
         "ReflectionSupport ReflectionUtils ReflectionTestUtils MethodUtils ConstructorUtils FieldUtils "
         "MethodInvoker BeanUtils PropertyUtils ClassUtils resolveClassName tryToLoadClass findMethod "
-        "findMethods invokeMethod invokeStaticMethod invokeConstructor readFieldValue XMLDecoder EventHandler"
+        "findMethods invokeMethod invokeStaticMethod invokeConstructor readFieldValue XMLDecoder EventHandler "
+        # Spring calls a method named in a string; logging config can name classes to load
+        "MethodInvokingFactoryBean MethodInvokingBean setStaticMethod setTargetMethod readConfiguration "
+        "updateConfiguration"
     ),
     "script-engine": (
         "ScriptEngineManager ScriptEngine ScriptEngineFactory GroovyShell GroovyClassLoader "
         "JavaCompiler ToolProvider JShell NashornScriptEngineFactory getEngineByName "
-        "getEngineByExtension getEngineByMimeType"
+        "getEngineByExtension getEngineByMimeType "
+        # Groovy (on every RestAssured classpath) runs strings as code
+        "Eval ProcessGroovyMethods DefaultGroovyMethods GroovyScriptEngine SimpleTemplateEngine "
+        "GStringTemplateEngine StreamingTemplateEngine XmlTemplateEngine MarkupTemplateEngine"
     ),
     "spel-eval": (
         "SpelExpressionParser ExpressionParser StandardEvaluationContext SimpleEvaluationContext "
@@ -231,9 +244,13 @@ for _rule, _names in {
     ),
     "file-outside-workdir": (
         "getParent getParentFile getRoot listRoots FileSystems getFileSystem createTempFile "
-        "createTempDirectory"
+        "createTempDirectory FileSystemResource PathResource FileUrlResource userRoot systemRoot "
+        "userNodeForPackage systemNodeForPackage"
     ),
-    "network-host": "ProxySpecification getByAddress DatagramSocket DatagramChannel MulticastSocket",
+    "network-host": (
+        "ProxySpecification getByAddress DatagramSocket DatagramChannel MulticastSocket HttpHost HttpClients "
+        "HttpClientBuilder"
+    ),
     "native-code": "loadLibrary mapLibraryName native Linker SymbolLookup",
     "unsafe": "Unsafe",
     "method-handles": (
@@ -255,6 +272,14 @@ _REFLECTION_PACKAGES = (
     r"net\.bytebuddy|javassist|org\.objenesis|com\.sun\.tools\.attach|javax\.management|java\.rmi"
 )
 
+_GROOVY_PACKAGES = r"(?<![\w$.])groovy\.|\borg\.(?:codehaus|apache)\.groovy\b"
+_CLIENT_PACKAGES = (
+    r"\borg\.apache\.http\.(?!client\.params\b|params\b)(?:client|impl|conn|HttpHost)\b|\borg\.apache\.hc\.|"
+    r"\borg\.apache\.kafka\.clients\b|\bcom\.rabbitmq\.client\b|\borg\.springframework\.amqp\.rabbit\.connection\b|"
+    r"\borg\.springframework\.kafka\.core\b|\borg\.apache\.activemq\b|\bcom\.ibm\.(?:mq|msg\.client)\b"
+)
+_RA_METHODS = "|".join(sorted(RA_REQUESTS | {"proxy", "baseUri", "basePath", "port"}))
+
 # Regular expressions over the comment- and string-free text (tokens joined
 # without spaces, string literals replaced by "<n>" placeholders).
 _TEXT_RULES: list[tuple[str, re.Pattern, str]] = [
@@ -267,6 +292,19 @@ _TEXT_RULES: list[tuple[str, re.Pattern, str]] = [
     ("script-engine", re.compile(r"\b(?:javax\.script|jdk\.jshell|javax\.tools)\b"), "dynamic code package"),
     ("spel-eval", re.compile(r"\bspringframework\.expression\b"), "Spring expression package"),
     ("network-host", re.compile(r"\bjavax\.naming\b"), "JNDI lookups reach remote hosts"),
+    ("script-engine", re.compile(_GROOVY_PACKAGES), "Groovy runs strings as code"),
+    ("network-host", re.compile(_CLIENT_PACKAGES), "HTTP or messaging client; its host cannot be checked here"),
+    (
+        "network-host",
+        re.compile(rf"\b(?:RestAssured|RequestSpecification|RequestSender|FilterableRequestSpecification)::"
+                   rf"(?:{_RA_METHODS})\b|\b(?:given|with|when)\(\)::"),
+        "method reference to a RestAssured request hides its target",
+    ),
+    (
+        "file-outside-workdir",
+        re.compile(r"\b(?:java\.util\.prefs|org\.springframework\.core\.io\.(?:FileSystemResource|PathResource|FileUrlResource))\b"),
+        "writes outside the working directory (preferences, Spring file resources)",
+    ),
     (
         "file-outside-workdir",
         re.compile(rf"\bimport static (?:[\w$]+\.)*(?:{_FILE_TYPES})\.[\w$*]+"),
@@ -282,10 +320,11 @@ _TEXT_RULES: list[tuple[str, re.Pattern, str]] = [
         re.compile(r"\bSystem\.(?:exit|setProperty|setProperties|clearProperty|setSecurityManager)\("),
         "changes or stops the JVM",
     ),
+    ("jvm-control", re.compile(r"\bSystem\.getProperties\("), "System.getProperties() can change JVM system properties"),
     (
         "jvm-control",
-        re.compile(r"\bSystem\.getProperties\(\)\.(?!get\b|getProperty\b|containsKey\b|stringPropertyNames\b)"),
-        "changes JVM system properties",
+        re.compile(r"\bSystem::(?:exit|setProperty|setProperties|clearProperty|setSecurityManager|getProperties)\b"),
+        "method reference changes or stops the JVM",
     ),
     ("jvm-control", re.compile(r"\bimport static (?:[\w$]+\.)*System\.[\w$*]+"), "static import hides System calls"),
 ]
@@ -297,36 +336,6 @@ _DANGEROUS_STRING = re.compile(
     r"MethodHandles|^(?:forName|exec|Runtime|loadClass|defineClass|getDeclaredMethod|getMethod|invoke|"
     r"newInstance|setAccessible)$"
 )
-
-_FILE_CTORS = frozenset({"File", "FileInputStream", "FileOutputStream", "FileReader", "FileWriter", "RandomAccessFile"})
-# constructors that take a path or an open stream as their first argument
-_WRITER_CTORS = frozenset({"PrintWriter", "PrintStream", "Formatter", "StreamResult"})
-# Files.<method>: which arguments are written to (negative = from the end).
-_FILES_WRITES = {
-    "write": (0,), "writeString": (0,), "newOutputStream": (0,), "newBufferedWriter": (0,),
-    "newByteChannel": (0,), "delete": (0,), "deleteIfExists": (0,), "createFile": (0,),
-    "createDirectory": (0,), "createDirectories": (0,), "createLink": (0,),
-    "createSymbolicLink": (0,), "setAttribute": (0,), "setPosixFilePermissions": (0,),
-    "setOwner": (0,), "setLastModifiedTime": (0,), "copy": (-1,), "move": (0, -1),
-}
-_HOST_SINK_CTORS = frozenset({"Socket", "InetSocketAddress"})
-_HOST_SINK_CALLS = frozenset({"getByName", "getAllByName", "createSocket", "createUnresolved"})
-_NETWORK_PROPERTY = re.compile(r"(?i)proxy|socks|nonProxyHosts|networkaddress|^java\.net|^jdk\.(?:http|net)|^https?\.|^ftp\.|javax\.net|trustStore|keyStore")
-# RestAssured: request methods, the calls that start a request chain, and calls
-# after which the chain is a response (so a later get(...) reads, not sends).
-_RA_REQUESTS = frozenset("get post put patch delete head options request".split())
-_RA_ROOTS = frozenset("given with when expect".split())
-_RA_RESPONSE = _RA_REQUESTS | frozenset(
-    "then extract response jsonPath xmlPath htmlPath asString asByteArray getBody body peek prettyPeek andReturn thenReturn".split()
-) - {"body"}
-_RA_CONFIG = {"baseURI": "base", "baseUri": "base", "setBaseUri": "base", "basePath": "path", "setBasePath": "path",
-              "port": "port", "setPort": "port"}
-_KNOWN_SCHEMES = (
-    "https?|wss?|s?ftps?|ldaps?|rmi|jdbc|jar|gopher|smtps?|tcp|udp|amqps?|mqtts?|kafka|rediss?|"
-    "mongodb(?:\\+srv)?|telnet|ssh|dns|iiop|nfs|smb|file"
-)
-_SCHEME_BEFORE_GAP = re.compile(rf"(?i)(?:^|[^a-z0-9+.\-])(?:{_KNOWN_SCHEMES})(?::/{{0,2}})?$|[a-z][a-z0-9+.\-]*:/{{1,2}}$|//$|@$")
-_RUNTIME_URL = "URL is built at run time; cannot verify its host is in the allow list"
 
 
 def _analyze(text: str, allow: frozenset[str]) -> list[tuple[int, str, str]]:
@@ -350,27 +359,36 @@ def _analyze(text: str, allow: frozenset[str]) -> list[tuple[int, str, str]]:
             k = bisect.bisect_right(starts, m.start()) - 1
             hits.append((toks[k].line, rule, what))
     ra_static = set(re.findall(r"\bimport static io\.restassured\.RestAssured\.([\w$*]+);", compact))
+    ctx = build_ctx(src, allow, ra_static)
 
     # 3. calls that take paths or hosts, and RestAssured settings
     for k, t in enumerate(toks):
-        if t.kind != "id":
+        if t.kind != "id" or k + 1 >= len(toks):
             continue
-        if k + 1 < len(toks) and toks[k + 1].text == "(":
-            hits.extend(_check_call(src, k, allow, ra_static))
-        elif k + 1 < len(toks) and toks[k + 1].text in ("=", "+=") and t.text in (*_RA_CONFIG, "proxy"):
+        nxt = toks[k + 1].text
+        if nxt == "(":
+            hits.extend(check_call(src, k, ctx))
+        elif nxt in ("=", "+=") and t.text in (*RA_CONFIG, "proxy"):
             receiver = src.receiver(k)
             bare = k == 0 or toks[k - 1].text != "."
             if receiver == "RestAssured" or (bare and ({"*", t.text} & ra_static)):
-                hits.extend(_restassured_setting(src, k, t.text, k + 2, src.statement_end(k + 2), allow))
+                hits.extend(restassured_setting(src, k, t.text, k + 2, src.statement_end(k + 2), allow))
+        elif nxt == "::" and t.text in ctx.spec_vars and k + 2 < len(toks) and toks[k + 2].text in RA_REQUESTS:
+            hits.append((t.line, "network-host", f"{t.text}::{toks[k + 2].text}: method reference hides the request target"))
+    hits.extend(_parameterized_file_params(src))
 
     # 4. string constants: folded expressions, dangerous names, URLs
-    for first, shape in src.chains():
+    for first, end, shape in src.chains():
         line = toks[first].line
         if _DANGEROUS_STRING.search(shape):
             hits.append((line, "reflection", "string names a dangerous class or member"))
+        if SUSPICIOUS_GROOVY.search(shape):
+            hits.append((line, "script-engine", "string holds a Groovy call (GPath strings are evaluated)"))
         if re.search(r"(?i)(?<![a-z0-9+.\-])file:(?=/|\x00|$)", shape):
             hits.append((line, "file-outside-workdir", "file: URL"))
-        for problem in _url_problems(shape, allow):
+        if (first, end) in ctx.assert_args or (toks[first].text == "(" and (first + 1, end - 1) in ctx.assert_args):
+            continue  # the expected value of an assertion is compared, not connected to
+        for problem in url_problems(shape, allow):
             hits.append((line, "network-host", problem))
 
     # one hit per (line, rule); its detail lists everything found there
@@ -378,6 +396,39 @@ def _analyze(text: str, allow: frozenset[str]) -> list[tuple[int, str, str]]:
     for line, rule, detail in hits:
         merged.setdefault((line, rule), []).append(detail)
     return [(line, rule, "; ".join(sorted(set(d)))) for (line, rule), d in sorted(merged.items())]
+
+
+# File-like types JUnit builds from a parameter's string source (implicit conversion).
+_FILE_PARAM_TYPES = frozenset(
+    "File Path FileInputStream FileOutputStream FileReader FileWriter RandomAccessFile PrintWriter PrintStream "
+    "Formatter FileHandler FileSystemResource".split()
+)
+
+
+def _parameterized_file_params(src: Source) -> list[tuple[int, str, str]]:
+    """``@ParameterizedTest`` parameters of a file type: JUnit converts a source string into one."""
+    toks, hits = src.toks, []
+    for k, t in enumerate(toks):
+        if t.text != "ParameterizedTest" or k == 0 or toks[k - 1].text not in ("@", "."):
+            continue
+        j = k + 1
+        while j < len(toks):  # the declaration's parameter list: the first '(' not after an annotation name
+            if toks[j].text == "(":
+                if toks[j - 1].kind == "id" and toks[j - 2].text not in ("@", "."):
+                    break
+                j = src.match[j]
+            elif toks[j].text in ("{", ";"):
+                j = len(toks)
+                break
+            j += 1
+        if j >= len(toks):
+            continue
+        for a, b in src.args(j):
+            names = [x.text for x in toks[a:b]]
+            if "TempDir" not in names and set(names) & _FILE_PARAM_TYPES:
+                hits.append((toks[a].line, "file-outside-workdir",
+                             "parameterized test converts a source string into a file object"))
+    return hits
 
 
 def _hidden_characters(raw: str) -> list[tuple[int, str, str]]:
@@ -415,313 +466,6 @@ def _compact(toks: list[Tok]) -> tuple[str, list[int]]:
         pos += len(piece)
         prev_word = word
     return "".join(parts), starts
-
-
-# --- calls -------------------------------------------------------------------
-
-
-def _path_problem(path: str) -> str | None:
-    if GAP in path:
-        return "path is built at run time; cannot verify it stays inside the working directory"
-    if "\\" in path or re.match(r"^[A-Za-z]:", path):
-        return f"Windows-style path {path!r}"
-    if path.startswith("/"):
-        return f"absolute path {path!r}"
-    if path.startswith("~"):
-        return f"home-directory path {path!r}"
-    if re.match(r"(?i)^file:", path):
-        return f"file: URL {path!r}"
-    norm = posixpath.normpath(path) if path else "."
-    if norm == ".." or norm.startswith("../"):
-        return f"path {path!r} leaves the working directory"
-    if ".git" in norm.split("/"):
-        return f"path {path!r} is inside .git, where hooks and config run outside the test"
-    return None
-
-
-def _inline_path_factory(src: Source, lo: int, hi: int) -> bool:
-    """[lo, hi) is exactly ``[pkg.]Paths.get(...)`` or ``[pkg.]Path.of(...)`` with constant args."""
-    toks, match = src.toks, src.match
-    if hi - lo < 4 or toks[hi - 1].text != ")":
-        return False
-    lp = match[hi - 1]
-    if lp < lo + 3 or toks[lp - 1].kind != "id" or (toks[lp - 3].text, toks[lp - 1].text) not in (
-        ("Paths", "get"),
-        ("Path", "of"),
-    ) or toks[lp - 2].text != ".":
-        return False
-    j = lp - 3
-    while j > lo and toks[j - 1].text == "." and j - 2 >= lo and toks[j - 2].kind == "id":
-        j -= 2
-    if j != lo:
-        return False
-    return all(src.literal(a, b) is not None for a, b in src.args(lp))
-
-
-def _is_new_expr(src: Source, a: int, b: int) -> bool:
-    return src.toks[a].text == "new" and src.operand_end(a) == b
-
-
-def _is_std_stream(src: Source, a: int, b: int) -> bool:
-    texts = [t.text for t in src.toks[a:b]]
-    return texts in (["System", ".", "out"], ["System", ".", "err"])
-
-
-def _check_call(src: Source, k: int, allow, ra_static: set[str]) -> list[tuple[int, str, str]]:
-    toks = src.toks
-    name = toks[k].text
-    line = toks[k].line
-    lp = k + 1
-    args = src.args(lp)
-    values = [src.literal(a, b) for a, b in args]
-    receiver = src.receiver(k)
-    is_new = src.is_new(k)
-    after_dot = k >= 1 and toks[k - 1].text == "."
-    hits: list[tuple[int, str, str]] = []
-
-    def file_hit(why: str) -> None:
-        hits.append((line, "file-outside-workdir", f"{name}: {why}"))
-
-    def net_hit(why: str) -> None:
-        hits.append((line, "network-host", f"{name}: {why}"))
-
-    not_constant = "path is not a constant; cannot verify it stays inside the working directory"
-
-    # --- files
-    parts_call = (is_new and name == "File") or (receiver, name) in (("Paths", "get"), ("Path", "of"))
-    if parts_call or (after_dot and name in ("resolve", "resolveSibling")):
-        if not args or any(v is None for v in values):
-            file_hit(not_constant)
-        else:
-            problem = _path_problem("/".join(v for v in values if v != "") if parts_call else values[0])
-            if problem:
-                file_hit(problem)
-    elif is_new and name in _FILE_CTORS:
-        if not args or (values[0] is None and not _is_new_expr(src, *args[0])):
-            file_hit(not_constant)
-        elif values[0] is not None and (problem := _path_problem(values[0])):
-            file_hit(problem)
-    elif is_new and name in _WRITER_CTORS:
-        if args and values[0] is not None:
-            if problem := _path_problem(values[0]):
-                file_hit(problem)
-        elif args and not (_is_new_expr(src, *args[0]) or _is_std_stream(src, *args[0])):
-            file_hit("first argument is neither a constant path nor a new stream; cannot verify where it writes")
-    elif is_new and name == "FileHandler":
-        if not args:
-            file_hit("the default log pattern writes to the home directory")
-        elif values[0] is None:
-            file_hit(not_constant)
-        elif re.search(r"%[ht]", values[0]):
-            file_hit(f"pattern {values[0]!r} writes to the home or temp directory")
-        elif problem := _path_problem(re.sub(r"%[ug%]", "0", values[0])):
-            file_hit(problem)
-    elif (receiver == "Files" and name in _FILES_WRITES) or (
-        receiver in ("FileChannel", "AsynchronousFileChannel") and name == "open"
-    ):
-        for index in _FILES_WRITES.get(name, (0,)):
-            if not args or not (-len(args) <= index < len(args)):
-                file_hit("write target missing")
-                continue
-            if not _inline_path_factory(src, *args[index]):
-                file_hit("write target is not a constant Paths.get/Path.of inside the working directory")
-
-    # --- network
-    if (is_new and name in _HOST_SINK_CTORS) or (
-        not is_new and (name in _HOST_SINK_CALLS and receiver is not None or name == "host")
-    ):
-        if args:
-            a, b = args[0]
-            if b - a == 1 and toks[a].kind == "num":
-                pass  # port only, no host
-            elif values[0] is None:
-                net_hit("host is not a constant; cannot verify it is in the allow list")
-            elif problem := _host_problem(values[0], allow):
-                net_hit(problem)
-    elif (is_new and name in ("URL", "URI")) or (receiver in ("URI", "URL") and name in ("create", "of")):
-        if len(args) == 1:
-            a, b = args[0]
-            if not any(toks[j].kind in ("str", "chr") for j in range(a, b)) and src.literal(a, b) is None:
-                net_hit("address is not a constant; cannot verify it is in the allow list")
-        elif len(args) > 1:
-            for (a, b), v in zip(args, values):
-                if v is None:
-                    if b - a == 1 and (toks[a].text == "null" or toks[a].kind == "num"):
-                        continue
-                    net_hit("address part is not a constant; cannot verify it is in the allow list")
-                    break
-                if v == "" or "://" in v or (v.startswith("/") and not v.startswith("//")):
-                    continue
-                if re.fullmatch(rf"(?i)(?:{_KNOWN_SCHEMES})", v):
-                    continue
-                authority = v[2:] if v.startswith("//") else v
-                authority = re.match(r"[^/?#]*", authority).group()
-                if problem := _authority_problem(authority, allow):
-                    net_hit(problem)
-    elif not is_new and name in ("proxy", "setProxy"):
-        net_hit("sets a proxy; every request could leave through it")
-    elif receiver == "System" and name in ("setProperty", "clearProperty"):
-        if not args or values[0] is None or _NETWORK_PROPERTY.search(values[0]):
-            net_hit("system property can redirect network traffic")
-    elif not is_new and name in _RA_CONFIG and args and (after_dot or {"*", name} & ra_static):
-        hits.extend(_restassured_setting(src, k, name, *args[0], allow))
-    elif not is_new and name in _RA_REQUESTS and _is_restassured_request(src, k, ra_static):
-        target = args[1] if name == "request" and len(args) >= 2 else (args[0] if name != "request" and args else None)
-        if target and (problem := _request_target_problem(src, *target, allow)):
-            net_hit(problem)
-    return hits
-
-
-def _is_restassured_request(src: Source, k: int, ra_static: set[str]) -> bool:
-    toks, match = src.toks, src.match
-    name = toks[k].text
-    if k == 0 or toks[k - 1].text != ".":
-        prev = toks[k - 1] if k else None
-        declaration = prev is not None and (prev.kind == "id" and prev.text not in ("return", "throw", "else", "yield")
-                                            or prev.text in (">", "]"))
-        return not declaration and bool({"*", name} & ra_static)
-    if src.receiver(k) == "RestAssured":
-        return True
-    j = k - 1  # the '.' before the call
-    while j >= 1 and toks[j - 1].text == ")":
-        fn = match[j - 1] - 1
-        if fn < 0 or toks[fn].kind != "id":
-            return False
-        if toks[fn].text in _RA_RESPONSE:
-            return False
-        if toks[fn].text in _RA_ROOTS:
-            return True
-        if fn < 1 or toks[fn - 1].text != ".":
-            return False
-        j = fn - 1
-    return False
-
-
-def _system_property_default(src: Source, a: int, b: int) -> tuple[int, int] | None | bool:
-    """For ``System.getProperty("k", d)`` return d's range; False if there is no default; None otherwise."""
-    toks = src.toks
-    texts = [t.text for t in toks[a : min(a + 4, b)]]
-    if texts != ["System", ".", "getProperty", "("] or src.match[a + 3] != b - 1:
-        return None
-    args = src.args(a + 3)
-    if len(args) == 2 and src.literal(*args[0]) is not None:
-        return args[1]
-    return False
-
-
-def _request_target_problem(src: Source, a: int, b: int, allow) -> str | None:
-    """A RestAssured request target must be a relative path or a constant URL (checked globally)."""
-    shape, _ = src.shape(a, b)
-    if shape.startswith("/") and not shape.startswith("//"):
-        return None
-    if GAP not in shape:
-        return None  # constant: URLs in it are checked with every string constant
-    return _RUNTIME_URL
-
-
-def _restassured_setting(src: Source, k: int, name: str, a: int, b: int, allow) -> list[tuple[int, str, str]]:
-    line = src.toks[k].line
-    if name == "proxy":
-        return [(line, "network-host", "RestAssured proxy: every request could leave through it")]
-    kind = _RA_CONFIG[name]
-    default = _system_property_default(src, a, b)
-    if default is False:
-        return [(line, "network-host", f"{name}: value comes from a system property with no allowed default")]
-    if default:
-        a, b = default
-    problem = None
-    if kind == "port":
-        texts = [t.text for t in src.toks[a:b]]
-        if not (src.number(a, b) or (texts[:4] == ["Integer", ".", "getInteger", "("] and src.match[a + 3] == b - 1
-                                     and all(src.literal(*r) is not None or src.number(*r) for r in src.args(a + 3)))):
-            problem = "port is not a constant"
-    else:
-        shape, _ = src.shape(a, b)
-        if GAP in shape:
-            problem = _RUNTIME_URL
-        elif kind == "path":
-            if "://" in shape or shape.startswith("//"):
-                problem = f"base path {shape!r} names a host"
-        elif "://" in shape:
-            problem = next(iter(_url_problems(shape, allow)), None)
-        else:
-            problem = _host_problem(shape, allow)
-    return [(line, "network-host", f"{name}: {problem}")] if problem else []
-
-
-# --- hosts -------------------------------------------------------------------
-
-
-def _host_problem(host: str, allow) -> str | None:
-    """A bare host name (as given to Socket or InetAddress)."""
-    if GAP in host:
-        return "host is built at run time; cannot verify it is in the allow list"
-    return _authority_problem(host, allow)
-
-
-def _authority_problem(authority: str, allow) -> str | None:
-    if GAP in authority:
-        return "URL host is built at run time; cannot verify it is in the allow list"
-    if any(c in authority for c in "\\%") or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in authority):
-        return f"address {authority!r} has characters URL parsers disagree on"
-    if "@" in authority:
-        return f"address {authority!r} has user info; the text before '@' can hide the real host"
-    if authority.startswith("["):
-        end = authority.find("]")
-        rest = authority[end + 1 :] if end >= 0 else "x"
-        if end < 0 or (rest and not re.fullmatch(r":[0-9]*", rest)):
-            return f"malformed address {authority!r}"
-        host = authority[1:end]
-    else:
-        host, _, port = authority.partition(":")
-        if ":" in port or (port and not port.isdigit()):
-            return f"malformed address {authority!r}"
-    host = _normalize_host(host)
-    if not host:
-        return "URL has no host"
-    if host in allow:
-        return None
-    kind = "IP literal" if _looks_like_ip(host) else "host"
-    return f"{kind} {host!r} is not in the allow list"
-
-
-def _looks_like_ip(host: str) -> bool:
-    try:
-        ipaddress.ip_address(host)
-        return True
-    except ValueError:
-        return bool(re.fullmatch(r"(?:0x)?[0-9a-f.x]+", host)) and any(c.isdigit() for c in host)
-
-
-def _url_problems(shape: str, allow) -> list[str]:
-    problems: list[str] = []
-    seen_authority_starts: set[int] = set()
-    for m in re.finditer("://", shape):
-        start = m.end()
-        seen_authority_starts.add(start)
-        scheme = re.search(r"([A-Za-z][A-Za-z0-9+.\-]*)$", shape[: m.start()])
-        if scheme and scheme.group(1).lower() == "file":
-            continue  # reported as file-outside-workdir
-        problems.extend(_authority_at(shape, start, allow))
-    if shape.startswith("//") and 2 not in seen_authority_starts:
-        problems.extend(_authority_at(shape, 2, allow))
-    if GAP in shape:
-        pieces = shape.split(GAP)
-        for idx, piece in enumerate(pieces):
-            if idx < len(pieces) - 1 and _SCHEME_BEFORE_GAP.search(piece):
-                problems.append("URL is built at run time; cannot verify its host is in the allow list")
-            if idx > 0 and re.match(r":/(?!/)|//|@", piece):
-                problems.append("URL is built at run time; cannot verify its host is in the allow list")
-    return list(dict.fromkeys(problems))
-
-
-def _authority_at(shape: str, start: int, allow) -> list[str]:
-    rest = shape[start:]
-    authority = re.match(r"[^/?#]*", rest).group()
-    if authority == "" and (rest == "" or rest.startswith(GAP)):
-        return ["URL host is built at run time; cannot verify it is in the allow list"]
-    problem = _authority_problem(authority, allow)
-    return [problem] if problem else []
 
 
 # ---------------------------------------------------------------------------

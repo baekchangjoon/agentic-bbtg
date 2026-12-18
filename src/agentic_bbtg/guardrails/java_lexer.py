@@ -6,7 +6,11 @@ rule list in ``static_check`` sees the same names javac sees:
 * JLS 3.3 unicode escapes are translated first, with the even-backslash rule,
   so ``\\u0022`` ends a string and ``\\u000a`` ends a ``//`` comment.
 * Comments, strings, text blocks and char literals are lexed, not stripped by
-  regular expressions, and the raw line of every token is kept.
+  regular expressions, and the raw line of every token is kept. Text blocks
+  follow JLS 3.10.6: incidental white space is stripped before escapes are
+  interpreted.
+* Explicit type arguments after ``.``, ``::`` or ``new`` are dropped, so
+  ``Files.<Object>write(`` is matched as ``Files.write(``.
 * Identifier-ignorable characters (``Character.isIdentifierIgnorable``: format
   characters such as ZWJ, ZWNJ and the soft hyphen, and the C0/C1 controls
   U+0000-0008, U+000E-001B, U+007F-009F) are dropped from identifiers, as
@@ -143,6 +147,9 @@ def lex(s: str, lines: list[int]) -> list[Tok]:
                 raise LexError(ln(i), "unterminated comment")
             i = end + 2
         elif s.startswith('"""', i):
+            # JLS 3.10.6: strip incidental white space from the raw content
+            # first, then interpret escapes (so a "\<newline>" continuation
+            # joins the lines exactly as javac does)
             start = i
             j = i + 3
             while j < n and s[j] in " \t\f":
@@ -150,19 +157,17 @@ def lex(s: str, lines: list[int]) -> list[Tok]:
             if j >= n or s[j] not in "\n\r":
                 raise LexError(ln(i), "text block must start with a line break")
             j += 2 if s.startswith("\r\n", j) else 1
-            buf: list[str] = []
+            body_start = j
             while True:
                 if j >= n:
                     raise LexError(ln(start), "unterminated text block")
+                if s[j] == "\\":
+                    j += 2  # an escaped character never closes the block
+                    continue
                 if s.startswith('"""', j):
                     break
-                if s[j] == "\\":
-                    v, j = _escape(s, j, ln(j), True)
-                    buf.append(v)
-                else:
-                    buf.append(s[j])
-                    j += 1
-            value = _strip_text_block("".join(buf))
+                j += 1
+            value = _unescape(_strip_text_block(s[body_start:j]), ln(start))
             toks.append(Tok("str", s[start : j + 3], value, ln(start)))
             i = j + 3
         elif c == '"' or c == "'":
@@ -217,11 +222,69 @@ def lex(s: str, lines: list[int]) -> list[Tok]:
     return toks
 
 
+_TB_WS = " \t\f\x0b\x1c\x1d\x1e\x1f"  # Character.isWhitespace, without line breaks
+
+
 def _strip_text_block(body: str) -> str:
-    body_lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    indents = [len(x) - len(x.lstrip(" \t")) for x in body_lines if x.strip()]
-    cut = min(indents) if indents else 0
-    return "\n".join(x[cut:].rstrip(" \t") for x in body_lines)
+    """``String.stripIndent`` on the raw content; the closing line always counts."""
+    lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+    def indent(x: str) -> int:
+        return len(x) - len(x.lstrip(_TB_WS))
+
+    counted = [indent(x) for x in lines[:-1] if x.strip(_TB_WS)] + [indent(lines[-1])]
+    cut = min(counted)
+    return "\n".join(x[cut:].rstrip(_TB_WS) if x.strip(_TB_WS) else "" for x in lines)
+
+
+def _unescape(s: str, line: int) -> str:
+    out: list[str] = []
+    j = 0
+    while j < len(s):
+        if s[j] == "\\":
+            v, j = _escape(s, j, line, True)
+            out.append(v)
+        else:
+            out.append(s[j])
+            j += 1
+    return "".join(out)
+
+
+def drop_type_arguments(toks: list[Tok]) -> list[Tok]:
+    """Drop explicit type arguments (``X.<T>m(``, ``X::<T>m``, ``new <T>X(``).
+
+    javac accepts them even on methods that are not generic, so without this
+    ``System.<Object>exit(3)`` would not look like ``System.exit(3)``. A list
+    that cannot be read as type arguments is a lex error (fail closed).
+    """
+    out: list[Tok] = []
+    i, n = 0, len(toks)
+    while i < n:
+        t = toks[i]
+        prev = out[-1] if out else None
+        if t.kind == "op" and t.text == "<" and prev is not None and (
+            (prev.kind == "op" and prev.text in (".", "::")) or (prev.kind == "id" and prev.text == "new")
+        ):
+            depth = 0
+            j = i
+            while j < n:
+                tt = toks[j]
+                if tt.text == "<":
+                    depth += 1
+                elif tt.text == ">":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                elif not (tt.kind == "id" or tt.text in (".", ",", "?", "[", "]", "&", "@")):
+                    raise LexError(t.line, "explicit type arguments could not be read")
+                j += 1
+            if j >= n or j + 1 >= n or toks[j + 1].kind != "id":
+                raise LexError(t.line, "explicit type arguments could not be read")
+            i = j + 1
+            continue
+        out.append(t)
+        i += 1
+    return out
 
 
 def match_brackets(toks: list[Tok]) -> dict[int, int]:
@@ -261,7 +324,7 @@ class Source:
 
     def __init__(self, text: str):
         translated, lines = translate_unicode(text)
-        self.toks = lex(translated, lines)
+        self.toks = drop_type_arguments(lex(translated, lines))
         self.match = match_brackets(self.toks)
         self.consts: dict[str, tuple[str, bool]] = {}
         self.consts = self._constants()
@@ -577,7 +640,7 @@ class Source:
         return j
 
     def chains(self):
-        """Yield (first token index, shape) for each string expression with constant text."""
+        """Yield (first, end, shape) for each string expression with constant text."""
         toks = self.toks
         n = len(toks)
         for i in range(n):
@@ -594,9 +657,9 @@ class Source:
                 j = nxt
             shape, known = self.shape(i, j)
             if known:
-                yield i, shape
+                yield i, j, shape
             elif toks[i].kind in ("str", "chr") and end > i + 1:
-                yield i, toks[i].value  # a literal whose method result is unknown
+                yield i, i + 1, toks[i].value  # a literal whose method result is unknown
 
 
 def _apply_format(fmt: str) -> str:

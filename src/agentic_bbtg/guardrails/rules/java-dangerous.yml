@@ -46,7 +46,7 @@ rules:
               regex: ^"?(forName|exec|Runtime|loadClass|defineClass|getDeclaredMethod|getMethod|invoke|newInstance|setAccessible)"?$
       - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\bjava\.lang\.reflect\b'
       - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\b(?:java\.beans|org\.junit\.platform\.commons|org\.apache\.commons\.lang3\.reflect|org\.springframework\.(?:util\.(?:ReflectionUtils|ClassUtils|MethodInvoker)|test\.util\.ReflectionTestUtils|beans\.(?:BeanUtils|BeanWrapper\w*|DirectFieldAccessor|PropertyAccessor\w*)|cglib|objenesis)|net\.bytebuddy|javassist|org\.objenesis|com\.sun\.tools\.attach|javax\.management|java\.rmi)\b'
-      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\b(?:ReflectionSupport|ReflectionUtils|ReflectionTestUtils|MethodUtils|ConstructorUtils|FieldUtils|MethodInvoker|BeanUtils|PropertyUtils|ClassUtils|resolveClassName|tryToLoadClass|findMethods?|invokeMethod|invokeStaticMethod|invokeConstructor|readFieldValue|XMLDecoder|EventHandler)\b'
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\b(?:ReflectionSupport|ReflectionUtils|ReflectionTestUtils|MethodUtils|ConstructorUtils|FieldUtils|MethodInvoker|BeanUtils|PropertyUtils|ClassUtils|resolveClassName|tryToLoadClass|findMethods?|invokeMethod|invokeStaticMethod|invokeConstructor|readFieldValue|XMLDecoder|EventHandler|ClassLoader|MethodInvokingFactoryBean|MethodInvokingBean|setStaticMethod|setTargetMethod|readConfiguration|updateConfiguration)\b'
 
   - id: script-engine
     languages: [java]
@@ -65,6 +65,29 @@ rules:
               metavariable: $M
               regex: ^(getEngineByName|getEngineByExtension|getEngineByMimeType|getSystemJavaCompiler)$
       - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\b(?:javax\.script|jdk\.jshell|javax\.tools)\b'
+      # Groovy is on every RestAssured classpath and runs strings as code
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*(?:(?<![\w$.])groovy\.|\borg\.(?:codehaus|apache)\.groovy\b)'
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\b(?:JavaCompiler|ScriptEngineFactory|NashornScriptEngineFactory|Eval|ProcessGroovyMethods|DefaultGroovyMethods|GroovyScriptEngine|SimpleTemplateEngine|GStringTemplateEngine|StreamingTemplateEngine|XmlTemplateEngine|MarkupTemplateEngine)\b'
+      # Groovy calls in a string (RestAssured evaluates GPath strings); the
+      # builtin engine also checks every GPath argument against a safe subset
+      - patterns:
+          - pattern: '"$S"'
+          - metavariable-regex:
+              metavariable: $S
+              regex: (execute['"]?\s*\(|evaluate\s*\(|getClass\s*\(|\bmetaClass\b|\bEval\s*\.|\bRuntime\s*\.|\bProcessBuilder\b)
+      - patterns:
+          - pattern-either:
+              - pattern: $R.body("$S", $M, ...)
+              - pattern: $R.path("$S", ...)
+              - pattern: $R.rootPath("$S")
+              - pattern: $R.getList("$S", ...)
+              - pattern: $R.getString("$S")
+              - pattern: $J.from(...).get("$S")
+              - pattern: $R.jsonPath().get("$S")
+              - pattern: $R.xmlPath().get("$S")
+          - metavariable-regex:
+              metavariable: $S
+              regex: (\$\{|;|\\|\b(?:execute|evaluate|getClass|class|metaClass|Runtime|System|new|with|each|this|owner|delegate)\b)
 
   - id: spel-eval
     languages: [java]
@@ -79,6 +102,7 @@ rules:
       - pattern: Ognl.$M(...)
       - pattern: MVEL.$M(...)
       - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\bspringframework\.expression\b'
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\b(?:ExpressionParser|ExpressionFactory|SimpleEvaluationContext|TemplateParserContext|OgnlContext)\b'
 
   - id: file-outside-workdir
     languages: [java]
@@ -162,6 +186,24 @@ rules:
               regex: '^"?(?i:file):'
       - pattern-regex: '(?m)^\s*import\s+static\s+(?:[\w$]+\.)*(?:Files|Paths|Path|File)\.'
       - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\b(?:Files|Paths|Path|File|FileInputStream|FileOutputStream|FileReader|FileWriter|RandomAccessFile|PrintWriter|PrintStream|FileHandler|StreamResult)\s*::'
+      # explicit type arguments (Files.<Object>write) hide the call from the patterns above
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\b(?:Files|Paths|Path|File)\s*\.\s*<'
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\b(?:getFileSystem|FileSystemResource|PathResource|FileUrlResource|userRoot|systemRoot|userNodeForPackage|systemNodeForPackage)\b|\bjava\.util\.prefs\b'
+      - pattern: $X.setFile(...)
+      - pattern: $X.setFileName(...)
+      - pattern: $X.setFileNamePattern(...)
+      # an argument built by new String/StringBuilder is not a constant path
+      - pattern: new $T(new String(...), ...)
+      - pattern: new $T(new StringBuilder(...).$M(...), ...)
+      - pattern: new $T(new StringBuffer(...).$M(...), ...)
+      # JUnit converts a source string into a file object
+      - patterns:
+          - pattern-inside: |
+              @ParameterizedTest
+              $RET $METHOD(..., $T $P, ...) { ... }
+          - metavariable-regex:
+              metavariable: $T
+              regex: ^(java\.io\.|java\.nio\.file\.)?(File|Path|FileInputStream|FileOutputStream|FileReader|FileWriter|RandomAccessFile|PrintWriter|PrintStream)$
 
   - id: network-host
     languages: [java]
@@ -207,14 +249,34 @@ rules:
       - pattern: new DatagramSocket(...)
       - pattern: DatagramChannel.open(...)
       - pattern: new MulticastSocket(...)
-      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\b(?:ProxySpecification|javax\.naming)\b'
-      - pattern: new URL(...)
-      - pattern: new java.net.URL(...)
-      - pattern: new URI(...)
-      - pattern: new java.net.URI(...)
-      - pattern: URI.create(...)
-      - pattern: java.net.URI.create(...)
-      - pattern: $A + $B
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\b(?:ProxySpecification|javax\.naming|HttpHost|HttpClients|HttpClientBuilder)\b'
+      # HTTP and messaging clients whose host this check cannot follow
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*(?:\borg\.apache\.http\.(?!client\.params\b|params\b)(?:client|impl|conn|HttpHost)\b|\borg\.apache\.hc\.|\borg\.apache\.kafka\.clients\b|\bcom\.rabbitmq\.client\b|\borg\.springframework\.amqp\.rabbit\.connection\b|\borg\.springframework\.kafka\.core\b|\borg\.apache\.activemq\b|\bcom\.ibm\.(?:mq|msg\.client)\b)'
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*(?:\b(?:RestAssured|RequestSpecification|RequestSender|FilterableRequestSpecification)\s*::\s*(?:get|post|put|patch|delete|head|options|request|proxy|baseUri|basePath|port)\b|\b(?:given|with|when)\(\)\s*::)'
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\b(?:InetAddress|URI|URL)\s*\.\s*<'
+      - pattern: $X.setHost(...)
+      - pattern: $X.uri(...)
+      - pattern: $X.newBuilder($U)
+      - pattern: DriverManager.getConnection(...)
+      - pattern: java.sql.DriverManager.getConnection(...)
+      - pattern: $X.setJdbcUrl(...)
+      - pattern: $X.setParam(...)
+      - patterns:
+          - pattern: $X.$M(...)
+          - metavariable-regex:
+              metavariable: $M
+              regex: ^(getForObject|getForEntity|postForObject|postForEntity|postForLocation|patchForObject|headForHeaders|optionsForAllow|exchange)$
+      - pattern: $P.put("bootstrap.servers", ...)
+      - pattern: $P.setProperty("bootstrap.servers", ...)
+      - pattern: $P.put($K.BOOTSTRAP_SERVERS_CONFIG, ...)
+      - patterns:
+          - pattern: $S.$M(...)
+          - pattern-inside: |
+              RequestSpecification $S = ...;
+              ...
+          - metavariable-regex:
+              metavariable: $M
+              regex: ^(get|post|put|patch|delete|head|options|request)$
 
   - id: native-code
     languages: [java]
@@ -228,6 +290,7 @@ rules:
       - pattern: $X.loadLibrary(...)
       - pattern: System.mapLibraryName(...)
       - pattern: Linker.nativeLinker()
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\b(?:SymbolLookup|java\.lang\.foreign)\b'
       - pattern-regex: '(?m)^(?:\s*(?:@\w+\s*)*(?:public|protected|private|static|final|synchronized|abstract|strictfp)\s+)*\s*native\s'
       - pattern-regex: '(?m)^\s*import\s+static\s+(?:[\w$]+\.)*System\.(?:load|loadLibrary|\*)\s*;'
 
@@ -262,7 +325,8 @@ rules:
     severity: ERROR
     message: invisible character; javac ignores it inside names, so it can hide one
     pattern-either:
-      - pattern-regex: '[\x{00}-\x{08}\x{0E}-\x{1B}\x{7F}-\x{9F}\x{AD}\x{600}-\x{605}\x{61C}\x{6DD}\x{70F}\x{180E}\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2060}-\x{2064}\x{2066}-\x{206F}\x{FEFF}\x{FFF9}-\x{FFFB}]'
+      # every character Character.isIdentifierIgnorable accepts (C0/C1 controls and Cf)
+      - pattern-regex: '[\x{00}-\x{08}\x{0E}-\x{1B}\x{7F}-\x{9F}\x{AD}\x{600}-\x{605}\x{61C}\x{6DD}\x{70F}\x{890}-\x{891}\x{8E2}\x{180E}\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2060}-\x{2064}\x{2066}-\x{206F}\x{FEFF}\x{FFF9}-\x{FFFB}\x{110BD}\x{110CD}\x{13430}-\x{1343F}\x{1BCA0}-\x{1BCA3}\x{1D173}-\x{1D17A}\x{E0001}\x{E0020}-\x{E007F}]'
       - pattern-regex: '(?i)[A-Za-z0-9_$]\\u+(?:000[0-8]|00(?:0e|0f|1[0-9a-b]|7f|8[0-9a-f]|9[0-9a-f]|ad)|200[b-f]|202[a-e]|206[0-9a-f]|feff)'
 
   - id: deserialization
@@ -296,7 +360,10 @@ rules:
       - pattern: System.setProperty(...)
       - pattern: System.setProperties(...)
       - pattern: System.clearProperty(...)
-      - pattern: System.getProperties().$M(...)
+      - pattern: System.getProperties()
+      - pattern: java.lang.System.getProperties()
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\bSystem\s*::\s*(?:exit|setProperty|setProperties|clearProperty|setSecurityManager|getProperties)\b'
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\bSystem\s*\.\s*<'
       - pattern: System.setSecurityManager(...)
       - pattern: $X.setSecurityManager(...)
       - pattern-regex: '(?m)^\s*import\s+static\s+(?:[\w$]+\.)*System\.'
