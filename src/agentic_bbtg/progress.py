@@ -9,56 +9,60 @@ Spec '중간 산출물과 시각화': every run keeps its artifacts on the recor
   starts over when the commit changed.
 - ``context.json``, ``plan.json``, ``input-matrix.json``, ``gates.json``,
   ``cost.json`` (``ARTIFACTS``), each checked against its schema before writing.
+- ``writer``: the token of the instance that writes this run (see "One writer").
+
+Safe direction: when in doubt a step re-runs; it is never skipped. Losing a
+``done`` line only costs a re-run, while a lost or reordered ``failed`` line could
+skip a step, so ordering never depends on clocks.
 
 Progress lines are not pushed one by one. ``append_progress`` appends the line to a
 local buffer file (``<buffer_dir>/<run-id>/progress.jsonl``, flush + fsync per line);
-``flush_step`` uploads the buffered lines at the end of each step. A run whose
-runner is lost keeps every line up to its last upload.
+``flush_step`` uploads the buffered lines at the end of each step, in append order,
+after the lines already on the ref. A run whose runner is lost keeps every line up
+to its last upload.
+
+Leftover lines: lines that an earlier process buffered but never uploaded are never
+uploaded. When a ``RunArtifacts`` starts, an existing buffer that is not fully
+uploaded (by its sidecar, below) is moved aside to
+``<buffer_dir>/<run-id>/progress.leftover.<UTC timestamp>.jsonl`` (kept for
+inspection, never pushed); a fully uploaded buffer is deleted. The instance then
+starts with an empty buffer and a fresh sidecar. A step whose ``done`` line was lost
+this way simply re-runs.
 
 Upload tracking: the buffer is append-only, and a sidecar file
-(``<buffer_dir>/<run-id>/progress.uploaded``, JSON) records how many of its lines
-are settled (uploaded, or dropped as stale) together with the byte length and the
-sha256 of that settled prefix of the buffer. ``flush_step`` checks the sidecar
-against the buffer first: if the buffer is missing, shorter than the settled prefix,
-or its prefix hash differs (the buffer was lost, truncated or rewritten while the
-sidecar stayed), it raises ``ArtifactWriteError`` instead of guessing, because a
-count that no longer matches the buffer would silently skip new lines. An operator
-who has inspected the buffer calls ``reset_buffer()`` to discard buffer and sidecar
-together. Lines are tracked by position, never by text, so an event identical to an
-earlier one (a retry in the same second) is still uploaded. If a push lands but the
-sidecar is not saved (outcome unknown, crash), the same lines may be uploaded again
-later; since resume orders lines by ``at`` (below), a repeated suffix never changes
-a ``(step, target)``'s latest status. A last buffer line without its newline (the
-process was killed mid-write) is dropped, and truncated away when the buffer is
-opened again.
-
-Leftover lines: lines that an earlier process buffered but never uploaded. The
-run's commit is the ``commit_sha`` last given to ``resume_point`` for this run, or
-else that of the first line this instance appends. A leftover line is uploaded only
-when its ``commit_sha`` equals the run's commit and the ref's latest progress line
-(if any) is for that same commit; otherwise it is dropped for good, so stale-commit
-lines are never pushed after newer ones. While the run's commit is unknown, leftover
-lines wait.
-
-Superseded lines: before an upload, every pending buffered line (leftover or
-appended by this instance) is dropped for good when the ref's latest line for the
-same ``(commit_sha, step, target)`` has an ``at`` later than or equal to the
-buffered line's and is not one of this buffer's own lines (compared byte for byte).
-That means another process progressed that step after our line was written, so our
-line is stale. Ties go to the line already on the ref.
+(``<buffer_dir>/<run-id>/progress.uploaded``, JSON) records the instance that owns
+the buffer and how many of its lines are uploaded, with the byte length and sha256
+of that prefix. ``flush_step`` checks the sidecar against the buffer first: if the
+sidecar belongs to another instance, or the buffer is missing, shorter than the
+uploaded prefix, or its prefix hash differs (lost, truncated or rewritten), it raises
+``ArtifactWriteError`` instead of guessing, because a count that no longer matches
+the buffer would silently skip new lines. An operator who has inspected the buffer
+calls ``reset_buffer()`` to discard buffer and sidecar together. Lines are tracked by
+position, never by text, so an event identical to an earlier one (a retry in the
+same second) is still uploaded. If a push lands but the sidecar is not saved
+(outcome unknown), the next flush of this instance uploads the same lines again, in
+the same order and before any newer line, so a ``(step, target)``'s latest status
+does not change. A last buffer line without its newline is never uploaded.
 
 ``resume_point(run_id, commit_sha)`` trusts only the ref (what the last successful
 upload put there), never the local buffer: a caller that wants to resume after a
-failed upload must first get ``flush_step()`` to succeed. It returns the
-``(step, target)`` pairs whose latest status is ``done``, where "latest" is the line
-with the greatest ``at`` (compared as instants, so offsets are honoured); lines with
-equal ``at`` are ordered by their position on the ref. Only the latest attempt on
-the commit counts: lines before the last line for another commit are ignored
-(history A, B, A resumes from the second A attempt only, because the B run may have
-overwritten ``runs/<run-id>/*.json``). It returns None, meaning start over, when there
-is no progress, when the latest line is for another commit, or when any line is
-unreadable or outside the schema (redoing work is safe; resuming from a corrupt
-record is not).
+failed upload must first get ``flush_step()`` to succeed. Order is ref order (append
+order), never ``at``; ``at`` is a recorded field only (still validated). Only the
+latest attempt on the commit counts: lines before the last line for another commit
+are ignored (history A, B, A resumes from the second A attempt only, because the B
+run may have overwritten ``runs/<run-id>/*.json``). Within it, the last line per
+``(step, target)`` decides, and the pairs whose last line is ``done`` are returned.
+It returns None, meaning start over, when there is no progress, when the latest line
+is for another commit, or when any line is unreadable or outside the schema (redoing
+work is safe; resuming from a corrupt record is not).
+
+One writer: a run id has one writer at a time; the pipeline holds the run. As a
+guard, each instance has a random token. Its first successful upload (progress or
+artifact) writes the token to ``runs/<run-id>/writer``, taking the run over from any
+earlier writer (a restart after a crash resumes this way). After that, every upload
+checks the token on the ref inside the compare-and-swap update and raises
+``WriterConflictError`` (an ``ArtifactWriteError``) when another instance has taken
+the run over, so an older writer that is still alive is fenced out at its next write.
 
 Uploads go through ``RefStore.update``, so writes by other runs to the shared
 records ref (their progress, artifacts, decision records) are never clobbered.
@@ -74,7 +78,8 @@ import json
 import os
 import re
 import threading
-from datetime import datetime
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -85,6 +90,8 @@ from agentic_bbtg.records import check_run_id
 RUNS_DIR = "runs"
 PROGRESS_FILE = "progress.jsonl"
 UPLOADED_FILE = "progress.uploaded"
+LEFTOVER_PREFIX = "progress.leftover."
+WRITER_FILE = "writer"
 ARTIFACTS: tuple[str, ...] = ("context", "plan", "input-matrix", "gates", "cost")
 """Artifact names; each is both the schema name and ``runs/<run-id>/<name>.json``."""
 
@@ -98,6 +105,10 @@ class ArtifactWriteError(RuntimeError):
     def __init__(self, message: str, maybe_written: bool = False):
         super().__init__(message)
         self.maybe_written = maybe_written
+
+
+class WriterConflictError(ArtifactWriteError):
+    """Another instance has taken this run over on the ref (see "One writer")."""
 
 
 def _guarded(call: Callable[[], Any]) -> Any:
@@ -120,12 +131,16 @@ def _dumps(obj: Any, **kw: Any) -> str:
 def _encode_event(event: Any) -> bytes:
     """One progress line (without newline), checked against the schema as written."""
     text = _dumps(event, sort_keys=True, separators=(",", ":"))
-    schemas.validate("progress-event", json.loads(text))
+    _check_event(json.loads(text))
+    return text.encode("utf-8")
+
+
+def _check_event(event: Any) -> None:
+    schemas.validate("progress-event", event)
     try:  # a real date, not only the schema's pattern
         _instant(event["at"])
     except ValueError as exc:
         raise schemas.SchemaError("progress-event", "/at", str(exc)) from exc
-    return text.encode("utf-8")
 
 
 def _complete_lines(data: bytes) -> list[bytes]:
@@ -143,7 +158,7 @@ _AT = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2
 
 
 def _instant(at: str) -> tuple[datetime, int]:
-    """``at`` as a comparable (UTC instant to the second, fraction as nanoseconds)."""
+    """``at`` as a real instant; used to validate the field, never to order lines."""
     match = _AT.match(at)
     if match is None:
         raise ValueError(f"bad progress time: {at!r}")
@@ -158,45 +173,25 @@ def _prefix_digest(lines: list[bytes]) -> tuple[int, str]:
     return len(data), hashlib.sha256(data).hexdigest()
 
 
-def _commit_of(line: bytes) -> str | None:
+def _parse_sidecar(text: str) -> tuple[str, int, int, str]:
+    """``(writer, count, bytes, sha256)``; ValueError when the sidecar is corrupt."""
     try:
-        event = json.loads(line)
-        return event["commit_sha"] if isinstance(event, dict) else None
-    except (ValueError, KeyError):
-        return None
-
-
-def _key_and_time(event: dict) -> tuple[tuple[str, str, str], tuple[datetime, int]]:
-    return ((event["commit_sha"], event["step"], event["target"]), _instant(event["at"]))
-
-
-def _latest_by_key(ref_lines: list[bytes]) -> dict[tuple[str, str, str],
-                                                   tuple[tuple[datetime, int], bytes]]:
-    """Per ``(commit, step, target)``: the ref line with the greatest ``at``; ties go
-    to the later line. Unreadable ref lines are skipped (resume treats them as
-    corrupt and starts over; they do not block an upload)."""
-    latest: dict[tuple[str, str, str], tuple[tuple[datetime, int], bytes]] = {}
-    for line in ref_lines:
-        try:
-            key, when = _key_and_time(json.loads(line))
-        except (ValueError, KeyError, TypeError):
-            continue
-        if key not in latest or when >= latest[key][0]:
-            latest[key] = (when, line)
-    return latest
-
-
-def _superseded(line: bytes, latest: dict, own: set[bytes]) -> bool:
-    """True when another writer's ref line for this target is as new or newer."""
-    key, when = _key_and_time(json.loads(line))
-    if key not in latest:
-        return False
-    ref_when, ref_line = latest[key]
-    return ref_when >= when and ref_line not in own
+        rec = json.loads(text)
+        writer, count, size, digest = rec["writer"], rec["count"], rec["bytes"], rec["sha256"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ValueError(str(exc)) from exc
+    if not (isinstance(writer, str) and type(count) is int and type(size) is int
+            and count >= 0 and size >= 0 and isinstance(digest, str)):
+        raise ValueError("bad field types")
+    return writer, count, size, digest
 
 
 class RunArtifacts:
-    """One run's artifacts under ``runs/<run-id>/`` on the records ref."""
+    """One run's artifacts under ``runs/<run-id>/`` on the records ref.
+
+    Starting an instance sets leftover buffer lines aside (see "Leftover lines");
+    raises ``ArtifactWriteError`` when the buffer directory cannot be prepared.
+    """
 
     def __init__(self, store: RefStore, run_id: str, *, buffer_dir: Path,
                  retries: int = 20):
@@ -205,10 +200,9 @@ class RunArtifacts:
         self.buffer_dir = Path(buffer_dir)
         self.retries = retries
         self._lock = threading.Lock()
-        self._drop_partial_tail(self._buffer(self.run_id))
-        # lines an earlier process buffered; see "Leftover lines" in the module doc
-        self._leftover = len(self._local_lines(self.run_id))
-        self._run_commit: str | None = None
+        self._token = uuid.uuid4().hex
+        self._claimed = False  # our token is on the ref (see "One writer")
+        self._start_buffer()
 
     # ---------------------------------------------------------------- paths
     def _buffer(self, run_id: str) -> Path:
@@ -218,43 +212,67 @@ class RunArtifacts:
     def _ref_path(run_id: str, name: str) -> str:
         return f"{RUNS_DIR}/{check_run_id(run_id)}/{name}"
 
-    @staticmethod
-    def _drop_partial_tail(path: Path) -> None:
-        if not path.exists():
-            return
-        with path.open("r+b") as f:
-            data = f.read()
-            if data and not data.endswith(b"\n"):
-                f.truncate(data.rfind(b"\n") + 1)
-                f.flush()
-                os.fsync(f.fileno())
-
-    def _local_lines(self, run_id: str) -> list[bytes]:
-        path = self._buffer(run_id)
-        return _complete_lines(path.read_bytes()) if path.exists() else []
-
     def _sidecar(self) -> Path:
         return self.buffer_dir / self.run_id / UPLOADED_FILE
 
+    def _local_lines(self) -> list[bytes]:
+        path = self._buffer(self.run_id)
+        return _complete_lines(path.read_bytes()) if path.exists() else []
+
+    # --------------------------------------------------------------- buffer
+    def _fully_uploaded(self, data: bytes) -> bool:
+        """True when the sidecar says every line of ``data`` was uploaded."""
+        if data and not data.endswith(b"\n"):
+            return False
+        try:
+            _, count, size, digest = _parse_sidecar(
+                self._sidecar().read_text(encoding="ascii"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            return False
+        lines = _complete_lines(data)
+        return count == len(lines) and _prefix_digest(lines) == (size, digest)
+
+    def _start_buffer(self) -> None:
+        """Set an earlier process's buffer aside and start empty with a fresh sidecar."""
+        buf = self._buffer(self.run_id)
+        try:
+            buf.parent.mkdir(parents=True, exist_ok=True)
+            if buf.exists():
+                data = buf.read_bytes()
+                if not data or self._fully_uploaded(data):
+                    buf.unlink()
+                else:
+                    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+                    aside = buf.with_name(f"{LEFTOVER_PREFIX}{stamp}.jsonl")
+                    n = 0
+                    while aside.exists():
+                        n += 1
+                        aside = buf.with_name(f"{LEFTOVER_PREFIX}{stamp}-{n}.jsonl")
+                    os.replace(buf, aside)
+        except OSError as exc:
+            raise ArtifactWriteError(f"progress buffer not set aside: {exc}") from exc
+        self._write_settled([], 0)
+
     def _read_settled(self, local: list[bytes]) -> int:
-        """Settled line count, checked against the buffer (fail-closed on mismatch)."""
+        """Uploaded line count, checked against the buffer (fail-closed on mismatch)."""
         path = self._sidecar()
         try:
-            if not path.exists():
-                return 0
             text = path.read_text(encoding="ascii")
+        except FileNotFoundError as exc:
+            raise ArtifactWriteError(
+                "progress upload count missing; inspect and call reset_buffer()") from exc
         except (OSError, UnicodeDecodeError) as exc:
             raise ArtifactWriteError(f"progress upload count unreadable: {exc}") from exc
         try:
-            rec = json.loads(text)
-            count, size, digest = rec["count"], rec["bytes"], rec["sha256"]
-            if not (type(count) is int and type(size) is int and count >= 0
-                    and size >= 0 and isinstance(digest, str)):
-                raise ValueError("bad field types")
-        except (ValueError, KeyError, TypeError) as exc:
+            writer, count, size, digest = _parse_sidecar(text)
+        except ValueError as exc:
             raise ArtifactWriteError(
                 f"progress upload count corrupt ({exc}): {text[:80]!r}; "
                 "inspect the buffer and call reset_buffer()") from exc
+        if writer != self._token:
+            raise ArtifactWriteError(
+                "progress buffer was taken over by another instance of this run; "
+                "one run has one writer at a time")
         if count == 0:
             return 0
         if not self._buffer(self.run_id).exists():
@@ -275,7 +293,8 @@ class RunArtifacts:
         path = self._sidecar()
         tmp = path.with_name(UPLOADED_FILE + ".tmp")
         size, digest = _prefix_digest(local[:count])
-        text = json.dumps({"count": count, "bytes": size, "sha256": digest})
+        text = json.dumps({"writer": self._token, "count": count, "bytes": size,
+                           "sha256": digest})
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             with tmp.open("w", encoding="ascii") as f:
@@ -285,15 +304,15 @@ class RunArtifacts:
             os.replace(tmp, path)
         except OSError as exc:
             raise ArtifactWriteError(
-                f"progress uploaded but upload count not saved: {exc}",
-                maybe_written=True) from exc
+                f"progress upload count not saved: {exc}", maybe_written=count > 0) from exc
 
     def reset_buffer(self) -> None:
         """Discard this run's local buffer and its upload sidecar, for an operator.
 
         Use only after inspecting the buffer (for example when ``flush_step`` refuses
         a sidecar that no longer matches it): every line not yet on the ref is lost.
-        Raises ``ArtifactWriteError`` when the files cannot be removed.
+        A fresh sidecar for this instance is written. Raises ``ArtifactWriteError``
+        when the files cannot be removed.
         """
         with self._lock:
             sidecar = self._sidecar()
@@ -303,7 +322,31 @@ class RunArtifacts:
                     p.unlink(missing_ok=True)
             except OSError as exc:
                 raise ArtifactWriteError(f"progress buffer not reset: {exc}") from exc
-            self._leftover = 0
+            self._write_settled([], 0)
+
+    # --------------------------------------------------------------- writer
+    def _writer_changes(self, snap) -> dict[str, bytes]:
+        """The writer token to write with an upload; raises when the run was taken over."""
+        path = self._ref_path(self.run_id, WRITER_FILE)
+        mine = (self._token + "\n").encode("ascii")
+        current = snap.files.get(path)
+        if current == mine:
+            return {}
+        if self._claimed:
+            raise WriterConflictError(
+                f"run {self.run_id} was taken over by another writer; "
+                "one run has one writer at a time")
+        return {path: mine}
+
+    def _update(self, fn: Callable[[Any], dict | None], message: str) -> None:
+        def wrapped(snap):
+            changes = fn(snap)
+            if not changes:
+                return None
+            return {**changes, **self._writer_changes(snap)}
+
+        _guarded(lambda: self.store.update(wrapped, retries=self.retries, message=message))
+        self._claimed = True
 
     # ------------------------------------------------------------- progress
     def append_progress(self, event: dict) -> None:
@@ -331,66 +374,48 @@ class RunArtifacts:
                 raise ArtifactWriteError(f"progress buffer not writable: {exc}") from exc
 
     def flush_step(self) -> int:
-        """Upload buffered progress lines not yet settled; call at every step end.
+        """Upload buffered progress lines not yet uploaded; call at every step end.
 
-        Returns the number of lines uploaded (stale leftover lines dropped are not
-        counted). Raises ``ArtifactWriteError`` when the upload fails (the lines stay
-        buffered); the step must not count as done.
+        Lines go after the ref's lines in append order. Returns the number of lines
+        uploaded. Raises ``ArtifactWriteError`` when the upload fails (the lines stay
+        buffered) and ``WriterConflictError`` when another instance took the run
+        over; the step must not count as done.
         """
         path = self._ref_path(self.run_id, PROGRESS_FILE)
         with self._lock:
-            local = self._local_lines(self.run_id)
+            local = self._local_lines()
             for line in local:
                 try:
-                    schemas.validate("progress-event", json.loads(line))
-                    _instant(json.loads(line)["at"])
+                    _check_event(json.loads(line))
                 except ValueError as exc:
                     raise ArtifactWriteError(f"progress buffer corrupt: {exc}") from exc
             settled = self._read_settled(local)
-            if settled == len(local):
+            new = local[settled:]
+            if not new:
                 return 0
-            split = max(settled, self._leftover)
-            leftover, fresh = local[settled:split], local[split:]
-            commit = self._run_commit or (_commit_of(fresh[0]) if fresh else None)
-            if commit is None:
-                return 0  # only leftover lines, and the run's commit is not known yet
-            uploaded = {"n": 0}
-
-            own = set(local)
 
             def fn(snap):
                 ref_lines = _ref_lines(snap.files.get(path, b""))
-                ref_ok = not ref_lines or _commit_of(ref_lines[-1]) == commit
-                kept = [l for l in leftover if _commit_of(l) == commit] if ref_ok else []
-                latest = _latest_by_key(ref_lines)
-                new = [l for l in kept + fresh if not _superseded(l, latest, own)]
-                uploaded["n"] = len(new)
-                if not new:
-                    return None
                 return {path: b"".join(line + b"\n" for line in ref_lines + new)}
 
-            _guarded(lambda: self.store.update(
-                fn, retries=self.retries, message=f"progress {self.run_id}"))
+            self._update(fn, f"progress {self.run_id}")
             self._write_settled(local, len(local))
-            return uploaded["n"]
+            return len(new)
 
     def resume_point(self, run_id: str, commit_sha: str) -> set[tuple[str, str]] | None:
         """``(step, target)`` pairs done for ``run_id`` on ``commit_sha``, or None.
 
         None means start over: no progress, the latest line is for another commit,
-        or the progress is unreadable. Reads the ref only, never the local buffer.
-        For this run's own id it also sets the run's commit (see "Leftover lines").
+        or the progress is unreadable. Reads the ref only, never the local buffer,
+        and orders lines by their position on the ref, never by ``at``.
         """
         path = self._ref_path(run_id, PROGRESS_FILE)
         with self._lock:
-            if check_run_id(run_id) == self.run_id:
-                self._run_commit = commit_sha
             snap = self.store.read()
         try:
             events = [json.loads(line) for line in _ref_lines(snap.files.get(path, b""))]
             for event in events:
-                schemas.validate("progress-event", event)
-                _instant(event["at"])
+                _check_event(event)
         except ValueError:
             return None
         if not events or events[-1]["commit_sha"] != commit_sha:
@@ -399,13 +424,10 @@ class RunArtifacts:
         for i, event in enumerate(events):
             if event["commit_sha"] != commit_sha:
                 start = i + 1
-        latest: dict[tuple[str, str, str], tuple[tuple[datetime, int], str]] = {}
-        for event in events[start:]:
-            key, when = _key_and_time(event)
-            if key not in latest or when >= latest[key][0]:  # ties: later ref line
-                latest[key] = (when, event["status"])
-        return {(step, target) for (_, step, target), (_, status) in latest.items()
-                if status == "done"}
+        latest: dict[tuple[str, str], str] = {}
+        for event in events[start:]:  # ref order: a later line wins
+            latest[(event["step"], event["target"])] = event["status"]
+        return {key for key, status in latest.items() if status == "done"}
 
     # ------------------------------------------------------------ artifacts
     def write_json(self, name: str, obj: dict) -> str:
@@ -413,7 +435,8 @@ class RunArtifacts:
 
         ``name`` must be one of ``ARTIFACTS`` and ``obj["run_id"]`` this run's id.
         Returns the path written. Raises ``ValueError`` (``SchemaError`` included)
-        before any write, and ``ArtifactWriteError`` when the write fails.
+        before any write, and ``ArtifactWriteError`` when the write fails
+        (``WriterConflictError`` when another instance took the run over).
         """
         if not isinstance(name, str) or name not in ARTIFACTS:
             raise ValueError(f"unknown run artifact: {name!r}")
@@ -423,7 +446,7 @@ class RunArtifacts:
             raise ValueError(f"{name}: run_id {obj.get('run_id')!r} is not this run's")
         path = self._ref_path(self.run_id, f"{name}.json")
         data = text.encode("utf-8")
-        _guarded(lambda: self.store.update(
-            lambda snap: None if snap.files.get(path) == data else {path: data},
-            retries=self.retries, message=f"artifact {self.run_id} {name}"))
+        with self._lock:
+            self._update(lambda snap: None if snap.files.get(path) == data else {path: data},
+                         f"artifact {self.run_id} {name}")
         return path

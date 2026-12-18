@@ -16,7 +16,8 @@ import pytest
 
 from agentic_bbtg import schemas
 from agentic_bbtg.gitstore import GitStoreError, RefStore
-from agentic_bbtg.progress import ARTIFACTS, ArtifactWriteError, RunArtifacts
+from agentic_bbtg.progress import (ARTIFACTS, ArtifactWriteError, RunArtifacts,
+                                   WriterConflictError)
 
 REF = "agentic-bbtg/records"
 SHA_A = "3f2a9c1"
@@ -138,7 +139,7 @@ def test_interrupted_run_keeps_lines_up_to_last_upload(bare_remote, tmp_path):
     assert nxt.resume_point("run-1", SHA_A) == {("collect", ""), ("generate", "A")}
 
 
-def test_restart_merges_local_buffer_left_by_interrupted_run(bare_remote, tmp_path):
+def test_restart_sets_leftover_buffer_aside_and_never_uploads_it(bare_remote, tmp_path):
     arts = _artifacts(bare_remote, tmp_path)
     arts.append_progress(_event("collect"))
     arts.flush_step()
@@ -146,12 +147,44 @@ def test_restart_merges_local_buffer_left_by_interrupted_run(bare_remote, tmp_pa
     del arts
 
     again = _artifacts(bare_remote, tmp_path, store="b")  # same buffer dir
-    # resume trusts the ref only: the buffered-but-unuploaded line does not count
+    run_dir = tmp_path / "buf" / "run-1"
+    aside = sorted(run_dir.glob("progress.leftover.*.jsonl"))
+    assert len(aside) == 1  # kept for inspection, with both lines
+    assert [json.loads(l)["step"] for l in aside[0].read_text().splitlines()] == [
+        "collect", "generate"]
+    assert not (run_dir / "progress.jsonl").exists()
+    # resume trusts the ref only: generate A re-runs
     assert again.resume_point("run-1", SHA_A) == {("collect", "")}
     again.append_progress(_event("generate", "B"))
-    again.flush_step()
+    assert again.flush_step() == 1
     assert [(e["step"], e["target"]) for e in _ref_lines(bare_remote, tmp_path)] == [
-        ("collect", ""), ("generate", "A"), ("generate", "B")]
+        ("collect", ""), ("generate", "B")]
+    assert aside[0].exists()  # still there, still not pushed
+
+
+def test_restart_deletes_a_fully_uploaded_buffer(bare_remote, tmp_path):
+    arts = _artifacts(bare_remote, tmp_path)
+    arts.append_progress(_event("collect"))
+    arts.flush_step()
+    del arts
+    _artifacts(bare_remote, tmp_path, store="b")
+    run_dir = tmp_path / "buf" / "run-1"
+    assert not list(run_dir.glob("progress.leftover.*"))
+    assert not (run_dir / "progress.jsonl").exists()
+
+
+def test_restart_sets_aside_a_buffer_whose_sidecar_does_not_match(bare_remote, tmp_path):
+    a = _artifacts(bare_remote, tmp_path)
+    a.append_progress(_event("collect"))
+    a.flush_step()
+    del a
+    path = tmp_path / "buf" / "run-1" / "progress.jsonl"
+    path.write_text(json.dumps(_event("plan"), separators=(",", ":")) + "\n")  # rewritten
+    b = _artifacts(bare_remote, tmp_path, store="b")
+    assert len(list((tmp_path / "buf" / "run-1").glob("progress.leftover.*.jsonl"))) == 1
+    b.append_progress(_event("generate", "X"))
+    assert b.flush_step() == 1
+    assert [e["step"] for e in _ref_lines(bare_remote, tmp_path)] == ["collect", "generate"]
 
 
 def test_identical_rerun_event_is_still_uploaded(bare_remote, tmp_path):
@@ -179,11 +212,26 @@ def test_resume_ignores_buffered_lines_whose_upload_failed(tmp_path):
 
     import subprocess
     subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    # the same instance resumes only after a successful flush
+    assert arts.resume_point("run-1", SHA_A) is None  # "done" never reached the ref
+    assert arts.flush_step() == 1
+    assert arts.resume_point("run-1", SHA_A) == {("generate", "A")}
+
+
+def test_done_line_left_by_a_failed_upload_is_lost_and_the_step_reruns(tmp_path):
+    remote = tmp_path / "later.git"
+    arts = RunArtifacts(RefStore(str(remote), REF, tmp_path / "w"), "run-1",
+                        buffer_dir=tmp_path / "buf")
+    arts.append_progress(_event("generate", "A"))
+    with pytest.raises(ArtifactWriteError):
+        arts.flush_step()
+
+    import subprocess
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
     again = RunArtifacts(RefStore(str(remote), REF, tmp_path / "w2"), "run-1",
                          buffer_dir=tmp_path / "buf")
-    assert again.resume_point("run-1", SHA_A) is None  # "done" never reached the ref
-    assert again.flush_step() == 1                     # a successful flush first
-    assert again.resume_point("run-1", SHA_A) == {("generate", "A")}
+    assert again.flush_step() == 0  # the earlier process's line is never uploaded
+    assert again.resume_point("run-1", SHA_A) is None  # so generate A re-runs
 
 
 def test_stale_buffer_does_not_overrule_newer_ref_commit(bare_remote, tmp_path):
@@ -201,7 +249,7 @@ def test_stale_buffer_does_not_overrule_newer_ref_commit(bare_remote, tmp_path):
     assert h1b.resume_point("run-1", SHA_A) is None
     assert h1b.resume_point("run-1", SHA_B) == {("collect", "")}
     h1b.append_progress(_event("plan", sha=SHA_B, at="2026-12-18T11:01:00+09:00"))
-    assert h1b.flush_step() == 1  # the stale commit-A lines are dropped, not pushed
+    assert h1b.flush_step() == 1  # the leftover commit-A lines were set aside, not pushed
     assert [(e["step"], e["commit_sha"]) for e in _ref_lines(bare_remote, tmp_path)] == [
         ("collect", SHA_B), ("plan", SHA_B)]
     assert h1b.flush_step() == 0  # and they stay dropped
@@ -220,13 +268,13 @@ def test_leftover_lines_dropped_when_ref_moved_to_another_commit(bare_remote, tm
     h1b = _artifacts(bare_remote, tmp_path, buf="b1", store="h1b")
     assert h1b.resume_point("run-1", SHA_A) is None  # the ref's latest line is commit B
     h1b.append_progress(_event("collect", sha=SHA_A, at="2026-12-18T12:00:00+09:00"))
-    assert h1b.flush_step() == 1  # only this instance's line; the leftover plan is dropped
+    assert h1b.flush_step() == 1  # only this instance's line; the leftover plan is set aside
     assert [(e["step"], e["commit_sha"]) for e in _ref_lines(bare_remote, tmp_path)] == [
         ("collect", SHA_A), ("collect", SHA_B), ("collect", SHA_A)]
 
 
-def test_same_commit_stale_leftover_does_not_overrule_newer_ref(bare_remote, tmp_path):
-    """A leftover line older than another host's line for the same target is dropped."""
+def test_same_commit_leftover_does_not_overrule_newer_ref(bare_remote, tmp_path):
+    """A leftover line is never uploaded, so it cannot hide another host's later failure."""
     h1 = RunArtifacts(RefStore(str(tmp_path / "missing.git"), REF, tmp_path / "w1"),
                       "run-1", buffer_dir=tmp_path / "b1")
     h1.append_progress(_event("generate", "A", at="2026-12-18T10:00:00+09:00"))
@@ -240,37 +288,24 @@ def test_same_commit_stale_leftover_does_not_overrule_newer_ref(bare_remote, tmp
 
     h1b = _artifacts(bare_remote, tmp_path, buf="b1", store="h1b")
     assert h1b.resume_point("run-1", SHA_A) == set()
-    assert h1b.flush_step() == 0  # the stale "done" is dropped, not pushed
+    assert h1b.flush_step() == 0  # the leftover "done" is set aside, not pushed
     assert [e["status"] for e in _ref_lines(bare_remote, tmp_path)] == ["failed"]
     assert h1b.resume_point("run-1", SHA_A) == set()
-    assert h1b.flush_step() == 0  # and it stays dropped
+    assert h1b.flush_step() == 0  # and it stays aside
 
 
-def test_fresh_line_tied_with_another_hosts_line_is_dropped(bare_remote, tmp_path):
-    h1 = _artifacts(bare_remote, tmp_path, buf="b1", store="h1")
-    h2 = _artifacts(bare_remote, tmp_path, buf="b2", store="h2")
-    h2.append_progress(_event("generate", "A", status="failed"))
-    h2.flush_step()
-    h1.append_progress(_event("generate", "A"))   # same `at`: the ref's line wins
-    h1.append_progress(_event("generate", "B"))
-    assert h1.flush_step() == 1
-    assert [(e["target"], e["status"]) for e in _ref_lines(bare_remote, tmp_path)] == [
-        ("A", "failed"), ("B", "done")]
-
-
-def test_resume_uses_latest_line_by_time_not_position(bare_remote, tmp_path):
+def test_resume_orders_lines_by_ref_position_not_time(bare_remote, tmp_path):
     store = _store(bare_remote, tmp_path, "w")
     lines = [_event("generate", "A", status="failed", at="2026-12-18T10:05:00+09:00"),
-             _event("generate", "A", at="2026-12-18T10:00:00+09:00"),     # older, later in ref
-             _event("generate", "B", at="2026-12-18T01:00:00Z"),          # 10:00+09:00
+             _event("generate", "A", at="2026-12-18T10:00:00+09:00"),     # older `at`, later line
+             _event("generate", "B", at="2026-12-18T10:09:00+09:00"),
              _event("generate", "B", status="failed", at="2026-12-18T10:00:00+09:00"),
-             _event("generate", "C", status="failed", at="2026-12-18T10:00:00.5+09:00"),
-             _event("generate", "C", at="2026-12-18T10:00:01+09:00")]
+             _event("generate", "C", status="failed", at="2026-12-18T10:00:00+09:00"),
+             _event("generate", "C", at="2026-12-18T10:00:00+09:00")]
     data = "".join(json.dumps(e) + "\n" for e in lines).encode()
     store.commit_and_push(None, {"runs/run-1/progress.jsonl": data}, "seed")
     arts = _artifacts(bare_remote, tmp_path)
-    # A: failed is newer; B: a tie, so ref order decides (failed); C: done is newer
-    assert arts.resume_point("run-1", SHA_A) == {("generate", "C")}
+    assert arts.resume_point("run-1", SHA_A) == {("generate", "A"), ("generate", "C")}
 
 
 def test_resume_counts_only_the_latest_attempt_on_the_commit(bare_remote, tmp_path):
@@ -285,20 +320,33 @@ def test_resume_counts_only_the_latest_attempt_on_the_commit(bare_remote, tmp_pa
     assert arts.resume_point("run-1", SHA_A) == {("collect", "")}
 
 
+def test_resume_latest_attempt_uses_its_own_last_status(bare_remote, tmp_path):
+    """History A, B, A: in the second A attempt the last line per target decides."""
+    store = _store(bare_remote, tmp_path, "w")
+    lines = [_event("generate", "X", sha=SHA_A), _event("generate", "Y", sha=SHA_A),
+             _event("collect", sha=SHA_B),
+             _event("generate", "X", status="failed", sha=SHA_A),
+             _event("generate", "Y", status="failed", sha=SHA_A),
+             _event("generate", "Y", sha=SHA_A)]
+    data = "".join(json.dumps(e) + "\n" for e in lines).encode()
+    store.commit_and_push(None, {"runs/run-1/progress.jsonl": data}, "seed")
+    arts = _artifacts(bare_remote, tmp_path)
+    assert arts.resume_point("run-1", SHA_A) == {("generate", "Y")}
+
+
 def test_buffer_lost_with_counter_kept_fails_closed(bare_remote, tmp_path):
     """A settled count that no longer matches the buffer must not skip new lines."""
     a = _artifacts(bare_remote, tmp_path)
     a.append_progress(_event("collect"))
     a.append_progress(_event("plan"))
     a.flush_step()
-    del a
     (tmp_path / "buf" / "run-1" / "progress.jsonl").unlink()  # count (2) stays
-    b = _artifacts(bare_remote, tmp_path, store="b")
-    b.resume_point("run-1", SHA_A)
-    b.append_progress(_event("generate", "X"))
-    b.append_progress(_event("generate", "Y"))
+    a.append_progress(_event("generate", "X"))
+    with pytest.raises(ArtifactWriteError, match="shorter"):
+        a.flush_step()
+    a.append_progress(_event("generate", "Y"))
     with pytest.raises(ArtifactWriteError, match="does not match"):
-        b.flush_step()
+        a.flush_step()
     assert [e["step"] for e in _ref_lines(bare_remote, tmp_path)] == ["collect", "plan"]
 
 
@@ -355,7 +403,8 @@ def test_reset_buffer_discards_buffer_and_counter(bare_remote, tmp_path):
 
     a.reset_buffer()  # an operator, after inspecting the buffer
     assert not (tmp_path / "buf" / "run-1" / "progress.jsonl").exists()
-    assert not (tmp_path / "buf" / "run-1" / "progress.uploaded").exists()
+    assert json.loads((tmp_path / "buf" / "run-1" / "progress.uploaded").read_text())[
+        "count"] == 0  # a fresh sidecar
     assert a.flush_step() == 0  # the discarded "plan" line is gone for good
     a.append_progress(_event("generate", "A"))
     assert a.flush_step() == 1
@@ -364,7 +413,7 @@ def test_reset_buffer_discards_buffer_and_counter(bare_remote, tmp_path):
     assert a.flush_step() == 0
 
 
-def test_partial_last_line_from_crash_is_dropped(bare_remote, tmp_path):
+def test_partial_last_line_from_crash_is_set_aside(bare_remote, tmp_path):
     arts = _artifacts(bare_remote, tmp_path)
     arts.append_progress(_event("collect"))
     path = tmp_path / "buf" / "run-1" / "progress.jsonl"
@@ -373,10 +422,12 @@ def test_partial_last_line_from_crash_is_dropped(bare_remote, tmp_path):
     del arts
 
     again = _artifacts(bare_remote, tmp_path, store="b")
+    aside = list((tmp_path / "buf" / "run-1").glob("progress.leftover.*.jsonl"))
+    assert len(aside) == 1 and aside[0].read_text().endswith('"step": "gen')  # kept as is
     again.append_progress(_event("plan"))
     again.flush_step()
-    assert [e["step"] for e in _ref_lines(bare_remote, tmp_path)] == ["collect", "plan"]
-    assert again.resume_point("run-1", SHA_A) == {("collect", ""), ("plan", "")}
+    assert [e["step"] for e in _ref_lines(bare_remote, tmp_path)] == ["plan"]
+    assert again.resume_point("run-1", SHA_A) == {("plan", "")}  # collect re-runs
 
 
 def test_corrupt_progress_on_ref_means_start_over(bare_remote, tmp_path):
@@ -463,6 +514,109 @@ def test_resume_read_failure_raises(tmp_path):
                         "run-1", buffer_dir=tmp_path / "buf")
     with pytest.raises(GitStoreError):
         arts.resume_point("run-1", SHA_A)
+
+
+# ------------------------------------------- ordering never depends on clocks
+def test_skew_fast_host_done_does_not_hide_a_later_failure(bare_remote, tmp_path):
+    """Host F's clock runs 10 min fast; host S re-runs X later and it fails."""
+    f = _artifacts(bare_remote, tmp_path, buf="bf", store="f")
+    f.append_progress(_event("generate", "X", at="2026-12-18T10:10:00Z"))
+    f.flush_step()
+    s = _artifacts(bare_remote, tmp_path, buf="bs", store="s")
+    s.append_progress(_event("generate", "X", status="failed", at="2026-12-18T10:05:00Z"))
+    assert s.flush_step() == 1
+    assert [e["status"] for e in _ref_lines(bare_remote, tmp_path)] == ["done", "failed"]
+    assert s.resume_point("run-1", SHA_A) == set()  # the latest attempt failed: re-run
+
+
+def test_skew_fast_host_failure_does_not_drop_a_later_done(bare_remote, tmp_path):
+    f = _artifacts(bare_remote, tmp_path, buf="bf", store="f")
+    f.append_progress(_event("generate", "X", status="failed", at="2026-12-18T10:10:00Z"))
+    f.flush_step()
+    s = _artifacts(bare_remote, tmp_path, buf="bs", store="s")
+    s.append_progress(_event("generate", "X", at="2026-12-18T10:05:00Z"))
+    assert s.flush_step() == 1  # the done line reaches the ref
+    assert s.resume_point("run-1", SHA_A) == {("generate", "X")}
+
+
+def test_earlier_attempt_leftover_never_lands_in_the_latest_attempt(bare_remote, tmp_path):
+    h1 = RunArtifacts(RefStore(str(tmp_path / "missing.git"), REF, tmp_path / "w1"),
+                      "run-1", buffer_dir=tmp_path / "b1")
+    h1.append_progress(_event("generate", "X", at="2026-12-18T10:00:00Z"))
+    with pytest.raises(ArtifactWriteError):
+        h1.flush_step()
+    h2 = _artifacts(bare_remote, tmp_path, buf="b2", store="h2")
+    h2.append_progress(_event("collect", sha=SHA_B, at="2026-12-18T11:00:00Z"))
+    h2.flush_step()
+    h3 = _artifacts(bare_remote, tmp_path, buf="b3", store="h3")  # attempt 3 on A
+    h3.append_progress(_event("collect", at="2026-12-18T12:00:00Z"))
+    h3.flush_step()
+
+    h1b = _artifacts(bare_remote, tmp_path, buf="b1", store="h1b")
+    assert h1b.flush_step() == 0
+    assert h1b.resume_point("run-1", SHA_A) == {("collect", "")}  # generate X re-runs
+
+
+def test_same_host_clock_stepping_back_keeps_append_order(bare_remote, tmp_path):
+    a = _artifacts(bare_remote, tmp_path)
+    a.append_progress(_event("generate", "X", at="2026-12-18T10:05:00Z"))
+    a.flush_step()
+    a.append_progress(_event("generate", "X", status="failed", at="2026-12-18T10:03:00Z"))
+    a.flush_step()
+    assert a.resume_point("run-1", SHA_A) == set()
+
+
+# ------------------------------------------------------------------ one writer
+def test_first_upload_writes_the_writer_token(bare_remote, tmp_path):
+    a = _artifacts(bare_remote, tmp_path)
+    a.append_progress(_event("collect"))
+    a.flush_step()
+    token = _store(bare_remote, tmp_path, "r").read().files["runs/run-1/writer"]
+    a.append_progress(_event("plan"))
+    a.flush_step()
+    a.write_json("gates", VALID["gates"])
+    assert _store(bare_remote, tmp_path, "r2").read().files["runs/run-1/writer"] == token
+
+
+def test_newer_writer_takes_the_run_over_and_fences_the_older(bare_remote, tmp_path):
+    old = _artifacts(bare_remote, tmp_path, buf="b1", store="old")
+    old.append_progress(_event("collect"))
+    old.flush_step()
+    new = _artifacts(bare_remote, tmp_path, buf="b2", store="new")  # e.g. a restart
+    new.append_progress(_event("plan"))
+    assert new.flush_step() == 1  # takes the run over
+    old.append_progress(_event("generate", "X"))
+    with pytest.raises(WriterConflictError):
+        old.flush_step()
+    with pytest.raises(WriterConflictError):
+        old.write_json("gates", VALID["gates"])
+    assert isinstance(WriterConflictError("x"), ArtifactWriteError)
+    assert [e["step"] for e in _ref_lines(bare_remote, tmp_path)] == ["collect", "plan"]
+    new.append_progress(_event("generate", "Y"))
+    assert new.flush_step() == 1
+
+
+def test_writer_that_took_over_by_artifact_fences_older_progress(bare_remote, tmp_path):
+    old = _artifacts(bare_remote, tmp_path, buf="b1", store="old")
+    old.append_progress(_event("collect"))
+    old.flush_step()
+    new = _artifacts(bare_remote, tmp_path, buf="b2", store="new")
+    new.write_json("plan", VALID["plan"])
+    old.append_progress(_event("plan"))
+    with pytest.raises(WriterConflictError):
+        old.flush_step()
+
+
+def test_second_instance_on_same_buffer_dir_fences_the_first(bare_remote, tmp_path):
+    first = _artifacts(bare_remote, tmp_path, store="a")
+    first.append_progress(_event("collect"))
+    first.flush_step()
+    first.append_progress(_event("generate", "X", status="failed"))
+    _artifacts(bare_remote, tmp_path, store="b")  # sets first's buffer aside
+    first.append_progress(_event("generate", "Y"))
+    with pytest.raises(ArtifactWriteError, match="taken over"):
+        first.flush_step()
+    assert [e["step"] for e in _ref_lines(bare_remote, tmp_path)] == ["collect"]
 
 
 # ---------------------------------------------------------------- json artifacts
