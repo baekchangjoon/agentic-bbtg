@@ -1,0 +1,333 @@
+"""Run artifacts and resumable progress on the records ref (Task 7).
+
+Spec '중간 산출물과 시각화': every run keeps ``runs/<run-id>/`` on the records ref
+``agentic-bbtg/records``. progress.jsonl gets one line per finished step and target,
+each with ``commit_sha``; the next run resumes only on the same commit. Lines go to
+a local buffer file first (flush + fsync per line) and up to the ref at step end.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from pathlib import Path
+
+import pytest
+
+from agentic_bbtg import schemas
+from agentic_bbtg.gitstore import GitStoreError, RefStore
+from agentic_bbtg.progress import ARTIFACTS, ArtifactWriteError, RunArtifacts
+
+REF = "agentic-bbtg/records"
+SHA_A = "3f2a9c1"
+SHA_B = "9d8e7f6"
+
+
+def _store(remote: str, tmp_path: Path, name: str = "a") -> RefStore:
+    return RefStore(remote, REF, tmp_path / f"w-{name}", jitter_ms=5)
+
+
+def _event(step: str, target: str = "", status: str = "done", sha: str = SHA_A,
+           at: str = "2026-12-18T10:00:00+09:00", **kw) -> dict:
+    return {"commit_sha": sha, "step": step, "target": target, "status": status, "at": at, **kw}
+
+
+def _artifacts(remote: str, tmp_path: Path, run_id: str = "run-1", buf: str = "buf",
+               store: str = "a") -> RunArtifacts:
+    return RunArtifacts(_store(remote, tmp_path, store), run_id, buffer_dir=tmp_path / buf)
+
+
+def _ref_lines(remote: str, tmp_path: Path, run_id: str = "run-1") -> list[dict]:
+    files = _store(remote, tmp_path, "reader").read().files
+    raw = files.get(f"runs/{run_id}/progress.jsonl", b"").decode()
+    return [json.loads(line) for line in raw.splitlines()]
+
+
+# ------------------------------------------------------------- progress.jsonl
+def test_append_buffers_locally_and_flush_uploads_to_records_ref(bare_remote, tmp_path):
+    arts = _artifacts(bare_remote, tmp_path)
+    arts.append_progress(_event("collect"))
+    arts.append_progress(_event("generate", "OrderController#create"))
+
+    local = (tmp_path / "buf" / "run-1" / "progress.jsonl").read_text().splitlines()
+    assert [json.loads(l)["step"] for l in local] == ["collect", "generate"]
+    assert _store(bare_remote, tmp_path, "r0").read().sha is None  # nothing pushed per line
+
+    arts.flush_step()
+    assert _ref_lines(bare_remote, tmp_path) == [
+        _event("collect"), _event("generate", "OrderController#create")]
+    for line in _ref_lines(bare_remote, tmp_path):
+        schemas.validate("progress-event", line)
+
+
+def test_flush_is_idempotent_and_appends_only_new_lines(bare_remote, tmp_path):
+    arts = _artifacts(bare_remote, tmp_path)
+    arts.append_progress(_event("collect"))
+    arts.flush_step()
+    sha = _store(bare_remote, tmp_path, "r1").read().sha
+    arts.flush_step()  # nothing new: no write
+    assert _store(bare_remote, tmp_path, "r2").read().sha == sha
+    arts.append_progress(_event("plan"))
+    arts.flush_step()
+    assert [e["step"] for e in _ref_lines(bare_remote, tmp_path)] == ["collect", "plan"]
+
+
+def test_resume_on_same_commit_returns_done_steps(bare_remote, tmp_path):
+    arts = _artifacts(bare_remote, tmp_path)
+    arts.append_progress(_event("collect"))
+    arts.append_progress(_event("generate", "A"))
+    arts.append_progress(_event("generate", "B", status="failed"))
+    arts.append_progress(_event("generate", "C", status="abandoned"))
+    arts.flush_step()
+
+    later = _artifacts(bare_remote, tmp_path, buf="other-host", store="b")
+    assert later.resume_point("run-1", SHA_A) == {("collect", ""), ("generate", "A")}
+
+
+def test_resume_uses_latest_status_per_step_and_target(bare_remote, tmp_path):
+    arts = _artifacts(bare_remote, tmp_path)
+    arts.append_progress(_event("generate", "A", status="failed"))
+    arts.append_progress(_event("generate", "A"))              # retried, done
+    arts.append_progress(_event("generate", "B"))
+    arts.append_progress(_event("generate", "B", status="failed"))  # redone, failed
+    arts.flush_step()
+    assert arts.resume_point("run-1", SHA_A) == {("generate", "A")}
+
+
+def test_commit_changed_means_start_over(bare_remote, tmp_path):
+    arts = _artifacts(bare_remote, tmp_path)
+    arts.append_progress(_event("collect"))
+    arts.flush_step()
+    assert arts.resume_point("run-1", SHA_B) is None
+
+
+def test_latest_commit_decides_when_lines_mix_commits(bare_remote, tmp_path):
+    arts = _artifacts(bare_remote, tmp_path)
+    arts.append_progress(_event("collect", sha=SHA_A))
+    arts.append_progress(_event("collect", sha=SHA_B))
+    arts.append_progress(_event("plan", sha=SHA_B))
+    arts.flush_step()
+    assert arts.resume_point("run-1", SHA_A) is None  # older commit is stale
+    assert arts.resume_point("run-1", SHA_B) == {("collect", ""), ("plan", "")}
+
+
+def test_no_progress_is_none(bare_remote, tmp_path):
+    arts = _artifacts(bare_remote, tmp_path)
+    assert arts.resume_point("run-1", SHA_A) is None
+    assert arts.resume_point("never-ran", SHA_A) is None
+
+
+def test_progress_without_done_is_empty_set(bare_remote, tmp_path):
+    arts = _artifacts(bare_remote, tmp_path)
+    arts.append_progress(_event("collect", status="failed"))
+    arts.flush_step()
+    assert arts.resume_point("run-1", SHA_A) == set()
+
+
+def test_interrupted_run_keeps_lines_up_to_last_upload(bare_remote, tmp_path):
+    """Lines are not pushed one by one: a run cut off keeps what the last step end uploaded."""
+    arts = _artifacts(bare_remote, tmp_path, buf="lost-runner")
+    arts.append_progress(_event("collect"))
+    arts.append_progress(_event("generate", "A"))
+    arts.flush_step()
+    arts.append_progress(_event("generate", "B"))  # cut off before the step end
+    del arts
+
+    # The runner and its local buffer are gone; the next run sees the ref only.
+    nxt = _artifacts(bare_remote, tmp_path, buf="fresh-runner", store="b")
+    assert nxt.resume_point("run-1", SHA_A) == {("collect", ""), ("generate", "A")}
+
+
+def test_restart_merges_local_buffer_left_by_interrupted_run(bare_remote, tmp_path):
+    arts = _artifacts(bare_remote, tmp_path)
+    arts.append_progress(_event("collect"))
+    arts.flush_step()
+    arts.append_progress(_event("generate", "A"))  # buffered, never uploaded
+    del arts
+
+    again = _artifacts(bare_remote, tmp_path, store="b")  # same buffer dir
+    assert again.resume_point("run-1", SHA_A) == {("collect", ""), ("generate", "A")}
+    again.append_progress(_event("generate", "B"))
+    again.flush_step()
+    assert [(e["step"], e["target"]) for e in _ref_lines(bare_remote, tmp_path)] == [
+        ("collect", ""), ("generate", "A"), ("generate", "B")]
+
+
+def test_partial_last_line_from_crash_is_dropped(bare_remote, tmp_path):
+    arts = _artifacts(bare_remote, tmp_path)
+    arts.append_progress(_event("collect"))
+    path = tmp_path / "buf" / "run-1" / "progress.jsonl"
+    with path.open("a") as f:
+        f.write('{"commit_sha": "3f2a9c1", "step": "gen')  # killed mid-write
+    del arts
+
+    again = _artifacts(bare_remote, tmp_path, store="b")
+    again.append_progress(_event("plan"))
+    again.flush_step()
+    assert [e["step"] for e in _ref_lines(bare_remote, tmp_path)] == ["collect", "plan"]
+    assert again.resume_point("run-1", SHA_A) == {("collect", ""), ("plan", "")}
+
+
+def test_corrupt_progress_on_ref_means_start_over(bare_remote, tmp_path):
+    store = _store(bare_remote, tmp_path, "w")
+    good = json.dumps(_event("collect"))
+    store.commit_and_push(None, {"runs/run-1/progress.jsonl": f"{good}\nnot json\n".encode()},
+                          "hand edit")
+    arts = _artifacts(bare_remote, tmp_path)
+    assert arts.resume_point("run-1", SHA_A) is None
+
+
+@pytest.mark.parametrize("bad", [
+    {},
+    _event("collect", status="running"),
+    _event("Collect"),
+    _event("collect", at="yesterday"),
+    _event("collect", extra="x"),
+    {k: v for k, v in _event("collect").items() if k != "commit_sha"},
+])
+def test_append_rejects_events_outside_schema(bare_remote, tmp_path, bad):
+    arts = _artifacts(bare_remote, tmp_path)
+    with pytest.raises(schemas.SchemaError):
+        arts.append_progress(bad)
+    path = tmp_path / "buf" / "run-1" / "progress.jsonl"
+    assert not path.exists() or path.read_text() == ""
+
+
+def test_append_rejects_non_json_values(bare_remote, tmp_path):
+    arts = _artifacts(bare_remote, tmp_path)
+    with pytest.raises(ValueError):
+        arts.append_progress(_event("collect", detail=object()))
+
+
+def test_concurrent_runs_flush_to_shared_ref_without_loss(bare_remote, tmp_path):
+    errors: list[BaseException] = []
+
+    def run(i: int) -> None:
+        try:
+            arts = _artifacts(bare_remote, tmp_path, run_id=f"run-{i}", buf=f"b{i}",
+                              store=f"s{i}")
+            for step in ("collect", "plan", "generate"):
+                arts.append_progress(_event(step))
+                arts.flush_step()
+            arts.write_json("plan", {"run_id": f"run-{i}", "actions": []})
+        except BaseException as exc:  # pragma: no cover - reported below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors
+    files = _store(bare_remote, tmp_path, "final").read().files
+    for i in range(4):
+        assert [e["step"] for e in _ref_lines(bare_remote, tmp_path, f"run-{i}")] == [
+            "collect", "plan", "generate"]
+        assert f"runs/run-{i}/plan.json" in files
+
+
+def test_flush_keeps_other_files_on_records_ref(bare_remote, tmp_path):
+    store = _store(bare_remote, tmp_path, "w")
+    store.commit_and_push(None, {"decisions/index.json": b"{}", "backlog.json": b"[]"}, "seed")
+    arts = _artifacts(bare_remote, tmp_path)
+    arts.append_progress(_event("collect"))
+    arts.flush_step()
+    files = _store(bare_remote, tmp_path, "r").read().files
+    assert files["decisions/index.json"] == b"{}" and files["backlog.json"] == b"[]"
+
+
+def test_upload_failure_raises(tmp_path):
+    arts = RunArtifacts(RefStore(str(tmp_path / "missing.git"), REF, tmp_path / "w"),
+                        "run-1", buffer_dir=tmp_path / "buf")
+    arts.append_progress(_event("collect"))
+    with pytest.raises(ArtifactWriteError):
+        arts.flush_step()
+    # the line stays buffered for the next try
+    assert (tmp_path / "buf" / "run-1" / "progress.jsonl").read_text().count("\n") == 1
+
+
+def test_resume_read_failure_raises(tmp_path):
+    arts = RunArtifacts(RefStore(str(tmp_path / "missing.git"), REF, tmp_path / "w"),
+                        "run-1", buffer_dir=tmp_path / "buf")
+    with pytest.raises(GitStoreError):
+        arts.resume_point("run-1", SHA_A)
+
+
+# ---------------------------------------------------------------- json artifacts
+VALID = {
+    "context": {"run_id": "run-1", "commit_sha": SHA_A, "trigger": "pr",
+                "requester": "member", "gaps": []},
+    "plan": {"run_id": "run-1", "actions": [{"rank": 1, "kind": "generate",
+                                              "targets": ["OrderController#create"]}]},
+    "input-matrix": {"run_id": "run-1", "commit_sha": SHA_A, "entries": []},
+    "gates": {"run_id": "run-1", "targets": []},
+    "cost": {"run_id": "run-1", "trigger": "pr", "totals": {"usd": 0.4},
+             "caps": {"usd": 5}, "cap_reached": None},
+}
+
+
+def test_artifact_names_are_the_spec_files():
+    assert set(ARTIFACTS) == {"context", "plan", "input-matrix", "gates", "cost"}
+
+
+@pytest.mark.parametrize("name", sorted(VALID))
+def test_write_json_writes_validated_artifact(bare_remote, tmp_path, name):
+    arts = _artifacts(bare_remote, tmp_path)
+    path = arts.write_json(name, VALID[name])
+    assert path == f"runs/run-1/{name}.json"
+    files = _store(bare_remote, tmp_path, "r").read().files
+    assert json.loads(files[path]) == VALID[name]
+
+
+@pytest.mark.parametrize("name", sorted(VALID))
+def test_write_json_rejects_object_outside_schema(bare_remote, tmp_path, name):
+    arts = _artifacts(bare_remote, tmp_path)
+    bad = {**VALID[name], "run_id": ""}
+    with pytest.raises(schemas.SchemaError):
+        arts.write_json(name, bad)
+    assert _store(bare_remote, tmp_path, "r").read().sha is None
+
+
+def test_write_json_rejects_other_runs_object(bare_remote, tmp_path):
+    arts = _artifacts(bare_remote, tmp_path)
+    with pytest.raises(ValueError):
+        arts.write_json("plan", {**VALID["plan"], "run_id": "run-2"})
+
+
+@pytest.mark.parametrize("name", ["backlog", "progress", "../plan", "plan.json", "runs/x",
+                                  "decision-record", "", "PLAN"])
+def test_write_json_rejects_unknown_names(bare_remote, tmp_path, name):
+    arts = _artifacts(bare_remote, tmp_path)
+    with pytest.raises(ValueError):
+        arts.write_json(name, VALID["plan"])
+
+
+def test_write_json_overwrites_same_artifact(bare_remote, tmp_path):
+    arts = _artifacts(bare_remote, tmp_path)
+    arts.write_json("gates", VALID["gates"])
+    newer = {"run_id": "run-1", "targets": []}
+    arts.write_json("gates", newer)
+    files = _store(bare_remote, tmp_path, "r").read().files
+    assert json.loads(files["runs/run-1/gates.json"]) == newer
+
+
+def test_write_json_failure_raises(tmp_path):
+    arts = RunArtifacts(RefStore(str(tmp_path / "missing.git"), REF, tmp_path / "w"),
+                        "run-1", buffer_dir=tmp_path / "buf")
+    with pytest.raises(ArtifactWriteError):
+        arts.write_json("gates", VALID["gates"])
+
+
+# ----------------------------------------------------------------- run id paths
+@pytest.mark.parametrize("run_id", ["", "..", "../x", "a/b", ".hidden", "a\nb", "a..b",
+                                    "x" * 201, None])
+def test_run_id_that_could_escape_is_rejected(bare_remote, tmp_path, run_id):
+    with pytest.raises(ValueError):
+        RunArtifacts(_store(bare_remote, tmp_path), run_id, buffer_dir=tmp_path / "buf")
+
+
+@pytest.mark.parametrize("run_id", ["../x", "a/b", ""])
+def test_resume_point_rejects_escaping_run_id(bare_remote, tmp_path, run_id):
+    arts = _artifacts(bare_remote, tmp_path)
+    with pytest.raises(ValueError):
+        arts.resume_point(run_id, SHA_A)
