@@ -146,11 +146,83 @@ def test_restart_merges_local_buffer_left_by_interrupted_run(bare_remote, tmp_pa
     del arts
 
     again = _artifacts(bare_remote, tmp_path, store="b")  # same buffer dir
-    assert again.resume_point("run-1", SHA_A) == {("collect", ""), ("generate", "A")}
+    # resume trusts the ref only: the buffered-but-unuploaded line does not count
+    assert again.resume_point("run-1", SHA_A) == {("collect", "")}
     again.append_progress(_event("generate", "B"))
     again.flush_step()
     assert [(e["step"], e["target"]) for e in _ref_lines(bare_remote, tmp_path)] == [
         ("collect", ""), ("generate", "A"), ("generate", "B")]
+
+
+def test_identical_rerun_event_is_still_uploaded(bare_remote, tmp_path):
+    """Uploaded lines are tracked by position, not text: a retry in the same second counts."""
+    arts = _artifacts(bare_remote, tmp_path)
+    arts.append_progress(_event("generate", "A", status="failed"))
+    assert arts.flush_step() == 1
+    arts.append_progress(_event("generate", "A"))
+    assert arts.flush_step() == 1
+    arts.append_progress(_event("generate", "A", status="failed"))  # same bytes as line 1
+    assert arts.flush_step() == 1
+    assert [e["status"] for e in _ref_lines(bare_remote, tmp_path)] == [
+        "failed", "done", "failed"]
+    assert arts.resume_point("run-1", SHA_A) == set()  # the latest attempt failed
+    assert arts.flush_step() == 0
+
+
+def test_resume_ignores_buffered_lines_whose_upload_failed(tmp_path):
+    remote = tmp_path / "later.git"  # not there yet: the upload fails
+    arts = RunArtifacts(RefStore(str(remote), REF, tmp_path / "w"), "run-1",
+                        buffer_dir=tmp_path / "buf")
+    arts.append_progress(_event("generate", "A"))
+    with pytest.raises(ArtifactWriteError):
+        arts.flush_step()
+
+    import subprocess
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    again = RunArtifacts(RefStore(str(remote), REF, tmp_path / "w2"), "run-1",
+                         buffer_dir=tmp_path / "buf")
+    assert again.resume_point("run-1", SHA_A) is None  # "done" never reached the ref
+    assert again.flush_step() == 1                     # a successful flush first
+    assert again.resume_point("run-1", SHA_A) == {("generate", "A")}
+
+
+def test_stale_buffer_does_not_overrule_newer_ref_commit(bare_remote, tmp_path):
+    # host 1 buffered lines for commit A and never uploaded them
+    h1 = RunArtifacts(RefStore(str(tmp_path / "missing.git"), REF, tmp_path / "w"),
+                      "run-1", buffer_dir=tmp_path / "b1")
+    h1.append_progress(_event("collect", sha=SHA_A))
+    h1.append_progress(_event("plan", sha=SHA_A))
+    # the ref already has progress for the newer commit B
+    h2 = _artifacts(bare_remote, tmp_path, buf="b2", store="h2")
+    h2.append_progress(_event("collect", sha=SHA_B, at="2026-12-18T11:00:00+09:00"))
+    h2.flush_step()
+
+    h1b = _artifacts(bare_remote, tmp_path, buf="b1", store="h1b")
+    assert h1b.resume_point("run-1", SHA_A) is None
+    assert h1b.resume_point("run-1", SHA_B) == {("collect", "")}
+    h1b.append_progress(_event("plan", sha=SHA_B, at="2026-12-18T11:01:00+09:00"))
+    assert h1b.flush_step() == 1  # the stale commit-A lines are dropped, not pushed
+    assert [(e["step"], e["commit_sha"]) for e in _ref_lines(bare_remote, tmp_path)] == [
+        ("collect", SHA_B), ("plan", SHA_B)]
+    assert h1b.flush_step() == 0  # and they stay dropped
+
+
+def test_leftover_lines_dropped_when_ref_moved_to_another_commit(bare_remote, tmp_path):
+    h1 = _artifacts(bare_remote, tmp_path, buf="b1", store="h1")
+    h1.append_progress(_event("collect", sha=SHA_A))
+    h1.flush_step()
+    h1.append_progress(_event("plan", sha=SHA_A))  # buffered, never uploaded
+    del h1
+    h2 = _artifacts(bare_remote, tmp_path, buf="b2", store="h2")
+    h2.append_progress(_event("collect", sha=SHA_B))
+    h2.flush_step()
+
+    h1b = _artifacts(bare_remote, tmp_path, buf="b1", store="h1b")
+    assert h1b.resume_point("run-1", SHA_A) is None  # the ref's latest line is commit B
+    h1b.append_progress(_event("collect", sha=SHA_A, at="2026-12-18T12:00:00+09:00"))
+    assert h1b.flush_step() == 1  # only this instance's line; the leftover plan is dropped
+    assert [(e["step"], e["commit_sha"]) for e in _ref_lines(bare_remote, tmp_path)] == [
+        ("collect", SHA_A), ("collect", SHA_B), ("collect", SHA_A)]
 
 
 def test_partial_last_line_from_crash_is_dropped(bare_remote, tmp_path):
