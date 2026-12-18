@@ -1,0 +1,143 @@
+# Built-in defaults (spec rev 142 '설정 파일'). Layers, later wins:
+# defaults < org policy < repo agentic-bbtg.yaml < env < args.
+# Org policy may change anything; the other layers may only be stricter
+# than defaults+org (see STRICTNESS in load.py). Example values only.
+runtime:
+  default: kiro                 # runners의 키 중 하나: kiro | opencode | claude-acp | local-http | bedrock | headless
+  json_retries: 2               # 응답이 스키마에 맞지 않으면 다시 묻는 횟수
+  fallback: none                # kiro 인증 실패 때 넘어갈 실행기 키. 비용이 달라 기본은 끔 (3차)
+  runners:
+    kiro:                       # ACP
+      command: ["kiro-cli", "acp"]
+      model: ""                 # 비우면 Kiro 기본 모델
+      api_key_env: KIRO_API_KEY # ACP 모드에서 통하는지는 0단계 확인
+    opencode:                   # ACP
+      command: ["opencode", "acp"]
+      model: ""
+    claude-acp:                 # ACP, 선택 실행기. Anthropic API 전용
+      command: ["claude-agent-acp"]
+      model: ""
+      api_key_env: ANTHROPIC_API_KEY
+    local-http:                 # OpenAI 호환 HTTP
+      base_url_env: LOCAL_LLM_URL
+      model: ""
+    bedrock:                    # Bedrock Converse HTTP
+      region: ""
+      model: ""
+      aws_profile_env: AWS_PROFILE
+    headless:                   # 비상용
+      command: []
+triggers:
+  release_tag_pattern: ["v*", "release-*"]
+  trust:
+    members: write-permission   # 저장소 쓰기 권한이 있으면 member
+    bots: [dependabot, renovate]
+    external: run-only          # 에이전트 없이 기존 테스트만
+    instructors: []             # 수동 지시를 할 수 있는 사람
+budget:
+  currency: USD                 # KRW도 가능
+  per_run: {pr: 5, schedule: 30, release: 30}
+  daily: 50
+  monthly: 800
+  credits:                      # 크레딧 단위 상한 (가정치)
+    per_run: {pr: 50, schedule: 300, release: 300}
+    daily: 500
+    monthly: 8000
+  on_exceed: run-only           # run-only | stop
+  ledger:
+    path: ledger.json           # 원장 ref agentic-bbtg/ledger 루트(records.store가 repo면 그 저장소의 같은 ref)
+    lease_min: 60               # 예약 만료. 지나면 다음 실행이 회수
+    write: per_run_ref          # 실행마다 agentic-bbtg/ledger-runs/<run-id> ref에 따로 쓰고 읽을 때 합친다 (0단계 13번)
+    push_retries: 20            # 비교 후 교체 push 재시도. 0단계에서 5회는 GitHub 약 46% 실패, 20회는 약 2% 실패. 모두 실패하면 예약 실패, 돈 드는 일 시작 안 함 (3차)
+  rates:
+    kiro_credit: 0              # 크레딧당 금액. 0이면 kiro 경로는 크레딧·시간 상한만 건다
+    tokens: {}                  # 모델별 입력·출력 토큰 단가
+    gpu_second: 0               # 로컬 LLM
+limits:
+  prompts_per_run: 40
+  read_requests_per_prompt: 30  # 에이전트의 스냅샷 읽기 요청
+  read_requests_per_run: 300
+  prompt_timeout_sec: 600
+  regenerate_loop: 3
+  mutation_rounds: 2
+  rerun_on_failure: 3
+  hotspot_top_n: 10
+  backlog_max_attempts: 3
+  run_timeout_min: {pr: 30, schedule: 180, release: 240}
+  env_failure_ratio: 0.20       # 실패가 이 비율을 넘으면 환경 문제로 보고 판정 중단
+  quarantine_per_pr: 3
+tia:
+  max_baseline_age_days: 7      # 기준선이 이보다 오래되면 run-all
+  uncovered_change_fallback: package   # off | package | module. 바뀐 줄을 덮는 테스트가 없으면 그 범위 테스트를 더함 (0단계 6번)
+gates:
+  green_runs: 3                 # 생성 테스트가 연속으로 통과해야 하는 횟수
+  mutation: {pr: off, schedule: on, release: off, min_score: 0.80}
+  fault: {schedule: on, release: off}   # release를 켜도 보고만, 차단 안 함
+  contract_filter: when-contract   # 계약(OpenAPI 등)이 있는 대상에만
+jira:
+  enabled: true
+  base_url_env: JIRA_URL        # https://example.atlassian.net
+  auth_type: cloud-basic        # cloud-basic | dc-pat
+  user_env: JIRA_USER           # cloud-basic일 때
+  token_env: JIRA_TOKEN
+  project_key: PROJ             # 예시 값. 조직 정책에서 정한다
+  issue_type: Bug
+  labels: [agentic-bbtg]
+  components: []
+  priority_map: {high: High, medium: Medium, low: Low}
+  fields: {}                    # 사내 필수 필드 매핑
+  dedupe: true                  # 같은 failure_signature면 새 티켓 대신 댓글
+                                # 서명 = 테스트 id + 단언 경로 + 예외 종류 + 첫 운영 코드 프레임 클래스#메서드 (값·줄 번호 제외)
+  reopen_within_days: 30        # 같은 서명의 닫힌 티켓이 이 기간 안이면 다시 연다
+approval:                       # 행동별 auto | pr, Jira 보고(bug_report)는 auto | draft
+  generate: auto
+  quarantine: auto
+  regenerate: auto
+  delete: auto
+  bug_report: auto
+  precision_floor: 0.90         # 판정 종류별 정밀도가 이 아래면 승인 모드로
+  precision_source: seeded      # seeded | human-sample
+  recover_after: 20             # 사람이 검토한 최근 이만큼 건의 정밀도가 precision_floor 이상이면 자동으로 복귀
+coverage:
+  branch_target: 0.80           # 정기 실행이 보강하는 목표. PR 게이트는 하락만 본다
+  drop_threshold_pp: 5          # 정기 실행, 전체 스위트 하락 허용폭
+  pr_drop_pp: 0                 # PR 게이트, 바뀐 클래스 하락 허용폭 (3차 정정)
+  require_exception_reason: true
+  llm_reason_cap_pp: 5
+triage:
+  rca:
+    provider: builtin           # builtin | command
+    command: []                 # provider가 command일 때. 표준 입력으로 RCA 묶음, 표준 출력으로 JSON
+  intent_sources: [contract-diff, spec-change-trailer, pr-description]
+  confidence:                   # 확신도 판정용. approval.precision_floor와 별개
+    high_floor: 0.90            # 판정 묶음의 윌슨 95% 하한이 이 이상이어야 high
+    min_samples: 30             # 표본이 이보다 적으면 high를 주지 않음
+  confirm_sources:
+    github: issue_comment       # PR 댓글의 /bbtg 명령
+    jira_poll_min: 15           # Jira 댓글 확인 주기
+  confirmers:                   # 확인 명령을 받는 계정 (가장 강한 근거)
+    github_users: []            # 확인 명령을 받는 GitHub 계정. 조직 정책에서 정한다
+    github_teams: []            # 조직 팀일 때. 예: org/dev-order
+    jira_users: []              # Atlassian 계정 ID
+    jira_groups: [jira-users-example]   # 예시 그룹
+  allow_author: true            # PR 작성자 본인 확인 인정 (12-17 Baek 결정)
+  allow_author_requesters: [member]   # 외부·봇 PR의 작성자 확인은 인정하지 않음 (12-17 Baek 결정)
+  pr_description_only: pr       # 8행(PR 설명만 근거)은 PR만 만들고 병합은 사람 (12-17 Baek 결정)
+  author_only: pr               # 작성자 단독 확인은 전부 PR로, 병합은 사람 (12-17 Baek 결정, 3차에서 원래 질문대로 정정)
+  confirm_timeout_days: 7       # 답이 없으면 한 번 다시 알린다
+  confirm_per_pr: 5             # PR 하나의 확인 요청 상한
+quarantine_days: 30             # 0이면 대체 테스트가 통과하는 즉시 삭제
+records:
+  store: branch                 # branch | repo (여러 저장소가 예산을 나눠 쓸 때)
+  refs:                         # 종류별 ref (3차, 12-18 Baek 1안)
+    ledger: agentic-bbtg/ledger     # 예산 원장
+    records: agentic-bbtg/records   # 판단 기록, runs/, 백로그, 기준선, receiver/jira-cursor.json
+    context: agentic-bbtg/context   # 맥락(context.store가 git일 때)
+  repo: ""                      # store가 repo일 때 공용 기록 저장소
+context:                        # 맥락 저장과 재사용 (12-18 Baek 요청)
+  store: git                    # git(context ref 루트) | s3 | path
+  refresh: changed_only         # changed_only(입력이 바뀐 항목만 다시 파악, 12-18 Baek 확정) | never | always
+  max_age_days: 7               # 테스트 환경 항목은 이 기간이 지나면 다시 파악
+  s3_uri: ""                    # store가 s3일 때 s3://bucket/prefix
+  path: ""                      # store가 path일 때 경로
+  writers: [schedule, release_tag]   # 공유 맥락을 갱신하는 실행(기본 브랜치)
