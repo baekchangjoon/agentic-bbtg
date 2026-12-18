@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentic-bbtg"
+version = "0.1.0"
+description = "Agentic black-box test generator orchestrator"
+requires-python = ">=3.11"
+dependencies = [
+    "PyYAML",
+    "jsonschema",
+    "chevron",
+]
+
+[project.optional-dependencies]
+semgrep = ["semgrep"]
+test = ["pytest"]
+
+[project.scripts]
+agentic-bbtg = "agentic_bbtg.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+agentic_bbtg = ["**/*.yaml", "**/*.yml", "**/*.json", "**/*.mustache"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-m 'not docker and not semgrep and not kiro'"
+markers = [
+    "docker: needs a docker daemon",
+    "semgrep: needs the semgrep binary",
+    "kiro: needs kiro-cli and spends kiro credits",
+]
