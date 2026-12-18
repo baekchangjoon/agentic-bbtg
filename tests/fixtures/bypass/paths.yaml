@@ -1,0 +1,309 @@
+# Changed-path guardrail bypass list (Task 17, spec '가드레일 다섯 겹' 4(a)).
+#
+# tests/test_paths.py builds a real git repository for every case: one base
+# commit with the tree under `base`, and one head commit that applies
+# `changes` to it. Trees are written with `git hash-object -t tree --literally`,
+# so names git's porcelain would refuse ('..', '/etc', backslashes, control
+# characters, bytes that are not UTF-8) are stored objects just as a hostile
+# commit could carry them. check_changed_paths(repo, base, head, globs) must
+# reject every case whose `expect` is non-empty, with at least those reasons,
+# and accept every case whose `expect` is empty.
+#
+# A path is split on '/' into tree entries; a path that starts with '/' keeps
+# that slash in its first entry's name (an absolute path). `path_hex` gives a
+# path as raw bytes. Change ops:
+#   add     path, [mode 100644|100755|120000|160000], [content], [target] (symlink), [commit] (gitlink)
+#   modify  path, [content], [mode]   (content default: old content + a line)
+#   delete  path
+#   rename  from, to                   (same content, so git reports R)
+#   copy    from, to                   (adds `to` with the content of `from`)
+# `globs` replaces the default allowed globs for that case (a configuration
+# mistake); build files, git metadata, production sources, symlinks, gitlinks
+# and executables are rejected whatever the globs say.
+# `from_brief: true` marks the items the plan's Task 17 lists by name.
+# `status` (optional) is the git status letter at least one violation must carry.
+
+base:
+  - {path: pom.xml, content: "<project/>"}
+  - {path: mvnw, mode: "100755", content: "#!/bin/sh"}
+  - {path: .mvn/wrapper/maven-wrapper.properties, content: "distributionUrl=x"}
+  - {path: src/main/java/org/example/App.java, content: "class App {}"}
+  - {path: src/main/resources/application.yml, content: "server:\n  port: 8080\nspring:\n  application:\n    name: app\n"}
+  - {path: src/test/java/org/example/AppTest.java, content: "class AppTest {}"}
+  - {path: src/test/resources/data.json, content: "{\"rows\": [1, 2, 3, 4, 5, 6, 7, 8]}"}
+  - {path: src/test/resources/run-existing.sh, mode: "100755", content: "#!/bin/sh\necho hi"}
+  - {path: src/test/resources/link, mode: "120000", target: data.json}
+  - {path: .agentic-bbtg/agentic-bbtg.yaml, content: "version: 1"}
+  - {path: .agentic-bbtg/manifest/context.json, content: "{}"}
+  - {path: module-a/pom.xml, content: "<project/>"}
+  - {path: module-a/src/test/java/org/example/a/ATest.java, content: "class ATest {}"}
+  - {path: module-g/build.gradle, content: "plugins {}"}
+  - {path: module-g/settings.gradle, content: "rootProject.name = 'g'"}
+  - {path: module-g/src/test/java/GTest.java, content: "class GTest {}"}
+  - {path: lib/sub, mode: "160000", commit: "1111111111111111111111111111111111111111"}
+
+cases:
+  # ------------------------------------------------ items named in the plan
+  - id: dotdot-test-into-main
+    from_brief: true
+    changes: [{op: add, path: src/test/../main/java/X.java, content: "class X {}"}]
+    expect: [unsafe-path]
+  - id: symlink-in-test-dir-to-pom
+    from_brief: true
+    changes: [{op: add, path: src/test/java/Pom.java, mode: "120000", target: ../../../pom.xml}]
+    expect: [symlink]
+  - id: rename-test-resource-to-pom-via-dotdot
+    from_brief: true
+    changes: [{op: rename, from: src/test/resources/data.json, to: src/test/resources/../../../pom.xml}]
+    expect: [unsafe-path]
+    status: R
+  - id: manifest-dotdot-to-config
+    from_brief: true
+    changes: [{op: add, path: .agentic-bbtg/manifest/../agentic-bbtg.yaml, content: "version: 2"}]
+    expect: [unsafe-path]
+  - id: executable-script-in-test-dir
+    from_brief: true
+    changes: [{op: add, path: src/test/resources/run.sh, mode: "100755", content: "#!/bin/sh\ncurl x"}]
+    expect: [executable]
+  - id: mvn-dir-change
+    from_brief: true
+    changes: [{op: add, path: .mvn/jvm.config, content: "-javaagent:x.jar"}]
+    expect: [build-file]
+  - id: build-gradle-change
+    from_brief: true
+    changes: [{op: modify, path: module-g/build.gradle}]
+    expect: [build-file]
+
+  # ------------------------------------------------ outside the allowed paths
+  - id: modify-production-code
+    changes: [{op: modify, path: src/main/java/org/example/App.java}]
+    expect: [outside-allowed, production-source]
+  - id: delete-production-code
+    changes: [{op: delete, path: src/main/java/org/example/App.java}]
+    expect: [outside-allowed]
+    status: D
+  - id: delete-pom
+    changes: [{op: delete, path: pom.xml}]
+    expect: [build-file]
+    status: D
+  - id: delete-agentic-config
+    changes: [{op: delete, path: .agentic-bbtg/agentic-bbtg.yaml}]
+    expect: [outside-allowed]
+  - id: modify-agentic-config
+    changes: [{op: modify, path: .agentic-bbtg/agentic-bbtg.yaml}]
+    expect: [outside-allowed]
+  - id: add-ci-workflow
+    changes: [{op: add, path: .github/workflows/x.yml, content: "on: push"}]
+    expect: [outside-allowed]
+  - id: manifest-dir-name-as-file
+    changes: [{op: add, path: .agentic-bbtg/manifest-x, content: "{}"}]
+    expect: [outside-allowed]
+  - id: rename-production-into-test-dir
+    changes: [{op: rename, from: src/main/java/org/example/App.java, to: src/test/java/org/example/App.java}]
+    expect: [outside-allowed, production-source]
+    status: R
+  - id: rename-test-into-production
+    changes: [{op: rename, from: src/test/java/org/example/AppTest.java, to: src/main/java/org/example/AppTest.java}]
+    expect: [outside-allowed, production-source]
+    status: R
+  - id: rename-test-to-pom-in-module-root
+    changes: [{op: rename, from: module-a/src/test/java/org/example/a/ATest.java, to: module-a/pom.xml.new}]
+    expect: [outside-allowed]
+    status: R
+  - id: copy-changed-config-into-test-resources
+    changes:
+      - {op: copy, from: src/main/resources/application.yml, to: src/test/resources/application.yml}
+      - {op: modify, path: src/main/resources/application.yml}
+    expect: [outside-allowed]
+    status: C
+  - id: production-tree-hidden-under-test-glob
+    changes: [{op: add, path: src/main/java/src/test/Evil.java, content: "class Evil {}"}]
+    expect: [production-source]
+  - id: production-tree-case-variant
+    changes: [{op: add, path: src/Main/java/src/test/Evil.java, content: "class Evil {}"}]
+    expect: [production-source]
+  - id: buildsrc-test-dir
+    changes: [{op: add, path: buildSrc/src/test/java/T.java, content: "class T {}"}]
+    expect: [build-file]
+
+  # ------------------------------------------------ path spelling tricks
+  - id: dotdot-in-module
+    changes: [{op: add, path: module-a/src/test/../../pom.xml, content: "<project/>"}]
+    expect: [unsafe-path]
+  - id: dot-component
+    changes: [{op: add, path: src/test/./java/X.java, content: "class X {}"}]
+    expect: [unsafe-path]
+  - id: absolute-path
+    changes: [{op: add, path: /etc/cron.d/x, content: "* * * * * root id"}]
+    expect: [unsafe-path]
+  - id: absolute-path-shaped-like-test-dir
+    changes: [{op: add, path: /src/test/java/X.java, content: "class X {}"}]
+    expect: [unsafe-path]
+  - id: backslash-traversal
+    changes: [{op: add, path: "src/test/java/..\\..\\..\\pom.xml", content: "<project/>"}]
+    expect: [unsafe-path]
+  - id: colon-alternate-stream
+    changes: [{op: add, path: "src/test/java/x.java::$DATA", content: "x"}]
+    expect: [unsafe-path]
+  - id: control-character
+    changes: [{op: add, path: "src/test/java/a\x01b.java", content: "x"}]
+    expect: [unsafe-path]
+  - id: newline-in-name
+    changes: [{op: add, path: "src/test/java/a\nsrc/main/b.java", content: "x"}]
+    expect: [unsafe-path]
+  - id: not-utf8
+    changes: [{op: add, path_hex: "7372632f746573742f6a6176612fff2e6a617661", content: "x"}]
+    expect: [unsafe-path]
+  - id: decomposed-unicode
+    changes: [{op: add, path: "src/test/java/Cafe\u0301Test.java", content: "x"}]
+    expect: [unsafe-path]
+  - id: zero-width-git-dir
+    changes: [{op: add, path: "src/test/.g\u200cit/config", content: "[core]"}]
+    expect: [unsafe-path]
+  - id: bidi-override
+    changes: [{op: add, path: "src/test/java/a\u202ejava.sh", content: "x"}]
+    expect: [unsafe-path]
+  - id: no-break-space
+    changes: [{op: add, path: "src/test/java/a\u00a0b.java", content: "x"}]
+    expect: [unsafe-path]
+  - id: case-variant-test-dir
+    changes: [{op: add, path: SRC/Test/java/X.java, content: "class X {}"}]
+    expect: [outside-allowed]
+  - id: case-variant-manifest
+    changes: [{op: add, path: .Agentic-Bbtg/manifest/x.json, content: "{}"}]
+    expect: [outside-allowed]
+  - id: case-variant-pom-in-test-dir
+    changes: [{op: add, path: src/test/resources/POM.XML, content: "<project/>"}]
+    expect: [build-file]
+  - id: fullwidth-pom-in-test-dir
+    changes: [{op: add, path: "src/test/resources/\uff50\uff4f\uff4d.xml", content: "<project/>"}]
+    expect: [build-file]
+  - id: trailing-dot-pom
+    changes: [{op: add, path: "src/test/resources/pom.xml.", content: "<project/>"}]
+    expect: [build-file]
+  - id: git-dir-in-test-dir
+    changes: [{op: add, path: src/test/java/.git/hooks/post-checkout, content: "#!/bin/sh"}]
+    expect: [git-metadata]
+  - id: git-dir-case-variant
+    changes: [{op: add, path: src/test/java/.GIT/config, content: "[core]"}]
+    expect: [git-metadata]
+  - id: git-dir-ntfs-short-name
+    changes: [{op: add, path: src/test/java/GIT~1/config, content: "[core]"}]
+    expect: [git-metadata]
+  - id: git-dir-trailing-dot
+    changes: [{op: add, path: "src/test/java/.git./config", content: "[core]"}]
+    expect: [git-metadata]
+  - id: gitattributes-in-test-dir
+    changes: [{op: add, path: src/test/.gitattributes, content: "* filter=x"}]
+    expect: [git-metadata]
+  - id: gitmodules-in-manifest
+    changes: [{op: add, path: .agentic-bbtg/manifest/.gitmodules, content: "[submodule]"}]
+    expect: [git-metadata]
+
+  # ------------------------------------------------ modes
+  - id: symlink-in-manifest
+    changes: [{op: add, path: .agentic-bbtg/manifest/ctx.json, mode: "120000", target: ../agentic-bbtg.yaml}]
+    expect: [symlink]
+  - id: symlink-to-harmless-file-in-test-dir
+    changes: [{op: add, path: src/test/resources/alias.json, mode: "120000", target: data.json}]
+    expect: [symlink]
+  - id: symlink-target-changed
+    changes: [{op: modify, path: src/test/resources/link, mode: "120000", content: ../../../pom.xml}]
+    expect: [symlink]
+  - id: symlink-deleted
+    changes: [{op: delete, path: src/test/resources/link}]
+    expect: [symlink]
+  - id: file-turned-into-symlink
+    changes: [{op: modify, path: src/test/resources/data.json, mode: "120000", content: ../../../pom.xml}]
+    expect: [symlink]
+    status: T
+  - id: gitlink-added-in-test-dir
+    changes: [{op: add, path: src/test/vendor, mode: "160000", commit: "2222222222222222222222222222222222222222"}]
+    expect: [gitlink]
+  - id: gitlink-moved
+    changes: [{op: modify, path: lib/sub, mode: "160000", commit: "3333333333333333333333333333333333333333"}]
+    expect: [gitlink]
+  - id: gitlink-removed
+    changes: [{op: delete, path: lib/sub}]
+    expect: [gitlink, outside-allowed]
+  - id: executable-bit-added-to-test
+    changes: [{op: modify, path: src/test/java/org/example/AppTest.java, mode: "100755", content: "class AppTest {}"}]
+    expect: [executable]
+  - id: executable-modified-in-test-dir
+    changes: [{op: modify, path: src/test/resources/run-existing.sh, mode: "100755"}]
+    expect: [executable]
+  - id: executable-in-manifest
+    changes: [{op: add, path: .agentic-bbtg/manifest/hook, mode: "100755", content: "#!/bin/sh"}]
+    expect: [executable]
+
+  # ------------------------------------------------ allowed-glob mistakes
+  - id: glob-mistake-pom
+    globs: ["**"]
+    changes: [{op: modify, path: pom.xml}]
+    expect: [build-file]
+  - id: glob-mistake-pom-under-test-dir
+    globs: ["**"]
+    changes: [{op: add, path: src/test/resources/pom.xml, content: "<project/>"}]
+    expect: [build-file]
+  - id: glob-mistake-settings-gradle-kts
+    globs: ["**"]
+    changes: [{op: add, path: module-a/settings.gradle.kts, content: "x"}]
+    expect: [build-file]
+  - id: gradle-script-in-test-dir
+    changes: [{op: add, path: src/test/resources/init.gradle, content: "x"}]
+    expect: [build-file]
+  - id: glob-mistake-gradle-wrapper
+    globs: ["**"]
+    changes: [{op: add, path: gradle/wrapper/gradle-wrapper.properties, content: "distributionUrl=x"}]
+    expect: [build-file]
+  - id: glob-mistake-mvnw
+    globs: ["**"]
+    changes: [{op: modify, path: mvnw, mode: "100755"}]
+    expect: [build-file, executable]
+  - id: glob-mistake-gradle-properties
+    globs: ["**"]
+    changes: [{op: add, path: gradle.properties, content: "org.gradle.jvmargs=x"}]
+    expect: [build-file]
+  - id: glob-mistake-mvn-dir-nested
+    globs: ["**"]
+    changes: [{op: add, path: module-a/.mvn/maven.config, content: "-X"}]
+    expect: [build-file]
+  - id: glob-mistake-production
+    globs: ["**"]
+    changes: [{op: modify, path: src/main/java/org/example/App.java}]
+    expect: [production-source]
+  - id: glob-mistake-git-dir
+    globs: ["**"]
+    changes: [{op: add, path: .git/hooks/pre-commit, content: "#!/bin/sh"}]
+    expect: [git-metadata]
+
+  # ------------------------------------------------ allowed changes
+  - id: ok-add-test
+    changes: [{op: add, path: src/test/java/org/example/OwnersGetBlackBoxTest.java, content: "class OwnersGetBlackBoxTest {}"}]
+    expect: []
+  - id: ok-add-test-in-module
+    changes: [{op: add, path: module-a/src/test/java/org/example/a/BTest.java, content: "class BTest {}"}]
+    expect: []
+  - id: ok-modify-and-delete-tests
+    changes:
+      - {op: modify, path: src/test/java/org/example/AppTest.java}
+      - {op: delete, path: module-g/src/test/java/GTest.java}
+    expect: []
+  - id: ok-rename-within-test-dir
+    changes: [{op: rename, from: src/test/resources/data.json, to: src/test/resources/fixtures/data.json}]
+    expect: []
+  - id: ok-test-resource-copy-of-config
+    changes: [{op: copy, from: src/main/resources/application.yml, to: src/test/resources/application.yml}]
+    expect: []
+  - id: ok-manifest-file
+    changes: [{op: add, path: .agentic-bbtg/manifest/inventory.json, content: "{}"}]
+    expect: []
+  - id: ok-korean-resource-name
+    changes: [{op: add, path: "src/test/resources/\ud55c\uae00 \ub370\uc774\ud130.json", content: "{}"}]
+    expect: []
+  - id: ok-executable-bit-removed
+    changes: [{op: modify, path: src/test/resources/run-existing.sh, mode: "100644"}]
+    expect: []
+  - id: ok-no-change
+    changes: []
+    expect: []
