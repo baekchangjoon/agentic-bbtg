@@ -583,6 +583,7 @@ class R:
 
 
 _VALUE_FLAGS = {"--name", "--label", "--network", "--volume", "--env", "--user", "--tmpfs",
+                "--dns", "--env-file",
                 "--workdir", "--security-opt", "--cap-drop", "--pids-limit", "--hostname",
                 "--network-alias", "--runtime", "--device", "--driver", "--filter", "--format",
                 "--host", "--tlscacert", "--tlscert", "--tlskey"}
@@ -614,6 +615,8 @@ class FakeDocker:
         self.volumes: dict[str, dict] = {}
         self.fail: dict[tuple[str, ...], R] = {}
         self.exec_results: list[R] = []
+        self.image_users: dict[str, str] = {}
+        self.pulled: set[str] = set()
         self._n = 0
 
     def _id(self):
@@ -641,6 +644,14 @@ class FakeDocker:
             self.containers[name] = {"id": self._id(), "labels": labels,
                                      "networks": list(opts.get("--network", []))}
             return R(0, stdout=self.containers[name]["id"] + "\n")
+        if cmd[:2] == ("image", "inspect"):
+            image = cmd[-1]
+            if image not in self.pulled:
+                return R(1, stderr=f"Error: No such image: {image}")
+            return R(0, stdout=self.image_users.get(image, "rootless") + "\n")
+        if cmd[0] == "pull":
+            self.pulled.add(cmd[-1])
+            return R(0)
         if cmd[0] == "exec":
             return self.exec_results.pop(0) if self.exec_results else R(0)
         if cmd[:2] == ("network", "inspect"):
@@ -758,7 +769,7 @@ def test_run_wait_times_out(state):
 
 
 def test_run_refuses_state_dir_symlink(snap, state, tmp_path):
-    state.mkdir()
+    state.mkdir(mode=0o700)
     (state / docker_key(RUN)).symlink_to(tmp_path)
     with pytest.raises(ContainerError):
         run(agent(snap, state), runner=FakeDocker())
@@ -875,10 +886,11 @@ def test_teardown_removes_own_state_dir_only(snap, state, tmp_path):
     assert (state / docker_key("run-2")).is_dir()
     outside = tmp_path / "outside"
     outside.mkdir()
+    (outside / "keep").write_text("x")
     (state / docker_key("run-3")).symlink_to(outside)
     with pytest.raises(ContainerError):
         teardown("run-3", runner=fake, state_root=state)
-    assert outside.is_dir()
+    assert (outside / "keep").is_file()
 
 
 # --- bypass list (Task 24 collects it) ------------------------------------------------
@@ -907,6 +919,14 @@ def test_bypass_attempts_blocked(case, tmp_path, monkeypatch):
         return v
 
     args = {k: fill(v) for k, v in case["args"].items()}
+    if args.get("cfg") == "{defaults}":
+        args["cfg"] = load_defaults()
+        args["cfg"]["runtime"]["default"] = "kiro"
+    if case["call"] == "check_argv":
+        assert case["expect"] == "refused"
+        with pytest.raises(ContainerError):
+            C._check_argv(args["argv"], args["role"], args["mode"])
+        return
     if case["call"] != "for_build":
         args.setdefault("state_root", subst["{state}"])
     call = getattr(ContainerPlan, case["call"])
@@ -916,17 +936,20 @@ def test_bypass_attempts_blocked(case, tmp_path, monkeypatch):
     else:
         assert case["expect"] == "no-credentials"
         plan = call(**args)
+        values = list((case.get("environ") or {}).values())
         for argv in plan.all_argv():
             for e in flag_values(argv, "--env"):
                 assert not is_credential_name(e.split("=", 1)[0])
-                assert not any(v in e for v in (case.get("environ") or {}).values())
+            assert not any(v in a for v in values for a in argv)
+        blob = repr(plan.steps) + json.dumps(plan.record())
+        assert not any(v in blob for v in values)
 
 
 def test_bypass_list_covers_the_plan_items():
     ids = {c["id"] for c in _bypass_cases()}
     assert len(ids) == len(_bypass_cases()) >= 15
     for c in _bypass_cases():
-        assert c["call"] in ("for_agent", "for_build", "sidecar_daemon")
+        assert c["call"] in ("for_agent", "for_build", "sidecar_daemon", "check_argv")
         assert c["expect"] in ("refused", "no-credentials")
         assert c.get("description")
 
@@ -934,9 +957,12 @@ def test_bypass_list_covers_the_plan_items():
 # --- real docker (pytest -m docker) ----------------------------------------------------
 #
 # These need a docker daemon, network access to pull images, and for the sidecar
-# test a host that allows the chosen sidecar mode (AGENTIC_BBTG_TEST_SIDECAR_MODE,
-# default privileged; rootless dind and sysbox depend on the host). They pin
-# every image to the digest the daemon pulled, as production does.
+# test a host that allows the chosen sidecar mode. AGENTIC_BBTG_TEST_SIDECAR_MODE
+# picks it: rootless by default (the shipped default), or sysbox; privileged runs
+# only when AGENTIC_BBTG_TEST_ALLOW_PRIVILEGED=1 is set as well, because a
+# privileged dind lets the code it runs reach the host. They pin every image to
+# the digest the daemon pulled, as production does. The state root is the
+# default per-user private directory (tmpfs on Linux), as in production.
 
 
 def _docker(*args, check=True, timeout=600):
@@ -979,11 +1005,45 @@ def real_run_id(request):
     rid = "t19-" + hashlib.sha256(request.node.nodeid.encode()).hexdigest()[:8] + \
           f"-{os.getpid()}"
     yield rid
-    teardown(rid, state_root=Path(os.environ.get("TMPDIR", "/tmp")) / "agentic-bbtg-t19")
+    teardown(rid, state_root=_state())
 
 
 def _state():
-    return Path(os.environ.get("TMPDIR", "/tmp")) / "agentic-bbtg-t19"
+    return C.default_state_root()
+
+
+def _sidecar_mode():
+    mode = os.environ.get("AGENTIC_BBTG_TEST_SIDECAR_MODE", "rootless")
+    assert mode in C.SIDECAR_MODES, mode
+    if mode == "privileged" and os.environ.get("AGENTIC_BBTG_TEST_ALLOW_PRIVILEGED") != "1":
+        pytest.skip("privileged sidecar needs AGENTIC_BBTG_TEST_ALLOW_PRIVILEGED=1")
+    return mode
+
+
+# A lookup that would have to leave the run. NXDOMAIN would mean an upstream
+# resolver answered (the query left); with no resolver it fails without it.
+_DNS_PROBE = ("command -v nslookup >/dev/null && echo has-nslookup; "
+              "nslookup example.org >/dev/null 2>&1 && echo DNS-REAL-OK || echo dns-real-failed; "
+              "nslookup agentic-bbtg-$$-$(date +%s).example.com > /tmp/ns 2>&1; "
+              "echo ns-rc=$?; grep -q NXDOMAIN /tmp/ns && echo DNS-NXDOMAIN || echo dns-no-answer")
+
+
+def _assert_no_dns(out):
+    assert "has-nslookup" in out, out
+    assert "dns-real-failed" in out and "DNS-REAL-OK" not in out, out
+    assert "dns-no-answer" in out and "DNS-NXDOMAIN" not in out, out
+    assert "ns-rc=0" not in out, out
+
+
+def test_default_sidecar_mode_for_docker_tests_is_rootless(monkeypatch):
+    monkeypatch.delenv("AGENTIC_BBTG_TEST_SIDECAR_MODE", raising=False)
+    assert _sidecar_mode() == "rootless"
+    monkeypatch.setenv("AGENTIC_BBTG_TEST_SIDECAR_MODE", "privileged")
+    monkeypatch.delenv("AGENTIC_BBTG_TEST_ALLOW_PRIVILEGED", raising=False)
+    with pytest.raises(pytest.skip.Exception):
+        _sidecar_mode()
+    monkeypatch.setenv("AGENTIC_BBTG_TEST_ALLOW_PRIVILEGED", "1")
+    assert _sidecar_mode() == "privileged"
 
 
 def _world_readable_snapshot(tmp_path):
@@ -1002,7 +1062,7 @@ def test_real_agent_cannot_write(real_docker, real_run_id, tmp_path):
     script = ("cat /snapshot/hello.txt; "
               "touch /snapshot/x 2>/dev/null && echo SNAP-WRITE-OK || echo snap-write-failed; "
               "touch /etc/x 2>/dev/null && echo ROOT-WRITE-OK || echo root-write-failed; "
-              "id -u")
+              + _DNS_PROBE + "; id -u")
     plan = ContainerPlan.for_agent(real_run_id, snap, image, (), command=["sh", "-c", script],
                                    state_root=_state())
     run(plan)
@@ -1011,13 +1071,40 @@ def test_real_agent_cannot_write(real_docker, real_run_id, tmp_path):
     out = res.stdout.split()
     assert out[0] == "hello" and "snap-write-failed" in out and "root-write-failed" in out
     assert out[-1] != "0"
+    _assert_no_dns(res.stdout)
+
+
+@pytest.mark.docker
+def test_real_agent_gets_only_its_model_credential(real_docker, real_run_id, tmp_path,
+                                                   monkeypatch):
+    """R1: the runtime's own key arrives by env file; nothing else, never in argv."""
+    value = "kiro-docker-test-" + hashlib.sha256(os.urandom(16)).hexdigest()[:16]
+    monkeypatch.setenv("KIRO_API_KEY", value)
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_docker_test_should_not_arrive_01")
+    cfg = load_defaults()
+    cfg["runtime"]["default"] = "kiro"
+    snap = _world_readable_snapshot(tmp_path)
+    plan = ContainerPlan.for_agent(
+        real_run_id, snap, _pinned("alpine:3.20"), (), state_root=_state(),
+        command=["sh", "-c", 'echo "kiro=${KIRO_API_KEY:-none} gh=${GITHUB_TOKEN:-none}"'],
+        model_credential_env="KIRO_API_KEY", cfg=cfg)
+    assert not any(value in a for a in plan.argv)
+    run(plan)
+    res = subprocess.run(plan.argv, capture_output=True, text=True, timeout=120,
+                         stdin=subprocess.DEVNULL, env=C.env_for("docker"))
+    assert f"kiro={value}" in res.stdout and "gh=none" in res.stdout, res.stdout + res.stderr
+    secret = _state() / docker_key(real_run_id) / "secret" / "model.env"
+    assert secret.stat().st_mode & 0o777 == 0o600
+    teardown(real_run_id, state_root=_state())
+    assert not secret.exists()
 
 
 @pytest.mark.docker
 def test_real_egress_allow_list(real_docker, real_run_id, tmp_path, proxy_image):
     snap = _world_readable_snapshot(tmp_path)
     image = _pinned("curlimages/curl:8.10.1")
-    script = ("curl -sS -o /dev/null -m 20 -w 'allowed=%{http_code}\\n' https://example.com; "
+    script = ("command -v curl >/dev/null && echo has-curl; "
+              "curl -sS -o /dev/null -m 20 -w 'allowed=%{http_code}\\n' https://example.com; "
               "curl -sS -o /dev/null -m 20 https://example.org && echo DENIED-HOST-OK "
               "|| echo denied-host-failed; "
               "curl -sS -o /dev/null -m 10 --noproxy '*' https://example.org && echo DIRECT-OK "
@@ -1027,15 +1114,51 @@ def test_real_egress_allow_list(real_docker, real_run_id, tmp_path, proxy_image)
                                    state_root=_state())
     run(plan)
     res = subprocess.run(plan.argv, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL)
+    assert "has-curl" in res.stdout, res.stdout + res.stderr
     assert "allowed=200" in res.stdout, res.stdout + res.stderr
     assert "denied-host-failed" in res.stdout and "DENIED-HOST-OK" not in res.stdout
     assert "direct-failed" in res.stdout and "DIRECT-OK" not in res.stdout
 
 
 @pytest.mark.docker
+def test_real_build_reaches_maven_hosts_only_through_its_proxy(real_docker, real_run_id,
+                                                               tmp_path, proxy_image):
+    """R2: the build's proxy lets the Maven host through and nothing else."""
+    work = tmp_path / "work"
+    work.mkdir()
+    uid = os.getuid() or 1000
+    b = ContainerPlan.for_build(real_run_id, work, _pinned("curlimages/curl:8.10.1"), None, True,
+                                idle_command=["sleep", "3600"], user=f"{uid}:{os.getgid() or 1000}",
+                                maven_hosts=["repo.maven.apache.org"], proxy_image=proxy_image,
+                                state_root=_state())
+    run(b)
+    p = f"http://{b.proxy}:3128"
+    script = ("command -v curl >/dev/null && echo has-curl; "
+              "grep -q '<host>" + b.proxy + "</host>' /etc/agentic-bbtg-maven/settings.xml "
+              "&& echo settings-ok; touch /etc/agentic-bbtg-maven/x 2>/dev/null "
+              "&& echo SETTINGS-WRITABLE || echo settings-ro; "
+              "env | grep -i '_proxy=' && echo GENERIC-PROXY || echo no-generic-proxy; "
+              f"curl -sS -o /dev/null -m 30 -w 'maven=%{{http_code}}\\n' --proxy {p} "
+              "https://repo.maven.apache.org/maven2/; "
+              f"curl -sS -o /dev/null -m 20 --proxy {p} https://example.org "
+              "&& echo OTHER-OK || echo other-failed; "
+              "curl -sS -o /dev/null -m 10 https://repo.maven.apache.org/maven2/ "
+              "&& echo DIRECT-OK || echo direct-failed; " + _DNS_PROBE)
+    res = subprocess.run(b.exec_argv(["sh", "-c", script]), capture_output=True, text=True,
+                         timeout=180)
+    out = res.stdout
+    assert "has-curl" in out and "settings-ok" in out and "settings-ro" in out, out + res.stderr
+    assert "no-generic-proxy" in out, out
+    assert re.search(r"maven=(200|301|302|403|404)", out), out
+    assert "other-failed" in out and "OTHER-OK" not in out, out
+    assert "direct-failed" in out and "DIRECT-OK" not in out, out
+    _assert_no_dns(out)
+
+
+@pytest.mark.docker
 def test_real_build_runs_hello_world_on_sidecar(real_docker, real_run_id, tmp_path, proxy_image):
     """0단계 12번 재현: the build container runs a container on its own daemon."""
-    mode = os.environ.get("AGENTIC_BBTG_TEST_SIDECAR_MODE", "privileged")
+    mode = _sidecar_mode()
     dind = _pinned("docker:27-dind-rootless" if mode == "rootless" else "docker:27-dind")
     cli = _pinned("docker:27-cli")
     side = ContainerPlan.sidecar_daemon(
@@ -1053,12 +1176,24 @@ def test_real_build_runs_hello_world_on_sidecar(real_docker, real_run_id, tmp_pa
     res = subprocess.run(b.exec_argv(["docker", "run", "--rm", "hello-world"]),
                          capture_output=True, text=True, timeout=300)
     assert "Hello from Docker!" in res.stdout, res.stdout + res.stderr
-    # The build container itself has no host socket and no route out.
-    res = subprocess.run(b.exec_argv(["sh", "-c", "test -S /var/run/docker.sock && echo SOCK; "
+    # The build container itself has no host socket, no route out and no DNS out.
+    res = subprocess.run(b.exec_argv(["sh", "-c", "command -v wget >/dev/null && echo has-wget; "
+                                      "test -S /var/run/docker.sock && echo SOCK; "
+                                      "wget -q -T 5 -O /dev/null https://example.com "
+                                      "&& echo OUT || echo no-out; " + _DNS_PROBE]),
+                         capture_output=True, text=True, timeout=120)
+    assert "has-wget" in res.stdout, res.stdout + res.stderr
+    assert "SOCK" not in res.stdout and "no-out" in res.stdout
+    _assert_no_dns(res.stdout)
+    # A container the sidecar daemon starts stays inside the allow list too
+    # (spec: 데몬이 띄운 컨테이너는 허용 목록 안에서만).
+    res = subprocess.run(b.exec_argv(["docker", "run", "--rm", "busybox:1.36", "sh", "-c",
+                                      "command -v wget >/dev/null && echo has-wget; "
                                       "wget -q -T 5 -O /dev/null https://example.com "
                                       "&& echo OUT || echo no-out"]),
-                         capture_output=True, text=True, timeout=60)
-    assert "SOCK" not in res.stdout and "no-out" in res.stdout
+                         capture_output=True, text=True, timeout=300)
+    assert "has-wget" in res.stdout, res.stdout + res.stderr
+    assert "no-out" in res.stdout and "OUT\n" not in res.stdout, res.stdout
 
 
 @pytest.mark.docker
@@ -1087,3 +1222,495 @@ def test_agent_argv_passes_the_acp_trust_flag_check(snap, state):
     from agentic_bbtg.runners.acp import trust_flags_in
     assert trust_flags_in(agent(snap, state).argv) == []
     assert trust_flags_in(agent(snap, state, hosts=()).argv) == []
+
+
+# =============================================================================
+# Fix round 1 (task-19-review.md): R1, R2, rootless sidecar, DNS, state root,
+# argv backstop, teardown.
+# =============================================================================
+
+KIRO_VALUE = "kiro-fix-round-1-example-value-0001"
+
+
+def _cfg_kiro():
+    cfg = load_defaults()
+    cfg["runtime"]["default"] = "kiro"
+    return cfg
+
+
+@pytest.fixture
+def tmpfs_ok(monkeypatch):
+    """Pretend the test state root is on tmpfs (only the secret file needs it)."""
+    monkeypatch.setattr(C, "_fs_type", lambda path: "tmpfs")
+
+
+# --- R2: the build container reaches org-set Maven hosts through its own proxy -----
+
+
+def mvn_build(work, state, hosts=("repo.maven.apache.org",), **kw):
+    kw.setdefault("proxy_image", PROXY_IMG)
+    return build(work, kw.pop("m2", None), maven_hosts=hosts, state_root=state, **kw)
+
+
+def test_build_maven_hosts_go_into_the_build_proxy_filter(work, state):
+    plan = mvn_build(work, state, hosts=["repo.maven.apache.org", "nexus.example.com:8443"])
+    files = {Path(s.path).parent.name + "/" + Path(s.path).name: s.content
+             for s in plan.steps if s.kind == "file"}
+    assert files["egress-build/filter"].splitlines() == [
+        r"^repo\.maven\.apache\.org$", r"^nexus\.example\.com$"]
+    assert re.search(r"^FilterDefaultDeny Yes$", files["egress-build/tinyproxy.conf"], re.M)
+    assert re.search(r"^ConnectPort 8443$", files["egress-build/tinyproxy.conf"], re.M)
+    assert plan.allow_hosts == ("repo.maven.apache.org", "nexus.example.com:8443")
+    assert plan.images == {"build": BUILD_IMG, "proxy": PROXY_IMG}
+
+
+def test_build_proxy_sits_on_its_own_internal_network(work, state):
+    plan = mvn_build(work, state)
+    egress_net = f"agentic-bbtg-{RUN}-build-egress"
+    proxy = f"agentic-bbtg-{RUN}-egress-build"
+    nets = {s.network: s.internal for s in plan.steps if s.kind == "ensure-network"}
+    assert nets[egress_net] is True and nets[f"agentic-bbtg-{RUN}-test"] is True
+    assert nets[f"agentic-bbtg-{RUN}-out"] is False
+    connects = [a for a in plan.all_argv() if a[:3] == ("docker", "network", "connect")]
+    assert ("docker", "network", "connect", f"agentic-bbtg-{RUN}-out", proxy) in connects
+    assert ("docker", "network", "connect", egress_net, plan.name) in connects
+    # The build container starts on the test network, never on the outbound one.
+    assert flag_values(plan.argv, "--network") == [f"agentic-bbtg-{RUN}-test"]
+    (proxy_run,) = [a for a in runs_of(plan) if proxy in a]
+    assert flag_values(proxy_run, "--network") == [egress_net]
+    # The connect comes after the build container exists.
+    order = [s.argv for s in plan.steps if s.argv]
+    assert order.index(plan.argv) < order.index(
+        ("docker", "network", "connect", egress_net, plan.name))
+
+
+def test_build_maven_goes_through_settings_xml_not_a_generic_proxy(work, state):
+    plan = mvn_build(work, state)
+    env = main_env(plan)
+    for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY"):
+        assert k not in env, k
+    assert env["MAVEN_ARGS"] == "--settings /etc/agentic-bbtg-maven/settings.xml"
+    proxy = f"agentic-bbtg-{RUN}-egress-build"
+    assert f"-Dhttps.proxyHost={proxy}" in env["MAVEN_OPTS"]
+    assert "-Dhttps.proxyPort=3128" in env["MAVEN_OPTS"]
+    files = {Path(s.path).name: s for s in plan.steps if s.kind == "file"}
+    xml = files["settings.xml"].content
+    assert f"<host>{proxy}</host>" in xml and "<port>3128</port>" in xml
+    assert "<protocol>https</protocol>" in xml
+    assert Path(files["settings.xml"].path).parent.name == "maven"
+    settings_dir = Path(files["settings.xml"].path).parent
+    assert f"{settings_dir}:/etc/agentic-bbtg-maven:ro" in flag_values(plan.argv, "--volume")
+    # Still only the work directory is writable.
+    vols = flag_values(plan.argv, "--volume")
+    assert [v for v in vols if not v.endswith(":ro")] == [f"{os.path.realpath(work)}:/work"]
+
+
+def test_build_maven_hosts_keep_the_read_only_local_repo_option(work, m2, state):
+    plan = mvn_build(work, state, m2=m2)
+    env = main_env(plan)
+    assert "-Dmaven.repo.local.tail=/m2/ro" in env["MAVEN_OPTS"]
+    assert "-Dhttps.proxyHost=" in env["MAVEN_OPTS"]
+    assert f"{os.path.realpath(m2)}:/m2/ro:ro" in flag_values(plan.argv, "--volume")
+
+
+def test_build_maven_hosts_with_sidecar_keep_docker_host_off_the_proxy(work, state):
+    plan = mvn_build(work, state, sidecar=True)
+    env = main_env(plan)
+    assert env["DOCKER_HOST"] == f"tcp://sidecar-{RUN}:2376"
+    assert not {k for k in env if k.lower().endswith("_proxy")}
+
+
+def test_build_without_test_net_uses_the_egress_network(work, state):
+    plan = mvn_build(work, state, test_net=False)
+    assert flag_values(plan.argv, "--network") == [f"agentic-bbtg-{RUN}-build-egress"]
+    assert not [a for a in plan.all_argv()
+                if a[:3] == ("docker", "network", "connect") and plan.name in a]
+
+
+def test_build_maven_hosts_checked(work, state):
+    for bad in (["*"], ["https://repo.maven.apache.org"], ["repo.maven.apache.org/maven2"],
+                "repo.maven.apache.org", None, ["a\nFilterDefaultDeny No"]):
+        with pytest.raises(ContainerError):
+            mvn_build(work, state, hosts=bad)
+    with pytest.raises(ContainerError):
+        mvn_build(work, state, proxy_image=None)
+    with pytest.raises(ContainerError):
+        build(work, None, maven_hosts=["repo.maven.apache.org"], proxy_image=PROXY_IMG)  # no state
+
+
+def test_build_maven_repo_url_still_refused_with_hosts(work, state):
+    with pytest.raises(ContainerError):
+        mvn_build(work, state, m2="https://repo.maven.apache.org/maven2")
+
+
+def test_build_without_maven_hosts_has_no_proxy(work, m2):
+    plan = build(work, m2)
+    assert not [s for s in plan.steps if s.kind == "file"]
+    assert "MAVEN_ARGS" not in main_env(plan)
+    assert "proxyHost" not in main_env(plan)["MAVEN_OPTS"]
+
+
+def test_run_build_with_maven_hosts(work, state):
+    fake = FakeDocker()
+    plan = mvn_build(work, state)
+    run(plan, runner=fake)
+    proxy = fake.containers[f"agentic-bbtg-{RUN}-egress-build"]
+    assert proxy["networks"] == [f"agentic-bbtg-{RUN}-build-egress", f"agentic-bbtg-{RUN}-out"]
+    assert fake.containers[plan.name]["networks"] == [
+        f"agentic-bbtg-{RUN}-test", f"agentic-bbtg-{RUN}-build-egress"]
+    d = state / docker_key(RUN) / "maven"
+    assert (d / "settings.xml").stat().st_mode & 0o777 == 0o444
+    assert d.stat().st_mode & 0o777 == 0o755
+
+
+def test_settings_maven_hosts_and_state_root():
+    cfg = load_defaults()
+    assert cfg["containers"]["maven_hosts"] == []
+    assert cfg["containers"]["state_root"] == ""
+    cfg["containers"]["maven_hosts"] = ["repo.maven.apache.org"]
+    assert ContainerSettings.from_config(cfg).maven_hosts == ("repo.maven.apache.org",)
+    cfg["containers"]["maven_hosts"] = ["*"]
+    with pytest.raises(ContainerError):
+        ContainerSettings.from_config(cfg)
+    cfg = load_defaults()
+    cfg["containers"]["state_root"] = "relative/dir"
+    with pytest.raises(ContainerError):
+        ContainerSettings.from_config(cfg)
+
+
+def test_config_schema_accepts_new_container_keys():
+    from agentic_bbtg.schemas import validate
+    cfg = load_defaults()
+    cfg["containers"].update(maven_hosts=["repo.maven.apache.org"], state_root="/srv/x")
+    validate("config", cfg)
+
+
+# --- R1: the agent gets exactly one credential, the runtime's own, by --env-file ----
+
+
+def agent_cred(snap, state, **kw):
+    kw.setdefault("model_credential_env", "KIRO_API_KEY")
+    kw.setdefault("cfg", _cfg_kiro())
+    return agent(snap, state, **kw)
+
+
+def test_agent_model_credential_by_env_file(snap, state):
+    plan = agent_cred(snap, state)
+    secret = state / docker_key(RUN) / "secret" / "model.env"
+    assert flag_values(plan.argv, "--env-file") == [str(secret)]
+    assert plan.argv.index("--env-file") < plan.argv.index(AGENT_IMG)
+    assert "KIRO_API_KEY" not in main_env(plan)
+    steps = [s for s in plan.steps if s.kind == "secret-file"]
+    assert len(steps) == 1 and steps[0].secret == "KIRO_API_KEY" and steps[0].path == str(secret)
+    assert plan.record()["model_credential_env"] == "KIRO_API_KEY"
+    assert agent(snap, state).record()["model_credential_env"] is None
+
+
+def test_agent_model_credential_value_never_in_plan(snap, state, monkeypatch):
+    monkeypatch.setenv("KIRO_API_KEY", KIRO_VALUE)
+    plan = agent_cred(snap, state)
+    blob = json.dumps([list(a) for a in plan.all_argv()]) + json.dumps(plan.record()) + \
+        repr(plan.steps) + repr(plan.env)
+    assert KIRO_VALUE not in blob
+
+
+def test_agent_model_credential_must_be_the_runtimes(snap, state):
+    for name in ("GITHUB_TOKEN", "ANTHROPIC_API_KEY", "JIRA_TOKEN", "kiro_api_key", "KIRO API"):
+        with pytest.raises(ContainerError):
+            agent_cred(snap, state, model_credential_env=name)
+    with pytest.raises(ContainerError):
+        agent_cred(snap, state, cfg=None)                  # the config names it
+    with pytest.raises(ContainerError):                     # exactly one, never a list
+        agent_cred(snap, state, model_credential_env=["KIRO_API_KEY", "GITHUB_TOKEN"])
+    cfg = _cfg_kiro()
+    cfg["runtime"]["runners"]["kiro"]["api_key_env"] = "GITHUB_TOKEN"
+    with pytest.raises(ContainerError):                     # org config cannot hand over git
+        agent_cred(snap, state, model_credential_env="GITHUB_TOKEN", cfg=cfg)
+    cfg = _cfg_kiro()
+    cfg["runtime"]["default"] = "local-http"                # no api_key_env at all
+    with pytest.raises(ContainerError):
+        agent_cred(snap, state, cfg=cfg)
+
+
+def test_run_writes_the_credential_file_privately(snap, state, tmpfs_ok, monkeypatch):
+    monkeypatch.setenv("KIRO_API_KEY", KIRO_VALUE)
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_fix_round_1_example_000002")
+    fake = FakeDocker()
+    plan = agent_cred(snap, state)
+    run(plan, runner=fake)
+    f = state / docker_key(RUN) / "secret" / "model.env"
+    assert f.read_text() == f"KIRO_API_KEY={KIRO_VALUE}\n"
+    assert f.stat().st_mode & 0o777 == 0o600
+    assert f.parent.stat().st_mode & 0o777 == 0o700
+    assert (state / docker_key(RUN)).stat().st_mode & 0o777 == 0o700
+    assert state.stat().st_mode & 0o777 == 0o700
+    assert not any(KIRO_VALUE in " ".join(c) for c in fake.calls)
+
+
+def test_run_reads_the_credential_from_the_given_environ(snap, state, tmpfs_ok):
+    plan = agent_cred(snap, state)
+    run(plan, runner=FakeDocker(), environ={"KIRO_API_KEY": KIRO_VALUE})
+    assert (state / docker_key(RUN) / "secret" / "model.env").read_text().endswith(
+        KIRO_VALUE + "\n")
+
+
+@pytest.mark.parametrize("value", [None, "", "a\nOTHER=b", "a\rb", "a\x00b"])
+def test_run_refuses_a_missing_or_bad_credential(snap, state, tmpfs_ok, value):
+    environ = {} if value is None else {"KIRO_API_KEY": value}
+    with pytest.raises(ContainerError) as exc:
+        run(agent_cred(snap, state), runner=FakeDocker(), environ=environ)
+    assert "KIRO_API_KEY" in str(exc.value)
+    if value:
+        assert value not in str(exc.value)
+    assert not (state / docker_key(RUN) / "secret" / "model.env").exists()
+
+
+def test_run_refuses_the_credential_off_tmpfs(snap, state, monkeypatch):
+    monkeypatch.setattr(C, "_fs_type", lambda path: "ext4")
+    with pytest.raises(ContainerError):
+        run(agent_cred(snap, state), runner=FakeDocker(), environ={"KIRO_API_KEY": KIRO_VALUE})
+    assert not (state / docker_key(RUN) / "secret" / "model.env").exists()
+
+
+def test_fs_type_reads_mounts(tmp_path):
+    assert C._fs_type("/dev/shm") in ("tmpfs", None)
+    assert C._fs_type(str(tmp_path)) is None or isinstance(C._fs_type(str(tmp_path)), str)
+
+
+def test_teardown_removes_the_credential_file(snap, state, tmpfs_ok):
+    fake = FakeDocker()
+    run(agent_cred(snap, state), runner=fake, environ={"KIRO_API_KEY": KIRO_VALUE})
+    teardown(RUN, runner=fake, state_root=state)
+    assert not (state / docker_key(RUN)).exists()
+
+
+def test_teardown_removes_the_credential_file_even_when_listing_fails(snap, state, tmpfs_ok):
+    fake = FakeDocker()
+    run(agent_cred(snap, state), runner=fake, environ={"KIRO_API_KEY": KIRO_VALUE})
+    fake.fail[("docker", "ps")] = R(1, stderr="Cannot connect to the Docker daemon")
+    fake.fail[("docker", "network", "ls")] = R(1, stderr="Cannot connect to the Docker daemon")
+    with pytest.raises(ContainerError):
+        teardown(RUN, runner=fake, state_root=state)
+    assert not (state / docker_key(RUN)).exists()
+    # Volumes could still be listed, so they were still removed.
+    assert f"agentic-bbtg-{RUN}-certs" not in fake.volumes
+
+
+def test_teardown_tries_every_kind_when_one_listing_fails(state):
+    fake = FakeDocker()
+    _populate(fake, RUN)
+    fake.fail[("docker", "ps")] = R(1, stderr="boom")
+    with pytest.raises(ContainerError):
+        teardown(RUN, runner=fake, state_root=state)
+    assert f"agentic-bbtg-{RUN}-certs" not in fake.volumes
+
+
+@pytest.mark.parametrize("role_plan", ["build", "sidecar", "proxy"])
+def test_env_file_refused_outside_the_agent(role_plan):
+    argv = {"build": ["docker", "run", "--read-only", "--user", "1000:1000", "--cap-drop", "ALL",
+                      "--security-opt", "no-new-privileges", "--env-file", "/x/model.env", "img"],
+            "sidecar": ["docker", "run", "--env-file", "/x/model.env", "img"],
+            "proxy": ["docker", "run", "--read-only", "--user", "1000:1000", "--cap-drop", "ALL",
+                      "--security-opt", "no-new-privileges", "--env-file=/x/model.env", "img"]}
+    with pytest.raises(ContainerError):
+        C._check_argv(argv[role_plan], role_plan, "sysbox" if role_plan == "sidecar" else None)
+
+
+def test_second_env_file_refused_for_the_agent(snap, state):
+    argv = list(agent_cred(snap, state).argv)
+    i = argv.index("--env-file")
+    argv[i:i] = ["--env-file", "/x/other.env"]
+    with pytest.raises(ContainerError):
+        C._check_argv(argv, "agent", None)
+
+
+# --- rootless sidecar: non-root, default seccomp/AppArmor --------------------------
+
+
+def test_rootless_sidecar_runs_as_non_root_without_unconfined(state):
+    argv = _sidecar_run(sidecar(state, "rootless"))
+    assert flag_values(argv, "--user") == ["1000:1000"]
+    assert not [o for o in flag_values(argv, "--security-opt") if "unconfined" in o]
+    assert "--privileged" not in argv
+    argv = _sidecar_run(sidecar(state, "rootless", user="2000:2000"))
+    assert flag_values(argv, "--user") == ["2000:2000"]
+
+
+@pytest.mark.parametrize("user", ["0:0", "0:1000", "1000:0", "root", "", None])
+def test_rootless_sidecar_refuses_root_user(state, user):
+    with pytest.raises(ContainerError):
+        sidecar(state, "rootless", user=user)
+
+
+def test_check_argv_requires_non_root_user_on_rootless_sidecar():
+    base = ["docker", "run", "--detach", "--name", "x", "img"]
+    with pytest.raises(ContainerError):
+        C._check_argv(base, "sidecar", "rootless")
+    with pytest.raises(ContainerError):
+        C._check_argv(base[:2] + ["--user", "0:0"] + base[2:], "sidecar", "rootless")
+    C._check_argv(base[:2] + ["--user", "1000:1000"] + base[2:], "sidecar", "rootless")
+
+
+@pytest.mark.parametrize("mode,role", [("rootless", "sidecar"), ("sysbox", "sidecar"),
+                                       (None, "agent"), (None, "build")])
+def test_unconfined_refused_unless_privileged(mode, role):
+    for opt in ("seccomp=unconfined", "apparmor=unconfined", "systempaths=unconfined"):
+        argv = ["docker", "run", "--user", "1000:1000", "--read-only", "--cap-drop", "ALL",
+                "--security-opt", "no-new-privileges", "--security-opt", opt, "img"]
+        with pytest.raises(ContainerError):
+            C._check_argv(argv, role, mode)
+
+
+def test_rootless_sidecar_refuses_a_root_image(state):
+    fake = FakeDocker()
+    fake.image_users[DIND_IMG] = "root"
+    with pytest.raises(ContainerError) as exc:
+        run(sidecar(state, "rootless"), runner=fake)
+    assert "root" in str(exc.value)
+    assert f"agentic-bbtg-{RUN}-sidecar" not in fake.containers
+    for user in ("", "0", "0:0", "root:root"):
+        fake = FakeDocker()
+        fake.image_users[DIND_IMG] = user
+        with pytest.raises(ContainerError):
+            run(sidecar(state, "rootless"), runner=fake)
+
+
+def test_rootless_sidecar_accepts_a_rootless_image(state):
+    fake = FakeDocker()
+    fake.image_users[DIND_IMG] = "rootless"
+    run(sidecar(state, "rootless"), runner=fake)
+    assert f"agentic-bbtg-{RUN}-sidecar" in fake.containers
+    # The image is pulled first when the daemon does not have it yet.
+    assert ("docker", "pull", DIND_IMG) in fake.calls
+
+
+# --- DNS: no external resolution from the agent or build container -----------------
+
+
+def test_agent_and_build_have_no_external_resolver(snap, work, m2, state):
+    for plan in (agent(snap, state), agent(snap, state, hosts=()), build(work, m2),
+                 build(work, m2, sidecar=True), mvn_build(work, state)):
+        assert flag_values(plan.argv, "--dns") == [C.BLACKHOLE_DNS], plan.role
+    assert C.BLACKHOLE_DNS == "192.0.2.1"       # TEST-NET-1, never routed (RFC 5737)
+    for plan in (agent(snap, state),):
+        (proxy_run,) = [a for a in runs_of(plan) if a is not plan.argv]
+        assert not flag_values(proxy_run, "--dns")   # the proxy resolves allowed hosts
+
+
+# --- state root: per-user private directory ----------------------------------------
+
+
+def test_default_state_root_prefers_xdg_runtime_dir(tmp_path, monkeypatch):
+    xdg = tmp_path / "xdg"
+    xdg.mkdir(mode=0o700)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(xdg))
+    assert C.default_state_root() == xdg / "agentic-bbtg"
+
+
+def test_default_state_root_ignores_a_bad_xdg(tmp_path, monkeypatch):
+    xdg = tmp_path / "xdg"
+    xdg.mkdir()
+    xdg.chmod(0o755)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(xdg))
+    root = C.default_state_root()
+    assert root != xdg / "agentic-bbtg"
+    assert root.name == f"agentic-bbtg-{os.getuid()}"
+    monkeypatch.setenv("XDG_RUNTIME_DIR", "relative")
+    assert C.default_state_root().name == f"agentic-bbtg-{os.getuid()}"
+    monkeypatch.delenv("XDG_RUNTIME_DIR")
+    assert C.default_state_root().name == f"agentic-bbtg-{os.getuid()}"
+
+
+def test_state_root_is_created_private(snap, state):
+    run(agent(snap, state), runner=FakeDocker())
+    st = os.lstat(state)
+    assert st.st_uid == os.getuid() and st.st_mode & 0o777 == 0o700
+    assert (state / docker_key(RUN)).stat().st_mode & 0o777 == 0o700
+
+
+def test_state_root_open_to_others_refused(snap, state):
+    state.mkdir()
+    state.chmod(0o755)
+    with pytest.raises(ContainerError):
+        run(agent(snap, state), runner=FakeDocker())
+    state.chmod(0o770)
+    with pytest.raises(ContainerError):
+        run(agent(snap, state), runner=FakeDocker())
+
+
+def test_state_root_of_another_user_refused(snap, state, monkeypatch):
+    state.mkdir(mode=0o700)
+    real = os.getuid()
+    monkeypatch.setattr(C.os, "getuid", lambda: real + 1)
+    with pytest.raises(ContainerError):
+        run(agent(snap, state), runner=FakeDocker())
+
+
+def test_state_root_symlink_refused(snap, state, tmp_path):
+    target = tmp_path / "elsewhere"
+    target.mkdir(mode=0o700)
+    state.symlink_to(target)
+    with pytest.raises(ContainerError):
+        run(agent(snap, state), runner=FakeDocker())
+    assert not list(target.iterdir())
+
+
+def test_teardown_leaves_a_foreign_state_root_alone(state, monkeypatch):
+    state.mkdir(mode=0o755)
+    (state / docker_key(RUN)).mkdir()
+    with pytest.raises(ContainerError):
+        teardown(RUN, runner=FakeDocker(), state_root=state)
+    assert (state / docker_key(RUN)).is_dir()
+
+
+# --- argv backstop: every spelling ------------------------------------------------
+
+
+def _agent_argv_with(snap, state, *extra):
+    argv = list(agent(snap, state).argv)
+    i = argv.index(AGENT_IMG)
+    return argv[:i] + list(extra) + argv[i:]
+
+
+@pytest.mark.parametrize("extra", [
+    ["--security-opt=seccomp=unconfined"], ["--volume=/:/host"], ["-v", "/var/run:/h"],
+    ["--volume", "/var:/h"], ["-v", "/etc/passwd:/p:ro"], ["--volume=/run/docker.sock:/s"],
+    ["--network", "container:x"], ["--network=container:x"], ["--pid=container:x"],
+    ["--ipc", "container:x"], ["--net=host"], ["--userns=host"], ["--uts", "host"],
+    ["--volumes-from", "x"], ["--volumes-from=x"],
+    ["--mount", "type=bind,src=/,dst=/h"], ["--mount=type=bind,source=/var/run,target=/h"],
+    ["--mount", "type=volume,src=other,dst=/h"], ["--mount", "src=/etc,dst=/h,type=bind"],
+    ["-v", "relative:/h"], ["-v", "someone-elses-volume:/h"],
+    ["--privileged=true"], ["--cap-add=SYS_ADMIN"], ["--device=/dev/kmsg"],
+])
+def test_argv_backstop_catches_every_spelling(snap, state, extra):
+    with pytest.raises(ContainerError):
+        C._check_argv(_agent_argv_with(snap, state, *extra), "agent", None)
+
+
+def test_argv_backstop_allows_own_named_volumes_and_tmpfs_mounts(snap, state):
+    C._check_argv(_agent_argv_with(snap, state, "--volume", f"agentic-bbtg-{RUN}-certs:/c:ro"),
+                  "agent", None)
+    C._check_argv(_agent_argv_with(snap, state, "--mount", "type=tmpfs,dst=/x"), "agent", None)
+
+
+def test_argv_backstop_required_flags_in_equals_form():
+    argv = ["docker", "run", "--read-only", "--user=1000:1000", "--cap-drop=ALL",
+            "--security-opt=no-new-privileges", "img"]
+    C._check_argv(argv, "agent", None)
+
+
+@pytest.mark.parametrize("root", ["/run/user/1000/agentic-bbtg", "/dev/shm/agentic-bbtg-1000"])
+def test_default_state_roots_pass_the_bind_check(snap, work, root):
+    """The proxy config and settings.xml mounts come from the default roots."""
+    agent(snap, Path(root))
+    mvn_build(work, Path(root))
+    sidecar(Path(root), "sysbox", registry_hosts=["registry-1.docker.io"], proxy_image=PROXY_IMG)
+
+
+@pytest.mark.parametrize("src", ["/run/user/1000", "/run/user/1000/agentic-bbtg", "/dev/shm",
+                                 "/dev/shm/agentic-bbtg-1000", "/run/user/1000/docker.sock",
+                                 "/run/user/1000/other/x", "/dev/shm/other/x"])
+def test_own_state_exemption_is_narrow(snap, state, src):
+    with pytest.raises(ContainerError):
+        C._check_argv(_agent_argv_with(snap, state, "-v", f"{src}:/h"), "agent", None)

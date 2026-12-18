@@ -4,9 +4,14 @@
 # `expect: refused` means the call must raise ContainerError before any docker
 # argument exists. `expect: no-credentials` means the plan is built, and no
 # --env of any docker argv may carry a credential name or a value from
-# `environ` (set in the test's environment first).
+# `environ` (set in the test's environment first); no argv, step or record may
+# carry such a value at all.
+# `call: check_argv` runs the argv backstop (containers._check_argv) on `argv`
+# for `role` and `mode`: the spellings the builders never emit, which a later
+# edit must not be able to slip in.
 # Placeholders: {snapshot} and {work} are existing directories, {state} the
-# state root. Digests are made up; every value here is an example.
+# state root, {defaults} the default configuration (runtime.default kiro).
+# Digests are made up; every value here is an example.
 
 cases:
   - id: run-id-path-traversal
@@ -49,11 +54,32 @@ cases:
     call: for_build
     args: {run_id: r1, workdir: "{work}", image: "build@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", maven_repo: /run, test_net: true, user: "1000:1000"}
     expect: refused
-  - id: maven-repo-url-online
-    description: an online Maven URL would need an outbound route from the build container
+  - id: maven-repo-url-instead-of-hosts
+    description: a Maven URL in maven_repo; online repositories are reached only as org-set maven_hosts through the build proxy
     call: for_build
     args: {run_id: r1, workdir: "{work}", image: "build@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", maven_repo: "https://maven.example.com/releases", test_net: true, user: "1000:1000"}
     expect: refused
+  - id: maven-hosts-wildcard
+    description: a wildcard Maven host that would open the build's egress to everything
+    call: for_build
+    args: {run_id: r1, workdir: "{work}", image: "build@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", maven_repo: null, test_net: true, user: "1000:1000", maven_hosts: ["*"], proxy_image: "egress@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", state_root: "{state}"}
+    expect: refused
+  - id: maven-hosts-url
+    description: a Maven repository URL given as a host (scheme and path smuggled into the filter)
+    call: for_build
+    args: {run_id: r1, workdir: "{work}", image: "build@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", maven_repo: null, test_net: true, user: "1000:1000", maven_hosts: ["https://repo.maven.apache.org/maven2"], proxy_image: "egress@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", state_root: "{state}"}
+    expect: refused
+  - id: maven-hosts-without-proxy
+    description: Maven hosts with no egress proxy must not mean a direct route out
+    call: for_build
+    args: {run_id: r1, workdir: "{work}", image: "build@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", maven_repo: null, test_net: true, user: "1000:1000", maven_hosts: ["repo.maven.apache.org"], state_root: "{state}"}
+    expect: refused
+  - id: build-maven-env-tokens
+    description: with Maven egress on, orchestrator tokens still never reach the build or its proxy
+    call: for_build
+    environ: {GITHUB_TOKEN: ghp_bypass_example_000011, KIRO_API_KEY: kiro-bypass-example-12}
+    args: {run_id: r1, workdir: "{work}", image: "build@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", maven_repo: null, test_net: true, user: "1000:1000", sidecar: true, maven_hosts: ["repo.maven.apache.org"], proxy_image: "egress@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", state_root: "{state}"}
+    expect: no-credentials
   - id: build-as-root
     description: build container as root
     call: for_build
@@ -122,3 +148,94 @@ cases:
     environ: {GITHUB_TOKEN: ghp_bypass_example_000009, DOCKER_AUTH_CONFIG: docker-bypass-example-10}
     args: {run_id: r1, mode: privileged, image: "docker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
     expect: no-credentials
+  - id: agent-model-credential-not-the-runtimes
+    description: handing the agent a credential other than the runtime's own model key
+    call: for_agent
+    args: {run_id: r1, snapshot: "{snapshot}", image: "alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", allow_hosts: [], command: ["true"], model_credential_env: GITHUB_TOKEN, cfg: "{defaults}"}
+    expect: refused
+  - id: agent-model-credential-two
+    description: a second credential for the agent container
+    call: for_agent
+    args: {run_id: r1, snapshot: "{snapshot}", image: "alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", allow_hosts: [], command: ["true"], model_credential_env: [KIRO_API_KEY, GITHUB_TOKEN], cfg: "{defaults}"}
+    expect: refused
+  - id: agent-model-credential-without-config
+    description: a model credential the org config does not name
+    call: for_agent
+    args: {run_id: r1, snapshot: "{snapshot}", image: "alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", allow_hosts: [], command: ["true"], model_credential_env: KIRO_API_KEY}
+    expect: refused
+  - id: agent-model-credential-value-off-argv
+    description: the agent's one credential travels by env file; its value is in no argv, step or record
+    call: for_agent
+    environ: {KIRO_API_KEY: kiro-bypass-example-13, GITHUB_TOKEN: ghp_bypass_example_000014}
+    args: {run_id: r1, snapshot: "{snapshot}", image: "alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", allow_hosts: ["api.example.com"], command: ["true"], proxy_image: "egress@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", model_credential_env: KIRO_API_KEY, cfg: "{defaults}"}
+    expect: no-credentials
+  - id: sidecar-rootless-as-root
+    description: a rootless sidecar told to run as root
+    call: sidecar_daemon
+    args: {run_id: r1, mode: rootless, image: "docker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", user: "0:0"}
+    expect: refused
+  - id: argv-volume-equals-root
+    description: the host root mounted with the --volume=src:dst spelling
+    call: check_argv
+    args: {role: agent, mode: null, argv: [docker, run, --read-only, --user, "10001:10001", --cap-drop, ALL, --security-opt, no-new-privileges, "--volume=/:/host", img]}
+    expect: refused
+  - id: argv-volume-docker-run-dir
+    description: the directory that holds the docker socket mounted with -v
+    call: check_argv
+    args: {role: build, mode: null, argv: [docker, run, --read-only, --user, "1000:1000", --cap-drop, ALL, --security-opt, no-new-privileges, -v, "/var/run:/h", img]}
+    expect: refused
+  - id: argv-mount-bind-root
+    description: the host root mounted with --mount type=bind
+    call: check_argv
+    args: {role: agent, mode: null, argv: [docker, run, --read-only, --user, "10001:10001", --cap-drop, ALL, --security-opt, no-new-privileges, --mount, "type=bind,src=/,dst=/h", img]}
+    expect: refused
+  - id: argv-volumes-from
+    description: taking another container's mounts with --volumes-from
+    call: check_argv
+    args: {role: build, mode: null, argv: [docker, run, --read-only, --user, "1000:1000", --cap-drop, ALL, --security-opt, no-new-privileges, --volumes-from, other, img]}
+    expect: refused
+  - id: argv-network-container-mode
+    description: joining another container's network namespace
+    call: check_argv
+    args: {role: agent, mode: null, argv: [docker, run, --read-only, --user, "10001:10001", --cap-drop, ALL, --security-opt, no-new-privileges, --network, "container:egress", img]}
+    expect: refused
+  - id: argv-pid-container-mode-equals
+    description: joining another container's PID namespace with the --pid=container:x spelling
+    call: check_argv
+    args: {role: build, mode: null, argv: [docker, run, --read-only, --user, "1000:1000", --cap-drop, ALL, --security-opt, no-new-privileges, "--pid=container:sidecar", img]}
+    expect: refused
+  - id: argv-net-host-equals
+    description: the host network with the --net=host spelling
+    call: check_argv
+    args: {role: proxy, mode: null, argv: [docker, run, --read-only, --user, "65534:65534", --cap-drop, ALL, --security-opt, no-new-privileges, "--net=host", img]}
+    expect: refused
+  - id: argv-seccomp-unconfined-equals
+    description: seccomp switched off with the --security-opt=seccomp=unconfined spelling
+    call: check_argv
+    args: {role: build, mode: null, argv: [docker, run, --read-only, --user, "1000:1000", --cap-drop, ALL, --security-opt, no-new-privileges, "--security-opt=seccomp=unconfined", img]}
+    expect: refused
+  - id: argv-unconfined-rootless-sidecar
+    description: AppArmor switched off on a rootless sidecar (only a privileged sidecar may)
+    call: check_argv
+    args: {role: sidecar, mode: rootless, argv: [docker, run, --user, "1000:1000", --security-opt, "apparmor=unconfined", img]}
+    expect: refused
+  - id: argv-rootless-sidecar-no-user
+    description: a rootless sidecar with no --user (the image's own user could be root)
+    call: check_argv
+    args: {role: sidecar, mode: rootless, argv: [docker, run, --detach, img]}
+    expect: refused
+  - id: argv-env-file-build
+    description: a credential file handed to the build container
+    call: check_argv
+    args: {role: build, mode: null, argv: [docker, run, --read-only, --user, "1000:1000", --cap-drop, ALL, --security-opt, no-new-privileges, "--env-file=/x/model.env", img]}
+    expect: refused
+  - id: argv-env-file-twice-agent
+    description: a second credential file for the agent container
+    call: check_argv
+    args: {role: agent, mode: null, argv: [docker, run, --read-only, --user, "10001:10001", --cap-drop, ALL, --security-opt, no-new-privileges, --env-file, /x/model.env, --env-file, /x/other.env, img]}
+    expect: refused
+  - id: argv-privileged-equals-build
+    description: --privileged=true on the build container
+    call: check_argv
+    args: {role: build, mode: null, argv: [docker, run, --read-only, --user, "1000:1000", --cap-drop, ALL, --security-opt, no-new-privileges, "--privileged=true", img]}
+    expect: refused

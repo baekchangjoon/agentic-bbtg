@@ -318,7 +318,9 @@
         "require_digest": {"type": "boolean"},
         "model_api_hosts": {"$ref": "#/$defs/unique_strings"},
         "registry_hosts": {"$ref": "#/$defs/unique_strings"},
-        "maven_repo": {"type": "string"}
+        "maven_repo": {"type": "string"},
+        "maven_hosts": {"$ref": "#/$defs/unique_strings"},
+        "state_root": {"type": "string"}
       }
     },
     "bbtg": {

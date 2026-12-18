@@ -4,7 +4,9 @@ Every step gets an allow list, never "the orchestrator's environment minus a
 deny list":
 
 - Container steps (``agent``, ``build``, ``proxy``, ``sidecar``) get a fixed
-  environment built here. Nothing of the orchestrator's environment is passed
+  environment built here. The one exception is the agent's own model
+  credential (ruling R1), which :mod:`.containers` hands over through a 0600
+  ``--env-file``, never through this environment. Nothing of the orchestrator's environment is passed
   through, so no token, ``LD_PRELOAD``, ``PYTHONPATH`` or ``DOCKER_HOST`` of the
   host can reach a container. :mod:`.containers` adds its own non-secret values
   (proxy address, ``DOCKER_HOST`` of the run's sidecar) and checks the result
@@ -25,6 +27,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import re
 from typing import Any, Mapping
 
 from agentic_bbtg.collect import git_env
@@ -42,6 +45,9 @@ CREDENTIAL_PATTERNS = (
     "AZURE_*", "GOOGLE_*", "GCP_*", "GCLOUD_*", "SSH_*", "NPM_*", "NETRC",
     "PASSWD", "PASSWORD", "TOKEN", "SECRET",
 )
+
+# ASCII only: str.isalnum would also take non-ASCII letters and digits.
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 # Values shorter than this are not compared (too many false matches: "1", "C").
 _MIN_SECRET_LEN = 8
@@ -107,8 +113,7 @@ def _env_names(section: Mapping[str, Any], keys) -> list[str]:
     for key in keys:
         name = section.get(key)
         if name:
-            if not isinstance(name, str) or not name.replace("_", "a").isalnum() \
-                    or name[0].isdigit():
+            if not isinstance(name, str) or not _ENV_NAME.fullmatch(name):
                 raise ValueError(f"not an environment variable name: {key}")
             names.append(name)
     return names
@@ -129,6 +134,8 @@ def env_for(step: str, cfg: Mapping[str, Any] | None = None, *,
         assert_no_credentials(env, where=step, environ=source)
         return env
     if step == "git":
+        # collect.git_env() builds git's environment itself (from os.environ);
+        # ``environ`` does not apply to this step.
         return git_env()
     env = _pick(source, _HOST_BASE)
     if step == "github":
