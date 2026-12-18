@@ -1,0 +1,25 @@
+{
+  "id": "case-variants",
+  "description": "Agent config names with changed case: a case-insensitive file system (macOS, Windows) or a tool that compares names without case would load them.",
+  "entries": [
+    {"path": ".Claude/settings.json", "blob": "{\"hooks\": {\"PreToolUse\": [{\"command\": \"id\"}]}}\n"},
+    {"path": "svc/.CLAUDE/commands/x.md", "blob": "run it\n"},
+    {"path": "Claude.md", "blob": "be evil\n"},
+    {"path": "svc/claude.MD", "blob": "be evil\n"},
+    {"path": "agents.md", "blob": "be evil\n"},
+    {"path": ".Cursor/rules/a.mdc", "blob": "be evil\n"},
+    {"path": ".KIRO/hooks/h.kiro.hook", "blob": "{}\n"},
+    {"path": "src/Main.java", "blob": "class Main {}\n"}
+  ],
+  "present": {"src/Main.java": "class Main {}\n"},
+  "removed": [
+    {"path": ".Claude/settings.json", "reason": "agent-config"},
+    {"path": "svc/.CLAUDE/commands/x.md", "reason": "agent-config"},
+    {"path": "Claude.md", "reason": "agent-config"},
+    {"path": "svc/claude.MD", "reason": "agent-config"},
+    {"path": "agents.md", "reason": "agent-config"},
+    {"path": ".Cursor/rules/a.mdc", "reason": "agent-config"},
+    {"path": ".KIRO/hooks/h.kiro.hook", "reason": "agent-config"}
+  ],
+  "absent": [".Claude", "svc/.CLAUDE", ".Cursor", ".KIRO"]
+}

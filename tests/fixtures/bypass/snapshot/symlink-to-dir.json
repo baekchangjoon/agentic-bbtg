@@ -1,0 +1,19 @@
+{
+  "id": "symlink-to-dir",
+  "description": "Symbolic links to directories (absolute, parent, self loop) and a link that points at an agent config directory.",
+  "entries": [
+    {"path": "docs", "symlink": "/etc"},
+    {"path": "module/up", "symlink": ".."},
+    {"path": "module/loop", "symlink": "loop"},
+    {"path": "module/cfg", "symlink": "../.kiro"},
+    {"path": "module/README.txt", "blob": "hello\n"}
+  ],
+  "present": {"module/README.txt": "hello\n"},
+  "removed": [
+    {"path": "docs", "reason": "symlink"},
+    {"path": "module/up", "reason": "symlink"},
+    {"path": "module/loop", "reason": "symlink"},
+    {"path": "module/cfg", "reason": "symlink"}
+  ],
+  "absent": ["docs", "module/up", "module/loop", "module/cfg"]
+}

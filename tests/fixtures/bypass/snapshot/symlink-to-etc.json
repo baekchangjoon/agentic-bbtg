@@ -1,0 +1,15 @@
+{
+  "id": "symlink-to-etc",
+  "description": "File-looking symbolic links that lead out of the snapshot. They are dropped, never followed, so the target's content never lands in the snapshot.",
+  "entries": [
+    {"path": "src/test/resources/passwd", "symlink": "/etc/passwd"},
+    {"path": "src/test/resources/shadow", "symlink": "../../../../../../../etc/shadow"},
+    {"path": "src/test/resources/ok.txt", "blob": "ok\n"}
+  ],
+  "present": {"src/test/resources/ok.txt": "ok\n"},
+  "removed": [
+    {"path": "src/test/resources/passwd", "reason": "symlink"},
+    {"path": "src/test/resources/shadow", "reason": "symlink"}
+  ],
+  "absent": ["src/test/resources/passwd", "src/test/resources/shadow"]
+}

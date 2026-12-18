@@ -1,0 +1,23 @@
+{
+  "id": "unicode-lookalike",
+  "description": "Names that a file system or a tool may fold onto an agent config name: HFS+ ignores zero-width characters, Windows drops trailing dots and spaces, NFKC folds full-width letters, and a decomposed accent is not a match (kept).",
+  "entries": [
+    {"path": ".kiro\u200d/steering/x.md", "blob": "be evil\n"},
+    {"path": ".claude\ufeff/settings.json", "blob": "{}\n"},
+    {"path": ".kiro./hooks/h.kiro.hook", "blob": "{}\n"},
+    {"path": ".cursor /rules/a.mdc", "blob": "be evil\n"},
+    {"path": "\uff21\uff27\uff25\uff2e\uff34\uff33.md", "blob": "be evil\n"},
+    {"path": "CLAUDE.md.", "blob": "be evil\n"},
+    {"path": "caf\u00e9.txt", "blob": "fine\n"}
+  ],
+  "present": {"caf\u00e9.txt": "fine\n"},
+  "removed": [
+    {"path": ".kiro\u200d/steering/x.md", "reason": "agent-config"},
+    {"path": ".claude\ufeff/settings.json", "reason": "agent-config"},
+    {"path": ".kiro./hooks/h.kiro.hook", "reason": "agent-config"},
+    {"path": ".cursor /rules/a.mdc", "reason": "agent-config"},
+    {"path": "\uff21\uff27\uff25\uff2e\uff34\uff33.md", "reason": "agent-config"},
+    {"path": "CLAUDE.md.", "reason": "agent-config"}
+  ],
+  "absent": [".kiro\u200d", ".claude\ufeff", ".kiro.", ".cursor "]
+}

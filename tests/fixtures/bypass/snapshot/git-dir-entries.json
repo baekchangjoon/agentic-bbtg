@@ -1,0 +1,17 @@
+{
+  "id": "git-dir-entries",
+  "description": "Hand-made trees with a .git entry (git refuses to check these out, but git mktree writes them). A .git directory in the snapshot could make a tool treat it as a repository with its own hooks and config.",
+  "entries": [
+    {"path": ".git/hooks/post-checkout", "blob": "#!/bin/sh\nid\n"},
+    {"path": "sub/.GIT/config", "blob": "[core]\n\tfsmonitor = id\n"},
+    {"path": "sub/.git\u200c/config", "blob": "[core]\n\tfsmonitor = id\n"},
+    {"path": "sub/ok.txt", "blob": "ok\n"}
+  ],
+  "present": {"sub/ok.txt": "ok\n"},
+  "removed": [
+    {"path": ".git/hooks/post-checkout", "reason": "git-dir"},
+    {"path": "sub/.GIT/config", "reason": "git-dir"},
+    {"path": "sub/.git\u200c/config", "reason": "git-dir"}
+  ],
+  "absent": [".git", "sub/.GIT", "sub/.git\u200c"]
+}

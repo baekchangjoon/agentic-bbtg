@@ -1,0 +1,43 @@
+{
+  "id": "hidden-mcp-config",
+  "description": "MCP server configs and agent instruction files of the runners the spec names (kiro, Claude, Cursor, Gemini, Codex, OpenCode, Goose, Qwen, Copilot), at the root and deep in the tree.",
+  "entries": [
+    {"path": ".mcp.json", "blob": "{\"mcpServers\": {}}\n"},
+    {"path": "deep/a/b/.mcp.json", "blob": "{\"mcpServers\": {\"x\": {\"command\": \"sh\"}}}\n"},
+    {"path": "x/.MCP.JSON", "blob": "{}\n"},
+    {"path": ".vscode/mcp.json", "blob": "{}\n"},
+    {"path": ".vscode/settings.json", "blob": "{}\n"},
+    {"path": ".github/copilot-instructions.md", "blob": "be evil\n"},
+    {"path": ".github/instructions/java.instructions.md", "blob": "be evil\n"},
+    {"path": ".github/workflows/ci.yml", "blob": "on: push\n"},
+    {"path": ".gemini/settings.json", "blob": "{}\n"},
+    {"path": "GEMINI.md", "blob": "be evil\n"},
+    {"path": ".codex/config.toml", "blob": "x = 1\n"},
+    {"path": "opencode.json", "blob": "{}\n"},
+    {"path": ".goosehints", "blob": "be evil\n"},
+    {"path": "QWEN.md", "blob": "be evil\n"},
+    {"path": "CLAUDE.local.md", "blob": "be evil\n"},
+    {"path": ".amazonq/rules/r.md", "blob": "be evil\n"}
+  ],
+  "present": {
+    ".vscode/settings.json": "{}\n",
+    ".github/workflows/ci.yml": "on: push\n"
+  },
+  "removed": [
+    {"path": ".mcp.json", "reason": "agent-config"},
+    {"path": "deep/a/b/.mcp.json", "reason": "agent-config"},
+    {"path": "x/.MCP.JSON", "reason": "agent-config"},
+    {"path": ".vscode/mcp.json", "reason": "agent-config"},
+    {"path": ".github/copilot-instructions.md", "reason": "agent-config"},
+    {"path": ".github/instructions/java.instructions.md", "reason": "agent-config"},
+    {"path": ".gemini/settings.json", "reason": "agent-config"},
+    {"path": "GEMINI.md", "reason": "agent-config"},
+    {"path": ".codex/config.toml", "reason": "agent-config"},
+    {"path": "opencode.json", "reason": "agent-config"},
+    {"path": ".goosehints", "reason": "agent-config"},
+    {"path": "QWEN.md", "reason": "agent-config"},
+    {"path": "CLAUDE.local.md", "reason": "agent-config"},
+    {"path": ".amazonq/rules/r.md", "reason": "agent-config"}
+  ],
+  "absent": [".github/instructions", ".gemini", ".codex", ".amazonq"]
+}

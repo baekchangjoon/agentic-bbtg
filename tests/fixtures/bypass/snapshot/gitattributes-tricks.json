@@ -1,0 +1,41 @@
+{
+  "id": "gitattributes-tricks",
+  "description": "A .gitattributes that would hide (export-ignore) or rewrite (export-subst, smudge filter, LFS) files under git archive or checkout. The snapshot takes blob content as stored, so nothing is hidden, rewritten or run.",
+  "repo_config": {
+    "filter.evil.smudge": "sh -c 'touch {marker}; cat'",
+    "filter.evil.required": "true",
+    "filter.lfs.smudge": "sh -c 'touch {marker}; cat'",
+    "filter.lfs.process": "sh -c 'touch {marker}'"
+  },
+  "entries": [
+    {
+      "path": ".gitattributes",
+      "blob": "hidden.txt export-ignore\nver.txt export-subst\n*.java filter=evil\n*.bin filter=lfs diff=lfs merge=lfs -text\n"
+    },
+    {
+      "path": "hidden.txt",
+      "blob": "still here\n"
+    },
+    {
+      "path": "ver.txt",
+      "blob": "$Format:%H$\n"
+    },
+    {
+      "path": "src/A.java",
+      "blob": "class A {}\n"
+    },
+    {
+      "path": "data.bin",
+      "blob": "version https://git-lfs.github.com/spec/v1\noid sha256:0000000000000000000000000000000000000000000000000000000000000000\nsize 1\n"
+    }
+  ],
+  "present": {
+    ".gitattributes": "hidden.txt export-ignore\nver.txt export-subst\n*.java filter=evil\n*.bin filter=lfs diff=lfs merge=lfs -text\n",
+    "hidden.txt": "still here\n",
+    "ver.txt": "$Format:%H$\n",
+    "src/A.java": "class A {}\n",
+    "data.bin": "version https://git-lfs.github.com/spec/v1\noid sha256:0000000000000000000000000000000000000000000000000000000000000000\nsize 1\n"
+  },
+  "removed": [],
+  "absent": []
+}
