@@ -20,7 +20,12 @@
         },
         "input_tokens": {"type": ["integer", "null"], "minimum": 0},
         "output_tokens": {"type": ["integer", "null"], "minimum": 0},
-        "seconds": {"type": "number", "minimum": 0}
+        "seconds": {"type": "number", "minimum": 0},
+        "unknown_turns": {
+          "description": "Turns sent whose cost was never reported (failed or cancelled mid-turn). Above 0 the totals are incomplete; the budget charges the reservation in full.",
+          "type": "integer",
+          "minimum": 0
+        }
       }
     },
     "read_requests": {

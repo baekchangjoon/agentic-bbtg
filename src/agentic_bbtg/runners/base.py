@@ -24,11 +24,28 @@ them; one unreported turn makes the total ``None`` (unknown). A partial sum
 would understate the cost, and the budget treats unknown as "charge the
 reservation" (spec '상한을 런타임 밖에서 지키는 법': measure, else stay
 conservative).
+
+Turns of unknown cost (``Usage.unknown_turns``): a turn that was sent but whose
+cost was never reported (a transport failure or timeout mid-turn, a turn
+cancelled after it was sent) counts as one unknown turn, with ``None`` credits
+and tokens. ``unknown_turns`` adds up across turns and ``Usage.complete`` is
+false while it is above 0. A failed turn's usage reaches ``usage_so_far`` too:
+the runner attaches it as ``RunnerError.usage`` when it knows it, and
+:func:`ask_json` counts the turn as unknown when it does not. The budget (Task
+12) must read an incomplete total as "charge the reservation in full", never as
+the full cost.
+
+Cancel is sticky: after :meth:`Runner.cancel` the runner sends no more prompts
+(``prompt`` returns a cancelled turn at once, and :func:`ask_json` checks
+``cancel_requested`` before every attempt and returns ``Abandoned("cancelled")``)
+until the caller calls :meth:`Runner.reset_cancel` (or ``start``) at the start of
+a new top-level request. :func:`ask_json` never resets it.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -45,13 +62,19 @@ ProgressCallback = Callable[[dict], None]
 class RunnerError(Exception):
     """The runner failed to produce a turn (transport, protocol, timeout).
 
-    Not raised for a bad answer from the model. When raised out of
-    :func:`ask_json`, ``attempts`` holds the turns that finished before the
-    failure and ``usage_so_far`` their summed usage.
+    Not raised for a bad answer from the model. ``usage`` is the failed turn's
+    own usage when the runner knows it (``None``: unknown, counted as one
+    unknown turn). When raised out of :func:`ask_json`, ``attempts`` holds the
+    turns that finished before the failure and ``usage_so_far`` their summed
+    usage plus the failed turn's.
     """
 
     attempts: tuple["Attempt", ...] = ()
     usage_so_far: "Usage | None" = None
+
+    def __init__(self, *args: object, usage: "Usage | None" = None) -> None:
+        super().__init__(*args)
+        self.usage = usage
 
 
 class ResponseFormatError(ValueError):
@@ -60,27 +83,47 @@ class ResponseFormatError(ValueError):
 
 @dataclass(frozen=True)
 class Usage:
-    """Cost of one turn (or a sum). ``None`` means the runtime did not report."""
+    """Cost of one turn (or a sum). ``None`` means the runtime did not report.
+
+    ``unknown_turns`` counts turns that were sent but whose cost is unknown; a
+    total with any is incomplete (``complete`` false).
+    """
 
     credits: float | None
     input_tokens: int | None
     output_tokens: int | None
     seconds: float
+    unknown_turns: int = 0
+
+    @property
+    def complete(self) -> bool:
+        return self.unknown_turns == 0
+
+    @staticmethod
+    def unknown(seconds: float = 0.0) -> "Usage":
+        """One sent turn whose cost was never reported."""
+        return Usage(None, None, None, seconds, unknown_turns=1)
 
     @staticmethod
     def total(usages: Iterable["Usage"]) -> "Usage":
-        """Sum turns; an optional field stays ``None`` unless every turn had it."""
+        """Sum turns; an optional field stays ``None`` unless every turn had it.
+
+        No turns at all is zero spent.
+        """
         items = list(usages)
+        if not items:
+            return Usage(0.0, 0, 0, 0.0)
 
         def add(name: str):
             values = [getattr(u, name) for u in items]
-            if not values or any(v is None for v in values):
+            if any(v is None for v in values):
                 return None
             return sum(values)
 
         return Usage(credits=add("credits"), input_tokens=add("input_tokens"),
                      output_tokens=add("output_tokens"),
-                     seconds=sum(u.seconds for u in items))
+                     seconds=sum(u.seconds for u in items),
+                     unknown_turns=sum(u.unknown_turns for u in items))
 
 
 @dataclass(frozen=True)
@@ -134,7 +177,9 @@ class RunnerTurn:
 class Runner(Protocol):
     """A model runtime behind the contract. Implementations: fake, local-http, kiro."""
 
-    def start(self) -> None: ...
+    def start(self) -> None:
+        """Get ready; also clears a previous cancel."""
+        ...
 
     def prompt(self, req: RunnerRequest,
                on_progress: ProgressCallback | None = None) -> RunnerTurn:
@@ -144,7 +189,17 @@ class Runner(Protocol):
         ...
 
     def cancel(self) -> None:
-        """Stop the prompt in flight (safe to call from another thread)."""
+        """Stop the prompt in flight and refuse further prompts until
+        :meth:`reset_cancel` (safe to call from another thread)."""
+        ...
+
+    @property
+    def cancel_requested(self) -> bool:
+        """True from :meth:`cancel` until :meth:`reset_cancel` or ``start``."""
+        ...
+
+    def reset_cancel(self) -> None:
+        """Clear a cancel; the caller does this at the start of a new top-level request."""
         ...
 
     def close(self) -> None: ...
@@ -173,7 +228,9 @@ class JsonResult:
 @dataclass(frozen=True)
 class Abandoned:
     """The target is given up. ``reason``: ``invalid-response`` (every attempt
-    was rejected) or ``cancelled`` (a cap stopped the turn; not retried)."""
+    was rejected) or ``cancelled`` (a cap stopped the turn or came before the
+    next attempt; not retried). ``attempts`` is empty when the runner was
+    already cancelled before the first prompt."""
 
     reason: str
     attempts: tuple[Attempt, ...]
@@ -191,12 +248,36 @@ def _no_constant(name: str):
     raise ValueError(f"non-standard JSON constant {name}")
 
 
+def _finite_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"number out of range: {text[:40]}")
+    return value
+
+
+def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict:
+    out: dict = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate key {key[:80]!r}")
+        out[key] = value
+    return out
+
+
+def strict_json_loads(data: str | bytes) -> Any:
+    """``json.loads`` that rejects NaN/Infinity, non-finite numbers and duplicate
+    keys. Raises ``ValueError``; too-deep nesting raises ``RecursionError``."""
+    return json.loads(data, parse_constant=_no_constant, parse_float=_finite_float,
+                      object_pairs_hook=_no_duplicates)
+
+
 def parse_json_only(text: str) -> Any:
     """Parse an answer that is exactly one JSON value.
 
     Accepted: bare JSON, or one fenced block (```json or ```), with only
     whitespace around it. Anything else (prose before or after, two values,
-    two blocks, NaN/Infinity) raises :class:`ResponseFormatError`.
+    two blocks, NaN/Infinity, numbers that overflow to infinity, duplicate keys,
+    nesting too deep to parse) raises :class:`ResponseFormatError`.
     """
     stripped = text.strip()
     m = _FENCE.match(stripped)
@@ -204,9 +285,14 @@ def parse_json_only(text: str) -> Any:
     if not body.strip():
         raise ResponseFormatError("answer is not JSON only: it is empty")
     try:
-        return json.loads(body, parse_constant=_no_constant)
+        return strict_json_loads(body)
     except ValueError as exc:  # JSONDecodeError is a ValueError
         raise ResponseFormatError(f"answer is not JSON only: {exc}") from None
+    except RecursionError:
+        raise ResponseFormatError("answer is not JSON only: nested too deeply") from None
+    except Exception as exc:  # any other parser failure is a bad answer, not a crash
+        raise ResponseFormatError(
+            f"answer is not JSON only: {type(exc).__name__}") from None
 
 
 def _check(req: RunnerRequest, text: str) -> tuple[Any, str | None]:
@@ -215,7 +301,23 @@ def _check(req: RunnerRequest, text: str) -> tuple[Any, str | None]:
         schemas.validate(req.schema_name, value)
     except (ResponseFormatError, schemas.SchemaError) as exc:
         return None, str(exc)
+    except RecursionError:
+        return None, "answer is nested too deeply to validate"
     return value, None
+
+
+def _turn_usage(turn: RunnerTurn) -> Usage:
+    """Usage of a turn whose envelope failed validation: kept when the usage part
+    itself is valid, else one unknown turn."""
+    usage = turn.usage
+    try:
+        schemas.validate("runner-response", {"text": "", "usage": asdict(usage),
+                                             "read_requests": 0, "denied_requests": []})
+    except (schemas.SchemaError, TypeError):
+        seconds = usage.seconds if isinstance(usage.seconds, (int, float)) and \
+            math.isfinite(usage.seconds) and usage.seconds >= 0 else 0.0
+        return Usage.unknown(float(seconds))
+    return usage
 
 
 def _retry_request(req: RunnerRequest, text: str, error: str) -> RunnerRequest:
@@ -250,19 +352,26 @@ def ask_json(runner: Runner, req: RunnerRequest, retries: int = DEFAULT_RETRIES,
 
     attempts: list[Attempt] = []
     current = req
+    cancelled = False
     for number in range(1, retries + 2):
+        if runner.cancel_requested:  # sticky cancel: no further prompt
+            cancelled = True
+            break
         try:
             turn = runner.prompt(current, on_progress)
             try:
                 turn.to_dict()
-            except schemas.SchemaError as exc:
-                raise RunnerError(f"runner returned a malformed turn: {exc}") from None
+            except (schemas.SchemaError, TypeError) as exc:
+                raise RunnerError(f"runner returned a malformed turn: {exc}",
+                                  usage=_turn_usage(turn)) from None
         except RunnerError as exc:
+            failed = exc.usage if exc.usage is not None else Usage.unknown()
             exc.attempts = tuple(attempts)
-            exc.usage_so_far = Usage.total(a.usage for a in attempts)
+            exc.usage_so_far = Usage.total([*(a.usage for a in attempts), failed])
             raise
         if turn.cancelled:
             attempts.append(Attempt(number, turn, "turn cancelled"))
+            cancelled = True
             break
         value, error = _check(req, turn.text)
         attempts.append(Attempt(number, turn, error))
@@ -271,5 +380,5 @@ def ask_json(runner: Runner, req: RunnerRequest, retries: int = DEFAULT_RETRIES,
                               Usage.total(a.usage for a in attempts))
         current = _retry_request(req, turn.text, error)
 
-    reason = "cancelled" if attempts[-1].turn.cancelled else "invalid-response"
+    reason = "cancelled" if cancelled else "invalid-response"
     return Abandoned(reason, tuple(attempts), Usage.total(a.usage for a in attempts))

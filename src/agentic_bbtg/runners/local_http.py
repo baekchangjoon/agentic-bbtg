@@ -17,13 +17,22 @@ vendor SDK.
   ``limits.prompt_timeout_sec`` when smaller. Past it the socket is closed and
   :class:`RunnerTimeout` is raised.
 * **Cancel.** :meth:`cancel` (from any thread) shuts the socket of the request in
-  flight; :meth:`prompt` then returns a turn with ``cancelled=True``. A cancel
-  that arrives while the TCP connect itself is blocked takes effect when the
-  connect returns (bounded by ``timeout``).
+  flight; :meth:`prompt` then returns a turn with ``cancelled=True`` and unknown
+  cost (the server may have spent tokens). A cancel that arrives while the TCP
+  connect itself is blocked takes effect when the connect returns (bounded by
+  ``timeout``). Cancel is sticky: later prompts return a cancelled turn without
+  sending anything until :meth:`reset_cancel` or :meth:`start`.
+* **No redirects.** Any 3xx answer is refused as :class:`RunnerTransportError`;
+  a redirect is never followed (it could send the turn to another host).
+* **Size.** A response body over ``max_response_bytes`` (default 4 MiB) is a
+  :class:`RunnerTransportError`.
 
-Failures of the server or the connection raise :class:`RunnerTransportError`;
-whatever the model wrote, JSON or not, is returned as the turn's text for
-:func:`~agentic_bbtg.runners.base.ask_json` to judge. Prompts are not logged.
+Failures of the server or the connection raise :class:`RunnerTransportError`
+(a server body nested too deeply to parse included); whatever the model wrote,
+JSON or not, is returned as the turn's text for
+:func:`~agentic_bbtg.runners.base.ask_json` to judge. Every failure after the
+request was sent carries ``usage``: the counts from the body when it had them,
+else one unknown turn with the wall time. Prompts are not logged.
 """
 
 from __future__ import annotations
@@ -40,9 +49,12 @@ import urllib.request
 
 from agentic_bbtg import schemas
 from agentic_bbtg.runners.base import (ProgressCallback, RunnerError,
-                                       RunnerRequest, RunnerTurn, Usage)
+                                       RunnerRequest, RunnerTurn, Usage,
+                                       strict_json_loads)
 
 ENV_BASE_URL = "LOCAL_LLM_URL"
+DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+_NOTHING_SENT = Usage(None, 0, 0, 0.0)
 RESPONSE_FORMATS = (None, "json_object", "json_schema")
 
 _SYSTEM = (
@@ -66,27 +78,35 @@ class _Aborted(Exception):
 
 class LocalHttpRunner:
     def __init__(self, base_url: str | None = None, model: str = "",
-                 timeout: float = 120.0, response_format: str | None = None) -> None:
+                 timeout: float = 120.0, response_format: str | None = None,
+                 max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES) -> None:
         url = base_url or os.environ.get(ENV_BASE_URL, "")
         if not url:
             raise ValueError(f"local-http needs base_url or {ENV_BASE_URL}")
         parsed = urllib.parse.urlsplit(url)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            raise ValueError(f"local-http base_url must be http(s)://host[:port]: {url!r}")
+            # Host only: the URL may carry user:password.
+            raise ValueError("local-http base_url must be http(s)://host[:port] "
+                             f"(host {parsed.hostname!r})")
         if response_format not in RESPONSE_FORMATS:
             raise ValueError(f"response_format must be one of {RESPONSE_FORMATS}")
         if timeout <= 0:
             raise ValueError("timeout must be > 0")
+        if not isinstance(max_response_bytes, int) or max_response_bytes <= 0:
+            raise ValueError("max_response_bytes must be a positive integer")
         self.base_url = url.rstrip("/")
         self.model = model
         self.timeout = float(timeout)
         self.response_format = response_format
+        self.max_response_bytes = max_response_bytes
         self._lock = threading.Lock()
         self._conn: http.client.HTTPConnection | None = None
-        self._abort: str | None = None  # "cancel" | "timeout" for the prompt in flight
+        self._cancelled = False  # sticky until reset_cancel() / start()
+        self._timed_out = False  # for the prompt in flight
         self._closed = False
         self._opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}),
+            _NoRedirectHandler(),
             _TrackingHTTPHandler(self._track),
             _TrackingHTTPSHandler(self._track),
         )
@@ -94,21 +114,35 @@ class LocalHttpRunner:
     # -- Runner protocol -------------------------------------------------------
 
     def start(self) -> None:
-        pass
+        self.reset_cancel()
+
+    @property
+    def cancel_requested(self) -> bool:
+        with self._lock:
+            return self._cancelled
+
+    def reset_cancel(self) -> None:
+        if self._closed:
+            return  # a closed runner stays cancelled
+        with self._lock:
+            self._cancelled = False
 
     def prompt(self, req: RunnerRequest,
                on_progress: ProgressCallback | None = None) -> RunnerTurn:
         if self._closed:
-            raise RunnerError("local-http runner is closed")
+            raise RunnerError("local-http runner is closed", usage=_NOTHING_SENT)
         with self._lock:
-            self._abort = None
+            if self._cancelled:  # sticky cancel: send nothing
+                return RunnerTurn(text="", usage=_NOTHING_SENT, cancelled=True)
+            self._timed_out = False
             self._conn = None
         deadline = self.timeout
         limit = req.limits.get("prompt_timeout_sec") if req.limits else None
         if limit is not None:
             deadline = min(deadline, float(limit))
         if deadline <= 0:  # a time cap of 0 allows nothing: send nothing
-            raise RunnerTimeout("local-http prompt has no time left (deadline 0)")
+            raise RunnerTimeout("local-http prompt has no time left (deadline 0)",
+                                usage=_NOTHING_SENT)
         body = json.dumps(self._body(req), ensure_ascii=False).encode("utf-8")
         http_req = urllib.request.Request(
             self.base_url + "/v1/chat/completions", data=body, method="POST",
@@ -118,37 +152,59 @@ class LocalHttpRunner:
         timer = threading.Timer(deadline, self._shut, args=("timeout",))
         timer.daemon = True
         timer.start()
-        failure: RunnerError | None = None
+        failure: str | None = None
+        timed_out = False
         raw = b""
         try:
             with self._opener.open(http_req, timeout=deadline) as resp:
-                raw = resp.read()
+                raw = resp.read(self.max_response_bytes + 1)
+            if len(raw) > self.max_response_bytes:
+                failure = (f"local-http response too large "
+                           f"(over {self.max_response_bytes} bytes)")
         except urllib.error.HTTPError as exc:
             exc.close()
-            failure = RunnerTransportError(f"local-http server answered HTTP {exc.code}")
+            if 300 <= exc.code < 400:
+                failure = f"local-http server answered HTTP {exc.code}; redirects are refused"
+            else:
+                failure = f"local-http server answered HTTP {exc.code}"
         except (OSError, http.client.HTTPException, _Aborted) as exc:
             reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
             if isinstance(reason, TimeoutError):  # socket.timeout is TimeoutError
-                failure = RunnerTimeout(f"local-http prompt passed {deadline:g}s")
+                timed_out = True
             else:
-                failure = RunnerTransportError(f"local-http request failed: {exc}")
+                failure = f"local-http request failed: {exc}"
         finally:
             timer.cancel()
             with self._lock:
                 self._conn = None
-                aborted = self._abort
+                cancelled = self._cancelled
+                timed_out = timed_out or self._timed_out
+        seconds = time.monotonic() - started
+        # When the whole body arrived, its usage counts even if an abort then won.
+        turn: RunnerTurn | None = None
+        turn_error: RunnerTransportError | None = None
+        if failure is None and not timed_out and raw:
+            try:
+                turn = self._turn(raw, seconds)
+            except RunnerTransportError as exc:
+                turn_error = exc
+        known = turn.usage if turn is not None else Usage.unknown(seconds)
         # An abort decides the outcome whatever error the closed socket caused.
-        if aborted == "cancel":
-            return RunnerTurn(text="", usage=Usage(None, None, None,
-                                                   time.monotonic() - started),
-                              cancelled=True)
-        if aborted == "timeout":
-            raise RunnerTimeout(f"local-http prompt passed {deadline:g}s")
+        if cancelled:
+            return RunnerTurn(text="", usage=known, cancelled=True)
+        if timed_out:
+            raise RunnerTimeout(f"local-http prompt passed {deadline:g}s", usage=known)
         if failure is not None:
-            raise failure
-        return self._turn(raw, time.monotonic() - started)
+            raise RunnerTransportError(failure, usage=Usage.unknown(seconds))
+        if turn_error is not None:
+            raise turn_error
+        if turn is None:
+            raise RunnerTransportError("local-http response is empty",
+                                       usage=Usage.unknown(seconds))
+        return turn
 
     def cancel(self) -> None:
+        """Stop the prompt in flight and refuse prompts until :meth:`reset_cancel`."""
         self._shut("cancel")
 
     def close(self) -> None:
@@ -180,33 +236,47 @@ class LocalHttpRunner:
 
     def _turn(self, raw: bytes, seconds: float) -> RunnerTurn:
         try:
-            payload = json.loads(raw)
+            payload = strict_json_loads(raw)
+        except RecursionError:
+            raise RunnerTransportError("local-http response is nested too deeply",
+                                       usage=Usage.unknown(seconds)) from None
+        except Exception as exc:  # ValueError (incl. decode) or any parser failure
+            raise RunnerTransportError(
+                f"local-http response is not JSON: {type(exc).__name__}",
+                usage=Usage.unknown(seconds)) from None
+        usage = payload.get("usage") if isinstance(payload, dict) else None
+        if isinstance(usage, dict):
+            known = Usage(credits=None,
+                          input_tokens=_count(usage.get("prompt_tokens")),
+                          output_tokens=_count(usage.get("completion_tokens")),
+                          seconds=seconds)
+        else:
+            known = Usage(None, None, None, seconds)
+        try:
             message = payload["choices"][0]["message"]
             content = message.get("content") or ""
             if not isinstance(content, str):
                 raise TypeError("message.content is not a string")
         except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+            # The body parsed, so whatever usage it reported is this turn's cost.
             raise RunnerTransportError(
-                f"local-http response is not a chat completion: {exc!r}") from None
-        usage = payload.get("usage") if isinstance(payload, dict) else None
-        usage = usage if isinstance(usage, dict) else {}
-        return RunnerTurn(text=content, usage=Usage(
-            credits=None,
-            input_tokens=_count(usage.get("prompt_tokens")),
-            output_tokens=_count(usage.get("completion_tokens")),
-            seconds=seconds))
+                f"local-http response is not a chat completion: {exc!r}",
+                usage=known) from None
+        return RunnerTurn(text=content, usage=known)
 
     def _track(self, conn: http.client.HTTPConnection) -> None:
         with self._lock:
             self._conn = conn
-            aborted = self._abort
+            aborted = self._cancelled or self._timed_out
         if aborted:
-            raise _Aborted(aborted)
+            raise _Aborted("cancel" if self._cancelled else "timeout")
 
     def _shut(self, why: str) -> None:
         with self._lock:
-            if self._abort is None:
-                self._abort = why
+            if why == "cancel":
+                self._cancelled = True
+            else:
+                self._timed_out = True
             conn = self._conn
         if conn is None:
             return
@@ -221,6 +291,14 @@ class LocalHttpRunner:
 
 def _count(value) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect: the 3xx reaches the default error handler as an
+    ``HTTPError``, which :meth:`LocalHttpRunner.prompt` turns into a transport error."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def _tracking_connect(conn_cls, track):

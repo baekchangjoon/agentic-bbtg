@@ -6,7 +6,11 @@ Each prompt takes the next entry of ``script``:
 * a callable gets the request and returns a string or a :class:`RunnerTurn`
   (or raises, e.g. :class:`RunnerError`);
 * :data:`FakeRunner.wait_for_cancel` blocks until :meth:`cancel` is called and
-  then returns a cancelled turn (a slow model stopped at a cap).
+  then returns a cancelled turn of unknown cost (a slow model stopped at a cap).
+
+Cancel is sticky, as the runner contract says: after :meth:`cancel` a prompt
+returns a cancelled turn at once (zero usage, nothing recorded in ``requests``)
+until :meth:`reset_cancel` or :meth:`start`.
 
 Every request sent is kept in ``requests``. A prompt past the end of the script,
 or after :meth:`close`, raises :class:`RunnerError`. ``progress`` events, if
@@ -51,16 +55,25 @@ class FakeRunner:
 
     def start(self) -> None:
         self.started = True
+        self._cancel.clear()
+
+    @property
+    def cancel_requested(self) -> bool:
+        return self._cancel.is_set()
+
+    def reset_cancel(self) -> None:
+        self._cancel.clear()
 
     def prompt(self, req: RunnerRequest,
                on_progress: ProgressCallback | None = None) -> RunnerTurn:
         if self.closed:
-            raise RunnerError("fake runner is closed")
+            raise RunnerError("fake runner is closed", usage=Usage(0.0, 0, 0, 0.0))
+        if self._cancel.is_set():  # sticky cancel: nothing is sent
+            return RunnerTurn(text="", usage=Usage(0.0, 0, 0, 0.0), cancelled=True)
         if len(self.requests) >= len(self._script):
-            raise RunnerError("fake runner script exhausted")
+            raise RunnerError("fake runner script exhausted", usage=Usage(0.0, 0, 0, 0.0))
         entry = self._script[len(self.requests)]
         self.requests.append(req)
-        self._cancel.clear()
         self.prompting.set()
         try:
             if on_progress is not None:
@@ -69,8 +82,7 @@ class FakeRunner:
             if entry is FakeRunner.wait_for_cancel:
                 if not self._cancel.wait(_WAIT_LIMIT_SEC):
                     raise RunnerError("fake runner waited for a cancel that never came")
-                return RunnerTurn(text="", usage=Usage(None, None, None, 0.0),
-                                  cancelled=True)
+                return RunnerTurn(text="", usage=Usage.unknown(), cancelled=True)
             answer = entry(req) if callable(entry) else entry
         finally:
             self.prompting.clear()

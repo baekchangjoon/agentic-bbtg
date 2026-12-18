@@ -239,7 +239,12 @@ def test_cancel_during_slow_response_returns_within_1s(server):
     assert turn.cancelled and turn.text == ""
     assert turn.usage.input_tokens is None and turn.usage.credits is None
 
-    # The runner is usable again after a cancelled prompt.
+    assert not turn.usage.complete  # tokens may have been spent: cost unknown
+
+    # Cancel is sticky: nothing more is sent until the caller resets it.
+    n = len(server.bodies)
+    assert runner.prompt(_req()).cancelled and len(server.bodies) == n
+    runner.reset_cancel()
     server.behaviour = lambda body: (200, completion(json.dumps(VALID)))
     assert not runner.prompt(_req()).cancelled
 
@@ -249,3 +254,95 @@ def test_prompt_after_close_is_runner_error(server):
     runner.close()
     with pytest.raises(RunnerError):
         runner.prompt(_req())
+
+
+# -- Review fixes (Tasks 9-10, fix round 1) -------------------------------------
+
+
+def test_redirect_to_another_port_refused(server):
+    other = FakeServer()
+    try:
+        other.behaviour = lambda body: (200, completion("stolen"))
+
+        class Redirect(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.send_response(302)
+                self.send_header("Location", other.url + "/steal")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def do_GET(self):
+                self.do_POST()
+
+            def log_message(self, *args):
+                pass
+
+        server.httpd.RequestHandlerClass = Redirect
+        with pytest.raises(RunnerTransportError, match="302") as info:
+            LocalHttpRunner(server.url, timeout=5).prompt(_req())
+        assert other.paths == [] and not other.got_request.is_set()
+        assert not info.value.usage.complete
+    finally:
+        other.stop()
+
+
+def test_any_3xx_refused(server):
+    for code in (300, 301, 303, 307, 308):
+        server.behaviour = lambda body, c=code: (c, {"choices": []})
+        with pytest.raises(RunnerTransportError, match=str(code)):
+            LocalHttpRunner(server.url, timeout=5).prompt(_req())
+
+
+def test_deeply_nested_server_body_is_transport_error_with_usage(server):
+    answers = iter([(200, completion("not json")),
+                    (200, b"[" * 100000 + b"]" * 100000)])
+    server.behaviour = lambda body: next(answers)
+    with pytest.raises(RunnerTransportError) as info:
+        ask_json(LocalHttpRunner(server.url, timeout=5), _req())
+    err = info.value
+    assert len(err.attempts) == 1
+    assert err.usage_so_far.unknown_turns == 1 and not err.usage_so_far.complete
+    assert err.usage_so_far.seconds > 0
+
+
+def test_response_body_size_capped(server):
+    server.behaviour = lambda body: (200, completion("x" * 5000))
+    with pytest.raises(RunnerTransportError, match="too large"):
+        LocalHttpRunner(server.url, timeout=5, max_response_bytes=1024).prompt(_req())
+    runner = LocalHttpRunner(server.url)
+    assert runner.max_response_bytes == 4 * 1024 * 1024
+    with pytest.raises(ValueError):
+        LocalHttpRunner(server.url, max_response_bytes=0)
+
+
+def test_transport_failure_after_body_keeps_known_usage(server):
+    # Body is valid JSON with usage, but not a chat completion.
+    server.behaviour = lambda body: (200, {"choices": [], "usage": {
+        "prompt_tokens": 3, "completion_tokens": 4}})
+    with pytest.raises(RunnerTransportError) as info:
+        LocalHttpRunner(server.url, timeout=5).prompt(_req())
+    u = info.value.usage
+    assert (u.input_tokens, u.output_tokens, u.complete) == (3, 4, True)
+
+
+def test_timeout_marks_usage_unknown(server):
+    server.behaviour = lambda body: "slow"
+    with pytest.raises(RunnerTimeout) as info:
+        LocalHttpRunner(server.url, timeout=0.3).prompt(_req())
+    assert not info.value.usage.complete
+
+
+def test_server_body_non_finite_or_duplicate_rejected(server):
+    for body in (b'{"choices": [{"message": {"content": "{}"}}], '
+                 b'"usage": {"prompt_tokens": 1e999}}',
+                 b'{"choices": [{"message": {"content": "{}", "content": "x"}}]}'):
+        server.behaviour = lambda req, b=body: (200, b)
+        with pytest.raises(RunnerTransportError) as info:
+            LocalHttpRunner(server.url, timeout=5).prompt(_req())
+        assert not info.value.usage.complete
+
+
+def test_constructor_error_does_not_echo_url():
+    with pytest.raises(ValueError) as info:
+        LocalHttpRunner("ftp://user:s3cret@example.invalid/x")
+    assert "s3cret" not in str(info.value) and "user" not in str(info.value)

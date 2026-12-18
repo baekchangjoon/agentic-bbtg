@@ -154,7 +154,7 @@ def test_usage_unknown_stays_unknown():
     result = ask_json(runner, _req())
     assert result.usage == Usage(credits=None, input_tokens=15, output_tokens=None,
                                  seconds=2.0)
-    assert Usage.total([]) == Usage(None, None, None, 0.0)
+    assert result.usage.complete  # unreported fields are not unknown turns
 
 
 def test_cancelled_turn_is_abandoned_without_retry():
@@ -178,7 +178,8 @@ def test_runner_error_propagates_with_usage_so_far():
         ask_json(runner, _req())
     err = info.value
     assert len(err.attempts) == 1
-    assert err.usage_so_far == Usage(1.0, 1, 1, 1.0)
+    # The failed turn's cost is unknown: the total says so instead of 1.0.
+    assert err.usage_so_far == Usage(None, None, None, 1.0, unknown_turns=1)
 
 
 def test_exhausted_fake_script_is_a_runner_error():
@@ -209,4 +210,133 @@ def test_request_dict_matches_schema():
     assert d["schema_name"] == SCHEMA and d["limits"] == {"prompt_timeout_sec": 30}
     turn = _turn("{}", credits=None, inp=1, out=2)
     assert turn.to_dict()["usage"] == {"credits": None, "input_tokens": 1,
-                                       "output_tokens": 2, "seconds": 1.0}
+                                       "output_tokens": 2, "seconds": 1.0,
+                                       "unknown_turns": 0}
+
+
+# -- Review fixes (Tasks 9-10, fix round 1) -------------------------------------
+
+DEEP = "[" * 100000 + "]" * 100000
+
+
+def test_deeply_nested_answer_is_invalid_not_a_crash():
+    with pytest.raises(ResponseFormatError):
+        parse_json_only(DEEP)
+    runner = FakeRunner([
+        lambda req: _turn(DEEP, credits=0.5, inp=10, out=1, seconds=1.0)] * 3)
+    result = ask_json(runner, _req())
+    assert isinstance(result, Abandoned) and result.reason == "invalid-response"
+    assert len(runner.requests) == 3
+    assert result.usage == Usage(1.5, 30, 3, 3.0)  # cost of every turn kept
+    assert result.usage.complete
+
+
+def test_nesting_that_parses_but_breaks_validation_is_invalid():
+    # Shallow enough for the parser, deep enough to strain the validator.
+    text = "[" * 900 + "]" * 900
+    result = ask_json(FakeRunner([text] * 3), _req())
+    assert isinstance(result, Abandoned) and result.reason == "invalid-response"
+
+
+def test_non_finite_numbers_rejected():
+    for text in ('{"x": 1e999}', '{"x": -1e999}', "1e400"):
+        with pytest.raises(ResponseFormatError):
+            parse_json_only(text)
+    assert parse_json_only('{"x": 1.5e3}') == {"x": 1500.0}
+
+
+def test_duplicate_keys_rejected():
+    with pytest.raises(ResponseFormatError, match="duplicate"):
+        parse_json_only('{"a": 1, "a": 2}')
+    with pytest.raises(ResponseFormatError, match="duplicate"):
+        parse_json_only('{"o": {"k": 1, "k": 1}}')
+    assert parse_json_only('{"a": {"a": 1}}') == {"a": {"a": 1}}
+
+
+def test_failed_turn_with_unknown_cost_marks_total_incomplete():
+    def boom(req):
+        raise RunnerError("connection reset mid-turn")  # cost of this turn unknown
+
+    runner = FakeRunner([lambda req: _turn("bad", credits=1.0, inp=1, out=1), boom])
+    with pytest.raises(RunnerError) as info:
+        ask_json(runner, _req())
+    so_far = info.value.usage_so_far
+    assert so_far.unknown_turns == 1 and not so_far.complete
+    assert so_far.credits is None  # a known-looking sum would understate the cost
+    assert so_far.seconds == 1.0
+
+
+def test_failed_turn_with_known_cost_is_added():
+    def boom(req):
+        raise RunnerError("server error after answering",
+                          usage=Usage(0.5, 7, 3, 2.0))
+
+    runner = FakeRunner([lambda req: _turn("bad", credits=1.0, inp=1, out=1), boom])
+    with pytest.raises(RunnerError) as info:
+        ask_json(runner, _req())
+    assert info.value.usage_so_far == Usage(1.5, 8, 4, 3.0)
+    assert info.value.usage_so_far.complete
+
+
+def test_malformed_envelope_keeps_valid_usage_or_marks_unknown():
+    good_usage = RunnerTurn(text="{}", usage=Usage(0.25, 5, 5, 1.0),
+                            denied_requests=({"kind": ""},))  # bad envelope, good usage
+    with pytest.raises(RunnerError) as info:
+        ask_json(FakeRunner([lambda req: good_usage]), _req())
+    assert info.value.usage_so_far == Usage(0.25, 5, 5, 1.0)
+
+    bad_usage = RunnerTurn(text="{}", usage=Usage(-1, None, None, 0))
+    with pytest.raises(RunnerError) as info:
+        ask_json(FakeRunner([lambda req: bad_usage]), _req())
+    assert info.value.usage_so_far.unknown_turns == 1
+
+
+def test_cancelled_turn_with_unknown_cost_is_incomplete_on_abandoned():
+    runner = FakeRunner([lambda req: _turn("x", credits=1.0, inp=1, out=1),
+                         lambda req: RunnerTurn(text="", usage=Usage.unknown(0.3),
+                                                cancelled=True)])
+    result = ask_json(runner, _req())
+    assert isinstance(result, Abandoned) and result.reason == "cancelled"
+    assert not result.usage.complete and result.usage.unknown_turns == 1
+
+
+def test_usage_unknown_turns_summed_and_serialised():
+    total = Usage.total([Usage.unknown(1.0), Usage(1.0, 1, 1, 1.0), Usage.unknown()])
+    assert total.unknown_turns == 2 and total.seconds == 2.0 and not total.complete
+    assert Usage.total([]) == Usage(0.0, 0, 0, 0.0)  # no turn, nothing spent
+    turn = RunnerTurn(text="", usage=Usage.unknown(0.5), cancelled=True)
+    assert turn.to_dict()["usage"]["unknown_turns"] == 1
+
+
+def test_cancel_before_ask_json_sends_nothing():
+    runner = FakeRunner([json.dumps(VALID)])
+    runner.cancel()
+    result = ask_json(runner, _req())
+    assert isinstance(result, Abandoned) and result.reason == "cancelled"
+    assert runner.requests == [] and result.attempts == ()
+    assert result.usage == Usage(0.0, 0, 0, 0.0)
+
+
+def test_cancel_between_retries_stops_further_prompts():
+    holder = {}
+
+    def bad_then_cap(req):
+        holder["runner"].cancel()  # a cap fires after the answer arrived
+        return "not json"
+
+    runner = FakeRunner([bad_then_cap, json.dumps(VALID), json.dumps(VALID)])
+    holder["runner"] = runner
+    result = ask_json(runner, _req())
+    assert isinstance(result, Abandoned) and result.reason == "cancelled"
+    assert len(runner.requests) == 1
+    assert len(result.attempts) == 1 and "not JSON" in result.attempts[0].error
+
+
+def test_cancel_stays_until_reset():
+    runner = FakeRunner([json.dumps(VALID), json.dumps(VALID)])
+    runner.cancel()
+    assert isinstance(ask_json(runner, _req()), Abandoned)
+    assert isinstance(ask_json(runner, _req()), Abandoned)  # still cancelled
+    assert runner.requests == []
+    runner.reset_cancel()  # the caller starts a new top-level request
+    assert isinstance(ask_json(runner, _req()), JsonResult)

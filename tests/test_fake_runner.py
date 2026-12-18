@@ -57,3 +57,29 @@ def test_cancel_wakes_a_waiting_entry():
     worker.join(2)
     assert not worker.is_alive()
     assert out["t"].cancelled and runner.cancel_calls == 1
+
+
+def test_cancel_is_sticky_until_reset_or_start():
+    runner = FakeRunner(["a", "b"])
+    runner.cancel()
+    assert runner.cancel_requested
+    turn = runner.prompt(_req())
+    assert turn.cancelled and runner.requests == []  # nothing sent
+    assert turn.usage == Usage(0.0, 0, 0, 0.0)
+    runner.reset_cancel()
+    assert not runner.cancel_requested
+    assert runner.prompt(_req()).text == "a"
+    runner.cancel()
+    runner.start()
+    assert not runner.cancel_requested and runner.prompt(_req()).text == "b"
+
+
+def test_waited_cancel_has_unknown_cost():
+    runner = FakeRunner([FakeRunner.wait_for_cancel])
+    out = {}
+    worker = threading.Thread(target=lambda: out.setdefault("t", runner.prompt(_req())))
+    worker.start()
+    assert runner.prompting.wait(2)
+    runner.cancel()
+    worker.join(2)
+    assert not out["t"].usage.complete
