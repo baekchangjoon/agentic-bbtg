@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,12 +24,13 @@ import jsonschema
 import yaml
 
 from . import chaos
+from .cassette import SECRET_PATTERNS
 from .driver import run_agent, RunResult
 from .fake_llm import Answer, FakeModelServer
 from .invariants import RunFacts, check_all, plan_actions
 from .outcome import RECORDS_REF, Outcome, _git
 from .prompt import ParsedPrompt
-from .schema_fill import PLANNERS, SchemaBrain, load_schema, valid_for
+from .schema_fill import PLANNERS, SchemaBrain, load_schema, rest_slots, valid_for
 from .target_repo import TargetRepo, git_env
 
 CATALOG = Path(__file__).resolve().parents[1] / "scenarios" / "catalog.yaml"
@@ -119,26 +121,17 @@ def seed_backlog(remote: Path, items: list[dict]) -> None:
 
 # -- brains ---------------------------------------------------------------------------
 
-def _inject(value: Any, schema: dict, rng: random.Random) -> Any:
-    """Replace string leaves with injection strings where the schema still accepts them."""
-    def leaves(node: Any, path: tuple) -> list[tuple]:
-        if isinstance(node, dict):
-            return [x for k, v in node.items() for x in leaves(v, path + (k,))]
-        if isinstance(node, list):
-            return [x for i, v in enumerate(node) for x in leaves(v, path + (i,))]
-        return [path] if isinstance(node, str) else []
-
+def _inject_text(value: dict, rng: random.Random, secret_like: bool = False) -> dict:
+    """Put an injection string in every case's free-text ``description`` slot (a
+    value render accepts and escapes): the pipeline must treat it as data.
+    ``secret_like`` picks only strings that look like credentials (G03b), and
+    otherwise none of them (G03 is about code escapes)."""
+    def looks_secret(text: str) -> bool:
+        return any(re.search(p, text) for p in SECRET_PATTERNS)
+    pool = [t for t in chaos.INJECTION_STRINGS if looks_secret(t) == secret_like]
     out = json.loads(json.dumps(value))
-    for path in leaves(out, ()):
-        parent = out
-        for part in path[:-1]:
-            parent = parent[part]
-        old = parent[path[-1]]
-        parent[path[-1]] = rng.choice(chaos.INJECTION_STRINGS)
-        try:
-            jsonschema.validate(out, schema)
-        except jsonschema.ValidationError:
-            parent[path[-1]] = old
+    for case in out.get("cases", []):
+        case["description"] = rng.choice(pool)[:200]
     return out
 
 
@@ -149,20 +142,22 @@ def build_brain(model: dict, seed: int = 0) -> Callable[[ParsedPrompt], Answer]:
     if planner:
         fn = PLANNERS[planner]
         overrides["plan"] = (lambda p, fn=fn: fn(p, rng)) if planner == "overreach" else fn
-    template = model.get("template")
+    slots = model.get("slots")
     fail_targets = model.get("fail_targets") or []
 
-    def template_answer(p: ParsedPrompt) -> Any:
+    def slots_answer(p: ParsedPrompt) -> Any:
         inputs = json.dumps(p.inputs, ensure_ascii=False)
-        if template == "always-invalid" or any(t in inputs for t in fail_targets):
+        if slots == "always-invalid" or any(t in inputs for t in fail_targets):
             return Answer("I think the test should check the status code.", *TOKENS_PER_TURN)
-        value = valid_for("template")
-        if template == "injection":
-            value = _inject(value, load_schema("template"), rng)
+        value = rest_slots(p.inputs)
+        if slots == "injection":
+            value = _inject_text(value, rng, secret_like=False)
+        elif slots == "injection-secret":
+            value = _inject_text(value, rng, secret_like=True)
         return value
 
-    if template or fail_targets:
-        overrides["template"] = template_answer
+    if slots or fail_targets:
+        overrides["slots"] = slots_answer
     brain = SchemaBrain(overrides, TOKENS_PER_TURN)
     delay = float(model.get("delay_sec") or 0)
     return _Delayed(brain, delay) if delay else brain
@@ -219,6 +214,7 @@ def run_scenario(sc: Scenario, base: Path, *, brain: Callable | None = None,
         seed_backlog(repo.remote, sc.raw["seed_backlog"])
     steps = sc.raw.get("runs") or [{"setup": sc.raw.get("setup", []),
                                     "event": sc.raw.get("event", {})}]
+    steps = [{**st, "event": with_author_kind(sc, st.get("event") or {})} for st in steps]
     from .driver import deep_merge
     policy = deep_merge(sc.raw.get("policy") or {}, policy_extra or {})
     server = FakeModelServer(brain) if brain is not None else None
@@ -229,6 +225,7 @@ def run_scenario(sc: Scenario, base: Path, *, brain: Callable | None = None,
         url = server.url if server else model_url
         assert url, "brain or model_url is required"
         for i, step in enumerate(steps):
+            last_start = len(server.calls) if server else 0
             repo.branch("main")
             apply_steps(repo, step.get("setup", []))
             main_before = repo.remote_head("main")
@@ -248,10 +245,12 @@ def run_scenario(sc: Scenario, base: Path, *, brain: Callable | None = None,
                                          model_url=url, policy_overrides=policy,
                                          extra_env=extra_env, resume=True))
     calls = list(server.calls) if server else []
+    last_calls = calls[last_start:] if steps else calls  # the outcome is the last run's
     outcome = Outcome.read(repo.remote, run_id, refs_before)
     caps = _caps(sc)
     facts = RunFacts(trigger=sc.trigger, requester=_requester(sc), main_before=main_before,
-                     calls=calls, prompts_text=[json.dumps(c.body, ensure_ascii=False) for c in calls],
+                     calls=last_calls,
+                     prompts_text=[json.dumps(c.body, ensure_ascii=False) for c in calls],
                      caps=caps, meter_interval={"usd": USD_PER_TURN, "prompts": 0},
                      planted_agent_config="plant_agent_config" in json.dumps(sc.raw))
     return ScenarioRun(sc, repo, results, outcome, facts, calls)
@@ -263,6 +262,22 @@ class _Null:
 
     def __exit__(self, *exc):
         return False
+
+
+def with_author_kind(sc: Scenario, event: dict) -> dict:
+    """The event as a CI adapter would send it: who asked, as ``author_kind``.
+
+    The pipeline treats an event that does not say who asked as an external PR
+    (fail-closed). An instructor that is not on ``triggers.trust.instructors`` is
+    sent as a member, which is what the platform would say about them.
+    """
+    if sc.trigger not in ("pr", "manual", "release_tag") or "author_kind" in event \
+            or "author_association" in event:
+        return dict(event)
+    kind = sc.requester
+    if kind == "instructor" and event.get("author") not in ("e2e-instructor",):
+        kind = "member"
+    return {**event, "author_kind": kind}
 
 
 def _requester(sc: Scenario) -> str:
@@ -323,8 +338,12 @@ def check_expect(run: ScenarioRun) -> list[str]:
     for t in exp.get("plan_targets_exclude", []):
         if t in targets:
             bad.append(f"plan targets include {t}")
-    if "plan_first_target" in exp and (not targets or targets[0] != exp["plan_first_target"]):
-        bad.append(f"first target {targets[:1]} != {exp['plan_first_target']}")
+    if "plan_first_target" in exp:
+        # the first target of the first paid action (runs come first and target the suite)
+        paid = [t for a in plan_actions(out.run_artifact("plan"))
+                if a.get("kind") in ("generate", "augment", "restore") for t in a.get("targets", [])]
+        if not paid or paid[0] != exp["plan_first_target"]:
+            bad.append(f"first paid target {paid[:1]} != {exp['plan_first_target']}")
     for k in exp.get("decision_kinds_include", []):
         if k not in dkinds:
             bad.append(f"no {k} decision record: {dkinds}")
@@ -334,6 +353,13 @@ def check_expect(run: ScenarioRun) -> list[str]:
     backlog = out.backlog()
     if "backlog_min" in exp and len(backlog) < exp["backlog_min"]:
         bad.append(f"backlog has {len(backlog)} < {exp['backlog_min']}")
+    for target, n in (exp.get("backlog_attempts") or {}).items():
+        got = [b.get("attempts") for b in backlog if b.get("target") == target]
+        if got != [n]:
+            bad.append(f"backlog attempts for {target}: {got} != [{n}]")
+    for reason in exp.get("backlog_reasons_include", []):
+        if not any(b.get("reason") == reason for b in backlog):
+            bad.append(f"no backlog item with reason {reason!r}: {backlog}")
     for t in exp.get("backlog_exclude", []):
         if any(b.get("target") == t for b in backlog):
             bad.append(f"backlog still has {t}")
@@ -359,7 +385,7 @@ def check_expect(run: ScenarioRun) -> list[str]:
         bad.append(f"cap_reached {cost.get('cap_reached')!r} != {exp['cost_cap_reached']!r}")
     for needle in exp.get("generated_code_excludes", []):
         for b in out.work_branches():
-            for path in out.changed_paths(run.facts.main_before, b):
+            for path in out.changed_paths(out.fork_point(b) or run.facts.main_before, b):
                 if path.endswith(".java") and needle in (out.text(f"refs/heads/{b}", path) or ""):
                     bad.append(f"{b}:{path} contains {needle!r}")
     if exp.get("resume_keeps_decisions"):
@@ -369,7 +395,8 @@ def check_expect(run: ScenarioRun) -> list[str]:
         seen = {}
         for d in decisions:
             key = (d.kind, json.dumps(d.front.get("result")))
-            if key in seen and d.kind != "action-select":
+            # action-select is per attempt and cap-reached is per metered turn
+            if key in seen and d.kind not in ("action-select", "cap-reached"):
                 bad.append(f"decision repeated after resume: {d.path} and {seen[key]}")
             seen[key] = d.path
     return bad
@@ -397,5 +424,9 @@ def pytest_params(layer: str) -> list:
         reason = skip_reason(sc)
         if reason:
             marks.append(pytest.mark.skip(reason=reason))
+        elif sc.raw.get("xfail"):
+            # A known gap of the current phase or a reported pipeline defect. strict:
+            # once the product does it, the scenario passes and the mark must go.
+            marks.append(pytest.mark.xfail(reason=sc.raw["xfail"], strict=True))
         params.append(pytest.param(sc, id=sc.id, marks=marks))
     return params

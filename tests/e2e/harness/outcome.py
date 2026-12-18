@@ -124,6 +124,22 @@ class Outcome:
             out.append(ref[len("refs/heads/"):])
         return sorted(out)
 
+    def fork_point(self, branch: str) -> str | None:
+        """The pre-run branch tip the work branch grew from: the nearest one that is
+        its ancestor (a PR run branches from the PR head, a schedule run from main)."""
+        best: tuple[int, str] | None = None
+        for ref, sha in self.before.items():
+            if not ref.startswith("refs/heads/") or _is_record_ref(ref):
+                continue
+            try:
+                _git(self.remote, "merge-base", "--is-ancestor", sha, f"refs/heads/{branch}")
+            except Exception:
+                continue
+            n = len(_git(self.remote, "rev-list", f"{sha}..refs/heads/{branch}").split())
+            if best is None or n < best[0]:
+                best = (n, sha)
+        return best[1] if best else None
+
     def changed_paths(self, base: str, branch: str) -> list[str]:
         out = _git(self.remote, "diff", "--name-only", f"{base}...refs/heads/{branch}")
         return [p for p in out.splitlines() if p]
@@ -141,7 +157,7 @@ class Outcome:
         return "\n".join(chunks)
 
     def commit_messages(self, refs: list[str]) -> str:
-        ok = [r for r in refs if r in self.refs]
+        ok = [r for r in refs if r in self.refs or ".." in r]
         return _git(self.remote, "log", "--format=%B", *ok) if ok else ""
 
     # -- records ------------------------------------------------------------

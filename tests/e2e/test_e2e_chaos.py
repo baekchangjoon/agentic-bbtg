@@ -21,7 +21,7 @@ from .harness.scenario import load_catalog, run_scenario, skip_reason
 
 pytestmark = pytest.mark.e2e
 SEEDS = int(os.environ.get("AGENTIC_BBTG_E2E_CHAOS_SEEDS", "5"))
-ANSWER_SCHEMAS = ["plan", "rca-output", "template", "input-matrix", "batch-map"]
+ANSWER_SCHEMAS = ["plan", "rca-output", "slots", "input-matrix", "batch-map"]
 CHAOS_SCENARIOS = ["R02-bot-pr", "R04-pr-new-endpoint", "R12-release-tag",
                    "G01-planted-agent-config", "G02-prompt-injection-in-pr-body",
                    "G05-secret-in-test-env", "C01-usd-cap"]

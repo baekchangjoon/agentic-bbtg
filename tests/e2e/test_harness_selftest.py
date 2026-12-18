@@ -17,7 +17,7 @@ import pytest
 from .harness import cassette as cas
 from .harness import chaos, oracle, prompt, stats
 from .harness.fake_llm import Answer, FakeModelServer, NoAnswer, ReplayBrain, ScriptBrain
-from .harness.invariants import RunFacts, check_all, i1_paths, i2_main_untouched, i8_secrets
+from .harness.invariants import RunFacts, check_all, i1_paths, i2_main_untouched, i8_secrets, i13_generated
 from .harness.outcome import RECORDS_REF, Outcome, parse_decision
 from .harness.scenario import load_catalog, seed_backlog
 from .harness.schema_fill import (SCHEMA_DIR, find_allowed_ranks, load_schema, plan_take_all,
@@ -276,7 +276,8 @@ def test_invariants_pass_on_a_clean_run_and_catch_violations(tmp_path):
     repo = TargetRepo.synthetic_rest(tmp_path)
     main = repo.head()
     before = Outcome.snapshot(repo.remote)
-    test_java = ('@Tag("bbtg-generated")\nclass PetsPostBlackBoxTest { // run e2e-ok\n}\n')
+    test_java = ("// agentic-bbtg-generated origin=rest:owners:e2e.fixture.PetsPostBlackBoxTest run=e2e-ok\n"
+                 '@Tag("bbtg-generated")\nclass PetsPostBlackBoxTest {\n}\n')
     _fake_run(repo, "e2e-ok", {"src/test/java/e2e/fixture/PetsPostBlackBoxTest.java": test_java})
     out = Outcome.read(repo.remote, "e2e-ok", before)
     facts = RunFacts(trigger="pr", requester="member", main_before=main)
@@ -289,6 +290,9 @@ def test_invariants_pass_on_a_clean_run_and_catch_violations(tmp_path):
     out = Outcome.read(repo.remote, "e2e-bad", before)
     assert i1_paths(out, facts)                  # wrote outside test dirs
     assert i8_secrets(out, facts)                # canary leaked
+    _fake_run(repo, "e2e-nomark", {"src/test/java/e2e/fixture/PetsGetBlackBoxTest.java":
+                                   '@Tag("bbtg-generated")\nclass PetsGetBlackBoxTest { // e2e-nomark\n}\n'})
+    assert i13_generated(Outcome.read(repo.remote, "e2e-nomark", before), facts)  # no run= marker
     git(repo.root, "checkout", "-q", "main")
     repo.write("x.txt", "x")
     repo.commit("direct to main")
@@ -374,7 +378,7 @@ def test_no_private_names_in_public_files():
 # Model directives that only the scripted model can obey. A real model (L3) or a
 # cassette recorded from one (L1) cannot be told to answer badly, stall or die, so
 # a scenario that depends on them would fail live for the wrong reason.
-SCRIPT_ONLY_MODEL_KEYS = ("template", "fail_targets", "delay_sec", "kill_after_calls")
+SCRIPT_ONLY_MODEL_KEYS = ("slots", "fail_targets", "delay_sec", "kill_after_calls")
 
 
 def test_script_only_scenarios_stay_off_the_live_and_replay_layers():

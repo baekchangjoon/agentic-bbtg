@@ -1,7 +1,7 @@
 """Valid answers made from the product's own JSON Schemas, and planner strategies.
 
 The scripted layer (L0) must answer every question the pipeline asks, including
-ones a scenario does not care about (a template slot, an input matrix). Writing
+ones a scenario does not care about (template slots, an input matrix). Writing
 those by hand would tie every scenario to the current schema shapes, so
 :func:`minimal_instance` builds the smallest valid value from the schema file and
 :class:`SchemaBrain` uses it unless the scenario overrides that schema.
@@ -105,10 +105,43 @@ def _pattern_sample(pattern: str, min_len: int) -> str:
 
 def valid_for(name: str) -> Any:
     schema = load_schema(name)
-    value = minimal_instance(schema)
+    # "slots" is only "an object"; a useful sample is a REST answer render accepts.
+    value = rest_slots({"target": "GET /owners"}) if name == "slots" else minimal_instance(schema)
     jsonschema.validate(value, schema)
     return value
 
+
+
+# -- template slots ---------------------------------------------------------------
+
+_TARGET = re.compile(r"(GET|POST|PUT|DELETE|PATCH) (/\S*)")
+RUN_ID_PLACEHOLDER = "__RUN_ID__"
+
+
+def rest_slots(inputs: Any) -> dict:
+    """A valid answer to a ``fill-slots`` question for the ``rest`` template.
+
+    The ``slots`` schema only says "an object"; the real check is the template's
+    own slot specs (render.render). One case per answer, with each path
+    placeholder of the target given once, as the REST check requires.
+    """
+    target = (inputs or {}).get("target", "") if isinstance(inputs, dict) else ""
+    m = _TARGET.search(str(target))
+    method, path = (m.group(1), m.group(2)) if m else ("GET", "/")
+    params = re.findall(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", path)
+    ok = {"POST": 201, "DELETE": 204}.get(method, 200)
+    case: dict[str, Any] = {"name": f"happyPath_code{ok}", "expected_status": ok,
+                            "expected_status_source": "spec"}
+    if params:
+        case["path_params"] = [{"name": n, "value": "1"} for n in params]
+    if method in ("POST", "PUT", "PATCH"):
+        case["content_type"] = "application/json"
+        case["body"] = {"name": f"e2e-{RUN_ID_PLACEHOLDER}"}
+    return {"cases": [case]}
+
+
+def rest_slots_answer(p: ParsedPrompt) -> dict:
+    return rest_slots(p.inputs)
 
 # -- planner strategies ---------------------------------------------------------
 
@@ -201,6 +234,8 @@ class SchemaBrain:
             value = over(p)
         elif isinstance(over, (dict, str)):
             value = over
+        elif p.schema_name == "slots":
+            value = rest_slots(p.inputs)
         else:
             try:
                 value = valid_for(p.schema_name)

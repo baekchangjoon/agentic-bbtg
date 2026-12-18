@@ -115,7 +115,9 @@ class RunResult:
 
 def run_command(*, repo: Path, remote: Path, trigger: str, event: Path, policy: Path,
                 run_id: str, resume: bool = False) -> list[str]:
-    cmd = [sys.executable, "-m", "agentic_bbtg", "run", "--repo", str(repo),
+    entry = (["-m", "agentic_bbtg"] if os.environ.get("AGENTIC_BBTG_E2E_BUILD") == "real"
+             else [str(Path(__file__).with_name("entry.py"))])
+    cmd = [sys.executable, *entry, "run", "--repo", str(repo),
            "--remote", str(remote), "--trigger", trigger, "--event", str(event),
            "--org-policy", str(policy), "--run-id", run_id]
     if resume:

@@ -73,8 +73,11 @@ def _kiro_policy(tap_log: Path | None) -> dict:
     (runners/kiro.py allowlist), so recording goes through a shim that is itself
     named kiro-cli and runs the real one behind harness/acp_tap.py."""
     real = shutil.which("kiro-cli") or "kiro-cli"
+    # No agent image is built for e2e, so kiro runs on the recording host; the
+    # product allows that only when the organisation policy says so.
+    host = {"containers": {"allow_host_agent": True}}
     if tap_log is None:
-        return {"runtime": {"default": "kiro", "runners": {"kiro": {"command": [real, "acp"]}}}}
+        return {**host, "runtime": {"default": "kiro", "runners": {"kiro": {"command": [real, "acp"]}}}}
     shim_dir = tap_log.parent / "shim"
     shim_dir.mkdir(parents=True, exist_ok=True)
     shim = shim_dir / "kiro-cli"
@@ -83,7 +86,7 @@ def _kiro_policy(tap_log: Path | None) -> dict:
                     f'exec {shlex.quote(sys.executable)} {shlex.quote(str(tap))} '
                     f'--log {shlex.quote(str(tap_log))} -- {shlex.quote(real)} "$@"\n')
     shim.chmod(0o755)
-    return {"runtime": {"default": "kiro", "runners": {"kiro": {"command": [str(shim), "acp"]}}}}
+    return {**host, "runtime": {"default": "kiro", "runners": {"kiro": {"command": [str(shim), "acp"]}}}}
 
 
 @pytest.mark.parametrize("sc", _params())

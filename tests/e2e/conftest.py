@@ -5,8 +5,10 @@ Layers and how they are switched on:
 * harness self-tests and the runner contract fuzz: always run, offline, seconds.
 * L0 scripted / L1 replay / L2 chaos scenarios: run once ``agentic_bbtg.pipeline``
   exists (plan task 23); skipped before that with the missing module named.
-  Scenarios marked ``docker`` also need a container runtime and Maven, and are
-  excluded by the repository's default ``-m 'not docker ...'`` filter.
+  Scenarios marked ``docker`` are excluded by the repository's default
+  ``-m 'not docker ...'`` filter. They build through the harness's build double
+  (harness/entry.py) and need no container runtime unless
+  ``AGENTIC_BBTG_E2E_BUILD=real``.
 * L3 live: ``-m live`` plus ``AGENTIC_BBTG_E2E_LIVE=1`` and either
   ``LOCAL_LLM_URL`` (local model) or ``kiro`` marker with kiro-cli signed in.
   Live runs cost money or kiro credits, so they never run by default.
@@ -53,7 +55,10 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             item.add_marker(skip_live)
         if "oracle" in item.keywords and not os.environ.get("AGENTIC_BBTG_ORACLE"):
             item.add_marker(skip_oracle)
-        if "docker" in item.keywords and shutil.which("docker") is None:
+        # The default build double (harness/entry.py) needs no container runtime;
+        # only AGENTIC_BBTG_E2E_BUILD=real builds in containers.
+        if ("docker" in item.keywords and os.environ.get("AGENTIC_BBTG_E2E_BUILD") == "real"
+                and shutil.which("docker") is None):
             item.add_marker(skip_docker)
 
 

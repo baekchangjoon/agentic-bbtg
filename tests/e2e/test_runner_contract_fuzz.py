@@ -25,7 +25,7 @@ import pytest
 from .harness.fake_llm import ChaosBrain, FakeModelServer
 from .harness.schema_fill import load_schema, valid_for
 
-ANSWER_SCHEMAS = ["plan", "rca-output", "template", "input-matrix", "batch-map"]
+ANSWER_SCHEMAS = ["plan", "rca-output", "slots", "input-matrix", "batch-map"]
 SEEDS = int(os.environ.get("AGENTIC_BBTG_E2E_CHAOS_SEEDS", "25"))
 RETRIES = 2
 
