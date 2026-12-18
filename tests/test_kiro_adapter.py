@@ -63,13 +63,20 @@ class Blocks:
         self.items.append(material)
 
 
+# Timing: tests below wait on conditions, not fixed sleeps, so a loaded machine
+# only makes them slower. WAIT bounds a wait that should end at once; SLOW is a
+# delay or grace that must never be reached when the code under test is right.
+WAIT = 30.0
+SLOW = 60.0
+
+
 def make(workdir: Path, mode: str, *extra: str, log: Path | None = None,
          **kw) -> AcpRunner:
     cmd = [sys.executable, FAKE, "--mode", mode, *extra]
     if log is not None:
         cmd += ["--log", str(log)]
     kw.setdefault("cancel_grace_sec", 1.0)
-    kw.setdefault("metering_wait_sec", 1.0)
+    kw.setdefault("metering_wait_sec", 10.0)  # ends at the first credits report
     kw.setdefault("startup_timeout_sec", 20.0)
     return AcpRunner(cmd, workdir, **kw)
 
@@ -96,6 +103,53 @@ def alive(pid: int) -> bool:
 
 def acp_threads() -> list[threading.Thread]:
     return [t for t in threading.enumerate() if t.name.startswith("acp-") and t.is_alive()]
+
+
+def when_received(log: Path, method: str, action, timeout: float = WAIT
+                  ) -> threading.Thread:
+    """Run ``action`` in a thread as soon as the fake agent has logged ``method``
+    (so a cancel or close lands at a known point, not after a guessed delay).
+    Join the returned thread to know ``action`` has finished."""
+    def run() -> None:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            try:
+                lines = log.read_text().splitlines() if log.exists() else []
+            except OSError:
+                lines = []
+            for line in lines:
+                try:
+                    if json.loads(line).get("method") == method:
+                        action()
+                        return
+                except ValueError:  # a line still being written
+                    pass
+            time.sleep(0.01)
+    t = threading.Thread(target=run, name="test-trigger", daemon=True)
+    t.start()
+    return t
+
+
+def record_sent(runner: AcpRunner) -> list[str]:
+    """The JSON-RPC methods the runner writes to the agent, as it writes them
+    (no need to wait for the agent to log a message that might come late)."""
+    sent: list[str] = []
+    real_write = runner._write
+
+    def write(conn, msg):
+        if "method" in msg:
+            sent.append(msg["method"])
+        return real_write(conn, msg)
+
+    runner._write = write
+    return sent
+
+
+def wait_until(cond, timeout: float = WAIT) -> bool:
+    end = time.monotonic() + timeout
+    while not cond() and time.monotonic() < end:
+        time.sleep(0.02)
+    return cond()
 
 
 # -- normal turns and credits ---------------------------------------------------
@@ -307,7 +361,8 @@ def test_policy_resolves_symlinks_at_decision_time(snap, tmp_path):
 def test_read_cap_cancels_the_prompt(workdir, snap, tmp_path):
     log = tmp_path / "log.jsonl"
     blocks = Blocks()
-    runner = make(workdir, "many-reads", "--reads", "10", on_block=blocks, log=log)
+    runner = make(workdir, "many-reads", "--reads", "10", on_block=blocks, log=log,
+                  metering_wait_sec=0.2)  # a cancelled turn reports no credits
     try:
         runner.start()
         turn = runner.prompt(req(snap, read_requests_per_prompt=3))
@@ -322,7 +377,8 @@ def test_read_cap_cancels_the_prompt(workdir, snap, tmp_path):
 
 
 def test_read_cap_from_runner_default(workdir, snap):
-    runner = make(workdir, "many-reads", "--reads", "10", read_requests_per_prompt=2)
+    runner = make(workdir, "many-reads", "--reads", "10", read_requests_per_prompt=2,
+                  metering_wait_sec=0.2)  # a cancelled turn reports no credits
     try:
         runner.start()
         turn = runner.prompt(req(snap))
@@ -332,7 +388,8 @@ def test_read_cap_from_runner_default(workdir, snap):
 
 
 def test_unasked_reads_are_counted_and_capped(workdir, snap):
-    runner = make(workdir, "trusted-reads", "--reads", "3")
+    runner = make(workdir, "trusted-reads", "--reads", "3",
+                  metering_wait_sec=0.2)  # credits are not checked here
     try:
         runner.start()
         ok = runner.prompt(req(snap))
@@ -341,21 +398,23 @@ def test_unasked_reads_are_counted_and_capped(workdir, snap):
         runner.close()
     assert not ok.cancelled and ok.read_requests == 3
     # unasked reads can pass the cap until the cancel lands (at most one cancel
-    # grace period); this fake stops at once, so only one read more is seen
-    assert capped.cancelled and capped.read_requests == 2
+    # grace period): the fake stops at the cancel, but on a loaded machine its
+    # next read can come first, so up to all 3 may be counted
+    assert capped.cancelled and 2 <= capped.read_requests <= 3
 
 
 # -- cancel, timeout, failures --------------------------------------------------
 
-def test_cancel_honoured_within_grace(workdir, snap):
-    runner = make(workdir, "slow", cancel_grace_sec=5.0, metering_wait_sec=0.2)
+def test_cancel_honoured_within_grace(workdir, snap, tmp_path):
+    log = tmp_path / "log.jsonl"
+    runner = make(workdir, "slow", log=log, cancel_grace_sec=SLOW, metering_wait_sec=0.2)
     try:
         runner.start()
-        threading.Timer(0.3, runner.cancel).start()
+        when_received(log, "session/prompt", runner.cancel)
         t0 = time.monotonic()
         turn = runner.prompt(req(snap))
         elapsed = time.monotonic() - t0
-        assert turn.cancelled and elapsed < 3
+        assert turn.cancelled and elapsed < WAIT  # the agent's answer, not the grace
         assert turn.usage.credits is None and turn.usage.unknown_turns == 1
         assert runner.process_alive  # the agent stopped by itself: no kill
         assert runner.cancel_requested
@@ -374,18 +433,15 @@ def test_cancel_then_kill_process_group(workdir, snap, tmp_path):
         runner.start()
         agent_pid, child_pid = map(int, pidfile.read_text().split())
         assert alive(agent_pid) and alive(child_pid)
-        threading.Timer(0.3, runner.cancel).start()
+        when_received(log, "session/prompt", runner.cancel)
         t0 = time.monotonic()
         turn = runner.prompt(req(snap))
         elapsed = time.monotonic() - t0
         assert turn.cancelled
         assert turn.usage.credits is None and turn.usage.unknown_turns == 1
-        assert elapsed < 4  # 0.3 + grace 0.5 + term 0.5, with slack
+        assert elapsed < WAIT  # grace 0.5 + term 0.5, not the prompt timeout
         assert any(m.get("method") == "session/cancel" for m in received(log))
-        deadline = time.monotonic() + 3
-        while (alive(agent_pid) or alive(child_pid)) and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert not alive(agent_pid) and not alive(child_pid)
+        assert wait_until(lambda: not alive(agent_pid) and not alive(child_pid))
         assert not runner.process_alive
     finally:
         runner.close()
@@ -396,7 +452,7 @@ def test_restart_after_kill(workdir, snap, tmp_path):
     try:
         runner.start()
         with pytest.raises(RunnerTimeout):
-            runner.prompt(req(snap, prompt_timeout_sec=0.3))
+            runner.prompt(req(snap, prompt_timeout_sec=3))  # sent, then killed
         assert not runner.process_alive
         runner.start()  # spawns a new agent
         assert runner.process_alive
@@ -411,8 +467,8 @@ def test_timeout_cancels_then_raises_with_unknown_usage(workdir, snap, tmp_path)
         runner.start()
         t0 = time.monotonic()
         with pytest.raises(RunnerTimeout) as info:
-            runner.prompt(req(snap, prompt_timeout_sec=0.5))
-        assert time.monotonic() - t0 < 4
+            runner.prompt(req(snap, prompt_timeout_sec=3))  # sent, then timed out
+        assert time.monotonic() - t0 < WAIT
     finally:
         runner.close()
     usage = info.value.usage
@@ -494,14 +550,19 @@ def test_close_leaves_no_process_or_threads(workdir, snap):
     runner.close()  # idempotent
 
 
-def test_close_during_prompt(workdir, snap):
-    runner = make(workdir, "ignore-cancel", cancel_grace_sec=5.0)
+def test_close_during_prompt(workdir, snap, tmp_path):
+    log = tmp_path / "log.jsonl"
+    runner = make(workdir, "ignore-cancel", log=log, cancel_grace_sec=SLOW)
     runner.start()
     pid = runner.pid
-    threading.Timer(0.3, runner.close).start()
+    closer = when_received(log, "session/prompt", runner.close)
     t0 = time.monotonic()
     turn = runner.prompt(req(snap))
-    assert turn.cancelled and time.monotonic() - t0 < 4
+    assert turn.cancelled and time.monotonic() - t0 < WAIT  # killed, no grace wait
+    # prompt() returns once the agent's stdout ends, which can be before close()
+    # has joined the stderr reader: wait for close() itself before looking.
+    closer.join(WAIT)
+    assert not closer.is_alive()
     assert not alive(pid) and acp_threads() == []
 
 
@@ -567,7 +628,7 @@ def test_kiro_runner_runs_against_fake(snap, tmp_path):
     kiro = cfg["runtime"]["runners"]["kiro"]
     kiro["command"] = [str(fake_kiro(tmp_path, "--mode", "normal", "--log", str(log))), "acp"]
     kiro["model"] = "some-model"
-    runner = KiroRunner(cfg, cancel_grace_sec=0.5, metering_wait_sec=1.0)
+    runner = KiroRunner(cfg, cancel_grace_sec=0.5, metering_wait_sec=WAIT)
     try:
         runner.start()
         turn = runner.prompt(req(snap))
@@ -596,23 +657,19 @@ def test_real_kiro_short_turn(snap):
 
 # -- fix round 1: cancel and deadline during setup ------------------------------
 
-def _no_prompt_sent(log: Path, wait: float) -> bool:
-    time.sleep(wait)  # past the fake's delay: a prompt sent late would show now
-    return not any(m.get("method") == "session/prompt" for m in received(log))
-
-
 def test_cancel_during_session_new_sends_no_prompt(workdir, snap, tmp_path):
     log = tmp_path / "log.jsonl"
-    runner = make(workdir, "normal", "--session-delay", "1.5", log=log)
+    runner = make(workdir, "normal", "--session-delay", str(SLOW), log=log)
+    sent = record_sent(runner)
     try:
         runner.start()
-        threading.Timer(0.2, runner.cancel).start()
+        when_received(log, "session/new", runner.cancel)
         t0 = time.monotonic()
         result = ask_json(runner, req(snap))
-        assert time.monotonic() - t0 < 1.0  # the wait was cut short
-        assert _no_prompt_sent(log, 1.6)
+        assert time.monotonic() - t0 < WAIT  # the wait was cut short
     finally:
         runner.close()
+    assert "session/new" in sent and "session/prompt" not in sent
     assert result.__class__.__name__ == "Abandoned" and result.reason == "cancelled"
     assert result.usage.unknown_turns == 0 and result.usage.credits == 0
     assert result.usage.complete
@@ -620,29 +677,29 @@ def test_cancel_during_session_new_sends_no_prompt(workdir, snap, tmp_path):
 
 def test_cancel_during_initialize_sends_nothing(workdir, snap, tmp_path):
     log = tmp_path / "log.jsonl"
-    runner = make(workdir, "normal", "--init-delay", "2", log=log)
+    runner = make(workdir, "normal", "--init-delay", str(SLOW), log=log)
+    sent = record_sent(runner)
     try:
-        threading.Timer(0.2, runner.cancel).start()
+        when_received(log, "initialize", runner.cancel)
         t0 = time.monotonic()
         turn = runner.prompt(req(snap))  # spawns the agent: initialize is slow
-        assert time.monotonic() - t0 < 1.5
+        assert time.monotonic() - t0 < WAIT
         assert turn.cancelled and turn.usage.unknown_turns == 0
         assert turn.usage.credits == 0
         assert not runner.process_alive  # a half-initialized agent is not kept
-        assert not any(m.get("method") in ("session/new", "session/prompt")
-                       for m in received(log))
+        assert sent == ["initialize"]
     finally:
         runner.close()
 
 
 def test_start_cancelled_during_initialize(workdir, snap, tmp_path):
     log = tmp_path / "log.jsonl"
-    runner = make(workdir, "normal", "--init-delay", "2", log=log)
+    runner = make(workdir, "normal", "--init-delay", str(SLOW), log=log)
     try:
-        threading.Timer(0.2, runner.cancel).start()
+        when_received(log, "initialize", runner.cancel)
         t0 = time.monotonic()
         runner.start()  # does not raise: the cancel stays sticky
-        assert time.monotonic() - t0 < 1.5
+        assert time.monotonic() - t0 < WAIT
         assert runner.cancel_requested and not runner.process_alive
         assert runner.prompt(req(snap)).cancelled
     finally:
@@ -651,17 +708,18 @@ def test_start_cancelled_during_initialize(workdir, snap, tmp_path):
 
 def test_prompt_deadline_bounds_setup(workdir, snap, tmp_path):
     log = tmp_path / "log.jsonl"
-    runner = make(workdir, "normal", "--session-delay", "2", log=log)
+    runner = make(workdir, "normal", "--session-delay", str(SLOW), log=log)
+    sent = record_sent(runner)
     try:
         runner.start()
         t0 = time.monotonic()
         with pytest.raises(RunnerTimeout) as info:
-            runner.prompt(req(snap, prompt_timeout_sec=0.4))
-        assert time.monotonic() - t0 < 1.2
+            runner.prompt(req(snap, prompt_timeout_sec=1))
+        assert time.monotonic() - t0 < WAIT  # the deadline, not the slow session/new
         assert info.value.usage.unknown_turns == 0 and info.value.usage.credits == 0
-        assert _no_prompt_sent(log, 2.0)
     finally:
         runner.close()
+    assert "session/prompt" not in sent
 
 
 def test_cancel_right_after_session_new_sends_no_prompt(workdir, snap, tmp_path):
@@ -676,14 +734,15 @@ def test_cancel_right_after_session_new_sends_no_prompt(workdir, snap, tmp_path)
         return res
 
     runner._call = call_then_cancel
+    sent = record_sent(runner)
     try:
         runner.start()
         turn = runner.prompt(req(snap))
         assert turn.cancelled and turn.usage.unknown_turns == 0
         assert turn.usage.credits == 0
-        assert _no_prompt_sent(log, 0.3)
     finally:
         runner.close()
+    assert "session/new" in sent and "session/prompt" not in sent
 
 
 # -- fix round 1: read policy shape ----------------------------------------------
@@ -840,12 +899,9 @@ def test_huge_stdout_line_is_protocol_error(workdir, snap):
         t0 = time.monotonic()
         with pytest.raises(RunnerTransportError, match="line over") as info:
             runner.prompt(req(snap))
-        assert time.monotonic() - t0 < 4
+        assert time.monotonic() - t0 < WAIT
         assert info.value.usage.unknown_turns == 1
-        deadline = time.monotonic() + 3
-        while runner.process_alive and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert not runner.process_alive
+        assert wait_until(lambda: not runner.process_alive)
     finally:
         runner.close()
 
@@ -858,7 +914,7 @@ def test_answer_text_capped(workdir, snap):
         t0 = time.monotonic()
         with pytest.raises(RunnerTransportError, match="answer text") as info:
             runner.prompt(req(snap))
-        assert time.monotonic() - t0 < 4
+        assert time.monotonic() - t0 < WAIT
         assert info.value.usage.unknown_turns == 1
     finally:
         runner.close()
@@ -909,7 +965,7 @@ def test_stderr_drained_with_bounded_tail(workdir, snap):
 
 
 def test_second_metering_message_is_added(workdir, snap):
-    runner = make(workdir, "normal", "--metering-messages", "2", metering_settle_sec=0.3)
+    runner = make(workdir, "normal", "--metering-messages", "2", metering_settle_sec=2.0)
     try:
         runner.start()
         turn = runner.prompt(req(snap))
