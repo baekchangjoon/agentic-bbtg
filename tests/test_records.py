@@ -8,6 +8,7 @@ in one commit. ``confidence`` is derived by code from the evidence, never passed
 from __future__ import annotations
 
 import dataclasses
+import functools
 import json
 import subprocess
 import threading
@@ -18,24 +19,29 @@ import pytest
 import yaml
 
 from agentic_bbtg import records, schemas
+from agentic_bbtg.config.load import LoadedConfig, load_defaults
 from agentic_bbtg.gitstore import GitStoreError, RefConflictError, RefStore
 from agentic_bbtg.records import (
     INDEX_PATH,
     SECTION_TITLES,
+    DETERMINISTIC_KINDS,
     Body,
+    ConfidencePolicy,
     DecisionRecord,
     EvidenceStats,
     RecordWriteError,
-    RecordWriter,
     confidence_from,
     rebuild_index,
-    render,
     wilson_lower,
 )
 
 REF = "agentic-bbtg/records"
 KST = timezone(timedelta(hours=9))
 T0 = datetime(2026, 12, 17, 21, 40, tzinfo=KST)
+# Thresholds come once from the merged config (triage.confidence), never per record.
+POLICY = ConfidencePolicy.from_config(load_defaults())
+RecordWriter = functools.partial(records.RecordWriter, policy=POLICY)
+render = functools.partial(records.render, policy=POLICY)
 STRONG_OK = EvidenceStats(basis=frozenset({"contract"}), candidates=1, two_keys=True,
                           hits=40, samples=40)
 
@@ -239,14 +245,15 @@ def test_written_confidence_comes_from_evidence(bare_remote, tmp_path):
 
 def test_evidence_stats_must_be_typed(bare_remote, tmp_path):
     with pytest.raises(TypeError):
-        _record(evidence_stats={"basis": ["human"], "candidates": 1})
+        _record(evidence_stats={"basis": ["human"], "candidates": 1, "human_role": "confirmer"})
 
 
 def test_llm_confidence_is_display_only(bare_remote, tmp_path):
     stats = EvidenceStats(basis=frozenset({"pr-description"}), candidates=1, two_keys=True)
     low_said = _record(evidence_stats=stats, llm_confidence=0.05)
     high_said = _record(evidence_stats=stats, llm_confidence=0.99)
-    assert low_said.confidence == high_said.confidence == "medium"
+    assert (low_said.confidence_under(POLICY) == high_said.confidence_under(POLICY)
+            == "medium")
     w = RecordWriter(_store(bare_remote, tmp_path), "r1")
     w.write(high_said, _body())
     index = json.loads(_remote_files(bare_remote, tmp_path)[INDEX_PATH])
@@ -254,12 +261,77 @@ def test_llm_confidence_is_display_only(bare_remote, tmp_path):
     assert index["records"][0]["confidence"] == "medium"
 
 
+def test_policy_comes_from_config_defaults():
+    assert POLICY == ConfidencePolicy(high_floor=0.90, min_samples=30)
+    values = load_defaults()
+    values["triage"]["confidence"] = {"high_floor": 0.7, "min_samples": 50}
+    assert ConfidencePolicy.from_config(values) == ConfidencePolicy(0.7, 50)
+    loaded = LoadedConfig(values=values)
+    assert ConfidencePolicy.from_config(loaded) == ConfidencePolicy(0.7, 50)
+
+
+@pytest.mark.parametrize("values", [
+    {}, {"triage": {}}, {"triage": {"confidence": {"high_floor": 0.9}}},
+    {"triage": {"confidence": {"min_samples": 30}}},
+])
+def test_policy_missing_keys_fail_closed(values):
+    with pytest.raises(ValueError):
+        ConfidencePolicy.from_config(values)
+
+
+@pytest.mark.parametrize("kw", [
+    dict(high_floor=True, min_samples=30), dict(high_floor=0.9, min_samples=True),
+    dict(high_floor=0.0, min_samples=30), dict(high_floor=-0.1, min_samples=30),
+    dict(high_floor=1.01, min_samples=30), dict(high_floor=float("nan"), min_samples=30),
+    dict(high_floor="0.9", min_samples=30), dict(high_floor=0.9, min_samples=0),
+    dict(high_floor=0.9, min_samples=-1), dict(high_floor=0.9, min_samples=30.0),
+])
+def test_policy_validated(kw):
+    with pytest.raises((ValueError, TypeError)):
+        ConfidencePolicy(**kw)
+
+
+def test_thresholds_are_not_per_record():
+    for name in ("high_floor", "min_samples"):
+        with pytest.raises(TypeError):
+            EvidenceStats(basis=frozenset({"contract"}), candidates=1, two_keys=True,
+                          **{name: 0})
+
+
+def test_zero_samples_never_high():
+    for policy in (POLICY, ConfidencePolicy(high_floor=1e-9, min_samples=1)):
+        for basis in ({"contract"}, {"marker"}, {"human"}):
+            stats = EvidenceStats(basis=frozenset(basis), candidates=1, two_keys=True,
+                                  hits=0, samples=0,
+                                  human_role="confirmer" if basis == {"human"} else None)
+            assert confidence_from(stats, "failure-triage", policy) != "high"
+    # 0 of 1 hit is no evidence of accuracy either
+    stats = dataclasses.replace(STRONG_OK, hits=0, samples=1)
+    assert confidence_from(stats, "failure-triage", ConfidencePolicy(1e-9, 1)) != "high"
+
+
+HUMAN_OK = EvidenceStats(basis=frozenset({"human"}), candidates=1, hits=40, samples=40,
+                         human_role="confirmer")
+AUTHOR = dataclasses.replace(HUMAN_OK, human_role="author")
+
+
 @pytest.mark.parametrize("stats,expected", [
     # high: one candidate, two keys agree, strong basis, Wilson lower >= 0.90, n >= 30
     (STRONG_OK, "high"),
     (dataclasses.replace(STRONG_OK, basis=frozenset({"marker"})), "high"),
-    # human confirmation (E8) replaces the two keys
-    (EvidenceStats(basis=frozenset({"human"}), candidates=1, hits=40, samples=40), "high"),
+    # a non-author human confirmation (E8) replaces the two keys (spec 600, 650)...
+    (HUMAN_OK, "high"),
+    # ...also when the LLM disagrees: it cannot change a human-confirmed row (spec 600)
+    (dataclasses.replace(HUMAN_OK, two_keys=False), "high"),
+    (dataclasses.replace(HUMAN_OK, two_keys=False, basis=frozenset({"human", "observed"})),
+     "high"),
+    (dataclasses.replace(HUMAN_OK, two_keys=False, hits=10, samples=10), "medium"),
+    # author-only confirmation is a human basis but does not stand in for the keys (634)
+    (AUTHOR, "low"),
+    (dataclasses.replace(AUTHOR, two_keys=False), "low"),
+    (dataclasses.replace(AUTHOR, two_keys=True), "high"),
+    (dataclasses.replace(AUTHOR, two_keys=True, hits=10, samples=10), "medium"),
+    (dataclasses.replace(AUTHOR, two_keys=False, basis=frozenset({"human", "contract"})), "low"),
     # sample count is the only thing short -> medium
     (dataclasses.replace(STRONG_OK, hits=10, samples=10), "medium"),
     (dataclasses.replace(STRONG_OK, hits=0, samples=0), "medium"),
@@ -275,33 +347,99 @@ def test_llm_confidence_is_display_only(bare_remote, tmp_path):
                    hits=100, samples=100), "low"),
     # two or more candidates -> always low
     (dataclasses.replace(STRONG_OK, candidates=2), "low"),
-    (dataclasses.replace(STRONG_OK, basis=frozenset({"human"}), candidates=2), "low"),
+    (dataclasses.replace(HUMAN_OK, candidates=2), "low"),
     # keys disagree -> low
     (dataclasses.replace(STRONG_OK, two_keys=False), "low"),
     # strong basis but no blind judgment and no human -> low
     (dataclasses.replace(STRONG_OK, two_keys=None), "low"),
     (EvidenceStats(basis=frozenset(), candidates=1, two_keys=True), "low"),
-    # deterministic code decision (guardrail, cap, config, single rule) -> high
-    (EvidenceStats(basis=frozenset({"code"}), candidates=1), "high"),
-    (EvidenceStats(basis=frozenset({"code"}), candidates=3), "low"),
+    # code-only basis for a judgment kind: normal rule -> low, never high
+    (EvidenceStats(basis=frozenset({"code"}), candidates=1), "low"),
+    (EvidenceStats(basis=frozenset({"code"}), candidates=1, two_keys=True,
+                   hits=100, samples=100), "low"),
 ])
 def test_confidence_rules(stats, expected):
-    assert confidence_from(stats) == expected
+    assert confidence_from(stats, "failure-triage", POLICY) == expected
+
+
+def test_deterministic_kinds_listed_explicitly():
+    assert DETERMINISTIC_KINDS == frozenset({"guardrail-block", "cap-reached", "config-change"})
+    assert DETERMINISTIC_KINDS <= set(records.KINDS)
+
+
+@pytest.mark.parametrize("kind", sorted(records.KINDS))
+def test_code_only_basis_high_only_for_deterministic_kinds(kind):
+    one = EvidenceStats(basis=frozenset({"code"}), candidates=1)
+    expected = "high" if kind in DETERMINISTIC_KINDS else "low"
+    assert confidence_from(one, kind, POLICY) == expected
+    three = EvidenceStats(basis=frozenset({"code"}), candidates=3)
+    assert confidence_from(three, kind, POLICY) == "low"
+
+
+def test_code_basis_on_triage_record_is_not_high(bare_remote, tmp_path):
+    rec = _record(kind="failure-triage",
+                  evidence_stats=EvidenceStats(basis=frozenset({"code"}), candidates=1))
+    path = RecordWriter(_store(bare_remote, tmp_path), "r1").write(rec, _body())
+    fm, _ = _split(_remote_files(bare_remote, tmp_path)[path].decode())
+    assert fm["confidence"] == "low"
 
 
 def test_confidence_respects_configured_floor():
-    stats = dataclasses.replace(STRONG_OK, hits=80, samples=100, high_floor=0.70)
-    assert confidence_from(stats) == "high"
-    stats = dataclasses.replace(STRONG_OK, hits=40, samples=40, min_samples=50)
-    assert confidence_from(stats) == "medium"
+    stats = dataclasses.replace(STRONG_OK, hits=80, samples=100)
+    assert confidence_from(stats, "failure-triage", ConfidencePolicy(0.70, 30)) == "high"
+    stats = dataclasses.replace(STRONG_OK, hits=40, samples=40)
+    assert confidence_from(stats, "failure-triage", ConfidencePolicy(0.90, 50)) == "medium"
+
+
+def test_writer_uses_its_bound_policy(bare_remote, tmp_path):
+    stats = dataclasses.replace(STRONG_OK, hits=80, samples=100)
+    lax = records.RecordWriter(_store(bare_remote, tmp_path), "r1",
+                               policy=ConfidencePolicy(0.70, 30))
+    path = lax.write(_record(evidence_stats=stats), _body())
+    fm, _ = _split(_remote_files(bare_remote, tmp_path)[path].decode())
+    assert fm["confidence"] == "high"
+    path = RecordWriter(_store(bare_remote, tmp_path, "b"), "r2").write(
+        _record(evidence_stats=stats), _body())
+    fm, _ = _split(_remote_files(bare_remote, tmp_path)[path].decode())
+    assert fm["confidence"] == "medium"
+
+
+def test_writer_requires_a_policy(bare_remote, tmp_path):
+    with pytest.raises(TypeError):
+        records.RecordWriter(_store(bare_remote, tmp_path), "r1")
+    with pytest.raises(TypeError):
+        records.RecordWriter(_store(bare_remote, tmp_path), "r1",
+                             policy={"high_floor": 0.9, "min_samples": 30})
 
 
 @pytest.mark.parametrize("kw", [dict(basis=frozenset({"vibes"})), dict(candidates=-1),
-                                dict(hits=5, samples=4), dict(high_floor=1.5),
-                                dict(basis=["contract"])])
+                                dict(hits=5, samples=4), dict(basis=["contract"]),
+                                dict(candidates=True), dict(hits=True, samples=1),
+                                dict(two_keys=1), dict(two_keys="yes"),
+                                # human basis needs its role, and a role needs the basis
+                                dict(basis=frozenset({"human"})),
+                                dict(human_role="author"),
+                                dict(basis=frozenset({"human"}), human_role="boss")])
 def test_evidence_stats_validated(kw):
     with pytest.raises((ValueError, TypeError)):
         dataclasses.replace(STRONG_OK, **kw)
+
+
+def test_subclasses_cannot_override_confidence():
+    for cls in (DecisionRecord, EvidenceStats, ConfidencePolicy):
+        with pytest.raises(TypeError):
+            type("Sub", (cls,), {"confidence_under": lambda self, p: "high"})
+
+
+def test_writer_and_confidence_reject_lookalikes(bare_remote, tmp_path):
+    fake_stats = type("S", (), {"basis": frozenset({"code"}), "candidates": 1})()
+    with pytest.raises(TypeError):
+        confidence_from(fake_stats, "failure-triage", POLICY)
+    with pytest.raises(ValueError):
+        confidence_from(STRONG_OK, "not-a-kind", POLICY)
+    with pytest.raises(TypeError):
+        RecordWriter(_store(bare_remote, tmp_path), "r1").write(
+            type("R", (), {"kind": "failure-triage"})(), _body())
 
 
 def test_wilson_lower():
