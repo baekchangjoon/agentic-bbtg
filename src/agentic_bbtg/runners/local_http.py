@@ -49,7 +49,8 @@ import urllib.request
 
 from agentic_bbtg import schemas
 from agentic_bbtg.runners.base import (ProgressCallback, RunnerError,
-                                       RunnerRequest, RunnerTurn, Usage,
+                                       RunnerRequest, RunnerTimeout,
+                                       RunnerTransportError, RunnerTurn, Usage,
                                        strict_json_loads)
 
 ENV_BASE_URL = "LOCAL_LLM_URL"
@@ -62,14 +63,6 @@ _SYSTEM = (
     "Answer with exactly one JSON value that matches the JSON Schema below, "
     "with no text before or after it.\n\nJSON Schema:\n{schema}"
 )
-
-
-class RunnerTransportError(RunnerError):
-    """The server could not be reached or did not answer like an OpenAI-compatible API."""
-
-
-class RunnerTimeout(RunnerError):
-    """The prompt passed its deadline; the request was aborted."""
 
 
 class _Aborted(Exception):

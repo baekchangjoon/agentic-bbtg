@@ -77,6 +77,14 @@ class RunnerError(Exception):
         self.usage = usage
 
 
+class RunnerTransportError(RunnerError):
+    """The runtime could not be reached, died, or broke its protocol."""
+
+
+class RunnerTimeout(RunnerError):
+    """The prompt passed its deadline; the turn was aborted."""
+
+
 class ResponseFormatError(ValueError):
     """The answer text is not exactly one JSON value."""
 
