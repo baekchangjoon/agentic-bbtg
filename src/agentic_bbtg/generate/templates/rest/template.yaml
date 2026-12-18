@@ -7,8 +7,22 @@
 # these specs and then escaped for the file it lands in; the renderer refuses
 # unknown slots. Names the code supplies (test_class, package, URLs, case_id,
 # file paths, matcher expressions) are listed in render.py, not here.
+#
+# Per-test coverage (coverage_link pjacoco-restassured) uses the pjacoco 2.0.0
+# testkit: @ExtendWith(io.pjacoco.testkit.junit5.PjacocoExtension) and
+# io.pjacoco.testkit.restassured.PjacocoRestAssured.baggageFilter() on the
+# class's own request spec. The module under test therefore needs these test
+# dependencies (render.REST_TEST_DEPENDENCIES; also listed in each manifest):
+#   io.github.beltian.pjacoco:pjacoco-testkit-junit5:2.0.0
+#   io.github.beltian.pjacoco:pjacoco-testkit-restassured:2.0.0
+# The template schema's `requires` takes only db/broker/docker-daemon, so the
+# Maven coordinates are recorded here and in the manifest, not in `requires`.
+#
+# Every output is `replaceable`: the writer replaces an existing file only when
+# it carries the generator marker with the same origin (and case, for stubs);
+# a hand-written file is never replaced.
 kind: rest
-version: "1.0.0"
+version: "1.1.0"
 isolation_key: RUN_ID
 parallel: true
 coverage_link: pjacoco-restassured
@@ -20,24 +34,29 @@ outputs:
   - role: test
     skeleton: Test.java.mustache
     language: java
+    replaceable: true
     path: "{module}src/test/java/{package_dir}/{test_class}.java"
   - role: setup
     skeleton: setup.sql.mustache
     language: sql
+    replaceable: true
     path: "{module}src/test/resources/sql/{test_class}/setup.sql"
   - role: teardown
     skeleton: teardown.sql.mustache
     language: sql
+    replaceable: true
     path: "{module}src/test/resources/sql/{test_class}/teardown.sql"
   - role: stub
     skeleton: stub.json.mustache
     language: json
     each: stub
+    replaceable: true
     path: "{module}src/test/resources/wiremock/mappings/{test_class}/{case_id}-{index}.json"
   - role: manifest
     generator: manifest
     language: json
-    path: ".agentic-bbtg/manifest/{package}.{test_class}.json"
+    replaceable: true
+    path: ".agentic-bbtg/manifest/{module}{package}.{test_class}.json"
 slots:
   - name: fixtures
     description: Rows inserted before each case and deleted after it (by key_column).
@@ -141,7 +160,7 @@ slots:
                 max_length: 16
                 enum: [spec, contract, observed]
         - name: stubs
-          description: WireMock stubs registered for this case only (matched by RUN_ID baggage).
+          description: WireMock stubs registered for this case only (matched by the case's pjacoco test.id baggage).
           type: array
           required: false
           max_items: 10

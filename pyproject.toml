@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 dependencies = [
     "PyYAML",
     "jsonschema",
-    "chevron",
+    "chevron==0.14.0",  # render.py relies on its token tuples and lookup order
 ]
 
 [project.optional-dependencies]

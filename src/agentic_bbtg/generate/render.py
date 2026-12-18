@@ -40,10 +40,23 @@ unescaped tag over the pre-escaped value, so what a slot holds is never read
 as template text either.
 
 **The template contract is always there.** The rest skeleton always has
-setup/teardown SQL, the RUN_ID isolation key (fixture keys, stub matching and
-the OpenTelemetry baggage entry ``tid``), ``@Tag("bbtg-generated")`` and a
-source manifest ``.agentic-bbtg/manifest/<package>.<Class>.json`` (template,
-version, digest, commit, and the source of every assertion: spec E6).
+setup/teardown SQL, the RUN_ID isolation key (fixture keys and the
+``X-BBTG-Run-Id`` header), per-test coverage through the pjacoco 2.0.0 testkit
+(``@ExtendWith(PjacocoExtension.class)`` names each test ``<FQCN>#<method>``
+and ``PjacocoRestAssured.baggageFilter()`` on the class's own request spec
+sends it as OpenTelemetry baggage ``test.id``; WireMock stubs match on that
+baggage), ``@Tag("bbtg-generated")`` and a source manifest
+``.agentic-bbtg/manifest/<module>/<package>.<Class>.json`` (template, version,
+digest, commit, the test id of every case, the test dependencies and the
+source of every assertion: spec E6). No global RestAssured setting is
+assigned: requests start from per-class ``RequestSpecBuilder`` specs with an
+explicit base URI, port and base path. The skeleton is Java 8 source.
+
+**Generator marker.** Every rendered file names its origin
+(``<kind>:<module>:<FQCN>``) and, for stubs, its case id: the first line of a
+Java or SQL file (``// agentic-bbtg-generated origin=...``), the
+``agentic-bbtg-generated`` entry of the manifest and of a stub's WireMock
+``metadata``. :func:`generated_marker` reads it back.
 
 **Case ids** are renumbered by :func:`renumber_case_ids` (0단계 16-2: bbtg's
 plan gives HTTP-style names such as ``errorPath_code500`` more than once).
@@ -53,9 +66,13 @@ produced (anything an agent container left behind is never read, and a
 ``GeneratedFile`` built elsewhere is refused), only into the output places the
 template declares (:func:`output_places`), only inside the work directory,
 never through a symbolic link (every directory is opened relative to its
-parent with ``O_NOFOLLOW``, files are created with ``O_EXCL|O_NOFOLLOW``), and
-never over an existing file unless the place is ``replaceable``. Everything is
-checked before the first byte is written.
+parent with ``O_NOFOLLOW``), and never over an existing file unless the place
+is ``replaceable`` *and* the file carries the generator marker of the same
+origin and case (regenerate; a hand-written file is never replaced). Stale
+generated stubs of the same test are removed, again only when they carry its
+marker. The write is all or nothing: files are staged as temporary files in
+their own directories, existing ones are moved aside as backups, and any
+failure puts every backup back and removes what this call made.
 """
 
 from __future__ import annotations
@@ -83,6 +100,14 @@ from agentic_bbtg.guardrails.gpath import gpath_problem
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 RUN_ID_PLACEHOLDER = "__RUN_ID__"
 RUN_ID_HEADER = "X-BBTG-Run-Id"
+MARKER = "agentic-bbtg-generated"
+# pjacoco 2.0.0 testkit (spec row pjacoco; beltian/parallel-per-test-coverage tag v2.0.0):
+# io.pjacoco.testkit.junit5.PjacocoExtension, io.pjacoco.testkit.restassured.PjacocoRestAssured.
+REST_TEST_DEPENDENCIES = (
+    "io.github.beltian.pjacoco:pjacoco-testkit-junit5:2.0.0",
+    "io.github.beltian.pjacoco:pjacoco-testkit-restassured:2.0.0",
+)
+MAX_MARKER_READ = 4 * 1024 * 1024
 MAX_JSON_DEPTH = 20
 INT32 = (-(2**31), 2**31 - 1)
 
@@ -110,10 +135,15 @@ JAVA_KEYWORDS = frozenset(
     "synchronized this throw throws transient try void volatile while true false null _ var yield "
     "record sealed permits exports module open opens provides requires to transitive uses with when".split()
 )
-# Method names a generated case may not take: the skeleton's helpers and Object's methods.
+# Method names a generated case may not take: the skeleton's helpers, Object's
+# methods, and names the skeleton calls unqualified (a member method of the same
+# name would shadow the static import, JLS 15.12.1): RestAssured's DSL entry
+# points and the Hamcrest matchers.
 RESERVED_CASE_NAMES = frozenset(
     "configure setUp tearDown keep isolate runSql registerStub equals hashCode toString getClass "
-    "notify notifyAll wait clone finalize".split()
+    "notify notifyAll wait clone finalize "
+    "given when with expect then spec request response get post put patch delete head options "
+    "equalTo notNullValue nullValue hasSize containsString greaterThan lessThan".split()
 )
 
 
@@ -151,10 +181,13 @@ class GeneratedFile:
     content: str
     role: str
     origin: object = field(default=None, repr=False, compare=False)
+    origin_id: str = ""  # generator marker: "<kind>:<module>:<FQCN>"
+    case_id: str = ""  # generator marker case ("" but for per-case files)
 
 
-def _renderer_file(path: str, content: str, role: str) -> GeneratedFile:
-    return GeneratedFile(path=path, content=content, role=role, origin=_ORIGIN)
+def _renderer_file(path: str, content: str, role: str, origin_id: str = "", case_id: str = "") -> GeneratedFile:
+    return GeneratedFile(path=path, content=content, role=role, origin=_ORIGIN, origin_id=origin_id,
+                         case_id=case_id)
 
 
 @dataclass(frozen=True)
@@ -165,6 +198,9 @@ class OutputPlace:
     role: str
     pattern: str
     replaceable: bool = False
+    # For a per-item output (``each``): the directory, relative to the work
+    # directory, in which stale generated files of the same origin are removed.
+    sweep_dir: str | None = None
 
 
 @dataclass(frozen=True)
@@ -216,6 +252,7 @@ class Template:
     outputs: tuple[dict, ...]
     tokens: Mapping[str, tuple]  # skeleton file name -> chevron tokens
     digest: str  # sha256 over the template directory's files
+    test_dependencies: tuple[str, ...] = ()  # Maven coordinates the generated tests need
 
 
 # ------------------------------------------------------------- view values
@@ -365,7 +402,8 @@ def load_template(kind: str, *, templates_dir: Path | str | None = None) -> Temp
     for name, data in sorted(files.items()):
         digest.update(name.encode() + b"\0" + str(len(data)).encode() + b"\0" + data)
     return Template(kind=kind, version=str(desc["version"]), descriptor=desc, slots=slots,
-                    outputs=outputs, tokens=tokens, digest=digest.hexdigest())
+                    outputs=outputs, tokens=tokens, digest=digest.hexdigest(),
+                    test_dependencies=kind_def.test_dependencies)
 
 
 def _unique(names: Sequence[str], where: str) -> None:
@@ -444,6 +482,10 @@ def _check_outputs(outputs: Sequence[Mapping], files: Mapping[str, bytes]) -> se
             raise TemplateError(f"{where}: {{case_id}}/{{index}} only in an output with each: stub")
         if out.get("each") == "stub" and not _EACH_PLACEHOLDERS <= names:
             raise TemplateError(f"{where}: an each: stub output needs {{case_id}} and {{index}} in its path")
+        last = out["path"].rsplit("/", 1)[-1]
+        if (names & _EACH_PLACEHOLDERS) and "/" in out["path"] and any(
+                "{" + n + "}" in out["path"][: -len(last)] for n in _EACH_PLACEHOLDERS):
+            raise TemplateError(f"{where}: {{case_id}}/{{index}} only in the file name")
     extra = set(files) - skeletons - {"template.yaml"}
     if extra:
         raise TemplateError(f"files the template does not declare: {sorted(extra)}")
@@ -698,19 +740,22 @@ def renumber_case_ids(cases: Iterable[Mapping]) -> list[dict]:
     The id is the case ``name`` made a Java method name (``[A-Za-z0-9_]``,
     at most 60 characters, never a keyword or a skeleton helper name). Names
     that collide (also when they differ only by letter case, since stub files
-    named after them would collide on a case-insensitive file system) all get
-    ``_<n>``, numbered in the order of their content (every field but the
-    name), so the ids do not depend on the order the plan listed them in, and
-    never take an id another case already has. Exact duplicates (same name,
-    same content) are kept once. Returns copies with ``case_id`` set, sorted by
-    ``case_id``; the input is not changed.
+    named after them would collide on a case-insensitive file system, or when
+    different names normalise to the same id, such as ``a b`` and ``a-b``) all
+    get ``_<n>``, numbered in the order of a stable key (the case's content,
+    every field but the name, then its original name), so the ids do not depend
+    on the order the plan listed them in, and never take an id another case
+    already has. Only exact duplicates (same original name, same content) are
+    kept once. Returns copies with ``case_id`` set, sorted by ``case_id``; the
+    input is not changed.
     """
-    groups: dict[str, list[tuple[str, str, dict]]] = {}
+    groups: dict[str, list[tuple[str, str, str, dict]]] = {}
     for case in cases:
         if not isinstance(case, Mapping):
             raise RenderError("each case must be an object")
         base = _sanitize(case.get("name"))
-        entry = (_content_key(case), base, dict(case))
+        original = case.get("name") if isinstance(case.get("name"), str) else ""
+        entry = (_content_key(case), original, base, dict(case))
         group = groups.setdefault(base.casefold(), [])
         if not any(e[0] == entry[0] and e[1] == entry[1] for e in group):
             group.append(entry)
@@ -719,11 +764,11 @@ def renumber_case_ids(cases: Iterable[Mapping]) -> list[dict]:
     for key in sorted(groups):
         group = groups[key]
         if len(group) == 1:
-            _, base, case = group[0]
+            _, _, base, case = group[0]
             out.append({**case, "case_id": base})
             continue
         n = 0
-        for _, base, case in sorted(group, key=lambda e: (e[0], e[1])):
+        for _, _, base, case in sorted(group, key=lambda e: (e[0], e[1], e[2])):
             n += 1
             while f"{base}_{n}".casefold() in used:
                 n += 1
@@ -745,6 +790,24 @@ class _RestNames:
     package: str
     module_dir: str  # "" or "<module>/"
     placeholders: frozenset[str]
+    origin: str  # generator marker origin: "rest:<module>:<FQCN>"
+    sut_port: int
+    wiremock_port: int
+
+    @property
+    def fqcn(self) -> str:
+        return f"{self.package}.{self.test_class}"
+
+
+def _url_port(url: str) -> int:
+    """The port of a checked ``http(s)://host[:port]``: explicit, or the scheme's default."""
+    authority = url.split("://", 1)[1]
+    if ":" in authority:
+        port = int(authority.rsplit(":", 1)[1])
+        if not 1 <= port <= 65535:
+            raise RenderError(f"port of {url!r} is outside 1..65535")
+        return port
+    return 443 if url.startswith("https:") else 80
 
 
 def _rest_names(target: Any) -> _RestNames:
@@ -777,7 +840,8 @@ def _rest_names(target: Any) -> _RestNames:
         raise RenderError(f"endpoint {target.path!r} gives no valid class name ({test_class})")
     placeholders = frozenset(re.findall(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", target.path))
     return _RestNames(test_class, target.package, f"{target.module}/" if target.module else "",
-                      placeholders)
+                      placeholders, f"rest:{target.module}:{target.package}.{test_class}",
+                      _url_port(target.sut_url), _url_port(target.wiremock_url))
 
 
 def _rest_check(slots: Mapping, names: _RestNames) -> None:
@@ -861,12 +925,14 @@ def _merge(*parts: Mapping[str, Any]) -> dict:
 
 def _scope_rest(slots: Sequence[_Spec], role: str) -> _Object:
     code = {k: _Scalar() for k in (
-        "package", "test_class", "sut_url", "base_path", "wiremock_url", "db_url", "setup_sql_path",
-        "teardown_sql_path", "run_id_placeholder", "run_id_header", "http_method", "endpoint_path")}
+        "package", "test_class", "sut_url", "sut_port", "base_path", "wiremock_url", "wiremock_port", "db_url",
+        "setup_sql_path", "teardown_sql_path", "run_id_placeholder", "run_id_header", "http_method",
+        "endpoint_path", "origin")}
     by_name = {s.name: s for s in slots}
     if role == "stub":
         stub = _node(by_name["cases"]).item.fields["stubs"].item
         return _Object(_merge(code, stub.fields, {"baggage_match": _Scalar(), "body_key": _Scalar(),
+                                                  "case_marker": _Scalar(),
                                                   "response_headers": _Scalar(False)}))
     root = {s.name: _node(s) for s in slots}
     if role == "test":
@@ -897,6 +963,7 @@ class _KindDef:
     check: Any  # (slots, names) -> None: rules one slot spec cannot say
     files: Any  # (template, slots, target, names) -> [GeneratedFile]
     fixed: Any  # names -> path placeholder values
+    test_dependencies: tuple[str, ...] = ()
 
 
 def _fill(path_template: str, values: Mapping[str, str]) -> str:
@@ -929,6 +996,9 @@ def _rest_files(template: Template, slots: Mapping, target: RestTarget, names: _
             "run_id_placeholder": _literal(RUN_ID_PLACEHOLDER, lang),
             "run_id_header": _literal(RUN_ID_HEADER, lang),
             "http_method": _literal(target.method, lang), "endpoint_path": _literal(target.path, lang),
+            "sut_port": _raw(str(names.sut_port)), "wiremock_port": _raw(str(names.wiremock_port)),
+            # marker origin: bare in a Java/SQL line comment (checked characters only), a literal in JSON
+            "origin": _literal(names.origin, "json") if lang == "json" else _raw(names.origin),
         }
 
     files: list[GeneratedFile] = []
@@ -939,7 +1009,8 @@ def _rest_files(template: Template, slots: Mapping, target: RestTarget, names: _
         for n, stub in enumerate(case.get("stubs", []), start=1):
             path = _fill(outs["stub"]["path"], {**fixed, "case_id": case["case_id"], "index": str(n)})
             view = {**code("json"), **_view(stub, stub_spec, "json"),
-                    "baggage_match": _literal(f"tid={RUN_ID_PLACEHOLDER}", "json"),
+                    "baggage_match": _literal(_test_id_baggage_regex(names, case["case_id"]), "json"),
+                    "case_marker": _literal(case["case_id"], "json"),
                     "body_key": _literal("body" if isinstance(stub.get("body"), str) else "jsonBody", "json"),
                     "response_headers": (_Value(json_text({h["name"]: h["value"] for h in stub["headers"]}))
                                          if stub.get("headers") else False)}
@@ -949,7 +1020,7 @@ def _rest_files(template: Template, slots: Mapping, target: RestTarget, names: _
                     raise ValueError("not an object")
             except ValueError as exc:
                 raise RenderError(f"rendered stub {path} is not a JSON object: {exc}") from None
-            files.append(_renderer_file(path, text, "stub"))
+            files.append(_renderer_file(path, text, "stub", names.origin, case["case_id"]))
             stub_paths.setdefault(case["case_id"], []).append(path)
 
     # test class
@@ -961,11 +1032,14 @@ def _rest_files(template: Template, slots: Mapping, target: RestTarget, names: _
         vc["display_name"] = _literal(case.get("description", case["name"]), "java")
         vc["stub_files"] = [{"stub_file": _literal(module_rel(p), "java")}
                             for p in stub_paths.get(case["case_id"], [])]
+        if "content_type" not in case and "body" in case and not isinstance(case["body"], str):
+            vc["content_type"] = _literal("application/json", "java")  # JSON body: JSON content type
         if vc["assertions"]:
             for va, a in zip(vc["assertions"], case["assertions"]):
                 va["matcher_expr"] = _raw(_matcher_expr(a, ""))
     test_path = _fill(outs["test"]["path"], fixed)
-    files.append(_renderer_file(test_path, _render(template, outs["test"]["skeleton"], view), "test"))
+    files.append(_renderer_file(test_path, _render(template, outs["test"]["skeleton"], view), "test",
+                                names.origin))
 
     # setup / teardown SQL
     fixtures = slots.get("fixtures", [])
@@ -986,12 +1060,13 @@ def _rest_files(template: Template, slots: Mapping, target: RestTarget, names: _
         statements = [ln for ln in text.split("\n") if ln.strip() and not ln.startswith("--")]
         if len(statements) != expected:
             raise RenderError(f"rendered {role} SQL has {len(statements)} statements, expected {expected}")
-        files.append(_renderer_file(_fill(outs[role]["path"], fixed), text, role))
+        files.append(_renderer_file(_fill(outs[role]["path"], fixed), text, role, names.origin))
 
     # source manifest
     manifest = {
+        MARKER: {"origin": names.origin, "case": ""},
         "schema_version": 1,
-        "test": f"{names.package}.{names.test_class}",
+        "test": names.fqcn,
         "test_class": names.test_class,
         "module": target.module,
         "target": f"{target.method} {target.path}",
@@ -999,9 +1074,15 @@ def _rest_files(template: Template, slots: Mapping, target: RestTarget, names: _
         "commit": target.commit,
         "isolation_key": template.descriptor["isolation_key"],
         "coverage_link": template.descriptor["coverage_link"],
+        # pjacoco's JUnit 5 extension names each test <FQCN>#<method> and its RestAssured
+        # filter sends that as baggage test.id: the key of the per-test .exec.
+        "coverage": {"link": template.descriptor["coverage_link"], "test_id": "<FQCN>#<method>",
+                     "baggage": "test.id"},
+        "test_dependencies": list(template.test_dependencies),
         "files": sorted(f.path for f in files),
         "cases": [{
             "id": c["case_id"],
+            "test_id": f"{names.fqcn}#{c['case_id']}",
             "original_name": c["name"],
             "assertions": [{"kind": "status", "expected": c["expected_status"],
                             "source": c["expected_status_source"]}]
@@ -1011,13 +1092,24 @@ def _rest_files(template: Template, slots: Mapping, target: RestTarget, names: _
     }
     files.append(_renderer_file(_fill(outs["manifest"]["path"], fixed),
                                 json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=True) + "\n",
-                                "manifest"))
+                                "manifest", names.origin))
+    for f in files:  # every file must read back as this origin's (the writer relies on it)
+        if generated_marker(f.path, f.content.encode("utf-8")) != (f.origin_id, f.case_id):
+            raise RenderError(f"rendered {f.path} does not carry its generator marker")
     return files
+
+
+def _test_id_baggage_regex(names: _RestNames, case_id: str) -> str:
+    """WireMock ``matches`` regex (Java syntax, whole header value) for a W3C
+    baggage header holding the member ``test.id=<FQCN>#<case_id>``, possibly
+    among other members or with properties; ``#`` may arrive percent-encoded."""
+    fqcn = re.escape(names.fqcn)  # identifiers and dots only: escapes are \. alone
+    return rf"(?:.*[,;]\s*)?test\.id={fqcn}(?:#|%23){case_id}(?:\s*[,;].*)?"
 
 
 _KINDS: dict[str, _KindDef] = {
     "rest": _KindDef(scope=_scope_rest, names=_rest_names, check=_rest_check, files=_rest_files,
-                     fixed=_rest_fixed),
+                     fixed=_rest_fixed, test_dependencies=REST_TEST_DEPENDENCIES),
 }
 
 
@@ -1064,13 +1156,50 @@ def output_places(template: Template, target: Any) -> tuple[OutputPlace, ...]:
                 parts.append(r"[1-9][0-9]{0,3}")
             else:
                 parts.append(re.escape(fixed[fname]))
-        places.append(OutputPlace(out["role"], "".join(parts), bool(out.get("replaceable", False))))
+        sweep = None
+        if out.get("each"):
+            head = out["path"].rsplit("/", 1)[0] if "/" in out["path"] else ""
+            sweep = _fill(head, fixed).rstrip("/") or None
+        places.append(OutputPlace(out["role"], "".join(parts), bool(out.get("replaceable", False)), sweep))
     return tuple(places)
+
+
+def generated_marker(path: str, data: bytes) -> tuple[str, str] | None:
+    """The generator marker ``(origin, case)`` a file carries, or None.
+
+    Java and SQL: the first line is exactly ``// agentic-bbtg-generated origin=<origin>``
+    (``--`` for SQL), case "". JSON: an object whose ``agentic-bbtg-generated``
+    entry (top level, or in WireMock ``metadata``) is ``{"origin": str, "case": str}``.
+    """
+    try:
+        text = data.decode("utf-8")
+    except (UnicodeDecodeError, AttributeError):
+        return None
+    if path.endswith((".java", ".sql")):
+        prefix = "//" if path.endswith(".java") else "--"
+        first = text.split("\n", 1)[0]
+        m = re.fullmatch(rf"{prefix} {MARKER} origin=([A-Za-z0-9._:/-]+)", first)
+        return (m.group(1), "") if m else None
+    if path.endswith(".json"):
+        try:
+            obj = json.loads(text)
+        except ValueError:
+            return None
+        if not isinstance(obj, dict):
+            return None
+        mark = obj.get(MARKER)
+        if mark is None and isinstance(obj.get("metadata"), dict):
+            mark = obj["metadata"].get(MARKER)
+        if (isinstance(mark, dict) and set(mark) == {"origin", "case"}
+                and isinstance(mark["origin"], str) and isinstance(mark["case"], str) and mark["origin"]):
+            return mark["origin"], mark["case"]
+    return None
 
 
 # ---------------------------------------------------------------- writing
 
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+_READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
 
 
 def _split_path(path: Any) -> list[str]:
@@ -1094,6 +1223,72 @@ def _open_dir(parent: int, name: str) -> int:
         raise
 
 
+def _walk(root: int, dirs: Sequence[str], journal: list | None = None) -> int:
+    """An fd (the caller closes it) of ``root/dirs``, every step ``O_NOFOLLOW``.
+    With ``journal``, missing directories are made and recorded; without it a
+    missing one raises FileNotFoundError."""
+    fd = os.dup(root)
+    try:
+        for i, name in enumerate(dirs):
+            try:
+                nxt = _open_dir(fd, name)
+            except FileNotFoundError:
+                if journal is None:
+                    raise
+                try:
+                    os.mkdir(name, 0o755, dir_fd=fd)
+                    journal.append(("mkdir", list(dirs[:i]), name))
+                except FileExistsError:
+                    pass
+                nxt = _open_dir(fd, name)
+            os.close(fd)
+            fd = nxt
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+@dataclass
+class _Item:
+    path: str
+    parts: list[str]
+    data: bytes
+    role: str
+    replaceable: bool
+    origin_id: str
+    case_id: str
+    tmp: str = ""
+
+
+def _read_marker(dir_fd: int, name: str, path: str) -> tuple[str, str] | None:
+    """The marker of ``name`` in ``dir_fd`` if it is a regular file (never followed)."""
+    try:
+        fd = os.open(name, _READ_FLAGS, dir_fd=dir_fd)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_MARKER_READ:
+            return None
+        chunks, total = [], 0
+        while total <= MAX_MARKER_READ:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        if total > MAX_MARKER_READ:
+            return None
+        return generated_marker(path, b"".join(chunks))
+    finally:
+        os.close(fd)
+
+
+def _ours(mark: tuple[str, str] | None, item: _Item) -> bool:
+    return bool(item.origin_id) and mark == (item.origin_id, item.case_id)
+
+
 def write_generated(files: Iterable[GeneratedFile], workdir: Path | str,
                     allowed: Iterable[OutputPlace]) -> list[str]:
     """Write rendered ``files`` under ``workdir``; returns the paths written.
@@ -1104,16 +1299,26 @@ def write_generated(files: Iterable[GeneratedFile], workdir: Path | str,
     :func:`render`, a path outside ``allowed`` (role and full-match pattern),
     a path with anything but ``[A-Za-z0-9._-]`` components, ``.``/``..`` or
     ``.git``, two paths equal when case is ignored, a symbolic link anywhere
-    on the way (``workdir`` included), an existing file unless its place is
-    ``replaceable`` (and then only a regular file). Files are created 0644 with
-    ``O_EXCL|O_NOFOLLOW`` through directory descriptors opened with
-    ``O_NOFOLLOW``, so a link swapped in after the check is refused too. If a
-    write fails, the files and directories this call created are removed.
+    on the way (``workdir`` included), and an existing file unless its place is
+    ``replaceable`` and the file is a regular file carrying the generator
+    marker of the same origin and case (a hand-written or another test's file
+    is never replaced).
+
+    Regenerate: files of a per-item place (stubs) that carry the same origin's
+    marker and are not in ``files`` are stale and removed; files without that
+    marker are left alone.
+
+    All or nothing: every file is first staged as a temporary file (``O_EXCL``,
+    0644) in its own directory, then existing files are moved aside as backups
+    (and their marker read again from the moved file) and the staged file is
+    linked into place (a file that appeared meanwhile makes the link fail);
+    stale files are moved aside last. Any failure removes what this call made
+    and puts every backup back; on success the backups are deleted.
     """
     places = tuple(allowed)
     if not all(isinstance(p, OutputPlace) for p in places):
         raise WriteError("allowed must hold OutputPlace entries")
-    plan: list[tuple[list[str], bytes, bool]] = []
+    plan: list[_Item] = []
     seen: set[str] = set()
     for f in files:
         if not isinstance(f, GeneratedFile) or f.origin is not _ORIGIN:
@@ -1130,99 +1335,139 @@ def write_generated(files: Iterable[GeneratedFile], workdir: Path | str,
             data = f.content.encode("utf-8")
         except (AttributeError, UnicodeEncodeError):
             raise WriteError(f"{f.path!r}: content is not valid text") from None
-        plan.append((parts, data, place.replaceable))
-    plan.sort(key=lambda e: (e[2], e[0]))  # new files first, replacements last
+        plan.append(_Item(f.path, parts, data, f.role, place.replaceable, f.origin_id, f.case_id))
+    plan.sort(key=lambda it: it.parts)
 
     try:
         root = os.open(os.fspath(workdir), _DIR_FLAGS)
     except OSError as exc:
         raise WriteError(f"work directory {workdir}: {exc.strerror or exc}") from None
-    created: list[tuple[list[str], str]] = []  # (dir parts, name) of files and dirs made here
+    journal: list[tuple] = []
     try:
-        for parts, _, replaceable in plan:
-            _preflight(root, parts, replaceable)
-        for parts, data, replaceable in plan:
-            _write_one(root, parts, data, replaceable, created)
+        for item in plan:
+            _preflight(root, item)
+        stale = _find_stale(root, plan, places, seen)
+        for item in plan:
+            _stage(root, item, journal)
+        for item in plan:
+            _install(root, item, journal)
+        for parts, origins in stale:
+            _remove_stale(root, parts, origins, journal)
     except OSError as exc:
-        _rollback(root, created)
-        raise WriteError(f"writing generated files: {exc}") from None
+        _rollback(root, journal)
+        if exc.errno == errno.ELOOP:
+            raise WriteError("symbolic link refused") from None
+        raise WriteError(f"writing generated files: {exc.strerror or exc}") from None
     except BaseException:
-        _rollback(root, created)
+        _rollback(root, journal)
         raise
+    else:
+        _commit(root, journal)
     finally:
         os.close(root)
-    return sorted("/".join(p) for p, _, _ in plan)
+    return sorted(item.path for item in plan)
 
 
-def _preflight(root: int, parts: list[str], replaceable: bool) -> None:
-    fds: list[int] = []
+def _preflight(root: int, item: _Item) -> None:
     try:
-        fd = root
-        for name in parts[:-1]:
-            try:
-                fd = _open_dir(fd, name)
-            except FileNotFoundError:
-                return
-            fds.append(fd)
+        fd = _walk(root, item.parts[:-1])
+    except FileNotFoundError:
+        return
+    try:
         try:
-            st = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
+            st = os.stat(item.parts[-1], dir_fd=fd, follow_symlinks=False)
         except FileNotFoundError:
             return
-        path = "/".join(parts)
-        if not replaceable:
-            raise WriteError(f"{path} exists and its place is not replaceable")
+        if not item.replaceable:
+            raise WriteError(f"{item.path} exists and its place is not replaceable")
         if not stat.S_ISREG(st.st_mode):
-            raise WriteError(f"{path} exists and is not a regular file")
+            raise WriteError(f"{item.path} exists and is not a regular file")
+        if not _ours(_read_marker(fd, item.parts[-1], item.path), item):
+            raise WriteError(f"{item.path} exists and is not generated from {item.origin_id or '?'}"
+                             f"{' case ' + item.case_id if item.case_id else ''}; it is never replaced")
     finally:
-        for f in fds:
-            os.close(f)
+        os.close(fd)
 
 
-def _write_one(root: int, parts: list[str], data: bytes, replaceable: bool,
-               created: list[tuple[list[str], str]]) -> None:
-    fds: list[int] = []
-    path = "/".join(parts)
+def _find_stale(root: int, plan: Sequence[_Item], places: Sequence[OutputPlace],
+                new: set[str]) -> list[tuple[list[str], frozenset[str]]]:
+    """Generated per-item files (stubs) of the same origins that ``plan`` no longer has."""
+    out = []
+    for place in places:
+        if not place.sweep_dir or not place.replaceable:
+            continue
+        origins = frozenset(i.origin_id for i in plan if i.role == place.role and i.origin_id)
+        if not origins:
+            continue
+        dparts = _split_path(place.sweep_dir)
+        try:
+            fd = _walk(root, dparts)
+        except FileNotFoundError:
+            continue
+        try:
+            for name in sorted(os.listdir(fd)):
+                path = "/".join([*dparts, name])
+                if path.casefold() in new or not _WRITE_PART.fullmatch(name) \
+                        or not re.fullmatch(place.pattern, path):
+                    continue
+                mark = _read_marker(fd, name, path)
+                if mark is not None and mark[0] in origins:
+                    out.append(([*dparts, name], origins))
+        finally:
+            os.close(fd)
+    return out
+
+
+def _stage(root: int, item: _Item, journal: list) -> None:
+    fd = _walk(root, item.parts[:-1], journal)
     try:
-        fd = root
-        for i, name in enumerate(parts[:-1]):
-            try:
-                fd = _open_dir(fd, name)
-            except FileNotFoundError:
-                try:
-                    os.mkdir(name, 0o755, dir_fd=fd)
-                    created.append((parts[:i], name))
-                except FileExistsError:
-                    pass
-                fd = _open_dir(fd, name)
-            fds.append(fd)
-        name = parts[-1]
-        if replaceable:
-            try:
-                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                if not stat.S_ISREG(st.st_mode):
-                    raise WriteError(f"{path} exists and is not a regular file")
-            except FileNotFoundError:
-                pass
-            tmp = f".{name}.{secrets.token_hex(8)}.tmp"
-            _create(fd, tmp, data)
-            try:
-                os.replace(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
-            except OSError:
-                os.unlink(tmp, dir_fd=fd)
-                raise
-        else:
-            try:
-                _create(fd, name, data)
-            except FileExistsError:
-                raise WriteError(f"{path} appeared while writing") from None
-            created.append((parts[:-1], name))
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
-            raise WriteError(f"{path}: symbolic link refused") from None
-        raise WriteError(f"{path}: {exc.strerror or exc}") from None
+        tmp = f".{item.parts[-1]}.{secrets.token_hex(8)}.tmp"
+        _create(fd, tmp, item.data)
+        journal.append(("temp", item.parts[:-1], tmp))
+        item.tmp = tmp
     finally:
-        for f in fds:
-            os.close(f)
+        os.close(fd)
+
+
+def _install(root: int, item: _Item, journal: list) -> None:
+    dirs, name = item.parts[:-1], item.parts[-1]
+    fd = _walk(root, dirs)
+    try:
+        try:
+            os.stat(name, dir_fd=fd, follow_symlinks=False)
+            exists = True
+        except FileNotFoundError:
+            exists = False
+        if exists:
+            if not item.replaceable:
+                raise WriteError(f"{item.path} appeared while writing")
+            backup = f".{name}.{secrets.token_hex(8)}.bak"
+            os.rename(name, backup, src_dir_fd=fd, dst_dir_fd=fd)
+            journal.append(("aside", dirs, name, backup))
+            if not _ours(_read_marker(fd, backup, item.path), item):
+                raise WriteError(f"{item.path} changed while writing; it is not generated from {item.origin_id}")
+        try:
+            os.link(item.tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+        except FileExistsError:
+            raise WriteError(f"{item.path} appeared while writing") from None
+        journal.append(("link", dirs, name))
+        os.unlink(item.tmp, dir_fd=fd)
+    finally:
+        os.close(fd)
+
+
+def _remove_stale(root: int, parts: list[str], origins: frozenset[str], journal: list) -> None:
+    dirs, name = parts[:-1], parts[-1]
+    fd = _walk(root, dirs)
+    try:
+        backup = f".{name}.{secrets.token_hex(8)}.bak"
+        os.rename(name, backup, src_dir_fd=fd, dst_dir_fd=fd)
+        journal.append(("aside", dirs, name, backup))
+        mark = _read_marker(fd, backup, "/".join(parts))
+        if mark is None or mark[0] not in origins:
+            raise WriteError(f"{'/'.join(parts)} changed while writing; it is not a stale generated file")
+    finally:
+        os.close(fd)
 
 
 def _create(dir_fd: int, name: str, data: bytes) -> None:
@@ -1240,21 +1485,40 @@ def _create(dir_fd: int, name: str, data: bytes) -> None:
     os.close(fd)
 
 
-def _rollback(root: int, created: list[tuple[list[str], str]]) -> None:
-    for dirs, name in reversed(created):
-        fds: list[int] = []
-        try:
-            fd = root
-            for d in dirs:
-                fd = _open_dir(fd, d)
-                fds.append(fd)
-            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-            if stat.S_ISDIR(st.st_mode):
-                os.rmdir(name, dir_fd=fd)
-            else:
-                os.unlink(name, dir_fd=fd)
-        except (OSError, WriteError):
-            pass
-        finally:
-            for f in fds:
-                os.close(f)
+def _in_dir(root: int, dirs: Sequence[str], action) -> None:
+    try:
+        fd = _walk(root, dirs)
+    except (OSError, WriteError):
+        return
+    try:
+        action(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _rollback(root: int, journal: list) -> None:
+    """Undo ``journal`` newest first: unlink linked files, put backups back,
+    remove temporary files and the directories this call made."""
+    for op in reversed(journal):
+        kind, dirs, name = op[0], op[1], op[2]
+        if kind == "link":
+            _in_dir(root, dirs, lambda fd, n=name: os.unlink(n, dir_fd=fd))
+        elif kind == "aside":
+            _in_dir(root, dirs, lambda fd, n=name, b=op[3]: os.rename(b, n, src_dir_fd=fd, dst_dir_fd=fd))
+        elif kind == "temp":
+            _in_dir(root, dirs, lambda fd, n=name: os.unlink(n, dir_fd=fd))
+        elif kind == "mkdir":
+            _in_dir(root, dirs, lambda fd, n=name: os.rmdir(n, dir_fd=fd))
+    journal.clear()
+
+
+def _commit(root: int, journal: list) -> None:
+    """Success: delete the backups and any temporary file still there (best effort)."""
+    for op in journal:
+        if op[0] == "aside":
+            _in_dir(root, op[1], lambda fd, b=op[3]: os.unlink(b, dir_fd=fd))
+        elif op[0] == "temp":
+            _in_dir(root, op[1], lambda fd, n=op[2]: os.unlink(n, dir_fd=fd))
+    journal.clear()

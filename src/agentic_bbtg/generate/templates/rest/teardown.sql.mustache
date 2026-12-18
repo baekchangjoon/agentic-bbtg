@@ -1,3 +1,4 @@
+-- agentic-bbtg-generated origin={{origin}}
 -- agentic-bbtg rest template: teardown for {{test_class}}. Deletes this case's rows by their __RUN_ID__ key, newest first.
 {{#teardown_rows}}
 DELETE FROM {{table}} WHERE {{key_column}} = {{key_value}};
