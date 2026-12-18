@@ -28,6 +28,7 @@ from typing import Any, Callable, Iterator, Mapping
 import yaml
 
 from agentic_bbtg import schemas
+from agentic_bbtg.context.store import context_config_error
 
 REPO_FILE = "agentic-bbtg.yaml"
 ENV_PREFIX = "AGENTIC_BBTG__"
@@ -396,6 +397,9 @@ def load_config(
             _set(values, path, copy.deepcopy(value), name)
 
     schemas.validate("config", values)
+    context_error = context_config_error(values)
+    if context_error:
+        raise ConfigError(context_error)
 
     warnings = []
     if values["budget"]["rates"]["kiro_credit"] == 0:
