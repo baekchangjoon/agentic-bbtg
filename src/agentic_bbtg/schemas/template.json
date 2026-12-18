@@ -2,12 +2,20 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:agentic-bbtg:schema:template",
   "title": "Template descriptor",
-  "description": "templates/<kind>/template.yaml (spec '템플릿 계약', '핵심 데이터 계약 초안').",
+  "description": "templates/<kind>/template.yaml (spec '템플릿 계약', '핵심 데이터 계약 초안'). Slot specs carry value constraints (lengths, enums, bounds, formats) so the renderer can refuse a slot before rendering; outputs declare every file the template may write (the writer's allow list).",
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "kind", "version", "slots", "setup", "teardown", "isolation_key",
-    "parallel", "coverage_link", "gates", "requires"
+    "kind",
+    "version",
+    "slots",
+    "setup",
+    "teardown",
+    "isolation_key",
+    "parallel",
+    "coverage_link",
+    "gates",
+    "requires"
   ],
   "properties": {
     "kind": {
@@ -15,44 +23,282 @@
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]*$"
     },
-    "version": {"type": ["string", "integer"]},
+    "version": {
+      "type": [
+        "string",
+        "integer"
+      ]
+    },
     "slots": {
       "type": "array",
       "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["name", "type", "required"],
-        "properties": {
-          "name": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
-          "type": {"enum": ["string", "integer", "number", "boolean", "object", "array"]},
-          "required": {"type": "boolean"},
-          "description": {"type": "string"}
-        }
+        "$ref": "#/$defs/slot"
       }
     },
-    "setup": {"$ref": "#/$defs/steps"},
-    "teardown": {"$ref": "#/$defs/steps"},
-    "isolation_key": {"type": "string", "minLength": 1},
-    "parallel": {"type": "boolean"},
-    "coverage_link": {"type": "string", "minLength": 1},
+    "setup": {
+      "$ref": "#/$defs/steps"
+    },
+    "teardown": {
+      "$ref": "#/$defs/steps"
+    },
+    "isolation_key": {
+      "type": "string",
+      "minLength": 1
+    },
+    "parallel": {
+      "type": "boolean"
+    },
+    "coverage_link": {
+      "type": "string",
+      "minLength": 1
+    },
     "gates": {
       "type": "array",
       "uniqueItems": true,
       "items": {
-        "enum": ["paths", "static", "compile", "template", "green", "coverage", "mutation", "contract", "unslop"]
+        "enum": [
+          "paths",
+          "static",
+          "compile",
+          "template",
+          "green",
+          "coverage",
+          "mutation",
+          "contract",
+          "unslop"
+        ]
       }
     },
     "requires": {
       "type": "array",
       "uniqueItems": true,
-      "items": {"enum": ["db", "broker", "docker-daemon"]}
+      "items": {
+        "enum": [
+          "db",
+          "broker",
+          "docker-daemon"
+        ]
+      }
+    },
+    "outputs": {
+      "description": "Every file the template may write. path placeholders: {module} (module dir with trailing slash or empty), {package_dir}, {package}, {test_class}, {case_id}, {index}.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "role",
+          "path",
+          "language"
+        ],
+        "properties": {
+          "role": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "skeleton": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*\\.mustache$"
+          },
+          "generator": {
+            "enum": [
+              "manifest"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "language": {
+            "enum": [
+              "java",
+              "sql",
+              "json"
+            ]
+          },
+          "each": {
+            "description": "one file per item: stub = per stub of each case",
+            "enum": [
+              "stub"
+            ]
+          },
+          "replaceable": {
+            "type": "boolean"
+          }
+        }
+      }
     }
   },
   "$defs": {
     "steps": {
       "description": "Skeleton files or step names run before/after each test.",
       "type": "array",
-      "items": {"type": "string", "minLength": 1}
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "value": {
+      "description": "Constraints on one value (an array item).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "description": "json: any JSON value (objects, arrays, strings, numbers, booleans, null); max_length counts its serialized form.",
+          "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "object",
+            "array",
+            "json"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "format": {
+          "description": "For strings: text (default; escaped as a literal), identifier (SQL/Java name, rendered bare in SQL), gpath (strict GPath grammar), header-name (HTTP token), header-value (no control character but tab), url-path.",
+          "enum": [
+            "text",
+            "identifier",
+            "gpath",
+            "header-name",
+            "header-value",
+            "url-path"
+          ]
+        },
+        "min_length": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_length": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "pattern": {
+          "type": "string",
+          "minLength": 1
+        },
+        "enum": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "minimum": {
+          "type": "integer"
+        },
+        "maximum": {
+          "type": "integer"
+        },
+        "min_items": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_items": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "items": {
+          "$ref": "#/$defs/value"
+        },
+        "properties": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/slot"
+          }
+        }
+      }
+    },
+    "slot": {
+      "description": "One named slot (or object property).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "type",
+        "required"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "type": {
+          "description": "json: any JSON value (objects, arrays, strings, numbers, booleans, null); max_length counts its serialized form.",
+          "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "object",
+            "array",
+            "json"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "format": {
+          "description": "For strings: text (default; escaped as a literal), identifier (SQL/Java name, rendered bare in SQL), gpath (strict GPath grammar), header-name (HTTP token), header-value (no control character but tab), url-path.",
+          "enum": [
+            "text",
+            "identifier",
+            "gpath",
+            "header-name",
+            "header-value",
+            "url-path"
+          ]
+        },
+        "min_length": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_length": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "pattern": {
+          "type": "string",
+          "minLength": 1
+        },
+        "enum": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "minimum": {
+          "type": "integer"
+        },
+        "maximum": {
+          "type": "integer"
+        },
+        "min_items": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_items": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "items": {
+          "$ref": "#/$defs/value"
+        },
+        "properties": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/slot"
+          }
+        }
+      }
     }
   }
 }

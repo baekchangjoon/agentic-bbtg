@@ -1,0 +1,12 @@
+{
+  "request": {
+    "method": {{method}},
+    "urlPath": {{url_path}},
+    "headers": {"baggage": {"contains": {{baggage_match}}}}
+  },
+  "response": {
+    "status": {{status}}{{#body}},
+    {{body_key}}: {{body}}{{/body}}{{#response_headers}},
+    "headers": {{response_headers}}{{/response_headers}}
+  }
+}

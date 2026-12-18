@@ -1,0 +1,167 @@
+# REST black-box test template (spec '템플릿 계약', rest row).
+# Content follows bbtg's REST generation (setup/teardown SQL, WireMock stubs,
+# RUN_ID isolation, name rule {PathPascal}{Method}BlackBoxTest), recast as
+# Mustache skeletons + slots in the graph-rag-test-generator style.
+#
+# The LLM fills only the slots below. Every slot value is validated against
+# these specs and then escaped for the file it lands in; the renderer refuses
+# unknown slots. Names the code supplies (test_class, package, URLs, case_id,
+# file paths, matcher expressions) are listed in render.py, not here.
+kind: rest
+version: "1.0.0"
+isolation_key: RUN_ID
+parallel: true
+coverage_link: pjacoco-restassured
+gates: [paths, static, compile, template, green, coverage]
+requires: [db]
+setup: [setup.sql.mustache, stub.json.mustache]
+teardown: [teardown.sql.mustache]
+outputs:
+  - role: test
+    skeleton: Test.java.mustache
+    language: java
+    path: "{module}src/test/java/{package_dir}/{test_class}.java"
+  - role: setup
+    skeleton: setup.sql.mustache
+    language: sql
+    path: "{module}src/test/resources/sql/{test_class}/setup.sql"
+  - role: teardown
+    skeleton: teardown.sql.mustache
+    language: sql
+    path: "{module}src/test/resources/sql/{test_class}/teardown.sql"
+  - role: stub
+    skeleton: stub.json.mustache
+    language: json
+    each: stub
+    path: "{module}src/test/resources/wiremock/mappings/{test_class}/{case_id}-{index}.json"
+  - role: manifest
+    generator: manifest
+    language: json
+    path: ".agentic-bbtg/manifest/{package}.{test_class}.json"
+slots:
+  - name: fixtures
+    description: Rows inserted before each case and deleted after it (by key_column).
+    type: array
+    required: false
+    max_items: 20
+    items:
+      type: object
+      properties:
+        - {name: table, type: string, required: true, format: identifier, max_length: 64}
+        - name: key_column
+          description: Column whose value (with __RUN_ID__) identifies the row for teardown.
+          type: string
+          required: true
+          format: identifier
+          max_length: 64
+        - name: values
+          type: array
+          required: true
+          min_items: 1
+          max_items: 30
+          items:
+            type: object
+            properties:
+              - {name: column, type: string, required: true, format: identifier, max_length: 64}
+              - {name: value, type: string, required: true, max_length: 1000}
+  - name: cases
+    type: array
+    required: true
+    min_items: 1
+    max_items: 30
+    items:
+      type: object
+      properties:
+        - name: name
+          description: Case name from the plan (renumbered by the orchestrator into case_id).
+          type: string
+          required: true
+          max_length: 80
+        - {name: description, type: string, required: false, max_length: 200}
+        - name: path_params
+          type: array
+          required: false
+          max_items: 10
+          items:
+            type: object
+            properties:
+              - {name: name, type: string, required: true, format: identifier, max_length: 64}
+              - {name: value, type: string, required: true, max_length: 500}
+        - name: query_params
+          type: array
+          required: false
+          max_items: 20
+          items:
+            type: object
+            properties:
+              - {name: name, type: string, required: true, min_length: 1, max_length: 100}
+              - {name: value, type: string, required: true, max_length: 500}
+        - name: headers
+          type: array
+          required: false
+          max_items: 20
+          items:
+            type: object
+            properties:
+              - {name: name, type: string, required: true, format: header-name, max_length: 100}
+              - {name: value, type: string, required: true, format: header-value, max_length: 1000}
+        - name: content_type
+          type: string
+          required: false
+          max_length: 64
+          enum: [application/json, application/xml, text/plain, application/x-www-form-urlencoded]
+        - name: body
+          description: JSON value; a string is sent as it is, anything else as JSON.
+          type: json
+          required: false
+          max_length: 20000
+        - {name: expected_status, type: integer, required: true, minimum: 100, maximum: 599}
+        - name: expected_status_source
+          type: string
+          required: true
+          max_length: 16
+          enum: [spec, contract, observed]
+        - name: assertions
+          type: array
+          required: false
+          max_items: 30
+          items:
+            type: object
+            properties:
+              - {name: path, type: string, required: true, format: gpath, max_length: 200}
+              - name: matcher
+                type: string
+                required: true
+                max_length: 32
+                enum: [equalTo, notNullValue, nullValue, hasSize, containsString, greaterThan, lessThan]
+              - {name: value, type: json, required: false, max_length: 1000}
+              - name: source
+                type: string
+                required: true
+                max_length: 16
+                enum: [spec, contract, observed]
+        - name: stubs
+          description: WireMock stubs registered for this case only (matched by RUN_ID baggage).
+          type: array
+          required: false
+          max_items: 10
+          items:
+            type: object
+            properties:
+              - name: method
+                type: string
+                required: true
+                max_length: 8
+                enum: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS]
+              - {name: url_path, type: string, required: true, format: url-path, max_length: 500}
+              - {name: status, type: integer, required: true, minimum: 100, maximum: 599}
+              - {name: body, type: json, required: false, max_length: 20000}
+              - name: headers
+                type: array
+                required: false
+                max_items: 10
+                items:
+                  type: object
+                  properties:
+                    - {name: name, type: string, required: true, format: header-name, max_length: 100}
+                    - {name: value, type: string, required: true, format: header-value, max_length: 1000}
