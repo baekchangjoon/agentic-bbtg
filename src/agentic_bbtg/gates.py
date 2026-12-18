@@ -304,6 +304,12 @@ class BuildCommands:
     def compile(self, tree: str, module: str) -> list[str]:
         return [*self.maven, *self.maven_args, *self._project(tree, module), "test-compile"]
 
+    def suite(self, tree: str) -> list[str]:
+        """The whole suite of ``tree`` (base coverage): a failing test does not stop
+        the build, so every module runs and leaves its coverage."""
+        return [*self.maven, *self.maven_args, "-f", f"{tree}/pom.xml", "test",
+                "-Dmaven.test.failure.ignore=true"]
+
     def test(self, tree: str, module: str, fqcn: str) -> list[str]:
         return [*self.maven, *self.maven_args, *self._project(tree, module), "test",
                 f"-Dtest={fqcn}", "-Dsurefire.failIfNoSpecifiedTests=false", "-DfailIfNoTests=false"]
@@ -1474,3 +1480,166 @@ def run_gates(workdir: Path | str, generated: Sequence[GateTarget], cfg: Mapping
     outcomes = [gate_target(t, ctx, regenerate=regenerate, recorder=recorder, max_attempts=max_attempts)
                 for t in generated]
     return GatesResult(run_id, outcomes, green_runs, max_attempts, static_engine)
+
+
+# ------------------------------------------------------------------ base (suite) coverage
+
+TEST_SOURCE_GLOBS = ("**/src/test/**/*.java", "**/src/test/**/*.kt", "**/src/test/**/*.groovy",
+                     "**/src/test/**/*.scala")
+SUITE_REPORT_CHUNK = 400  # exec files per JaCoCo CLI call (argv size)
+
+
+def existing_test_sources(repo: Path | str, commit: str) -> list[str]:
+    """Test source files of ``commit`` (``src/test`` code of any module), sorted.
+
+    An empty list means the base has no tests, so its coverage is
+    :data:`EMPTY_COVERAGE` without a build."""
+    from agentic_bbtg.context.digest import glob_matches
+    repo = Path(repo)
+    sha = _full_commit(repo, commit, "commit")
+    raw = _git(repo, "ls-tree", "-r", "-z", "--name-only", "--full-tree", sha)
+    paths = [os.fsdecode(p) for p in raw.split(b"\0") if p]
+    return sorted(p for p in paths if any(glob_matches(g, p) for g in TEST_SOURCE_GLOBS))
+
+
+def _walk_rel(root: Path, tree: str):
+    """(directory relative to the build root, file names) under ``tree``, never
+    following a link; names of links and non-regular files are left out."""
+    base = root / tree
+    for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+        rel = Path(dirpath).relative_to(root).as_posix()
+        regular = []
+        for name in filenames:
+            if any(ord(c) < 0x20 or ord(c) == 0x7f for c in name):
+                continue
+            try:
+                st = os.lstat(os.path.join(dirpath, name))
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                regular.append(name)
+        dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))]
+        yield rel, dirnames, sorted(regular)
+
+
+def _ends_with(rel: str, suffix: str) -> bool:
+    return rel == suffix or rel.endswith("/" + suffix)
+
+
+def measure_suite_coverage(runner: BuildRunner, root: Path | str, repo: Path | str, commit: str, *,
+                           cli_jar: str, exec_root: str | None = None,
+                           commands: BuildCommands | None = None,
+                           exec_dir: str = "target/pjacoco", classfiles: str = "target/classes",
+                           java: str = "java", timeout: float = 600.0) -> Coverage:
+    """Suite coverage of the existing tests of ``commit`` (the gates' base coverage).
+
+    The same path as the gates: a fresh export of ``commit`` is compiled
+    (``test-compile``; its class files are the report's classes), the whole suite
+    runs in another fresh export (``mvn test`` with
+    ``-Dmaven.test.failure.ignore=true``: a failing test still has coverage), and
+    every exec file it left (pjacoco's ``<module>/<exec_dir>/*.exec`` and, with
+    ``exec_root``, the SUT's) goes into one JaCoCo CLI report. Links and other
+    non-regular files a test planted are left out.
+
+    Raises :class:`CoverageError` whenever the coverage cannot be measured (the
+    build breaks or times out, no exec file at all, no class files, the report
+    fails): a base whose suite cannot be measured never becomes an empty
+    baseline. :class:`GateError` comes from exporting the commit.
+    """
+    commands = commands or BuildCommands()
+    root = Path(root)
+    repo = Path(repo)
+    if exec_root is not None and (not isinstance(exec_root, str) or not _TREE.fullmatch(exec_root)):
+        raise CoverageError(f"bad exec root {str(exec_root)[:120]!r}")
+    exec_dir = exec_dir.strip("/")
+    classfiles = classfiles.strip("/")
+    holder = new_tree_name("baseline")
+    try:
+        os.mkdir(root / holder, 0o755)
+    except OSError as exc:
+        raise CoverageError(f"cannot create {holder}: {exc.strerror}") from None
+    ctree = f"{holder}/{new_tree_name('compile')}"
+    export_tree(repo, commit, root / ctree, links="skip")
+    res = runner.run(commands.compile(ctree, ""), commands.compile_timeout)
+    if res.timed_out or res.returncode != 0:
+        why = "timed out" if res.timed_out else f"exit {res.returncode}"
+        raise CoverageError(f"base test-compile failed ({why}): {res.output[-500:]}")
+    stree = f"{holder}/{new_tree_name('suite')}"
+    export_tree(repo, commit, root / stree, links="skip")
+    res = runner.run(commands.suite(stree), commands.test_timeout)
+    if res.timed_out:
+        raise CoverageError("the base suite run timed out")
+    execs: list[str] = []
+    for rel, _, names in _walk_rel(root, stree):
+        if _ends_with(rel, exec_dir):
+            execs += [f"{rel}/{n}" for n in names if n.endswith(".exec")]
+    if exec_root is not None and (root / exec_root).is_dir() and not (root / exec_root).is_symlink():
+        for rel, dirnames, names in _walk_rel(root, exec_root):
+            dirnames[:] = []
+            execs += [f"{rel}/{n}" for n in names if n.endswith(".exec")]
+    if res.returncode != 0:
+        raise CoverageError(f"the base suite build failed (exit {res.returncode}, with "
+                            f"{len(execs)} exec file(s)): {res.output[-500:]}")
+    if not execs:
+        raise CoverageError("the base suite left no coverage (exec) files: is pjacoco set up "
+                            "in the build, and does the SUT write its exec files?")
+    classes: list[str] = []
+    for rel, dirnames, _ in _walk_rel(root, ctree):
+        if _ends_with(rel, classfiles):
+            classes.append(rel)
+            dirnames[:] = []
+    if not classes:
+        raise CoverageError(f"the base compile tree has no {classfiles} directory")
+    cls_args = [a for c in sorted(classes) for a in ("--classfiles", c)]
+    execs.sort()
+    if len(execs) > SUITE_REPORT_CHUNK:  # merge first: one command line holds a few hundred
+        merged = []
+        for n in range(0, len(execs), SUITE_REPORT_CHUNK):
+            dest = f"{holder}/{new_tree_name(f'merged-{n // SUITE_REPORT_CHUNK}')}.exec"
+            r = runner.run([java, "-jar", cli_jar, "merge", *execs[n:n + SUITE_REPORT_CHUNK],
+                            "--destfile", dest], timeout)
+            if r.returncode != 0 or r.timed_out:
+                raise CoverageError(f"jacoco merge failed: {r.output[-500:]}")
+            merged.append(dest)
+        execs = merged
+    xml_rel = f"{holder}/{new_tree_name('suite-coverage')}.xml"
+    r = runner.run([java, "-jar", cli_jar, "report", *execs, *cls_args, "--xml", xml_rel], timeout)
+    if r.returncode != 0 or r.timed_out:
+        raise CoverageError(f"jacoco report of the base suite failed: {r.output[-500:]}")
+    try:
+        data = read_in_tree(root, xml_rel)
+    except OSError as exc:
+        raise CoverageError(f"base suite report: {exc}") from None
+    if data is None:
+        raise CoverageError("jacoco wrote no report for the base suite")
+    return parse_jacoco_xml(data)
+
+
+def coverage_to_json(cov: Coverage) -> dict:
+    """A JSON form of ``cov`` (sorted, so equal coverage gives equal text)."""
+    return {"lines": [[s, n] for s, n in sorted(cov.lines)],
+            "branches": [[s, n, c] for (s, n), c in sorted(cov.branches.items()) if c]}
+
+
+def coverage_from_json(doc: Any) -> Coverage:
+    """The inverse of :func:`coverage_to_json`; CoverageError for anything else."""
+    def bad() -> CoverageError:
+        return CoverageError("saved coverage is malformed")
+    if not isinstance(doc, Mapping):
+        raise bad()
+    lines, branches = doc.get("lines"), doc.get("branches")
+    if not isinstance(lines, list) or not isinstance(branches, list):
+        raise bad()
+    out_lines = set()
+    for e in lines:
+        if not (isinstance(e, list) and len(e) == 2 and isinstance(e[0], str)
+                and type(e[1]) is int):
+            raise bad()
+        out_lines.add((e[0], e[1]))
+    out_branches = {}
+    for e in branches:
+        if not (isinstance(e, list) and len(e) == 3 and isinstance(e[0], str)
+                and type(e[1]) is int and type(e[2]) is int and e[2] > 0):
+            raise bad()
+        out_branches[(e[0], e[1])] = e[2]
+    return Coverage(frozenset(out_lines), out_branches)

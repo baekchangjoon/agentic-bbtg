@@ -1420,3 +1420,122 @@ def test_maven_build_and_tests_in_the_build_container(tmp_path):
             assert run["result"] == "pass", run
     finally:
         containers.teardown(run_id)
+
+
+# ------------------------------------------------------------------ base (suite) coverage
+
+class _SuiteRunner:
+    """Build double for the base suite: compiles (making target/classes), runs the
+    suite (writing per-test exec files) and answers the JaCoCo CLI with a report."""
+
+    def __init__(self, root, *, execs=("A#a", "B#b"), sut_execs=(), compile_rc=0,
+                 test_rc=0, test_timeout=False, report_rc=0, plant_link=False):
+        self.root = Path(root)
+        self.calls = []
+        self.execs, self.sut_execs = execs, sut_execs
+        self.compile_rc, self.test_rc, self.test_timeout = compile_rc, test_rc, test_timeout
+        self.report_rc, self.plant_link = report_rc, plant_link
+
+    def run(self, command, timeout):
+        self.calls.append(list(command))
+        if command[:2] == ["java", "-jar"]:
+            if self.report_rc:
+                return gates.BuildResult(returncode=self.report_rc, output="bad exec")
+            (self.root / command[command.index("--xml") + 1]).write_bytes(JACOCO_XML)
+            return gates.BuildResult(returncode=0)
+        tree = command[command.index("-f") + 1].rsplit("/", 1)[0]
+        if "test-compile" in command:
+            (self.root / tree / "target" / "classes").mkdir(parents=True)
+            return gates.BuildResult(returncode=self.compile_rc, output="COMPILATION ERROR")
+        assert "test" in command
+        if self.test_timeout:
+            return gates.BuildResult(returncode=-1, output="", timed_out=True)
+        d = self.root / tree / "target" / "pjacoco"
+        d.mkdir(parents=True)
+        for tid in self.execs:
+            (d / f"{tid}.exec").write_bytes(b"\x01\xc0\xc0")
+        if self.plant_link:
+            os.symlink("/etc/passwd", d / "Planted#x.exec")
+        for tid in self.sut_execs:
+            (self.root / "sut-exec" / f"{tid}.exec").write_bytes(b"\x01\xc0\xc0")
+        return gates.BuildResult(returncode=self.test_rc, output="BUILD FAILURE")
+
+
+def _measure(runner, work, repo, base, **kw):
+    return gates.measure_suite_coverage(runner, work, repo, base, cli_jar="/opt/jacoco/cli.jar",
+                                        **kw)
+
+
+def test_base_suite_coverage_runs_the_suite_in_a_clean_tree_with_compile_tree_classes(
+        repo, base, tmp_path):
+    work = tmp_path / "work"
+    (work / "sut-exec").mkdir(parents=True)
+    runner = _SuiteRunner(work, sut_execs=("C#c",))
+    cov = _measure(runner, work, repo, base, exec_root="sut-exec")
+    assert cov == gates.parse_jacoco_xml(JACOCO_XML)
+    compile_cmd, test_cmd, report = runner.calls
+    assert "test-compile" in compile_cmd
+    ctree = compile_cmd[compile_cmd.index("-f") + 1].rsplit("/", 1)[0]
+    stree = test_cmd[test_cmd.index("-f") + 1].rsplit("/", 1)[0]
+    assert ctree != stree  # the suite runs in its own fresh export of the base
+    assert test_cmd[-2:] == ["test", "-Dmaven.test.failure.ignore=true"]
+    assert (work / stree / "pom.xml").is_file()  # an export of the base commit
+    assert report[:4] == ["java", "-jar", "/opt/jacoco/cli.jar", "report"]
+    execs = report[4:report.index("--classfiles")]
+    assert sorted(execs) == sorted([f"{stree}/target/pjacoco/A#a.exec",
+                                    f"{stree}/target/pjacoco/B#b.exec", "sut-exec/C#c.exec"])
+    assert report[report.index("--classfiles") + 1] == f"{ctree}/target/classes"
+
+
+def test_base_suite_coverage_skips_links_planted_by_tests(repo, base, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    runner = _SuiteRunner(work, plant_link=True)
+    _measure(runner, work, repo, base)
+    report = runner.calls[-1]
+    assert not any("Planted" in a for a in report)
+
+
+@pytest.mark.parametrize("kw, match", [
+    ({"execs": ()}, "no coverage"),
+    ({"compile_rc": 1}, "test-compile"),
+    ({"test_timeout": True}, "timed out"),
+    ({"execs": (), "test_rc": 1}, "suite build failed"),
+    ({"report_rc": 2}, "report"),
+])
+def test_base_suite_coverage_failures_raise_and_never_give_an_empty_baseline(
+        repo, base, tmp_path, kw, match):
+    work = tmp_path / "work"
+    work.mkdir()
+    with pytest.raises(gates.CoverageError, match=match):
+        _measure(_SuiteRunner(work, **kw), work, repo, base)
+
+
+def test_base_suite_coverage_failing_build_with_exec_files_is_refused(repo, base, tmp_path):
+    """With failure.ignore a non-zero Maven exit means the build itself broke."""
+    work = tmp_path / "work"
+    work.mkdir()
+    with pytest.raises(gates.CoverageError, match="suite"):
+        _measure(_SuiteRunner(work, test_rc=1), work, repo, base)
+
+
+def test_existing_test_sources_lists_test_code_only(repo, base, tmp_path):
+    assert gates.existing_test_sources(repo, base) == [
+        "src/test/java/org/example/petclinic/OwnerServiceTest.java"]
+    _git(repo, "rm", "-q", "-r", "src/test")
+    (repo / "src/test/resources").mkdir(parents=True)
+    (repo / "src/test/resources/data.sql").write_text("select 1;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "no tests")
+    assert gates.existing_test_sources(repo, _git(repo, "rev-parse", "HEAD")) == []
+
+
+def test_coverage_round_trips_through_json():
+    cov = _cov([("a/B.java", 3), ("a/B.java", 4)], {("a/B.java", 4): 2})
+    doc = gates.coverage_to_json(cov)
+    assert json.loads(json.dumps(doc)) == doc
+    assert gates.coverage_from_json(doc) == cov
+    for bad in ({"lines": [["a", "x"]], "branches": []}, {"lines": "x"}, [], {"lines": [],
+                                                                                "branches": [["a", 1, -1]]}):
+        with pytest.raises(gates.CoverageError):
+            gates.coverage_from_json(bad)

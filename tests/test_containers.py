@@ -1872,6 +1872,29 @@ def test_container_build_starts_db_wiremock_and_sut_and_reads_the_sut_exec_dir(t
     assert not fake.containers and not fake.networks
 
 
+def test_container_build_measures_base_coverage_on_the_gates_path(tmp_path, nonroot, monkeypatch):
+    from agentic_bbtg import gates, pipeline
+    seen = []
+
+    def fake_measure(runner, root, repo, commit, **kw):
+        seen.append((runner, root, repo, commit, kw))
+        return gates.EMPTY_COVERAGE
+
+    monkeypatch.setattr(gates, "measure_suite_coverage", fake_measure)
+    fake = FakeDocker()
+    cfg = _sut_cfg()
+    rc = _rc(tmp_path, cfg)
+    build = pipeline.ContainerBuild(rc, ContainerSettings.from_config(cfg), docker=fake)
+    assert not hasattr(build, "base_coverage")  # measured per run by the pipeline
+    assert build.measure_base_coverage("b" * 40) is gates.EMPTY_COVERAGE
+    [(runner, root, repo, commit, kw)] = seen
+    assert runner is build.runner and root == rc.build_root and repo == rc.mirror
+    assert commit == "b" * 40
+    assert kw["exec_root"] == "sut-exec" and kw["cli_jar"] == "/opt/jacoco/jacococli.jar"
+    assert kw["commands"] is build.commands
+    build.close()
+
+
 def test_container_build_without_services_starts_only_the_build_container(tmp_path, nonroot):
     from agentic_bbtg import pipeline
     fake = FakeDocker()

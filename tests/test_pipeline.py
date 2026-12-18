@@ -206,20 +206,34 @@ class FakeCoverage:
                 for t in test_ids}
 
 
+BASE_COVERAGE = gates.Coverage(frozenset({("org/example/petclinic/OwnerService.java", 12)}), {})
+
+
 class FakeBuild:
-    """The run's build environment without docker: gates and suite runs."""
+    """The run's build environment without docker: gates, suite runs and the base
+    suite's coverage (``measure_error``: the measurement fails)."""
 
     generation_problem = None
 
-    def __init__(self, workdir: Path, fail_runs: int = 0, suite_failed: int = 0):
+    def __init__(self, workdir: Path, fail_runs: int = 0, suite_failed: int = 0,
+                 measure_error: str | None = None, on_measure=None):
         self.workdir = workdir
         self.runner = FakeMaven(workdir, fail_runs)
         self.suite_failed = suite_failed
         self.coverage_reader = FakeCoverage()
-        self.base_coverage = gates.Coverage(
-            frozenset({("org/example/petclinic/OwnerService.java", 12)}), {})
+        self.measure_error = measure_error
+        self.on_measure = on_measure
+        self.measured: list[str] = []
         self.suite_runs: list[tuple[str, tuple[str, ...]]] = []
         self.closed = False
+
+    def measure_base_coverage(self, commit):
+        self.measured.append(commit)
+        if self.on_measure is not None:
+            self.on_measure()
+        if self.measure_error:
+            raise gates.CoverageError(self.measure_error)
+        return BASE_COVERAGE
 
     def run_tests(self, kind, targets, commit):
         self.suite_runs.append((kind, tuple(targets)))
@@ -950,3 +964,130 @@ def test_usd_cap_cuts_a_turn_mid_prompt(tmp_path):
     assert cost["cap_reached"] == "usd"
     assert cost["totals"]["usd"] >= 0.4 - 1e-9
     assert "cap-reached" in [f["kind"] for _, f in _decisions(t)]
+
+
+# ------------------------------------------------------------------ base coverage
+
+@pytest.fixture
+def gates_spy(monkeypatch):
+    """The base coverage each run_gates call got."""
+    seen: list = []
+    real = gates.run_gates
+
+    def spy(*args, **kw):
+        seen.append(kw["base_coverage"])
+        return real(*args, **kw)
+
+    monkeypatch.setattr(pipeline.gates, "run_gates", spy)
+    return seen
+
+
+def _manifest_path(t: Target) -> str | None:
+    if CONTEXT not in t.ref_map():
+        return None
+    return next((p for p in t.files(CONTEXT) if p.endswith("context-manifest.json")), None)
+
+
+def _manifest_items(t: Target) -> dict:
+    path = _manifest_path(t)
+    return json.loads(t.show(CONTEXT, path))["items"] if path else {}
+
+
+def test_base_coverage_is_measured_once_before_any_prompt_and_passed_to_the_gates(
+        tmp_path, gates_spy):
+    t = Target(tmp_path)
+    t.pr_branch()
+    runner = ScriptedRunnerFactory()
+    prompts_at_measure: list[int] = []
+    builds: list[FakeBuild] = []
+
+    def factory(rc):
+        b = FakeBuild(rc.build_root, on_measure=lambda: prompts_at_measure.append(len(runner.calls)))
+        builds.append(b)
+        return b
+
+    result = _run(t, tmp_path, event=MEMBER_PR, runner=runner, build=factory)
+    assert result.exit_code == 0, result.summary()
+    assert builds[0].measured == [result.head]  # once per run, at the base (the checked head)
+    assert prompts_at_measure == [0]  # before the planner's prompt
+    assert len(gates_spy) == 2 and all(c == BASE_COVERAGE for c in gates_spy)
+    item = _manifest_items(t).get("base-coverage")
+    assert item, result.notes
+    assert item["inputs"] == ["**"]
+    folder = _manifest_path(t).rsplit("/", 1)[0]
+    saved = json.loads(t.show(CONTEXT, f"{folder}/{item['path']}"))
+    assert saved["base_commit"] == result.head
+    assert gates.coverage_from_json(saved["coverage"]) == BASE_COVERAGE
+    [select] = [f for _, f in _decisions(t) if f["kind"] == "action-select"]
+    assert select["context_cache"]["base-coverage"] == "miss"
+
+
+def test_base_coverage_of_the_same_base_comes_from_the_context_store(tmp_path, gates_spy):
+    t = Target(tmp_path)
+    t.pr_branch()
+    first = _run(t, tmp_path, event=MEMBER_PR, run_id="run-1")
+    assert first.exit_code == 0, first.summary()
+    build = BuildFactory()
+    second = _run(t, tmp_path, event=MEMBER_PR, run_id="run-2", build=build)
+    assert second.exit_code == 0, second.summary()
+    assert build.made[0].measured == []  # a cache hit: no base build
+    assert gates_spy[2:] == [BASE_COVERAGE, BASE_COVERAGE]
+    selects = {f["run_id"]: f for _, f in _decisions(t) if f["kind"] == "action-select"}
+    assert selects["run-2"]["context_cache"]["base-coverage"] == "hit"
+    steps = [e for e in _progress(t, "run-2") if e["step"] == "base-coverage"]
+    assert steps and "hit" in steps[-1]["detail"]
+
+
+def test_base_coverage_saved_for_another_base_is_not_used(tmp_path, gates_spy):
+    """The cache is keyed by the base commit too: refresh never does not reuse
+    another commit's suite coverage."""
+    t = Target(tmp_path)
+    t.pr_branch()
+    policy = _policy(tmp_path, {"context": {"refresh": "never"}})
+    first = _run(t, tmp_path, event=MEMBER_PR, run_id="run-1", policy=policy)
+    assert first.exit_code == 0, first.summary()
+    _git(t.root, "checkout", "-q", "feature/pets")
+    (t.root / "README.md").write_text("more\n")
+    _git(t.root, "add", "-A")
+    _git(t.root, "commit", "-q", "-m", "more")
+    _git(t.root, "push", "-q", "origin", "feature/pets")
+    _git(t.root, "checkout", "-q", "main")
+    build = BuildFactory()
+    second = _run(t, tmp_path, event=MEMBER_PR, run_id="run-2", policy=policy, build=build)
+    assert second.exit_code == 0, second.summary()
+    assert second.head != first.head
+    assert build.made[0].measured == [second.head]
+
+
+def test_a_base_without_tests_gets_the_explicit_empty_baseline(tmp_path, gates_spy):
+    t = Target(tmp_path)
+    _git(t.root, "rm", "-q", "-r", "src/test")
+    _git(t.root, "commit", "-q", "-m", "no tests yet")
+    _git(t.root, "push", "-q", "origin", "main")
+    t.pr_branch()
+    build = BuildFactory()
+    result = _run(t, tmp_path, event=MEMBER_PR, build=build)
+    assert result.exit_code == 0, result.summary()
+    assert build.made[0].measured == []  # nothing to measure, no build for it
+    assert len(gates_spy) == 2 and all(c is gates.EMPTY_COVERAGE for c in gates_spy)
+    doc = _artifact(t, "run-1", "gates")
+    cov = [g for e in doc["targets"] for g in e["gates"] if g["name"] == "coverage"]
+    assert cov and all(g["status"] == "pass" and g["detail"]["baseline"] == "empty" for g in cov)
+    assert "base-coverage" not in _manifest_items(t)
+
+
+def test_base_coverage_that_cannot_be_measured_refuses_generation_before_any_prompt(
+        tmp_path, gates_spy):
+    t = Target(tmp_path)
+    t.pr_branch()
+    runner = ScriptedRunnerFactory()
+    build = BuildFactory(measure_error="the base suite left no coverage (exec) files")
+    result = _run(t, tmp_path, event=MEMBER_PR, runner=runner, build=build)
+    assert result.exit_code == 4, result.summary()
+    assert runner.calls == [] and gates_spy == []
+    assert any("base coverage" in n for n in result.notes)
+    backlog = json.loads(t.show(RECORDS, "backlog.json"))
+    assert sorted(b["target"] for b in backlog if b["kind"] == "generate") == sorted(NEW_TARGETS)
+    assert "base-coverage" not in _manifest_items(t)
+    plan_steps = [e for e in _progress(t, "run-1") if e["step"] == "plan"]
+    assert plan_steps[-1]["detail"] == "fallback"  # the rule table's order, no planner prompt

@@ -56,6 +56,18 @@ run such tests (:class:`ContainerBuild` with ``containers.sut``, ``sut.db``,
 plan is the rule table's order without the planner's prompt, the generate targets
 go to the backlog, and the run exits 4.
 
+**Base coverage.** The coverage gate compares each generated test with the suite
+coverage of the existing tests at the base (the checked head), measured once per
+run, before any prompt, on the gates' own build path
+(``BuildEnvironment.measure_base_coverage``: clean exports, pjacoco, class files
+from the compile tree). It is kept as the context item ``base-coverage`` (inputs
+``**``, so the inputs digest changes with any file) together with its base
+commit; a later run on the same base and the same inputs reuses it without a
+build (not saved by external or bot runs). A base with no test sources gets the
+explicit empty baseline without a build. A base whose coverage cannot be measured
+refuses generation like a missing SUT (exit 4, no prompt): an empty baseline is
+never put in its place.
+
 Exit codes: 0 done, 1 a release run whose suite still has failing tests, 2 bad
 arguments, 4 environment problem (git, ledger, records, build environment, runner
 setup, pull request), 5 stopped by a cap (with its record).
@@ -129,6 +141,11 @@ RECORD_KINDS = frozenset({"generate", "augment", "quarantine", "regenerate", "de
 SNAPSHOT_GLOBS = ("**",)
 CONTEXT_ITEM = "sut-inventory"
 CONTEXT_INPUTS = ("src/main/**", "**/src/main/**")
+# The base suite's coverage (the coverage gate's baseline), saved per base commit:
+# every file can change it (sources, tests, build files), so the inputs are all of them.
+BASE_COVERAGE_ITEM = "base-coverage"
+BASE_COVERAGE_INPUTS = ("**",)
+BASE_COVERAGE_FILE = f"{BASE_COVERAGE_ITEM}/coverage.json"
 _HEX = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _BRANCH = re.compile(r"[A-Za-z0-9._/-]{1,200}")
 _REST_TARGET = re.compile(r"(GET|POST|PUT|DELETE|PATCH) (/\S*)")
@@ -184,14 +201,17 @@ class GenerationSettings:
 
 class BuildEnvironment(Protocol):
     """The run's build place: the gates' build runner and root, the coverage
-    reader, the base run's coverage, and suite runs for the run actions."""
+    reader, the base suite's coverage, and suite runs for the run actions."""
 
     workdir: Path
     runner: Any
     coverage_reader: Any
-    base_coverage: Any
     # Why generated tests cannot run here (no SUT, database or WireMock), or None.
     generation_problem: str | None
+
+    def measure_base_coverage(self, commit: str) -> "gates.Coverage":
+        """Suite coverage of the existing tests of ``commit`` on the gates' build path;
+        raises (``gates.CoverageError``) when it cannot be measured."""
 
     def run_tests(self, kind: str, targets: Sequence[str], commit: str) -> Mapping[str, Any]:
         """Run tests of ``commit``: ``{"executed", "passed", "failed", "skipped",
@@ -473,6 +493,8 @@ class _Run:
         self.tests_failed = False
         self.work_lease: str | None = None
         self.pr_attempted = False
+        self.base_cov: gates.Coverage | None = None
+        self.base_cov_problem: str | None = None
 
         refs = self.values["records"]["refs"]
         self.records_store = RefStore(ws.remote, refs["records"], state_dir / "git" / "records")
@@ -792,7 +814,91 @@ class _Run:
         build = self.get_build()
         if build is None:
             return "no build environment (containers.build_image is empty)"
-        return getattr(build, "generation_problem", None)
+        problem = getattr(build, "generation_problem", None)
+        if problem is not None:
+            return problem
+        try:
+            self.base_coverage(build)
+        except EnvironmentProblem as exc:
+            return str(exc)
+        return None
+
+    def base_coverage(self, build: BuildEnvironment) -> gates.Coverage:
+        """The coverage gate's baseline: the base suite's coverage (module notes).
+        Once per run; EnvironmentProblem when it cannot be measured."""
+        if self.base_cov is not None:
+            return self.base_cov
+        if self.base_cov_problem is not None:
+            raise EnvironmentProblem(self.base_cov_problem)
+        try:
+            cov, how = self._base_coverage(build)
+        except (gates.CoverageError, gates.GateError, EnvironmentProblem, OSError,
+                containers_mod.ContainerError) as exc:
+            self.base_cov_problem = (f"base coverage of {self.head[:12]} could not be "
+                                     f"measured: {exc}")[:600]
+            self.progress("base-coverage", "", "failed", self.base_cov_problem)
+            raise EnvironmentProblem(self.base_cov_problem) from None
+        self.base_cov = cov
+        self.progress("base-coverage", "", "done", how)
+        return cov
+
+    def _base_coverage(self, build: BuildEnvironment) -> tuple[gates.Coverage, str]:
+        if not gates.existing_test_sources(self.ws.mirror, self.head):
+            return gates.EMPTY_COVERAGE, "empty baseline: the base has no test sources"
+        measure = getattr(build, "measure_base_coverage", None)
+        if not callable(measure):
+            raise EnvironmentProblem("the build environment cannot measure base coverage")
+        producer = f"agentic-bbtg-base-coverage@{__version__}"
+        manifest, status = None, "miss"
+        try:
+            store = open_store(self.values, self.event["repo"], remote=self.ws.remote,
+                               workdir=self.state / "git" / "context")
+            manifest = ContextManifest(store, self.ws.mirror, self.event["repo"],
+                                       clock=self.clock)
+            res = manifest.resolve(BASE_COVERAGE_ITEM, producer, BASE_COVERAGE_INPUTS,
+                                   self.head, self.values["context"]["refresh"], None)
+            status = res.status
+            if res.status == HIT:
+                cached = self._cached_base_coverage(res.files)
+                if cached is not None:
+                    self._note_cache(HIT)
+                    return cached, f"context hit ({BASE_COVERAGE_ITEM})"
+                status = "refresh"  # saved for another base, or unreadable
+        except (ContextStoreError, GitStoreError) as exc:
+            self.notes.append(f"context store (base coverage): {exc}")
+            manifest = None
+        cov = measure(self.head)
+        if not isinstance(cov, gates.Coverage):
+            raise gates.CoverageError(f"the build returned {type(cov).__name__}, not Coverage")
+        self._note_cache(status)
+        if manifest is not None and self.requester() not in ("external", "bot"):
+            doc = {"schema_version": 1, "base_commit": self.head,
+                   "coverage": gates.coverage_to_json(cov)}
+            try:
+                manifest.save(BASE_COVERAGE_ITEM,
+                              {BASE_COVERAGE_FILE: (json.dumps(doc, sort_keys=True) + "\n")
+                               .encode()},
+                              producer, BASE_COVERAGE_INPUTS, run_id=self.run_id,
+                              base_commit=self.head, path=BASE_COVERAGE_FILE)
+            except (ContextStoreError, GitStoreError) as exc:
+                self.notes.append(f"context store (base coverage not saved): {exc}")
+        return cov, f"measured ({len(cov.lines)} lines covered)"
+
+    def _cached_base_coverage(self, files: Mapping[str, bytes]) -> gates.Coverage | None:
+        """The saved coverage when it belongs to this base commit, else None."""
+        raw = files.get(BASE_COVERAGE_FILE)
+        if raw is None:
+            return None
+        try:
+            doc = json.loads(raw)
+            if not isinstance(doc, dict) or doc.get("base_commit") != self.head:
+                return None
+            return gates.coverage_from_json(doc.get("coverage"))
+        except (ValueError, gates.CoverageError):  # JSON, UTF-8 or shape
+            return None
+
+    def _note_cache(self, status: str) -> None:
+        self.context_cache = {**(self.context_cache or {}), BASE_COVERAGE_ITEM: status}
 
     def prompt_estimate_lazy(self) -> dict[str, float]:
         if self.services.runner_factory is None and self.runtime_name == "kiro":
@@ -899,7 +1005,8 @@ class _Run:
                 if not self.is_done(kind, target) and _REST_TARGET.fullmatch(target):
                     self.defer(kind, target, "budget")
             return
-        for target in targets:
+        base_cov = None
+        for i, target in enumerate(targets):
             if self.is_done(kind, target):
                 continue
             m = _REST_TARGET.fullmatch(target)
@@ -917,7 +1024,18 @@ class _Run:
                             self.progress(kind, t, "skipped", "no build environment")
                     self.environment_problems.append(f"{kind}: no build environment")
                     return
-            self.generate_one(kind, target, template, m.group(1), m.group(2), build)
+            if base_cov is None:
+                # measured before the plan's prompt on a fresh run; here on a resumed one
+                try:
+                    base_cov = self.base_coverage(build)
+                except EnvironmentProblem as exc:
+                    self.generation_refused = str(exc)
+                    self.environment_problems.append(f"generation refused: {exc}")
+                    for t in targets[i:]:
+                        if not self.is_done(kind, t) and _REST_TARGET.fullmatch(t):
+                            self.defer(kind, t, "budget")
+                    return
+            self.generate_one(kind, target, template, m.group(1), m.group(2), build, base_cov)
             records_before += 1
 
     def defer(self, kind: str, target: str, reason: str) -> None:
@@ -987,7 +1105,7 @@ class _Run:
         return None, why
 
     def generate_one(self, kind: str, target: str, template: Template, method: str,
-                     path: str, build: BuildEnvironment) -> None:
+                     path: str, build: BuildEnvironment, base_cov: gates.Coverage) -> None:
         rt = self.rest_target(method, path)
         try:
             files, why = self.ask_slots(target, template, rt, None)
@@ -1038,7 +1156,7 @@ class _Run:
             result = gates.run_gates(
                 build.workdir, [gt], self.values, build.runner, run_id=self.run_id,
                 repo=self.ws.mirror, base=self.head, regenerate=regenerate,
-                coverage_reader=build.coverage_reader, base_coverage=build.base_coverage,
+                coverage_reader=build.coverage_reader, base_coverage=base_cov,
                 recorder=recorder)
         except gates.GateError as exc:
             self.environment_problems.append(f"gates: {exc}")
@@ -1509,9 +1627,6 @@ class ContainerBuild:
         self.coverage_reader = gates.JacocoCliReader(
             settings.jacoco_cli, rc.build_root,
             exec_root=SUT_EXEC_DIR if self.generation_problem is None else None)
-        # Not wired in phase 1: the default branch's coverage baseline. The coverage
-        # gate then fails with no-baseline on a real build (see the fix report).
-        self.base_coverage = None
         self.commands = gates.BuildCommands()
 
     def _docker_kw(self) -> dict:
@@ -1536,6 +1651,15 @@ class ContainerBuild:
                 probe_from=self.plan.name if health else None, environ=self.rc.env, **extra)
             self.service_plans.append(plan)
             containers_mod.run(plan, **self._docker_kw())
+
+    def measure_base_coverage(self, commit: str) -> gates.Coverage:
+        """The existing suite's coverage at ``commit`` on the gates' path: clean
+        exports, pjacoco's exec files (and the SUT's, with the services), class
+        files from the compile tree (:func:`gates.measure_suite_coverage`)."""
+        return gates.measure_suite_coverage(
+            self.runner, self.workdir, self.rc.mirror, commit, cli_jar=self.settings.jacoco_cli,
+            exec_root=SUT_EXEC_DIR if self.generation_problem is None else None,
+            commands=self.commands)
 
     def run_tests(self, kind, targets, commit):
         tree = gates.new_tree_name("suite")
