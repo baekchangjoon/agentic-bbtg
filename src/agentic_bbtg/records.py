@@ -508,7 +508,7 @@ def _guarded(call: Callable[[], Any]) -> Any:
 
 # ------------------------------------------------------------------ writer
 def check_run_id(run_id: str) -> str:
-    if not isinstance(run_id, str) or not _RUN_ID.match(run_id) or ".." in run_id:
+    if not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id) or ".." in run_id:
         raise ValueError(f"invalid run id: {run_id!r}")
     return run_id
 

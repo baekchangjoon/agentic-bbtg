@@ -1,8 +1,16 @@
 """Context manifest and refresh rules (spec '맥락 manifest', '실행할 때의 규칙').
 
 One ``context-manifest.json`` per repository describes the saved items. Each
-item's files live under ``<item>/`` next to the manifest, and the item's
-``path`` names its main file (e.g. ``batch-map/index.json``).
+save of an item writes its files into a fresh save folder
+``<item>/<save-id>/`` next to the manifest (``save-id``: 32 hex characters),
+and the entry's ``path`` names the main file inside it (e.g.
+``batch-map/<save-id>/index.json``; the spec example's ``batch-map/index.json``
+plus the folder). Callers never see the folder: ``save`` takes files as
+``<item>/<name>`` and a hit returns them under the same names. The manifest
+write is the commit point: until it lands, the old entry keeps pointing to the
+old, complete folder (a crash between the item files and the manifest in the
+path store leaves only an unreferenced folder, removed by the next save of the
+item). A manifest whose entry does not follow this layout is invalid.
 
 ``resolve`` decides, per item, whether a run reuses the saved item:
 
@@ -15,25 +23,30 @@ item's files live under ``<item>/`` next to the manifest, and the item's
   ``always`` refreshes every saved item.
 - ``hit``: the saved files are used; they come back in ``Resolution.files``,
   read in the same store snapshot the decision was made on. ``never`` uses any
-  saved item without looking at producer, inputs or age (spec: '있으면 무조건 씀').
+  saved item without looking at inputs or age (spec: '있으면 무조건 씀'), except a
+  producer change, which refreshes under ``never`` too (see ``resolve``).
 
 An invalid manifest (unparsable, not matching the schema, another repository,
 unsafe item names, paths or globs) is treated as absent: every item is a miss
 and the next ``save`` starts a fresh manifest. Context is data that can be
 derived again, and a bad manifest must not steer a run.
 
-``save`` writes one item: its files (replacing whatever the item had before)
-and then the manifest entry. The store orders the write (see store.py); the
-new manifest is computed inside the store's update function, so after a lost
-git race it is recomputed from the re-read snapshot and other writers' items
-are kept. ``base_commit`` at the top of the manifest is the commit of the last
-save.
+``save`` writes one item: its files into a new save folder, then the manifest
+entry, then the removal of the item's older folders (git: all in one commit;
+path: in that order, removal best-effort). The inputs digest of the entry is
+computed by ``save`` itself at ``base_commit``, the commit the files were derived
+from, never taken from the caller: an entry whose digest belongs to another
+commit would hit forever on stale files. The new manifest is computed inside
+the store's update function, so after a lost git race it is recomputed from the
+re-read snapshot and other writers' items are kept. ``base_commit`` at the top
+of the manifest is the commit of the last save.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -54,6 +67,7 @@ REFRESH_MODES = ("changed_only", "never", "always")
 _ITEM = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 _COMMIT = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
+_SAVE_ID = re.compile(r"[0-9a-f]{32}")
 
 
 @dataclass(frozen=True)
@@ -63,8 +77,9 @@ class Resolution:
     ``reason``: no-manifest, invalid-manifest, absent, file-missing (miss);
     refresh-always, producer-changed, inputs-changed, max-age (refresh);
     refresh-never, unchanged (hit). ``digest`` is the inputs digest at ``rev``
-    (None for a ``never`` hit, which does not compute it); pass it to ``save``.
-    ``entry`` is the saved manifest entry, ``files`` the saved files on a hit.
+    (None for a ``never`` hit, which does not compute it); ``save`` computes its own.
+    ``entry`` is the saved manifest entry, ``files`` the saved files on a hit, keyed
+    ``<item>/<name>`` as they were saved (without the save folder).
     """
 
     status: str
@@ -100,8 +115,21 @@ def _aware(now: datetime) -> datetime:
 
 
 def _item_files(files: Mapping[str, bytes], item: str) -> Files:
+    """Every stored file of ``item``, in all its save folders."""
     prefix = f"{item}/"
     return {p: c for p, c in files.items() if p.startswith(prefix)}
+
+
+def _save_folder(path: str) -> str:
+    """``<item>/<save-id>/`` of an entry's ``path`` (checked by ``_entry_ok``)."""
+    item, save_id, _ = path.split("/", 2)
+    return f"{item}/{save_id}/"
+
+
+def _saved_files(files: Mapping[str, bytes], item: str, entry: Mapping[str, Any]) -> Files:
+    """The files of the entry's save folder, keyed ``<item>/<name>`` as saved."""
+    folder = _save_folder(entry["path"])
+    return {f"{item}/{p[len(folder):]}": c for p, c in files.items() if p.startswith(folder)}
 
 
 def _entry_ok(item: str, entry: Mapping[str, Any]) -> bool:
@@ -113,7 +141,9 @@ def _entry_ok(item: str, entry: Mapping[str, Any]) -> bool:
         datetime.fromisoformat(entry["created_at"].replace("Z", "+00:00"))
     except (ValueError, TypeError):
         return False
-    return path.startswith(f"{item}/") and bool(_DIGEST.fullmatch(entry["inputs_digest"]))
+    parts = path.split("/", 2)
+    return (len(parts) == 3 and parts[0] == item and bool(_SAVE_ID.fullmatch(parts[1]))
+            and bool(_DIGEST.fullmatch(entry["inputs_digest"])))
 
 
 def _load(files: Mapping[str, bytes], repo: str) -> tuple[dict | None, str]:
@@ -182,10 +212,17 @@ class ContextManifest:
 
         if entry is None:
             return Resolution(MISS, why or "absent", current())
-        saved = _item_files(files, item)
-        if entry["path"] not in saved:
+        if entry["path"] not in files:
             return Resolution(MISS, "file-missing", current(), entry)
+        saved = _saved_files(files, item, entry)
         if refresh == "never":
+            # Controller ruling (Task 8 review): a producer (tool version) change
+            # overrides `never`, because the new producer may read or write another
+            # file format (spec rule 2's reason for producer refresh). The spec text
+            # for `never` ("있으면 무조건 씀") is being clarified with the spec owner;
+            # until then `never` waives inputs and age only.
+            if entry["producer"] != producer:
+                return Resolution(REFRESH, "producer-changed", current(), entry)
             return Resolution(HIT, "refresh-never", None, entry, saved)
         digest = current()
         if refresh == "always":
@@ -201,21 +238,23 @@ class ContextManifest:
         return Resolution(HIT, "unchanged", digest, entry, saved)
 
     def save(self, item: str, files: Mapping[str, bytes], producer: str,
-             inputs: Sequence[str], digest: str, run_id: str, *, base_commit: str,
-             path: str) -> dict:
-        """Save ``item``: ``files`` (paths relative to the repository's context directory,
-        all under ``<item>/``) replace the item's saved files; then its manifest entry.
+             inputs: Sequence[str], *, run_id: str, base_commit: str, path: str,
+             digest: str | None = None) -> dict:
+        """Save ``item``: ``files`` (named ``<item>/<name>``) go into a new save folder
+        that replaces the item's saved files; then its manifest entry.
 
-        ``path`` is the item's main file and must be one of ``files``. ``digest`` is the
-        inputs digest at ``base_commit`` (``Resolution.digest``). Returns the entry
-        written. Raises ValueError/TypeError before any write for bad arguments, and
-        ContextStoreError when the store write fails.
+        ``path`` is the item's main file and must be one of ``files``. ``base_commit``
+        is the commit the files were derived from; the entry's inputs digest is
+        computed here at that commit. ``digest`` is deprecated: if given, it must equal
+        the computed one (else ValueError, nothing written). Returns the entry written
+        (its ``path`` inside the save folder). Raises ValueError/TypeError before any
+        write for bad arguments, and ContextStoreError when the store write fails.
         """
         check_item(item)
         _check_producer(producer)
         inputs = _check_inputs(inputs)
         check_run_id(run_id)
-        if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
+        if digest is not None and (not isinstance(digest, str) or not _DIGEST.fullmatch(digest)):
             raise ValueError(f"invalid inputs digest: {digest!r}")
         if not isinstance(base_commit, str) or not _COMMIT.fullmatch(base_commit):
             raise ValueError(f"base_commit must be a full commit sha: {base_commit!r}")
@@ -229,17 +268,21 @@ class ContextManifest:
                 raise TypeError(f"{rel}: content must be bytes, got {type(content).__name__}")
         if path not in files:
             raise ValueError(f"{item}: main file {path!r} is not among the files saved")
+        computed = inputs_digest(self.repo_dir, base_commit, inputs)
+        if digest is not None and digest != computed:
+            raise ValueError(f"{item}: inputs digest {digest} does not match the digest of "
+                             f"the inputs at base_commit {base_commit} ({computed})")
 
+        folder = f"{item}/{uuid.uuid4().hex}/"
+        stored = {folder + rel[len(item) + 1:]: content for rel, content in files.items()}
         entry = {
             "producer": producer,
-            "path": path,
+            "path": folder + path[len(item) + 1:],
             "inputs": list(inputs),
-            "inputs_digest": digest,
+            "inputs_digest": computed,
             "created_at": _aware(self.clock()).isoformat(timespec="seconds"),
             "run_id": run_id,
         }
-        new_files = dict(files)
-
         def compute(current: Files) -> dict:
             # Recomputed from each snapshot the store hands in (again after a lost race).
             doc, _ = _load(current, self.repo)
@@ -247,8 +290,10 @@ class ContextManifest:
                 doc = {"schema_version": 1, "repo": self.repo, "items": {}}
             doc = {**doc, "base_commit": base_commit, "items": {**doc["items"], item: entry}}
             schemas.validate("context-manifest", doc)
-            stale = {p: None for p in _item_files(current, item) if p not in new_files}
-            return {**new_files, MANIFEST: _dump(doc), **stale}
+            # Older save folders (and any orphan of a crashed save) go; the path store
+            # removes them after the manifest, the git store in the same commit.
+            stale = {p: None for p in _item_files(current, item) if p not in stored}
+            return {**stored, MANIFEST: _dump(doc), **stale}
 
         self.store.update(compute, message=f"context {self.repo} {item} {run_id}")
         return entry

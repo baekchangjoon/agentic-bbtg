@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import threading
 from datetime import datetime, timedelta, timezone
@@ -104,10 +105,17 @@ def _manifest(store, target: Target, clock=None) -> ContextManifest:
 
 def _save(m: ContextManifest, rev: str, item: str = "batch-map", producer: str = BATCH,
           inputs=INPUTS, files=None, run_id: str = "run-1", path=None):
-    digest = inputs_digest(m.repo_dir, rev, inputs)
     files = files or {f"{item}/index.json": b'{"jobs": []}'}
-    return m.save(item, files, producer=producer, inputs=inputs, digest=digest,
-                  run_id=run_id, base_commit=rev, path=path or next(iter(files)))
+    return m.save(item, files, producer=producer, inputs=inputs, run_id=run_id,
+                  base_commit=rev, path=path or next(iter(files)))
+
+
+def _folder(files: dict, item: str) -> str:
+    """The item's current save folder (``<item>/<save-id>/``), from the manifest entry."""
+    path = json.loads(files[MANIFEST])["items"][item]["path"]
+    item_dir, save_id, _ = path.split("/", 2)
+    assert item_dir == item and re.fullmatch(r"[0-9a-f]{32}", save_id)
+    return f"{item}/{save_id}/"
 
 
 # ------------------------------------------------------------------ digest
@@ -147,6 +155,25 @@ def test_digest_ignores_unrelated_files(target):
                          # nested: application*.yml does not cross '/'
                          "svc/src/main/resources/nested/application.yml": "x: 4\n"})
     assert inputs_digest(target.root, rev, INPUTS) == before
+
+
+def _gitlink(target: Target, path: str, sha: str) -> str:
+    _git(target.root, "update-index", "--add", "--cacheinfo", f"160000,{sha},{path}")
+    _git(target.root, "commit", "-q", "-m", "submodule")
+    return _git(target.root, "rev-parse", "HEAD")
+
+
+def test_digest_includes_submodule_commit(target):
+    globs = ["libs/**"]
+    empty = inputs_digest(target.root, target.base, globs)
+    first = _gitlink(target, "libs/core", "1" * 40)
+    d1 = inputs_digest(target.root, first, globs)
+    assert d1 != empty  # a gitlink under an input glob is an input
+    bumped = _gitlink(target, "libs/core", "2" * 40)
+    assert inputs_digest(target.root, bumped, globs) != d1  # submodule bump -> refresh
+    # Unrelated inputs are not affected by the gitlink.
+    assert inputs_digest(target.root, bumped, INPUTS) == inputs_digest(target.root, target.base,
+                                                                       INPUTS)
 
 
 def test_digest_unknown_rev_raises(target):
@@ -240,14 +267,24 @@ def test_producer_version_change_refreshes(bare_remote, tmp_path, target):
     assert (r.status, r.reason) == ("refresh", "producer-changed")
 
 
-def test_never_uses_stored_item_whatever_changed(bare_remote, tmp_path, target):
+def test_never_uses_stored_item_whatever_inputs_or_age(bare_remote, tmp_path, target):
     m = _manifest(_git_store(bare_remote, tmp_path), target, clock=Clock(T0 + timedelta(days=30)))
     _save(m, target.base)
     changed = target.commit({"svc/src/main/java/a/Job.java": "class Job { int y; }\n"})
-    r = m.resolve("batch-map", "bbtg/inspect-batch@new", INPUTS, changed, "never", 7)
+    r = m.resolve("batch-map", BATCH, INPUTS + ["svc/pom.xml"], changed, "never", 7)
     assert (r.status, r.reason) == ("hit", "refresh-never")
     assert r.files == {"batch-map/index.json": b'{"jobs": []}'}
     assert m.resolve("other", BATCH, INPUTS, changed, "never", None).status == "miss"
+
+
+def test_never_still_refreshes_on_producer_change(bare_remote, tmp_path, target):
+    # Controller ruling: a new producer may write another file format, so it overrides never.
+    m = _manifest(_git_store(bare_remote, tmp_path), target)
+    _save(m, target.base)
+    r = m.resolve("batch-map", "bbtg/inspect-batch@new", INPUTS, target.base, "never", None)
+    assert (r.status, r.reason) == ("refresh", "producer-changed")
+    assert r.digest == inputs_digest(target.root, target.base, INPUTS)
+    assert r.files == {}
 
 
 def test_always_refreshes_existing_item(bare_remote, tmp_path, target):
@@ -294,7 +331,7 @@ def test_missing_item_file_is_a_miss(bare_remote, tmp_path, target):
     git = _git_store(bare_remote, tmp_path)
     m = _manifest(git, target)
     _save(m, target.base)
-    git.update(lambda files: {"batch-map/index.json": None}, message="drop")
+    git.update(lambda files: {_folder(files, "batch-map") + "index.json": None}, message="drop")
     r = m.resolve("batch-map", BATCH, INPUTS, target.base, "changed_only", None)
     assert (r.status, r.reason) == ("miss", "file-missing")
 
@@ -329,8 +366,9 @@ def test_save_writes_schema_valid_manifest(bare_remote, tmp_path, target):
     doc = json.loads(git.read()[MANIFEST])
     schemas.validate("context-manifest", doc)
     assert doc["base_commit"] == target.base
+    folder = _folder(git.read(), "batch-map")
     assert doc["items"]["batch-map"] == {
-        "producer": BATCH, "path": "batch-map/index.json", "inputs": INPUTS,
+        "producer": BATCH, "path": folder + "index.json", "inputs": INPUTS,
         "inputs_digest": inputs_digest(target.root, target.base, INPUTS),
         "created_at": "2026-12-18T01:00:00+09:00", "run_id": "run-7"}
 
@@ -345,8 +383,9 @@ def test_git_save_is_one_commit_under_repo_root(bare_remote, tmp_path, target):
     assert len(log) == 2  # item files and manifest land together: one commit per save
     tree = subprocess.run(["git", "-C", bare_remote, "ls-tree", "-r", "--name-only", ref],
                           capture_output=True, text=True, check=True).stdout.split()
-    # The refresh replaced the item's files: the stale one is gone.
-    assert sorted(tree) == [f"{REPO}/batch-map/index.json", f"{REPO}/{MANIFEST}"]
+    # The refresh replaced the item's files: the old save folder is gone.
+    folder = _folder(_git_store(bare_remote, tmp_path, "check").read(), "batch-map")
+    assert sorted(tree) == [f"{REPO}/{folder}index.json", f"{REPO}/{MANIFEST}"]
 
 
 def test_save_keeps_other_items(bare_remote, tmp_path, target):
@@ -356,7 +395,7 @@ def test_save_keeps_other_items(bare_remote, tmp_path, target):
     _save(m, target.base, item="test-env", producer="bbtg/test-env@1", inputs=["compose.yml"])
     files = git.read()
     assert set(json.loads(files[MANIFEST])["items"]) == {"batch-map", "test-env"}
-    assert files["batch-map/index.json"] == b'{"jobs": []}'
+    assert files[_folder(files, "batch-map") + "index.json"] == b'{"jobs": []}'
 
 
 @pytest.mark.parametrize("files,path", [
@@ -372,8 +411,7 @@ def test_save_keeps_other_items(bare_remote, tmp_path, target):
 def test_save_rejects_bad_files(bare_remote, tmp_path, target, files, path):
     m = _manifest(_git_store(bare_remote, tmp_path), target)
     with pytest.raises((ValueError, TypeError)):
-        m.save("batch-map", files, producer=BATCH, inputs=INPUTS,
-               digest=inputs_digest(target.root, target.base, INPUTS), run_id="r",
+        m.save("batch-map", files, producer=BATCH, inputs=INPUTS, run_id="r",
                base_commit=target.base, path=path)
     assert RefStore(bare_remote, "agentic-bbtg/context", tmp_path / "check").read().sha is None
 
@@ -385,9 +423,32 @@ def test_save_rejects_bad_digest_and_inputs(bare_remote, tmp_path, target):
     with pytest.raises(ValueError, match="digest"):
         m.save("batch-map", {"batch-map/index.json": b"x"}, digest="sha1:abc", **kw)
     with pytest.raises(ValueError):
-        m.save("batch-map", {"batch-map/index.json": b"x"},
-               digest=inputs_digest(target.root, target.base, INPUTS),
-               **{**kw, "inputs": ["../x"]})
+        m.save("batch-map", {"batch-map/index.json": b"x"}, **{**kw, "inputs": ["../x"]})
+    with pytest.raises(ValueError, match="no such commit"):
+        m.save("batch-map", {"batch-map/index.json": b"x"}, **{**kw, "base_commit": "0" * 40})
+
+
+def test_save_computes_digest_from_base_commit(bare_remote, tmp_path, target):
+    git = _git_store(bare_remote, tmp_path)
+    m = _manifest(git, target)
+    head = target.commit({"svc/src/main/java/a/Job.java": "class Job { int head; }\n"})
+    # A digest resolved at another commit (the PR head) cannot be saved for files
+    # derived at base_commit: the entry would then hit forever on stale files.
+    with pytest.raises(ValueError, match="does not match"):
+        m.save("batch-map", {"batch-map/index.json": b"x"}, producer=BATCH, inputs=INPUTS,
+               run_id="r", base_commit=target.base, path="batch-map/index.json",
+               digest=inputs_digest(target.root, head, INPUTS))
+    assert RefStore(bare_remote, "agentic-bbtg/context", tmp_path / "check").read().sha is None
+    # Without a digest, save computes it at base_commit.
+    entry = m.save("batch-map", {"batch-map/index.json": b"x"}, producer=BATCH, inputs=INPUTS,
+                   run_id="r", base_commit=target.base, path="batch-map/index.json")
+    assert entry["inputs_digest"] == inputs_digest(target.root, target.base, INPUTS)
+    assert m.resolve("batch-map", BATCH, INPUTS, head, "changed_only", None).status == "refresh"
+    # The old positional digest argument is gone: it cannot bind to run_id silently.
+    with pytest.raises(TypeError):
+        m.save("batch-map", {"batch-map/index.json": b"x"}, BATCH, INPUTS,
+               inputs_digest(target.root, target.base, INPUTS), "r",
+               base_commit=target.base, path="batch-map/index.json")
 
 
 class RacingStore:
@@ -419,8 +480,8 @@ def test_git_conflict_rereads_and_recomputes(bare_remote, tmp_path, target):
     _save(mine, target.base, item="batch-map", run_id="run-mine")
 
     assert len(racing.seen) == 2  # lost the race once, then re-read
-    assert "test-env/index.json" not in racing.seen[0]
-    assert "test-env/index.json" in racing.seen[1]
+    assert not any(p.startswith("test-env/") for p in racing.seen[0])
+    assert any(p.startswith("test-env/") for p in racing.seen[1])
     doc = json.loads(_git_store(bare_remote, tmp_path, "check").read()[MANIFEST])
     # The manifest was recomputed from the new snapshot: the interloper's item survived.
     assert set(doc["items"]) == {"dependency-map", "test-env", "batch-map"}
@@ -448,7 +509,7 @@ def test_git_concurrent_saves_lose_nothing(bare_remote, tmp_path, target):
     assert not errors
     files = _git_store(bare_remote, tmp_path, "check").read()
     assert set(json.loads(files[MANIFEST])["items"]) == set(items)
-    assert all(f"{i}/index.json" in files for i in items)
+    assert all(_folder(files, i) + "index.json" in files for i in items)
 
 
 def test_git_store_errors_are_context_store_errors(tmp_path, target):
@@ -470,16 +531,19 @@ def test_path_store_roundtrip_and_layout(tmp_path, target):
     m = _manifest(PathContextStore(root, REPO), target)
     _save(m, target.base, files={"batch-map/index.json": b"1", "batch-map/jobs/a.json": b"2"})
     base = root / REPO
-    assert json.loads((base / MANIFEST).read_text())["items"]["batch-map"]["path"] == \
-        "batch-map/index.json"
-    assert (base / "batch-map/jobs/a.json").read_bytes() == b"2"
+    folder = _folder({MANIFEST: (base / MANIFEST).read_bytes()}, "batch-map")
+    assert (base / folder / "jobs/a.json").read_bytes() == b"2"
     r = m.resolve("batch-map", BATCH, INPUTS, target.base, "changed_only", None)
     assert r.status == "hit"
     assert r.files == {"batch-map/index.json": b"1", "batch-map/jobs/a.json": b"2"}
-    # A refresh with fewer files removes the stale one; no temp files are left behind.
+    # A refresh writes a new save folder and removes the old one (empty dirs included);
+    # no temp files are left behind.
     _save(m, target.base, files={"batch-map/index.json": b"3"})
+    new = _folder({MANIFEST: (base / MANIFEST).read_bytes()}, "batch-map")
+    assert new != folder
     left = sorted(str(p.relative_to(base)) for p in base.rglob("*") if p.is_file())
-    assert left == [".lock", "batch-map/index.json", MANIFEST]
+    assert left == [".lock", f"{new}index.json", MANIFEST]
+    assert [p.name for p in (base / "batch-map").iterdir()] == [new.split("/")[1]]
 
 
 def test_path_store_writes_temp_then_rename_manifest_last(tmp_path, target, monkeypatch):
@@ -501,8 +565,9 @@ def test_path_store_writes_temp_then_rename_manifest_last(tmp_path, target, monk
     monkeypatch.setattr(store_mod.os, "replace", spy_replace)
     monkeypatch.setattr(store_mod.os, "fsync", spy_fsync)
     _save(m, target.base, files={"batch-map/index.json": b"1", "batch-map/jobs/a.json": b"2"})
+    folder = _folder({MANIFEST: (root / REPO / MANIFEST).read_bytes()}, "batch-map")
     assert [dst for _, dst in replaced] == [
-        "batch-map/index.json", "batch-map/jobs/a.json", MANIFEST]
+        f"{folder}index.json", f"{folder}jobs/a.json", MANIFEST]
     assert all(src.startswith(".") and src != dst for src, dst in replaced)
     assert len(synced) >= 3
 
@@ -525,6 +590,66 @@ def test_path_store_failed_write_keeps_old_manifest(tmp_path, target, monkeypatc
               inputs=["compose.yml"])
     assert (root / REPO / MANIFEST).read_bytes() == before
     assert not [p for p in (root / REPO).rglob(".*tmp*")]
+
+
+def test_path_store_crash_between_files_and_manifest_keeps_old_item(tmp_path, target,
+                                                                     monkeypatch):
+    root = tmp_path / "shared"
+    base = root / REPO
+    m = _manifest(PathContextStore(root, REPO), target)
+    _save(m, target.base, files={"batch-map/index.json": b"old", "batch-map/jobs/a.json": b"a"})
+    old_folder = _folder({MANIFEST: (base / MANIFEST).read_bytes()}, "batch-map")
+    real_replace = os.replace
+
+    def crash_at_manifest(src, dst):
+        if Path(dst).name == MANIFEST:
+            raise OSError("killed before the manifest")
+        return real_replace(src, dst)
+
+    # An `always` refresh of unchanged inputs: the old entry's digest still matches, so
+    # a hit after the crash must return the old files, all of them and only them.
+    monkeypatch.setattr(store_mod.os, "replace", crash_at_manifest)
+    with pytest.raises(ContextStoreError):
+        _save(m, target.base, files={"batch-map/index.json": b"new"})
+    monkeypatch.setattr(store_mod.os, "replace", real_replace)
+    new_files = [p for p in (base / "batch-map").rglob("index.json")
+                 if not str(p).startswith(str(base / old_folder))]
+    assert [p.read_bytes() for p in new_files] == [b"new"]  # written, but not committed
+    r = m.resolve("batch-map", BATCH, INPUTS, target.base, "changed_only", None)
+    assert (r.status, r.reason) == ("hit", "unchanged")
+    assert r.files == {"batch-map/index.json": b"old", "batch-map/jobs/a.json": b"a"}
+    # The next save cleans up both the superseded folder and the orphan of the crash.
+    _save(m, target.base, files={"batch-map/index.json": b"next"})
+    folder = _folder({MANIFEST: (base / MANIFEST).read_bytes()}, "batch-map")
+    assert [p.name for p in (base / "batch-map").iterdir()] == [folder.split("/")[1]]
+    assert m.resolve("batch-map", BATCH, INPUTS, target.base, "changed_only",
+                     None).files == {"batch-map/index.json": b"next"}
+
+
+def test_path_store_cleanup_failure_does_not_fail_the_save(tmp_path, target, monkeypatch):
+    root = tmp_path / "shared"
+    m = _manifest(PathContextStore(root, REPO), target)
+    _save(m, target.base, files={"batch-map/index.json": b"old"})
+    monkeypatch.setattr(PathContextStore, "_delete",
+                        lambda self, rel: (_ for _ in ()).throw(OSError("busy")))
+    _save(m, target.base, files={"batch-map/index.json": b"new"})  # manifest is the commit
+    assert m.resolve("batch-map", BATCH, INPUTS, target.base, "changed_only",
+                     None).files == {"batch-map/index.json": b"new"}
+
+
+def test_legacy_flat_item_path_is_invalid_manifest(bare_remote, tmp_path, target):
+    git = _git_store(bare_remote, tmp_path)
+    doc = {"schema_version": 1, "repo": REPO, "base_commit": target.base,
+           "items": {"batch-map": {"producer": BATCH, "path": "batch-map/index.json",
+                                   "inputs": INPUTS,
+                                   "inputs_digest": inputs_digest(target.root, target.base,
+                                                                  INPUTS),
+                                   "created_at": "2026-12-18T01:00:00+09:00", "run_id": "r"}}}
+    git.update(lambda files: {MANIFEST: json.dumps(doc).encode(),
+                              "batch-map/index.json": b"{}"}, message="flat")
+    r = _manifest(git, target).resolve("batch-map", BATCH, INPUTS, target.base,
+                                        "changed_only", None)
+    assert (r.status, r.reason) == ("miss", "invalid-manifest")
 
 
 def test_path_store_refuses_symlink_escape(tmp_path, target):

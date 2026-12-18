@@ -12,8 +12,14 @@ manifest ``context-manifest.json`` and the item files beside it. Only
   new snapshot.
 - ``path``: ``context.path`` (an absolute path, e.g. a shared volume). Each file
   is written to a temporary file in its own directory, fsynced and renamed over
-  the old one (``os.replace``), item files first and the manifest last; files
-  the change deletes go after the manifest. Writers hold an exclusive
+  the old one (``os.replace``), and the directory is fsynced after the rename.
+  Item files go first (the manifest layer puts each save in a fresh folder, so
+  they never overwrite files an entry points to), then their directories are
+  fsynced, then the manifest: its replace is the commit point. When the change
+  includes the manifest, the files it deletes (superseded save folders) are
+  removed after it, best-effort: a failure there leaves only unreferenced files,
+  which the next save of the item removes; emptied directories and temporary
+  files left by a crashed writer in them are removed too. Writers hold an exclusive
   ``flock`` on ``<root>/<repo>/.lock`` for the whole read-compute-write, readers
   a shared one, so runners sharing the path do not interleave. (``flock`` needs
   a local or lock-capable shared filesystem.)
@@ -43,6 +49,7 @@ from agentic_bbtg.gitstore import (
 
 MANIFEST = "context-manifest.json"
 LOCK_FILE = ".lock"
+_TMP = re.compile(r"\..+\.tmp-[0-9a-f]{32}")
 
 Files = dict[str, bytes]
 Changes = Mapping[str, "bytes | None"]
@@ -227,6 +234,35 @@ class PathContextStore:
         self._check_no_symlink(parts[:-1])
         self.base.joinpath(*parts).unlink(missing_ok=True)
 
+    def _parent_dirs(self, rels) -> list[Path]:
+        """Every directory from ``<base>`` down to each file's parent, deepest first."""
+        dirs = {self.base}
+        for rel in rels:
+            parts = rel.split("/")[:-1]
+            dirs.update(self.base.joinpath(*parts[:i]) for i in range(1, len(parts) + 1))
+        return sorted(dirs, key=lambda d: len(d.parts), reverse=True)
+
+    def _cleanup(self, deletes: list[str]) -> None:
+        """Remove superseded files after the manifest landed; best-effort."""
+        for rel in deletes:
+            try:
+                self._delete(rel)
+            except OSError:
+                pass  # unreferenced now; the next save of the item retries
+        for d in self._parent_dirs(deletes):
+            if d == self.base:
+                continue
+            try:
+                for leftover in d.iterdir():  # temp files of a crashed writer (we hold the lock)
+                    if _TMP.fullmatch(leftover.name) and not leftover.is_symlink():
+                        leftover.unlink()
+                os.rmdir(d)  # only if empty
+            except OSError:
+                pass
+        for d in self._parent_dirs(deletes):
+            if d.is_dir():
+                _fsync_dir(d)
+
     def update(self, fn: UpdateFn, message: str = "context") -> Files:
         del message  # git commit message only
         try:
@@ -239,10 +275,14 @@ class PathContextStore:
                 writes = [(p, c) for p, c in changes.items() if c is not None and p != MANIFEST]
                 for path, content in writes:
                     self._write(path, content)
+                for d in self._parent_dirs(p for p, _ in writes):
+                    _fsync_dir(d)  # new folders are durable before the manifest names them
+                deletes = [p for p, c in changes.items() if c is None]
                 if changes.get(MANIFEST) is not None:
-                    self._write(MANIFEST, changes[MANIFEST])
-                for path, content in changes.items():
-                    if content is None:
+                    self._write(MANIFEST, changes[MANIFEST])  # the commit point
+                    self._cleanup(deletes)
+                else:
+                    for path in deletes:
                         self._delete(path)
                 return self._read_all()
         except OSError as exc:

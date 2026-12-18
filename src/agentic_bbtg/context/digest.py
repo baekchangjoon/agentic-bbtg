@@ -7,6 +7,11 @@ path matches one of the input globs, sort by path and take the sha256 of
 file with unchanged content also counts as a change (the PoC's deviation from
 the spec sentence, kept).
 
+Submodules (gitlink entries, mode 160000) under an input glob are inputs too,
+hashed the same way as ``path\\0<submodule commit>\\n`` (the PoC skipped them),
+so bumping a submodule refreshes the items that read it. A symlink is a blob
+whose content is its target string; the target file's content is not followed.
+
 Glob rule (changed from the PoC, which used ``fnmatch`` where ``*`` crosses
 ``/``): patterns are matched against the whole repository-relative path, one
 ``/``-separated segment at a time, case-sensitively.
@@ -128,13 +133,14 @@ def _ls_tree(repo: Path, commit: str) -> list[tuple[str, str]]:
             continue
         meta, path = record.split(b"\t", 1)
         _mode, kind, sha = meta.split(b" ")
-        if kind == b"blob":  # submodules (commit entries) are not inputs
+        if kind in (b"blob", b"commit"):  # a file, or a submodule at its pinned commit
             entries.append((path.decode("utf-8", "surrogateescape"), sha.decode()))
     return entries
 
 
 def inputs_digest(repo: Path | str, rev: str, globs: Iterable[str]) -> str:
-    """``sha256:<hex>`` over the blobs of commit ``rev`` in ``repo`` matching ``globs``.
+    """``sha256:<hex>`` over the blobs and submodule commits of commit ``rev`` in
+    ``repo`` whose path matches ``globs``.
 
     The order and repetition of ``globs`` do not matter. Raises ValueError for an
     invalid glob or a ``rev`` that names no commit.

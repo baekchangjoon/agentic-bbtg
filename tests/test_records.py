@@ -127,7 +127,8 @@ def test_other_run_with_prefixed_id_not_counted(bare_remote, tmp_path):
 
 
 @pytest.mark.parametrize("run_id", ["", "../x", "a/b", "a\\b", "a..b", "..", ".hidden",
-                                    "a\nb", "a\x00b", "a b", "x" * 201])
+                                    "a\nb", "a\x00b", "a b", "x" * 201,
+                                    "r1\n"])  # trailing newline: fullmatch, not match+$
 def test_unsafe_run_id_rejected(bare_remote, tmp_path, run_id):
     with pytest.raises(ValueError):
         RecordWriter(_store(bare_remote, tmp_path), run_id)
