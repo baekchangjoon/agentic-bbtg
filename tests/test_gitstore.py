@@ -205,3 +205,122 @@ def test_author_does_not_need_global_git_config(bare_remote, tmp_path, monkeypat
     author = subprocess.run(["git", "-C", bare_remote, "log", "-1", "--format=%an <%ae>", REF],
                             capture_output=True, check=True, text=True).stdout.strip()
     assert author == "agentic-bbtg <bbtg@localhost>"
+
+
+# --------------------------------------------------------- review fix round 1
+def _counter_fn(calls: list):
+    def bump(snap: Snapshot):
+        calls.append(snap.sha)
+        n = int(snap.files.get("counter", b"0"))
+        return {"counter": str(n + 1).encode()}
+    return bump
+
+
+def _push_lands_then_reports_failure(store: RefStore, monkeypatch):
+    real = store._git
+
+    def fake(*args, data=None):
+        res = real(*args, data=data)
+        if args[0] == "push" and res.returncode == 0:
+            return subprocess.CompletedProcess(res.args, 1, b"",
+                                               b"fatal: the remote end hung up unexpectedly\n")
+        return res
+
+    monkeypatch.setattr(store, "_git", fake)
+
+
+def test_update_push_landed_but_reported_failure_runs_fn_once(bare_remote, tmp_path, monkeypatch):
+    store = _store(bare_remote, tmp_path, "a", jitter_ms=1)
+    _push_lands_then_reports_failure(store, monkeypatch)
+    calls: list = []
+    result = store.update(_counter_fn(calls), retries=3)
+    assert len(calls) == 1
+    assert result.files == {"counter": b"1"}
+    assert result.sha == _remote_sha(bare_remote, REF)
+    assert _store(bare_remote, tmp_path, "check").read().files == {"counter": b"1"}
+
+
+def test_commit_and_push_landed_but_reported_failure_is_success(bare_remote, tmp_path, monkeypatch):
+    store = _store(bare_remote, tmp_path, "a")
+    store.commit_and_push(None, {"f": b"0"}, "m")
+    parent = store.read().sha
+    _push_lands_then_reports_failure(store, monkeypatch)
+    assert store.commit_and_push(parent, {"f": b"1"}, "m2") is True
+    assert _remote_sha(bare_remote, REF) != parent
+
+
+def _install_hook(remote: str, message: str) -> None:
+    hook = Path(remote) / "hooks" / "pre-receive"
+    hook.write_text(f"#!/bin/sh\necho '{message}' >&2\nexit 1\n")
+    hook.chmod(0o755)
+
+
+@pytest.mark.parametrize("message", ["push blocked by policy", "locked down: no writes"])
+def test_remote_refusal_raises_not_retried(bare_remote, tmp_path, message):
+    from agentic_bbtg.gitstore import GitStoreError
+    store = _store(bare_remote, tmp_path, "a", jitter_ms=1)
+    store.commit_and_push(None, {"counter": b"0"}, "m")
+    _install_hook(bare_remote, message)
+    with pytest.raises(GitStoreError) as info:
+        store.commit_and_push(store.read().sha, {"counter": b"9"}, "m")
+    assert not isinstance(info.value, RefConflictError)
+    calls: list = []
+    with pytest.raises(GitStoreError) as info:
+        store.update(_counter_fn(calls), retries=3)
+    assert not isinstance(info.value, RefConflictError)
+    assert len(calls) == 1
+    assert store.read().files == {"counter": b"0"}
+
+
+@pytest.mark.parametrize("stderr", [
+    b"error: cannot lock ref 'refs/heads/x': is at abc but expected def\n",
+    b"error: failed to lock ref\n",
+    b" ! [rejected]        abc -> x (stale info)\n",
+    b" ! [rejected]        abc -> x (fetch first)\n",
+    b" ! [remote rejected] abc -> x (incorrect old value provided)\n",
+])
+def test_lease_messages_count_as_lost_race(bare_remote, tmp_path, monkeypatch, stderr):
+    store = _store(bare_remote, tmp_path, "a")
+    store.commit_and_push(None, {"f": b"0"}, "m")
+    parent = store.read().sha
+    real = store._git
+
+    def fake(*args, data=None):
+        if args[0] == "push":  # refused without landing; remote still at parent
+            return subprocess.CompletedProcess(["git"], 1, b"", stderr)
+        return real(*args, data=data)
+
+    monkeypatch.setattr(store, "_git", fake)
+    assert store.commit_and_push(parent, {"f": b"1"}, "m2") is False
+    assert _remote_sha(bare_remote, REF) == parent
+
+
+@pytest.mark.parametrize("bad", [
+    "a\nb", "a\tb", "x/\x01y", "a\x1fb",
+    ".GIT/x", ".git./x", ".git /x", "d/.Git.. ./f", ".git", "a/.git",
+])
+def test_control_chars_and_dotgit_lookalikes_rejected(bare_remote, tmp_path, bad):
+    with pytest.raises(ValueError):
+        _store(bare_remote, tmp_path, "a").commit_and_push(None, {bad: b"x"}, "m")
+    assert _remote_sha(bare_remote, REF) is None
+
+
+@pytest.mark.parametrize("ok", [".gitignore", ".gitmodules", "a/.github/x.md", "git/x"])
+def test_dotgit_prefixed_names_allowed(bare_remote, tmp_path, ok):
+    store = _store(bare_remote, tmp_path, "a")
+    assert store.commit_and_push(None, {ok: b"x"}, "m") is True
+    assert store.read().files == {ok: b"x"}
+
+
+def test_unknown_parent_sha_raises(bare_remote, tmp_path):
+    from agentic_bbtg.gitstore import GitStoreError
+    store = _store(bare_remote, tmp_path, "a")
+    store.commit_and_push(None, {"f": b"0"}, "m")
+    before = _remote_sha(bare_remote, REF)
+    with pytest.raises(GitStoreError):
+        store.commit_and_push("0123456789abcdef0123456789abcdef01234567", {"f": b"1"}, "m")
+    assert _remote_sha(bare_remote, REF) == before
+    # Also when the ref does not exist on the remote at all.
+    other = _store(bare_remote, tmp_path, "b", ref="agentic-bbtg/none")
+    with pytest.raises(GitStoreError):
+        other.commit_and_push("0123456789abcdef0123456789abcdef01234567", {"f": b"1"}, "m")

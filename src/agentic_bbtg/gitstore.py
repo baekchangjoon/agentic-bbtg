@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 import random
+import re
 import subprocess
 import threading
 import time
@@ -58,10 +59,22 @@ def full_ref(ref: str) -> str:
     return ref if ref.startswith("refs/") else f"refs/heads/{ref}"
 
 
+# ".git" in any case, also followed by dots or spaces (NTFS/HFS treat ".git." and
+# ".git " as ".git"; a strict remote's fsck rejects them).
+_DOTGIT = re.compile(r"\.git[. ]*", re.IGNORECASE)
+
+# Push refusals that mean the lease lost (ref moved, or another push held the ref
+# lock). Anything else, such as a hook or a hosting rule refusing the push, is a
+# GitStoreError, not a race.
+_LEASE_LOST = re.compile(
+    rb"cannot lock ref|failed to lock|\(stale info\)|\(fetch first\)|incorrect old value"
+)
+
+
 def _check_path(path: str) -> list[str]:
     parts = path.split("/")
-    if not path or "\0" in path or any(
-        p in ("", ".", "..") or p.lower() == ".git" for p in parts
+    if not path or any(ord(c) < 0x20 for c in path) or any(
+        p in ("", ".", "..") or _DOTGIT.fullmatch(p) for p in parts
     ):
         raise ValueError(f"invalid store path: {path!r}")
     return parts
@@ -172,7 +185,9 @@ class RefStore:
         """Write ``changes`` (path -> bytes, or None to delete) on top of ``parent_sha``.
 
         Returns False, leaving the remote untouched, when the remote ref no longer
-        points at ``parent_sha`` (or exists when ``parent_sha`` is None).
+        points at ``parent_sha`` (or exists when ``parent_sha`` is None). Raises
+        GitStoreError when ``parent_sha`` is not a commit known here or on the remote
+        ref, and when the remote refuses the push for a reason other than the lease.
         """
         return self._commit_and_push(parent_sha, changes, message) is not None
 
@@ -181,11 +196,11 @@ class RefStore:
         for path in changes:
             _check_path(path)
         if parent and not self._has_commit(parent):
-            # Read through another store: fetch the tip. If the parent is still unknown it
-            # cannot be the tip, so the lease would fail anyway.
+            # Read through another store: fetch the tip (and so its history). A parent
+            # still unknown is a caller error (typo, wrong ref), not a lost race.
             self._fetch(self.ref)
             if not self._has_commit(parent):
-                return None
+                raise GitStoreError(f"{self.ref}: unknown parent commit {parent}")
         ids = self._blob_ids(parent) if parent else {}
         for path, content in changes.items():
             if content is None:
@@ -214,9 +229,14 @@ class RefStore:
                         self.remote, f"{commit}:{self.ref}")
         if res.returncode == 0:
             return commit
+        remote = self._remote_sha(self.ref)  # raises if the remote is unreachable
+        if remote == commit:
+            # The push landed but reported failure (connection dropped after the server
+            # updated the ref). Our commit is unique, so this is our write: success.
+            return commit
         # Lost the race: the ref moved (client-side lease check), or another push held the
         # remote ref's lock at the same moment and may not have landed yet.
-        if b"lock" in res.stderr or self._remote_sha(self.ref) != parent:
+        if remote != parent or _LEASE_LOST.search(res.stderr):
             return None
         raise GitStoreError(f"git push failed: {res.stderr.decode(errors='replace').strip()}")
 
@@ -258,7 +278,11 @@ class RefStore:
         return refs
 
     def delete_ref(self, ref: str) -> None:
-        """Delete a remote ref. Deleting a ref that does not exist is a no-op."""
+        """Delete a remote ref. Deleting a ref that does not exist is a no-op.
+
+        Unleased on purpose: it is meant for per-run refs, which have a single writer
+        (the run that owns them). A ref that can have two writers needs a leased delete.
+        """
         ref = full_ref(ref)
         res = self._git("push", "-q", self.remote, f":{ref}")
         if res.returncode != 0 and self._remote_sha(ref) is not None:
