@@ -36,16 +36,29 @@ A changed entry is refused for each of these reasons (``PathViolation.reason``):
     finds by name on the test classpath, each of which changes every test of
     the module (a JUnit ``PostDiscoveryFilter`` drops tests, an autodetected
     extension turns failures green, a listener switch or ``jacoco-agent``
-    setting turns coverage off). Anything under a ``META-INF/`` or
+    setting turns coverage off). A name list cannot keep up with every
+    framework, so the rule is structural first. Under the first ``src/test``
+    of a path: any file directly in ``src/test/resources/`` (the classpath
+    root) or anywhere under ``src/test/resources/config/``; any file other than
+    a ``.java``/``.kt`` source directly in another ``src/test/<dir>/`` root;
+    any ``*.groovy`` or ``*.kts`` script (the generator writes Java). And by
+    name at any depth: anything under a ``META-INF/`` or
     ``mockito-extensions/`` directory; ``module-info.java``;
-    ``junit*``, ``surefire*``, ``failsafe*``, ``jacoco*`` and ``pjacoco*``
-    ``.properties``/``.xml`` files (``junit-platform.properties``,
-    ``jacoco-agent.properties``); ``testcontainers*.properties``;
-    ``simplelogger.properties``; ``application*`` and ``bootstrap*``
-    ``.properties``/``.yml``/``.yaml``; ``logback*.xml``/``.groovy``;
-    ``log4j2-test.*`` and ``log4j2.*``. Names are folded like build files.
-    Test sources, SQL, JSON stubs and other test data stay allowed; if a
-    template ever needs one of these files, allow that exact path, not the class.
+    ``junit*.properties`` and ``junit-platform*``; ``surefire*``,
+    ``failsafe*``, ``jacoco*`` and ``pjacoco*`` ``.properties``/``.xml``;
+    ``testcontainers*.properties``; ``simplelogger.properties``;
+    ``application*`` and ``bootstrap*`` ``.properties``/``.yml``/``.yaml``;
+    ``logback*.groovy``; ``log4j2-test.*`` and ``log4j2.*``;
+    ``cucumber.properties``; ``archunit*.properties``/``.txt``;
+    ``SpockConfig.groovy``; ``kotest.properties``; ``allure.properties``;
+    ``*.factories``. ``logback*.xml`` and other ``junit*.xml`` are only read
+    from the classpath root, so the structural rule covers them and test data
+    with such names may sit in a subfolder. Names are folded like build files.
+    Generated test data must live in subfolders of ``src/test/resources``
+    (``sql/``, ``wiremock/mappings/``, ``wiremock/__files/``, ``mappings/``,
+    ``__files/``, ``data/``, ``fixtures/`` ...) and generated tests in
+    packages; if a template ever needs one of the refused files, allow that
+    exact path, not the class.
 ``symlink`` / ``gitlink``
     Mode 120000 or 160000 on either side of the change: a symbolic link or a
     submodule pointer added, changed, retargeted or removed, inside the allowed
@@ -119,14 +132,24 @@ GIT_NAMES = frozenset({".git", "git~1", ".gitattributes", ".gitmodules"})
 SAFE_MODES = frozenset({"100644", "100755"})
 # Test-wide configuration (compared as _key of the file name / directory names).
 TEST_CONFIG_DIRS = frozenset({"meta-inf", "mockito-extensions"})
+# Refused by name at any depth. Names that are only read from the classpath
+# root (logback*.xml, junit-*.xml other than junit-platform*) are left to the
+# classpath-root rule below, so test data with such names may sit in a subfolder.
 TEST_CONFIG_PATTERNS = (
     "module-info.java", "simplelogger.properties", "testcontainers*.properties",
-    *(f"{tool}*.{ext}" for tool in ("junit", "surefire", "failsafe", "jacoco", "pjacoco")
+    "junit*.properties", "junit-platform*",
+    *(f"{tool}*.{ext}" for tool in ("surefire", "failsafe", "jacoco", "pjacoco")
       for ext in ("properties", "xml")),
     *(f"{stem}*.{ext}" for stem in ("application", "bootstrap")
       for ext in ("properties", "yml", "yaml")),
-    "logback*.xml", "logback*.groovy", "log4j2-test.*", "log4j2.*",
+    "logback*.groovy", "log4j2-test.*", "log4j2.*",
+    "cucumber.properties", "archunit*.properties", "archunit*.txt", "spockconfig.groovy",
+    "kotest.properties", "allure.properties", "*.factories",
 )
+# Under src/test: script sources the generator never writes (it writes Java).
+TEST_SCRIPT_SUFFIXES = (".groovy", ".kts")
+# Sources allowed directly in a src/test/<dir>/ root (the default package).
+TEST_SOURCE_SUFFIXES = (".java", ".kt")
 # Directories a src/test below which is never a module's test directory.
 NON_MODULE_DIRS = frozenset({"docs", "doc", "node_modules", "bower_components", "vendor",
                              "third_party", "target", "build", "out"})
@@ -299,7 +322,41 @@ def _fixed_reasons(names: Sequence[str]) -> list[tuple[str, str]]:
     if (any(k in TEST_CONFIG_DIRS for k in keys[:-1])
             or any(fnmatch.fnmatchcase(base, p) for p in TEST_CONFIG_PATTERNS)):
         out.append(("test-config", ""))
+    else:
+        detail = _classpath_root_problem(keys)
+        if detail is not None:
+            out.append(("test-config", detail))
     return out
+
+
+def _classpath_root_problem(keys: Sequence[str]) -> str | None:
+    """Why a file under the first ``src/test`` of ``keys`` (folded names) sits
+    where a test framework may find it by name, or None.
+
+    Generated test data lives in subfolders of ``src/test/resources`` (``sql/``,
+    ``wiremock/mappings/``, ``wiremock/__files/``, ``mappings/``, ``__files/``,
+    ``data/``, ``fixtures/`` ...) and generated tests in packages, so files at a
+    classpath root are never generated output.
+    """
+    for i in range(len(keys) - 1):
+        if keys[i] == "src" and keys[i + 1] == "test":
+            rest = keys[i + 2:]
+            break
+    else:
+        return None
+    if keys[-1].endswith(TEST_SCRIPT_SUFFIXES):
+        return "Groovy or Kotlin script under src/test (only Java/Kotlin sources are generated)"
+    if len(rest) < 2:
+        return None
+    if rest[0] == "resources":
+        if len(rest) == 2:
+            return "file in the test resources root (classpath root); put test data in a subfolder"
+        if rest[1] == "config":
+            return "file under the test resources config/ directory (read as configuration)"
+        return None
+    if len(rest) == 2 and not keys[-1].endswith(TEST_SOURCE_SUFFIXES):
+        return f"non-source file in a test source root (src/test/{rest[0]}/)"
+    return None
 
 
 def _is_test_glob(glob: str) -> bool:

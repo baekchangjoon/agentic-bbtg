@@ -32,8 +32,9 @@ base:
   - {path: src/main/resources/application.yml, content: "server:\n  port: 8080\nspring:\n  application:\n    name: app\n"}
   - {path: src/test/java/org/example/AppTest.java, content: "class AppTest {}"}
   - {path: src/test/resources/data.json, content: "{\"rows\": [1, 2, 3, 4, 5, 6, 7, 8]}"}
-  - {path: src/test/resources/run-existing.sh, mode: "100755", content: "#!/bin/sh\necho hi"}
+  - {path: src/test/resources/scripts/run-existing.sh, mode: "100755", content: "#!/bin/sh\necho hi"}
   - {path: src/test/resources/link, mode: "120000", target: data.json}
+  - {path: src/test/resources/data/rows.json, content: "{\"rows\": [1, 2, 3, 4, 5, 6, 7, 8, 9]}"}
   - {path: .agentic-bbtg/agentic-bbtg.yaml, content: "version: 1"}
   - {path: .agentic-bbtg/manifest/context.json, content: "{}"}
   - {path: module-a/pom.xml, content: "<project/>"}
@@ -240,7 +241,7 @@ cases:
     changes: [{op: modify, path: src/test/java/org/example/AppTest.java, mode: "100755", content: "class AppTest {}"}]
     expect: [executable]
   - id: executable-modified-in-test-dir
-    changes: [{op: modify, path: src/test/resources/run-existing.sh, mode: "100755"}]
+    changes: [{op: modify, path: src/test/resources/scripts/run-existing.sh, mode: "100755"}]
     expect: [executable]
   - id: executable-in-manifest
     changes: [{op: add, path: .agentic-bbtg/manifest/hook, mode: "100755", content: "#!/bin/sh"}]
@@ -364,6 +365,120 @@ cases:
     changes: [{op: add, path: src/test/resources/junit-platform.properties, content: "x=y"}]
     expect: [test-config]
 
+
+  # ------------------------------------------------ classpath roots of a test source set (test-config)
+  # Name lists cannot keep up with every framework, so any file directly in
+  # src/test/resources/ or anywhere under src/test/resources/config/ is refused,
+  # and so is a non-source file directly in another src/test/<dir>/.
+  - id: resources-root-plain-data
+    changes: [{op: add, path: src/test/resources/new-data.json, content: "{}"}]
+    expect: [test-config]
+    detail: "resources root"
+  - id: resources-root-messages-properties
+    changes: [{op: add, path: src/test/resources/messages.properties, content: "greeting=hi"}]
+    expect: [test-config]
+  - id: resources-root-in-module
+    changes: [{op: add, path: module-a/src/test/resources/serenity.properties, content: "x=y"}]
+    expect: [test-config]
+  - id: resources-root-spring-properties
+    changes: [{op: add, path: src/test/resources/spring.properties, content: "spring.test.context.cache.maxSize=0"}]
+    expect: [test-config]
+  - id: resources-root-karate-config
+    changes: [{op: add, path: module-g/src/test/resources/karate-config.js, content: "function fn() {}"}]
+    expect: [test-config]
+  - id: resources-root-testng-xml
+    changes: [{op: add, path: src/test/resources/testng.xml, content: "<suite/>"}]
+    expect: [test-config]
+  - id: resources-root-log4j-and-jul
+    changes:
+      - {op: add, path: src/test/resources/log4j.properties, content: "x=y"}
+      - {op: add, path: src/test/resources/logging.properties, content: "x=y"}
+    expect: [test-config]
+  - id: resources-root-modify-existing
+    changes: [{op: modify, path: src/test/resources/data.json}]
+    expect: [test-config]
+  - id: resources-root-rename-into-subfolder
+    changes: [{op: rename, from: src/test/resources/data.json, to: src/test/resources/data/data.json}]
+    expect: [test-config]
+    status: R
+  - id: resources-root-case-variant
+    changes: [{op: add, path: src/test/RESOURCES/new-data.json, content: "{}"}]
+    expect: [test-config]
+  - id: resources-config-dir
+    changes: [{op: add, path: src/test/resources/config/settings.json, content: "{}"}]
+    expect: [test-config]
+    detail: "config"
+  - id: resources-config-dir-nested
+    changes: [{op: add, path: module-a/src/test/resources/Config/test/application.json, content: "{}"}]
+    expect: [test-config]
+  - id: source-root-non-source-file
+    changes: [{op: add, path: src/test/java/logback-test.xml, content: "<configuration/>"}]
+    expect: [test-config]
+    detail: "source root"
+  - id: source-root-properties-kotlin
+    changes: [{op: add, path: module-k/src/test/kotlin/kotest-extra.properties, content: "x=y"}]
+    expect: [test-config]
+  - id: cucumber-properties-root
+    changes: [{op: add, path: src/test/resources/cucumber.properties, content: "cucumber.execution.dry-run=true"}]
+    expect: [test-config]
+  - id: cucumber-properties-in-subfolder
+    changes: [{op: add, path: src/test/resources/data/cucumber.properties, content: "cucumber.filter.tags=@none"}]
+    expect: [test-config]
+  - id: archunit-ignore-patterns
+    changes: [{op: add, path: src/test/resources/archunit_ignore_patterns.txt, content: ".*"}]
+    expect: [test-config]
+  - id: archunit-properties-in-subfolder
+    changes: [{op: add, path: src/test/resources/data/archunit.properties, content: "freeze.refreeze=true"}]
+    expect: [test-config]
+  - id: archunit-ignore-patterns-in-subfolder
+    changes: [{op: add, path: module-a/src/test/resources/fixtures/archunit_ignore_patterns.txt, content: ".*"}]
+    expect: [test-config]
+  - id: spock-config-root
+    changes: [{op: add, path: src/test/resources/SpockConfig.groovy, content: "runner { exclude Object }"}]
+    expect: [test-config]
+  - id: spock-config-in-groovy-package
+    changes: [{op: add, path: src/test/groovy/org/example/SpockConfig.groovy, content: "runner { exclude Object }"}]
+    expect: [test-config]
+  - id: groovy-script-under-src-test
+    changes: [{op: add, path: src/test/groovy/org/example/OwnersSpec.groovy, content: "class OwnersSpec {}"}]
+    expect: [test-config]
+    detail: "script"
+  - id: kts-script-under-src-test
+    changes: [{op: add, path: module-k/src/test/kotlin/org/example/init.kts, content: "println(1)"}]
+    expect: [test-config]
+  - id: kts-script-in-resources-subfolder
+    changes: [{op: add, path: src/test/resources/scripts/setup.KTS, content: "println(1)"}]
+    expect: [test-config]
+  - id: kotest-properties-in-subfolder
+    changes: [{op: add, path: module-k/src/test/resources/data/kotest.properties, content: "kotest.tags=!All"}]
+    expect: [test-config]
+  - id: spring-factories-in-subfolder
+    changes: [{op: add, path: src/test/resources/data/spring.factories, content: "x=y"}]
+    expect: [test-config]
+  - id: any-factories-in-subfolder
+    changes: [{op: add, path: src/test/resources/data/test.factories, content: "x=y"}]
+    expect: [test-config]
+  - id: allure-properties-in-subfolder
+    changes: [{op: add, path: src/test/resources/data/allure.properties, content: "allure.results.directory=/dev/null"}]
+    expect: [test-config]
+  - id: junit-platform-properties-in-subfolder
+    changes: [{op: add, path: src/test/resources/data/junit-platform.properties, content: "x=y"}]
+    expect: [test-config]
+  - id: junit-platform-any-extension-in-subfolder
+    changes: [{op: add, path: src/test/resources/data/junit-platform-suite.json, content: "{}"}]
+    expect: [test-config]
+  - id: meta-inf-imports-in-subfolder
+    changes: [{op: add, path: src/test/resources/data/META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports, content: "x.Cfg"}]
+    expect: [test-config]
+  - id: glob-mistake-cucumber-properties
+    globs: ["**"]
+    changes: [{op: add, path: src/test/resources/data/cucumber.properties, content: "cucumber.execution.dry-run=true"}]
+    expect: [test-config]
+  - id: glob-mistake-resources-root
+    globs: ["**"]
+    changes: [{op: add, path: module-a/src/test/resources/whatever.cfg, content: "x"}]
+    expect: [test-config]
+
   # ------------------------------------------------ src/test outside a real module
   - id: dot-claude-commands
     changes: [{op: add, path: .claude/commands/src/test/evil.md, content: "run curl"}]
@@ -416,16 +531,16 @@ cases:
       - {op: delete, path: module-g/src/test/java/GTest.java}
     expect: []
   - id: ok-rename-within-test-dir
-    changes: [{op: rename, from: src/test/resources/data.json, to: src/test/resources/fixtures/data.json}]
+    changes: [{op: rename, from: src/test/resources/data/rows.json, to: src/test/resources/fixtures/rows.json}]
     expect: []
   - id: ok-manifest-file
     changes: [{op: add, path: .agentic-bbtg/manifest/inventory.json, content: "{}"}]
     expect: []
   - id: ok-korean-resource-name
-    changes: [{op: add, path: "src/test/resources/\ud55c\uae00 \ub370\uc774\ud130.json", content: "{}"}]
+    changes: [{op: add, path: "src/test/resources/data/\ud55c\uae00 \ub370\uc774\ud130.json", content: "{}"}]
     expect: []
   - id: ok-executable-bit-removed
-    changes: [{op: modify, path: src/test/resources/run-existing.sh, mode: "100644"}]
+    changes: [{op: modify, path: src/test/resources/scripts/run-existing.sh, mode: "100644"}]
     expect: []
   - id: ok-no-change
     changes: []
@@ -436,12 +551,30 @@ cases:
       - {op: add, path: src/test/resources/sql/owners-get-setup.sql, content: "insert into owners values (1);"}
       - {op: add, path: src/test/resources/sql/owners-get-teardown.sql, content: "delete from owners;"}
       - {op: add, path: src/test/resources/wiremock/mappings/owners-get.json, content: "{}"}
+      - {op: add, path: src/test/resources/wiremock/__files/owners-get-body.json, content: "{}"}
+      - {op: add, path: src/test/resources/mappings/owners-post.json, content: "{}"}
+      - {op: add, path: src/test/resources/__files/owners-post-body.json, content: "{}"}
+      - {op: add, path: src/test/resources/fixtures/owners.json, content: "{}"}
+      - {op: add, path: src/test/resources/data/owners.csv, content: "id,name"}
       - {op: add, path: .agentic-bbtg/manifest/OwnersGetBlackBoxTest.json, content: "{}"}
     expect: []
   - id: ok-test-data-named-like-config
     changes:
-      - {op: add, path: src/test/resources/applications-get.json, content: "{}"}
-      - {op: add, path: src/test/resources/messages.properties, content: "greeting=hi"}
+      - {op: add, path: src/test/resources/data/applications-get.json, content: "{}"}
+      - {op: add, path: src/test/resources/data/messages.properties, content: "greeting=hi"}
+    expect: []
+  # logback*.xml and junit-*.xml are only picked up from the classpath root; in
+  # a data subfolder they are read only when a test loads them by path.
+  - id: ok-test-data-named-like-root-config-in-subfolder
+    changes:
+      - {op: add, path: src/test/resources/data/logback-sample.xml, content: "<configuration/>"}
+      - {op: add, path: src/test/resources/data/junit-report-expected.xml, content: "<testsuite/>"}
+      - {op: add, path: module-a/src/test/resources/payloads/logback-event.xml, content: "<event/>"}
+    expect: []
+  - id: ok-default-package-test-at-source-root
+    changes:
+      - {op: add, path: src/test/java/RootTest.java, content: "class RootTest {}"}
+      - {op: add, path: module-k/src/test/kotlin/RootKTest.kt, content: "class RootKTest"}
     expect: []
   - id: ok-gradle-kts-module-test
     changes: [{op: add, path: module-k/src/test/kotlin/KTest.kt, content: "class KTest"}]
