@@ -154,7 +154,8 @@ def test_usage_unknown_stays_unknown():
     result = ask_json(runner, _req())
     assert result.usage == Usage(credits=None, input_tokens=15, output_tokens=None,
                                  seconds=2.0)
-    assert result.usage.complete  # unreported fields are not unknown turns
+    assert result.usage.unknown_turns == 0  # unreported fields are not unknown turns
+    assert not result.usage.complete  # ...but the cost was never fully reported
 
 
 def test_cancelled_turn_is_abandoned_without_retry():
@@ -340,3 +341,16 @@ def test_cancel_stays_until_reset():
     assert runner.requests == []
     runner.reset_cancel()  # the caller starts a new top-level request
     assert isinstance(ask_json(runner, _req()), JsonResult)
+
+
+# Usage.complete must not claim a known total when no cost was reported.
+from agentic_bbtg.runners.base import Usage as _U  # noqa: E402
+
+
+def test_usage_without_reported_cost_is_not_complete():
+    assert not _U(None, None, None, 1.0).complete
+    assert not _U(None, 10, None, 1.0).complete
+    assert _U(None, 10, 5, 1.0).complete
+    assert _U(0.5, None, None, 1.0).complete
+    assert not _U(0.5, None, None, 1.0, unknown_turns=1).complete
+    assert _U.total([]).complete

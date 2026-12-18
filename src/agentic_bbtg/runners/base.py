@@ -97,7 +97,14 @@ class Usage:
 
     @property
     def complete(self) -> bool:
-        return self.unknown_turns == 0
+        """True only when every turn's cost is known: no unknown turns, and the
+        cost itself was reported (credits, or both token counts). A budget must
+        charge the full reservation when this is false."""
+        if self.unknown_turns != 0:
+            return False
+        if self.credits is not None:
+            return True
+        return self.input_tokens is not None and self.output_tokens is not None
 
     @staticmethod
     def unknown(seconds: float = 0.0) -> "Usage":
@@ -310,6 +317,8 @@ def _turn_usage(turn: RunnerTurn) -> Usage:
     """Usage of a turn whose envelope failed validation: kept when the usage part
     itself is valid, else one unknown turn."""
     usage = turn.usage
+    if type(usage) is not Usage:
+        return Usage.unknown(0.0)
     try:
         schemas.validate("runner-response", {"text": "", "usage": asdict(usage),
                                              "read_requests": 0, "denied_requests": []})
