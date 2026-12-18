@@ -168,6 +168,7 @@ class Budget:
         self.prompts = 0
         self.read_requests = 0
         self.charged = {u: 0.0 for u in MONEY_UNITS}
+        self.unknown: set[str] = set()  # units with spend of unknown amount
 
     # ------------------------------------------------------------ state
     @property
@@ -348,14 +349,19 @@ class Budget:
         the run's time, cut the turn: call the cancel hook once."""
         with self._lock:
             active = self._active
-            if active is None or active.cut:
+            if active is None:
                 return
+            # Keep metering after a cut: the settle takes the larger of the last
+            # running usage seen and the turn-end usage (a turn may keep spending
+            # until the cancel lands).
+            already_cut = bool(active.cut)
             cut: CapReached | None = None
             for r in active.ledger_reservations:
                 running = self._cost(usage, r.unit)
                 if running is not None:
                     active.seen[r.unit] = max(running, active.seen.get(r.unit) or 0.0)
-                if cut is None and running is not None and running > r.amount + _EPS:
+                if not already_cut and cut is None and running is not None \
+                        and running > r.amount + _EPS:
                     cut = CapReached(r.unit, "reservation", r.amount, running,
                                      f"running {r.unit} {running:g} passed the reservation "
                                      f"{r.amount:g}; turn cancelled", "none")
@@ -363,10 +369,12 @@ class Budget:
                 known = active.seen.get(unit)
                 active.seen[unit] = (None if amount is None and known is None
                                      else max(amount or 0.0, known or 0.0))
-                if cut is None:
+                if not already_cut and cut is None:
                     cut = CapReached(unit, "reservation", 0, amount,
                                      f"running {unit} {_fmt(amount)} with no {unit} "
                                      "reserved; turn cancelled", "none")
+            if already_cut:
+                return
             if cut is not None:
                 self._material(cut)
             elif self._elapsed() >= self._run_seconds():
@@ -429,6 +437,8 @@ class Budget:
                                                                                 b or 0.0)
             for unit, amount in unreserved.items():
                 self.charged[unit] += amount or 0.0
+                if amount is None:
+                    self.unknown.add(unit)  # spent, amount unknown: cost.json says null
                 self._refuse(CapReached(unit, "reservation", 0, amount,
                                         f"turn cost {_fmt(amount)} {unit} with no {unit} "
                                         "reserved; not on the ledger, run stopped", "stop"))
@@ -477,9 +487,12 @@ class Budget:
                 "run_id": self.run_id,
                 "trigger": self.trigger,
                 "totals": {
-                    "usd": round(self.charged["usd"]
-                                 + self.charged["credits"] * self._credit_rate, 9),
-                    "credits": round(self.charged["credits"], 9),
+                    "usd": None if "usd" in self.unknown or (
+                        "credits" in self.unknown and self._credit_rate > 0)
+                    else round(self.charged["usd"]
+                               + self.charged["credits"] * self._credit_rate, 9),
+                    "credits": None if "credits" in self.unknown
+                    else round(self.charged["credits"], 9),
                     "prompts": self.prompts,
                     "read_requests": self.read_requests,
                     "seconds": max(0.0, self._elapsed()),

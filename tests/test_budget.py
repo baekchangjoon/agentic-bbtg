@@ -651,3 +651,29 @@ def test_failed_multi_unit_settle_leaves_reservations_pending(bare_remote, tmp_p
     assert sorted(r.id for r in budget.pending) == \
         sorted(r.id for r in res.ledger_reservations)
     assert budget.mode == "stopped"
+
+
+def test_metering_after_a_cut_still_raises_the_settle(bare_remote, tmp_path):
+    # Task 23 carry: settle with the larger of the last running usage and the
+    # turn-end usage, also for running reports that arrive after the cut.
+    budget, _ = _make(bare_remote, tmp_path)
+    cancels = []
+    budget.before_prompt({"credits": 2}, cancel=lambda: cancels.append(1))
+    budget.on_usage(Usage(3.0, None, None, 1.0))  # past the reservation: cut
+    budget.on_usage(Usage(5.0, None, None, 2.0))  # the cancel had not landed yet
+    assert cancels == [1]
+    assert [(m["unit"], m["scope"]) for m in budget.materials] == [("credits", "reservation")]
+    budget.after_prompt(_turn(4.0, cancelled=True))  # turn-end report below the last seen
+    assert budget.summary()["totals"]["credits"] == 5.0
+
+
+def test_unknown_unreserved_spend_is_recorded_as_unknown(bare_remote, tmp_path):
+    # Tokens with no price on a credits-only reservation: spent, amount unknown.
+    budget, _ = _make(bare_remote, tmp_path)
+    budget.before_prompt({"credits": 1})
+    budget.after_prompt(_turn(0.5, input_tokens=10, output_tokens=3))
+    doc = budget.summary()
+    schemas.validate("cost", doc)
+    assert doc["totals"]["usd"] is None
+    assert doc["totals"]["credits"] == 0.5
+    assert doc["cap_reached"] == "usd"
