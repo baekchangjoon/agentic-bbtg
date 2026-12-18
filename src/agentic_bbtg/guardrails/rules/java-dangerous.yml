@@ -39,7 +39,14 @@ rules:
           - metavariable-regex:
               metavariable: $S
               regex: .*(java\.lang\.(Runtime|ProcessBuilder|ProcessImpl|reflect|invoke)|javax\.script|sun\.misc|jdk\.internal|ProcessBuilder|getRuntime|ScriptEngine|SpelExpression|loadLibrary|theUnsafe|MethodHandles)
+      - patterns:
+          - pattern: '"$S"'
+          - metavariable-regex:
+              metavariable: $S
+              regex: ^"?(forName|exec|Runtime|loadClass|defineClass|getDeclaredMethod|getMethod|invoke|newInstance|setAccessible)"?$
       - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\bjava\.lang\.reflect\b'
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\b(?:java\.beans|org\.junit\.platform\.commons|org\.apache\.commons\.lang3\.reflect|org\.springframework\.(?:util\.(?:ReflectionUtils|ClassUtils|MethodInvoker)|test\.util\.ReflectionTestUtils|beans\.(?:BeanUtils|BeanWrapper\w*|DirectFieldAccessor|PropertyAccessor\w*)|cglib|objenesis)|net\.bytebuddy|javassist|org\.objenesis|com\.sun\.tools\.attach|javax\.management|java\.rmi)\b'
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\b(?:ReflectionSupport|ReflectionUtils|ReflectionTestUtils|MethodUtils|ConstructorUtils|FieldUtils|MethodInvoker|BeanUtils|PropertyUtils|ClassUtils|resolveClassName|tryToLoadClass|findMethods?|invokeMethod|invokeStaticMethod|invokeConstructor|readFieldValue|XMLDecoder|EventHandler)\b'
 
   - id: script-engine
     languages: [java]
@@ -92,6 +99,16 @@ rules:
               - pattern: new java.io.FileWriter($P, ...)
               - pattern: new RandomAccessFile($P, ...)
               - pattern: new java.io.RandomAccessFile($P, ...)
+              - pattern: new PrintWriter($P, ...)
+              - pattern: new java.io.PrintWriter($P, ...)
+              - pattern: new PrintStream($P, ...)
+              - pattern: new java.io.PrintStream($P, ...)
+              - pattern: new FileHandler($P, ...)
+              - pattern: new java.util.logging.FileHandler($P, ...)
+              - pattern: new StreamResult($P)
+              - pattern: new javax.xml.transform.stream.StreamResult($P)
+              - pattern: FileChannel.open($P, ...)
+              - pattern: AsynchronousFileChannel.open($P, ...)
               - pattern: Paths.get($P, ...)
               - pattern: java.nio.file.Paths.get($P, ...)
               - pattern: Path.of($P, ...)
@@ -103,15 +120,22 @@ rules:
           - pattern-not-inside: $C.of("...", ...)
           - pattern-not-inside: $X.resolve("...")
           - pattern-not-inside: $X.resolveSibling("...")
+          - pattern-not-inside: new $T(new $U(...), ...)
+          - pattern-not-inside: new $T(System.out, ...)
+          - pattern-not-inside: new $T(System.err, ...)
+          - pattern-not-inside: $C.open(Path.of("..."), ...)
+          - pattern-not-inside: $C.open(Paths.get("..."), ...)
       - patterns:
           - pattern: '"$S"'
           - metavariable-regex:
               metavariable: $S
-              regex: '^"?(/|~|\\|[A-Za-z]:|file:|\.\.(/|"?$)|.*/\.\.(/|"?$))'
+              regex: '^"?(/|~|\\|[A-Za-z]:|file:|%[ht]|\.\.(/|"?$)|.*/\.\.(/|"?$)|(.*/)?\.git(/|"?$))'
           - pattern-inside: $F(...)
           - metavariable-regex:
               metavariable: $F
-              regex: .*(File|FileInputStream|FileOutputStream|FileReader|FileWriter|RandomAccessFile|PrintWriter|PrintStream|Formatter|get|of|resolve|resolveSibling)$
+              regex: .*(File|FileInputStream|FileOutputStream|FileReader|FileWriter|RandomAccessFile|PrintWriter|PrintStream|Formatter|FileHandler|StreamResult|get|of|resolve|resolveSibling)$
+      - pattern: new FileHandler()
+      - pattern: new java.util.logging.FileHandler()
       - patterns:
           - pattern-either:
               - pattern: Files.$W(...)
@@ -137,7 +161,7 @@ rules:
               metavariable: $S
               regex: '^"?(?i:file):'
       - pattern-regex: '(?m)^\s*import\s+static\s+(?:[\w$]+\.)*(?:Files|Paths|Path|File)\.'
-      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\b(?:Files|Paths|Path|File|FileInputStream|FileOutputStream|FileReader|FileWriter|RandomAccessFile|PrintWriter|PrintStream)\s*::'
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\b(?:Files|Paths|Path|File|FileInputStream|FileOutputStream|FileReader|FileWriter|RandomAccessFile|PrintWriter|PrintStream|FileHandler|StreamResult)\s*::'
 
   - id: network-host
     languages: [java]
@@ -159,6 +183,31 @@ rules:
       - pattern: $X.createSocket(...)
       - pattern: $X.createUnresolved(...)
       - pattern: $X.host(...)
+      - pattern: host(...)
+      - pattern: $X.proxy(...)
+      - pattern: proxy(...)
+      - pattern: $X.setProxy(...)
+      - pattern: RestAssured.proxy = $V
+      - pattern: proxy = $V
+      - pattern: System.setProperty(...)
+      - pattern: System.clearProperty(...)
+      - pattern: RestAssured.baseURI = $V
+      - pattern: baseURI = $V
+      - pattern: RestAssured.basePath = $V
+      - pattern: RestAssured.port = $V
+      - pattern: $X.baseUri(...)
+      - pattern: $X.setBaseUri(...)
+      - pattern: $X.basePath(...)
+      - pattern: $X.setBasePath(...)
+      - pattern: $X.port(...)
+      - pattern: $X.setPort(...)
+      - pattern: RestAssured.$M(...)
+      - pattern: given(). ... .$M(...)
+      - pattern: $X.getByAddress(...)
+      - pattern: new DatagramSocket(...)
+      - pattern: DatagramChannel.open(...)
+      - pattern: new MulticastSocket(...)
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\b(?:ProxySpecification|javax\.naming)\b'
       - pattern: new URL(...)
       - pattern: new java.net.URL(...)
       - pattern: new URI(...)
@@ -207,3 +256,47 @@ rules:
       - pattern: $X.invokeWithArguments(...)
       - pattern: MethodHandles.privateLookupIn(...)
       - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\bjava\.lang\.invoke\b'
+
+  - id: hidden-character
+    languages: [java]
+    severity: ERROR
+    message: invisible character; javac ignores it inside names, so it can hide one
+    pattern-either:
+      - pattern-regex: '[\x{00}-\x{08}\x{0E}-\x{1B}\x{7F}-\x{9F}\x{AD}\x{600}-\x{605}\x{61C}\x{6DD}\x{70F}\x{180E}\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2060}-\x{2064}\x{2066}-\x{206F}\x{FEFF}\x{FFF9}-\x{FFFB}]'
+      - pattern-regex: '(?i)[A-Za-z0-9_$]\\u+(?:000[0-8]|00(?:0e|0f|1[0-9a-b]|7f|8[0-9a-f]|9[0-9a-f]|ad)|200[b-f]|202[a-e]|206[0-9a-f]|feff)'
+
+  - id: deserialization
+    languages: [java]
+    severity: ERROR
+    message: deserializes objects, which can run code chosen by the data
+    pattern-either:
+      - pattern: new ObjectInputStream(...)
+      - pattern: new java.io.ObjectInputStream(...)
+      - pattern: $X.readObject(...)
+      - pattern: $X.readUnshared(...)
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\bObjectInputStream\b'
+
+  - id: environment
+    languages: [java]
+    severity: ERROR
+    message: reads environment variables, which can hold secrets
+    pattern-either:
+      - pattern: System.getenv(...)
+      - pattern: java.lang.System.getenv(...)
+      - pattern: getenv(...)
+      - pattern-regex: '(?m)^(?!\s*(?://|\*|/\*)).*\bgetenv\b'
+
+  - id: jvm-control
+    languages: [java]
+    severity: ERROR
+    message: changes or stops the JVM (system properties, exit, security manager)
+    pattern-either:
+      - pattern: System.exit(...)
+      - pattern: java.lang.System.exit(...)
+      - pattern: System.setProperty(...)
+      - pattern: System.setProperties(...)
+      - pattern: System.clearProperty(...)
+      - pattern: System.getProperties().$M(...)
+      - pattern: System.setSecurityManager(...)
+      - pattern: $X.setSecurityManager(...)
+      - pattern-regex: '(?m)^\s*import\s+static\s+(?:[\w$]+\.)*System\.'

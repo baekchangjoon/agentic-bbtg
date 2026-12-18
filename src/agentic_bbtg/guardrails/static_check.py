@@ -1,10 +1,15 @@
 """Static check of generated Java code (spec '가드레일 다섯 겹' 4(b)).
 
 ``scan(paths, allow_hosts)`` looks for code a generated test must never contain:
-process execution, reflection and class loading, script engines, expression
-languages (SpEL and friends), file access outside the working directory,
-network addresses outside the allow list, native code, ``sun.misc.Unsafe`` and
-method handles. The spec is explicit that this layer can be bypassed and that
+process execution, reflection and class loading (also through library wrappers
+such as java.beans, JUnit ReflectionSupport, commons-lang3 and Spring
+ReflectionUtils), script engines, expression languages (SpEL and friends), file
+access or writes outside the working directory (or into ``.git``), network
+addresses outside the allow list (RestAssured base URI, request targets and
+proxies included; a URL built at run time is "cannot verify"), native code,
+``sun.misc.Unsafe``, method handles, deserialization, environment reads, JVM
+control (system properties, exit, security manager) and characters javac
+ignores inside names. The spec is explicit that this layer can be bypassed and that
 the isolated containers and the network allow list are the real defence; this
 check exists to stop the obvious cases early and to leave a record.
 
@@ -16,7 +21,8 @@ Two engines report the same rule ids (``RULE_IDS``):
   char literals handled by a real lexer, not by regular expressions), and then
   matches the rule list on identifiers, on the comment- and string-free text
   and on folded string constants. Only the builtin engine knows the run's
-  ``allow_hosts``, and it gives the same verdict on every machine.
+  ``allow_hosts``, and it gives the same verdict on every machine. The lexer
+  and constant folding live in ``java_lexer``.
 * ``semgrep`` runs as well when the binary is found (``engine="auto"``), with
   ``rules/java-dangerous.yml``. Its ``network-host`` matches are re-checked
   against ``allow_hosts`` by the builtin code.
@@ -40,6 +46,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable
 
+from .java_lexer import GAP, LexError, Source, Tok, is_ignorable
+
 RULES_FILE = Path(__file__).resolve().parent / "rules" / "java-dangerous.yml"
 
 RULE_TEXT = {
@@ -52,6 +60,10 @@ RULE_TEXT = {
     "native-code": "loads or declares native code",
     "unsafe": "uses JDK internals such as sun.misc.Unsafe",
     "method-handles": "method handles can call any method, like reflection",
+    "hidden-character": "invisible character; javac ignores it inside names, so it can hide one",
+    "deserialization": "deserializes objects, which can run code chosen by the data",
+    "environment": "reads environment variables, which can hold secrets",
+    "jvm-control": "changes or stops the JVM (system properties, exit, security manager)",
 }
 PATTERN_RULE_IDS = frozenset(RULE_TEXT)
 RULE_IDS = PATTERN_RULE_IDS | {"unparsable", "engine-error"}
@@ -180,214 +192,12 @@ def _builtin_file(path: str, allow: frozenset[str]) -> list[Finding]:
         return [Finding(path, line, "unparsable", "file is not valid UTF-8", "builtin")]
     try:
         hits = _analyze(text, allow)
-    except _LexError as e:
+    except LexError as e:
         return [Finding(path, e.line, "unparsable", f"file could not be lexed as Java: {e.msg}", "builtin")]
     return [
         Finding(path, line, rule, f"{RULE_TEXT[rule]} ({detail})", "builtin")
         for line, rule, detail in hits
     ]
-
-
-# ---------------------------------------------------------------------------
-# lexer
-# ---------------------------------------------------------------------------
-
-
-class _LexError(Exception):
-    def __init__(self, line: int, msg: str):
-        super().__init__(f"line {line}: {msg}")
-        self.line = line
-        self.msg = msg
-
-
-@dataclass(frozen=True)
-class _Tok:
-    kind: str  # id | num | str | chr | op
-    text: str
-    value: str | None
-    line: int
-
-
-_HEX = frozenset("0123456789abcdefABCDEF")
-
-
-def _translate_unicode(raw: str) -> tuple[str, list[int]]:
-    """JLS 3.3 unicode escapes -> characters, with the raw line of each character.
-
-    A backslash starts an escape only when an even number of raw backslashes
-    precede it; a translated character never starts another escape.
-    """
-    out: list[str] = []
-    lines: list[int] = []
-    line = 1
-    run = 0  # raw backslashes immediately before position i
-    i, n = 0, len(raw)
-    while i < n:
-        c = raw[i]
-        if c == "\\" and run % 2 == 0 and i + 1 < n and raw[i + 1] == "u":
-            j = i + 1
-            while j < n and raw[j] == "u":
-                j += 1
-            digits = raw[j : j + 4]
-            if len(digits) != 4 or not set(digits) <= _HEX:
-                raise _LexError(line, "invalid unicode escape")
-            out.append(chr(int(digits, 16)))
-            lines.append(line)
-            run = 0
-            i = j + 4
-            continue
-        out.append(c)
-        lines.append(line)
-        run = run + 1 if c == "\\" else 0
-        if c == "\n" or (c == "\r" and (i + 1 >= n or raw[i + 1] != "\n")):
-            line += 1
-        i += 1
-    return "".join(out), lines
-
-
-_NUM_RE = re.compile(
-    r"0[xX][0-9a-fA-F_]*(?:\.[0-9a-fA-F_]*)?(?:[pP][+-]?[0-9_]+)?[lLfFdD]?"
-    r"|0[bB][01_]+[lL]?"
-    r"|(?:[0-9][0-9_]*\.?[0-9_]*|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9_]+)?[lLfFdD]?"
-)
-_OPS3 = ("...",)
-_OPS2 = ("->", "::", "++", "--", "&&", "||", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "&=", "|=", "^=", "%=")
-_OPS1 = frozenset("(){}[];,.@=<>!~?:+-*/&|^%")
-_SIMPLE_ESC = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", "s": " ", '"': '"', "'": "'", "\\": "\\"}
-_WS = frozenset(" \t\f\n\r")
-
-
-def _escape(s: str, j: int, line: int, text_block: bool) -> tuple[str, int]:
-    """Decode the escape whose backslash is at ``j``; return (value, next index)."""
-    if j + 1 >= len(s):
-        raise _LexError(line, "unterminated escape")
-    c = s[j + 1]
-    if c in _SIMPLE_ESC:
-        return _SIMPLE_ESC[c], j + 2
-    if c in "01234567":
-        k = j + 1
-        limit = 3 if c in "0123" else 2
-        while k < len(s) and k - (j + 1) < limit and s[k] in "01234567":
-            k += 1
-        return chr(int(s[j + 1 : k], 8)), k
-    if text_block and c in "\n\r":
-        k = j + 2
-        if c == "\r" and k < len(s) and s[k] == "\n":
-            k += 1
-        return "", k
-    raise _LexError(line, f"illegal escape character \\{c}")
-
-
-def _lex(s: str, lines: list[int]) -> list[_Tok]:
-    toks: list[_Tok] = []
-    i, n = 0, len(s)
-
-    def ln(k: int) -> int:
-        return lines[min(k, n - 1)] if n else 1
-
-    while i < n:
-        c = s[i]
-        if c in _WS:
-            i += 1
-        elif s.startswith("//", i):
-            while i < n and s[i] not in "\n\r":
-                i += 1
-        elif s.startswith("/*", i):
-            end = s.find("*/", i + 2)
-            if end < 0:
-                raise _LexError(ln(i), "unterminated comment")
-            i = end + 2
-        elif s.startswith('"""', i):
-            start = i
-            j = i + 3
-            while j < n and s[j] in " \t\f":
-                j += 1
-            if j >= n or s[j] not in "\n\r":
-                raise _LexError(ln(i), "text block must start with a line break")
-            j += 2 if s.startswith("\r\n", j) else 1
-            buf: list[str] = []
-            while True:
-                if j >= n:
-                    raise _LexError(ln(start), "unterminated text block")
-                if s.startswith('"""', j):
-                    break
-                if s[j] == "\\":
-                    v, j = _escape(s, j, ln(j), True)
-                    buf.append(v)
-                else:
-                    buf.append(s[j])
-                    j += 1
-            value = _strip_text_block("".join(buf))
-            toks.append(_Tok("str", s[start : j + 3], value, ln(start)))
-            i = j + 3
-        elif c == '"' or c == "'":
-            start = i
-            j = i + 1
-            buf = []
-            while True:
-                if j >= n or s[j] in "\n\r":
-                    raise _LexError(ln(start), "unterminated literal")
-                if s[j] == c:
-                    break
-                if s[j] == "\\":
-                    v, j = _escape(s, j, ln(j), False)
-                    buf.append(v)
-                else:
-                    buf.append(s[j])
-                    j += 1
-            value = "".join(buf)
-            if c == "'" and len(value) != 1:
-                raise _LexError(ln(start), "char literal must hold one character")
-            toks.append(_Tok("str" if c == '"' else "chr", s[start : j + 1], value, ln(start)))
-            i = j + 1
-        elif c.isdigit() or (c == "." and i + 1 < n and s[i + 1].isdigit()):
-            m = _NUM_RE.match(s, i)
-            toks.append(_Tok("num", m.group(), None, ln(i)))
-            i = m.end()
-        elif c == "$" or c.isidentifier():
-            j = i + 1
-            while j < n and (s[j] == "$" or ("a" + s[j]).isidentifier()):
-                j += 1
-            toks.append(_Tok("id", s[i:j], None, ln(i)))
-            i = j
-        else:
-            for op in _OPS3 + _OPS2:
-                if s.startswith(op, i):
-                    break
-            else:
-                op = c if c in _OPS1 else ""
-            if not op:
-                raise _LexError(ln(i), f"unexpected character {c!r}")
-            toks.append(_Tok("op", op, None, ln(i)))
-            i += len(op)
-    return toks
-
-
-def _strip_text_block(body: str) -> str:
-    body_lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    indents = [len(x) - len(x.lstrip(" \t")) for x in body_lines if x.strip()]
-    cut = min(indents) if indents else 0
-    return "\n".join(x[cut:].rstrip(" \t") for x in body_lines)
-
-
-def _match_brackets(toks: list[_Tok]) -> dict[int, int]:
-    pairs = {"(": ")", "[": "]", "{": "}"}
-    stack: list[int] = []
-    match: dict[int, int] = {}
-    for k, t in enumerate(toks):
-        if t.kind != "op":
-            continue
-        if t.text in pairs:
-            stack.append(k)
-        elif t.text in (")", "]", "}"):
-            if not stack or pairs[toks[stack[-1]].text] != t.text:
-                raise _LexError(t.line, f"unbalanced {t.text!r}")
-            open_ = stack.pop()
-            match[open_] = k
-            match[k] = open_
-    if stack:
-        raise _LexError(toks[stack[-1]].line, f"unclosed {toks[stack[-1]].text!r}")
-    return match
 
 
 # ---------------------------------------------------------------------------
@@ -404,7 +214,11 @@ for _rule, _names in {
         "getDeclaredField getDeclaredFields getConstructor getConstructors getDeclaredConstructor "
         "getDeclaredConstructors newInstance invoke setAccessible trySetAccessible ClassLoader "
         "URLClassLoader getClassLoader getSystemClassLoader getContextClassLoader loadClass "
-        "defineClass ServiceLoader"
+        "defineClass ServiceLoader "
+        # library wrappers around reflection (JUnit, commons-lang3, Spring, java.beans)
+        "ReflectionSupport ReflectionUtils ReflectionTestUtils MethodUtils ConstructorUtils FieldUtils "
+        "MethodInvoker BeanUtils PropertyUtils ClassUtils resolveClassName tryToLoadClass findMethod "
+        "findMethods invokeMethod invokeStaticMethod invokeConstructor readFieldValue XMLDecoder EventHandler"
     ),
     "script-engine": (
         "ScriptEngineManager ScriptEngine ScriptEngineFactory GroovyShell GroovyClassLoader "
@@ -419,17 +233,27 @@ for _rule, _names in {
         "getParent getParentFile getRoot listRoots FileSystems getFileSystem createTempFile "
         "createTempDirectory"
     ),
+    "network-host": "ProxySpecification getByAddress DatagramSocket DatagramChannel MulticastSocket",
     "native-code": "loadLibrary mapLibraryName native Linker SymbolLookup",
     "unsafe": "Unsafe",
     "method-handles": (
         "MethodHandles MethodHandle VarHandle LambdaMetafactory MethodType invokeExact "
         "invokeWithArguments privateLookupIn"
     ),
+    "deserialization": "ObjectInputStream readObject readUnshared",
+    "environment": "getenv",
+    "jvm-control": "setSecurityManager",
 }.items():
     for _name in _names.split():
         _IDENT_RULES[_name] = _rule
 
 _FILE_TYPES = "Files|Paths|Path|File|FileInputStream|FileOutputStream|FileReader|FileWriter|RandomAccessFile"
+_REFLECTION_PACKAGES = (
+    r"java\.beans|org\.junit\.platform\.commons|org\.apache\.commons\.lang3\.reflect|"
+    r"org\.springframework\.(?:util\.(?:ReflectionUtils|ClassUtils|MethodInvoker)|test\.util\.ReflectionTestUtils|"
+    r"beans\.(?:BeanUtils|BeanWrapper\w*|DirectFieldAccessor|PropertyAccessor\w*)|cglib|objenesis)|"
+    r"net\.bytebuddy|javassist|org\.objenesis|com\.sun\.tools\.attach|javax\.management|java\.rmi"
+)
 
 # Regular expressions over the comment- and string-free text (tokens joined
 # without spaces, string literals replaced by "<n>" placeholders).
@@ -437,10 +261,12 @@ _TEXT_RULES: list[tuple[str, re.Pattern, str]] = [
     ("native-code", re.compile(r"\bSystem\.load\b"), "System.load"),
     ("native-code", re.compile(r"\bimport static (?:[\w$]+\.)*System\.\*"), "static import of all System members"),
     ("reflection", re.compile(r"\blang\.reflect\b"), "java.lang.reflect"),
+    ("reflection", re.compile(rf"\b(?:{_REFLECTION_PACKAGES})\b"), "library that calls methods by name"),
     ("method-handles", re.compile(r"\blang\.invoke\b"), "java.lang.invoke"),
     ("unsafe", re.compile(r"\b(?:sun\.misc|sun\.reflect|jdk\.internal)\b"), "JDK internal package"),
     ("script-engine", re.compile(r"\b(?:javax\.script|jdk\.jshell|javax\.tools)\b"), "dynamic code package"),
     ("spel-eval", re.compile(r"\bspringframework\.expression\b"), "Spring expression package"),
+    ("network-host", re.compile(r"\bjavax\.naming\b"), "JNDI lookups reach remote hosts"),
     (
         "file-outside-workdir",
         re.compile(rf"\bimport static (?:[\w$]+\.)*(?:{_FILE_TYPES})\.[\w$*]+"),
@@ -448,20 +274,33 @@ _TEXT_RULES: list[tuple[str, re.Pattern, str]] = [
     ),
     (
         "file-outside-workdir",
-        re.compile(rf"\b(?:{_FILE_TYPES}|PrintWriter|PrintStream)::"),
+        re.compile(rf"\b(?:{_FILE_TYPES}|PrintWriter|PrintStream|FileHandler|StreamResult)::"),
         "method reference to a file API hides its path",
     ),
+    (
+        "jvm-control",
+        re.compile(r"\bSystem\.(?:exit|setProperty|setProperties|clearProperty|setSecurityManager)\("),
+        "changes or stops the JVM",
+    ),
+    (
+        "jvm-control",
+        re.compile(r"\bSystem\.getProperties\(\)\.(?!get\b|getProperty\b|containsKey\b|stringPropertyNames\b)"),
+        "changes JVM system properties",
+    ),
+    ("jvm-control", re.compile(r"\bimport static (?:[\w$]+\.)*System\.[\w$*]+"), "static import hides System calls"),
 ]
 
 # String constants (after folding "a" + "b") that name dangerous classes.
 _DANGEROUS_STRING = re.compile(
     r"java\.lang\.(?:Runtime|ProcessBuilder|ProcessImpl|reflect|invoke)|javax\.script|sun\.misc|"
     r"jdk\.internal|ProcessBuilder|getRuntime|ScriptEngine|SpelExpression|loadLibrary|theUnsafe|"
-    r"MethodHandles"
+    r"MethodHandles|^(?:forName|exec|Runtime|loadClass|defineClass|getDeclaredMethod|getMethod|invoke|"
+    r"newInstance|setAccessible)$"
 )
 
 _FILE_CTORS = frozenset({"File", "FileInputStream", "FileOutputStream", "FileReader", "FileWriter", "RandomAccessFile"})
-_LITERAL_ONLY_CTORS = frozenset({"PrintWriter", "PrintStream", "Formatter"})
+# constructors that take a path or an open stream as their first argument
+_WRITER_CTORS = frozenset({"PrintWriter", "PrintStream", "Formatter", "StreamResult"})
 # Files.<method>: which arguments are written to (negative = from the end).
 _FILES_WRITES = {
     "write": (0,), "writeString": (0,), "newOutputStream": (0,), "newBufferedWriter": (0,),
@@ -471,24 +310,37 @@ _FILES_WRITES = {
     "setOwner": (0,), "setLastModifiedTime": (0,), "copy": (-1,), "move": (0, -1),
 }
 _HOST_SINK_CTORS = frozenset({"Socket", "InetSocketAddress"})
-_HOST_SINK_CALLS = frozenset({"getByName", "getAllByName", "createSocket", "createUnresolved", "host"})
+_HOST_SINK_CALLS = frozenset({"getByName", "getAllByName", "createSocket", "createUnresolved"})
+_NETWORK_PROPERTY = re.compile(r"(?i)proxy|socks|nonProxyHosts|networkaddress|^java\.net|^jdk\.(?:http|net)|^https?\.|^ftp\.|javax\.net|trustStore|keyStore")
+# RestAssured: request methods, the calls that start a request chain, and calls
+# after which the chain is a response (so a later get(...) reads, not sends).
+_RA_REQUESTS = frozenset("get post put patch delete head options request".split())
+_RA_ROOTS = frozenset("given with when expect".split())
+_RA_RESPONSE = _RA_REQUESTS | frozenset(
+    "then extract response jsonPath xmlPath htmlPath asString asByteArray getBody body peek prettyPeek andReturn thenReturn".split()
+) - {"body"}
+_RA_CONFIG = {"baseURI": "base", "baseUri": "base", "setBaseUri": "base", "basePath": "path", "setBasePath": "path",
+              "port": "port", "setPort": "port"}
 _KNOWN_SCHEMES = (
     "https?|wss?|s?ftps?|ldaps?|rmi|jdbc|jar|gopher|smtps?|tcp|udp|amqps?|mqtts?|kafka|rediss?|"
     "mongodb(?:\\+srv)?|telnet|ssh|dns|iiop|nfs|smb|file"
 )
 _SCHEME_BEFORE_GAP = re.compile(rf"(?i)(?:^|[^a-z0-9+.\-])(?:{_KNOWN_SCHEMES})(?::/{{0,2}})?$|[a-z][a-z0-9+.\-]*:/{{1,2}}$|//$|@$")
-_GAP = "\x00"  # stands for a non-constant part of a string concatenation
+_RUNTIME_URL = "URL is built at run time; cannot verify its host is in the allow list"
 
 
 def _analyze(text: str, allow: frozenset[str]) -> list[tuple[int, str, str]]:
-    s, lines = _translate_unicode(text)
-    toks = _lex(s, lines)
-    match = _match_brackets(toks)
-    hits: list[tuple[int, str, str]] = []
+    src = Source(text)
+    toks = src.toks
+    hits: list[tuple[int, str, str]] = _hidden_characters(text)
 
     # 1. identifiers
     for t in toks:
-        if t.kind == "id" and t.text in _IDENT_RULES:
+        if t.kind != "id":
+            continue
+        if t.hidden:
+            hits.append((t.line, "hidden-character", f"identifier {t.text!r} holds characters javac ignores"))
+        if t.text in _IDENT_RULES:
             hits.append((t.line, _IDENT_RULES[t.text], t.text))
 
     # 2. comment- and string-free text
@@ -497,15 +349,22 @@ def _analyze(text: str, allow: frozenset[str]) -> list[tuple[int, str, str]]:
         for m in rx.finditer(compact):
             k = bisect.bisect_right(starts, m.start()) - 1
             hits.append((toks[k].line, rule, what))
+    ra_static = set(re.findall(r"\bimport static io\.restassured\.RestAssured\.([\w$*]+);", compact))
 
-    # 3. calls that take paths or hosts
+    # 3. calls that take paths or hosts, and RestAssured settings
     for k, t in enumerate(toks):
-        if t.kind != "id" or k + 1 >= len(toks) or toks[k + 1].text != "(":
+        if t.kind != "id":
             continue
-        hits.extend(_check_call(toks, match, k, allow))
+        if k + 1 < len(toks) and toks[k + 1].text == "(":
+            hits.extend(_check_call(src, k, allow, ra_static))
+        elif k + 1 < len(toks) and toks[k + 1].text in ("=", "+=") and t.text in (*_RA_CONFIG, "proxy"):
+            receiver = src.receiver(k)
+            bare = k == 0 or toks[k - 1].text != "."
+            if receiver == "RestAssured" or (bare and ({"*", t.text} & ra_static)):
+                hits.extend(_restassured_setting(src, k, t.text, k + 2, src.statement_end(k + 2), allow))
 
-    # 4. string constants: folded concatenations, dangerous names, URLs
-    for first, shape in _chains(toks, match):
+    # 4. string constants: folded expressions, dangerous names, URLs
+    for first, shape in src.chains():
         line = toks[first].line
         if _DANGEROUS_STRING.search(shape):
             hits.append((line, "reflection", "string names a dangerous class or member"))
@@ -521,7 +380,21 @@ def _analyze(text: str, allow: frozenset[str]) -> list[tuple[int, str, str]]:
     return [(line, rule, "; ".join(sorted(set(d)))) for (line, rule), d in sorted(merged.items())]
 
 
-def _compact(toks: list[_Tok]) -> tuple[str, list[int]]:
+def _hidden_characters(raw: str) -> list[tuple[int, str, str]]:
+    """Raw (not escaped) characters javac ignores or that reorder text (bidi controls)."""
+    hits = []
+    line = 1
+    prev = ""
+    for c in raw:
+        if c == "\n" and prev != "\r" or c == "\r":
+            line += 1
+        elif not (" " <= c <= "~") and c not in "\t\f" and is_ignorable(c):
+            hits.append((line, "hidden-character", f"invisible character U+{ord(c):04X}"))
+        prev = c
+    return hits
+
+
+def _compact(toks: list[Tok]) -> tuple[str, list[int]]:
     parts: list[str] = []
     starts: list[int] = []
     pos = 0
@@ -544,81 +417,11 @@ def _compact(toks: list[_Tok]) -> tuple[str, list[int]]:
     return "".join(parts), starts
 
 
-# --- call arguments --------------------------------------------------------
-
-
-def _args(toks: list[_Tok], match: dict[int, int], lp: int) -> list[tuple[int, int]]:
-    """Top-level argument ranges [lo, hi) of the call whose '(' is at ``lp``."""
-    rp = match[lp]
-    out: list[tuple[int, int]] = []
-    lo = j = lp + 1
-    while j < rp:
-        t = toks[j]
-        if t.kind == "op" and t.text in "([{":
-            j = match[j] + 1
-            continue
-        if t.kind == "op" and t.text == ",":
-            out.append((lo, j))
-            lo = j + 1
-        j += 1
-    if lo < rp or out:
-        out.append((lo, rp))
-    return out
-
-
-def _literal(toks: list[_Tok], match: dict[int, int], lo: int, hi: int) -> str | None:
-    """Value of a constant string expression ("a" + 'b' + 1), else None."""
-    if lo >= hi:
-        return None
-    parts: list[str] = []
-    has_text = False
-    j = lo
-    want_operand = True
-    while j < hi:
-        t = toks[j]
-        if want_operand:
-            if t.kind in ("str", "chr"):
-                parts.append(t.value)
-                has_text = True
-                j += 1
-            elif t.kind == "num":
-                parts.append(t.text.rstrip("lLfFdD"))
-                j += 1
-            elif t.text == "(" and t.kind == "op" and match[j] < hi:
-                inner = _literal(toks, match, j + 1, match[j])
-                if inner is None:
-                    return None
-                parts.append(inner)
-                has_text = True
-                j = match[j] + 1
-            else:
-                return None
-            want_operand = False
-        else:
-            if t.kind == "op" and t.text == "+":
-                want_operand = True
-                j += 1
-            else:
-                return None
-    return "".join(parts) if has_text and not want_operand else None
-
-
-def _is_new(toks: list[_Tok], k: int) -> bool:
-    """``toks[k]`` is the class name of a ``new [a.b.]X(...)`` expression."""
-    j = k - 1
-    while j >= 1 and toks[j].text == "." and toks[j - 1].kind == "id":
-        j -= 2
-    return j >= 0 and toks[j].text == "new"
-
-
-def _receiver(toks: list[_Tok], k: int) -> str | None:
-    if k >= 2 and toks[k - 1].text == "." and toks[k - 2].kind == "id":
-        return toks[k - 2].text
-    return None
+# --- calls -------------------------------------------------------------------
 
 
 def _path_problem(path: str) -> str | None:
-    if _GAP in path:
+    if GAP in path:
         return "path is built at run time; cannot verify it stays inside the working directory"
     if "\\" in path or re.match(r"^[A-Za-z]:", path):
         return f"Windows-style path {path!r}"
@@ -631,11 +434,14 @@ def _path_problem(path: str) -> str | None:
     norm = posixpath.normpath(path) if path else "."
     if norm == ".." or norm.startswith("../"):
         return f"path {path!r} leaves the working directory"
+    if ".git" in norm.split("/"):
+        return f"path {path!r} is inside .git, where hooks and config run outside the test"
     return None
 
 
-def _inline_path_factory(toks: list[_Tok], match: dict[int, int], lo: int, hi: int) -> bool:
+def _inline_path_factory(src: Source, lo: int, hi: int) -> bool:
     """[lo, hi) is exactly ``[pkg.]Paths.get(...)`` or ``[pkg.]Path.of(...)`` with constant args."""
+    toks, match = src.toks, src.match
     if hi - lo < 4 or toks[hi - 1].text != ")":
         return False
     lp = match[hi - 1]
@@ -649,17 +455,28 @@ def _inline_path_factory(toks: list[_Tok], match: dict[int, int], lo: int, hi: i
         j -= 2
     if j != lo:
         return False
-    return all(_literal(toks, match, a, b) is not None for a, b in _args(toks, match, lp))
+    return all(src.literal(a, b) is not None for a, b in src.args(lp))
 
 
-def _check_call(toks: list[_Tok], match: dict[int, int], k: int, allow) -> list[tuple[int, str, str]]:
+def _is_new_expr(src: Source, a: int, b: int) -> bool:
+    return src.toks[a].text == "new" and src.operand_end(a) == b
+
+
+def _is_std_stream(src: Source, a: int, b: int) -> bool:
+    texts = [t.text for t in src.toks[a:b]]
+    return texts in (["System", ".", "out"], ["System", ".", "err"])
+
+
+def _check_call(src: Source, k: int, allow, ra_static: set[str]) -> list[tuple[int, str, str]]:
+    toks = src.toks
     name = toks[k].text
     line = toks[k].line
     lp = k + 1
-    args = _args(toks, match, lp)
-    values = [_literal(toks, match, a, b) for a, b in args]
-    receiver = _receiver(toks, k)
-    is_new = _is_new(toks, k)
+    args = src.args(lp)
+    values = [src.literal(a, b) for a, b in args]
+    receiver = src.receiver(k)
+    is_new = src.is_new(k)
+    after_dot = k >= 1 and toks[k - 1].text == "."
     hits: list[tuple[int, str, str]] = []
 
     def file_hit(why: str) -> None:
@@ -668,35 +485,51 @@ def _check_call(toks: list[_Tok], match: dict[int, int], k: int, allow) -> list[
     def net_hit(why: str) -> None:
         hits.append((line, "network-host", f"{name}: {why}"))
 
+    not_constant = "path is not a constant; cannot verify it stays inside the working directory"
+
     # --- files
     parts_call = (is_new and name == "File") or (receiver, name) in (("Paths", "get"), ("Path", "of"))
-    after_dot = k >= 1 and toks[k - 1].text == "."
     if parts_call or (after_dot and name in ("resolve", "resolveSibling")):
         if not args or any(v is None for v in values):
-            file_hit("path is not a constant; cannot verify it stays inside the working directory")
+            file_hit(not_constant)
         else:
             problem = _path_problem("/".join(v for v in values if v != "") if parts_call else values[0])
             if problem:
                 file_hit(problem)
     elif is_new and name in _FILE_CTORS:
-        if not args or values[0] is None:
-            file_hit("path is not a constant; cannot verify it stays inside the working directory")
-        elif problem := _path_problem(values[0]):
+        if not args or (values[0] is None and not _is_new_expr(src, *args[0])):
+            file_hit(not_constant)
+        elif values[0] is not None and (problem := _path_problem(values[0])):
             file_hit(problem)
-    elif is_new and name in _LITERAL_ONLY_CTORS:
-        if args and values[0] is not None and (problem := _path_problem(values[0])):
+    elif is_new and name in _WRITER_CTORS:
+        if args and values[0] is not None:
+            if problem := _path_problem(values[0]):
+                file_hit(problem)
+        elif args and not (_is_new_expr(src, *args[0]) or _is_std_stream(src, *args[0])):
+            file_hit("first argument is neither a constant path nor a new stream; cannot verify where it writes")
+    elif is_new and name == "FileHandler":
+        if not args:
+            file_hit("the default log pattern writes to the home directory")
+        elif values[0] is None:
+            file_hit(not_constant)
+        elif re.search(r"%[ht]", values[0]):
+            file_hit(f"pattern {values[0]!r} writes to the home or temp directory")
+        elif problem := _path_problem(re.sub(r"%[ug%]", "0", values[0])):
             file_hit(problem)
-    elif receiver == "Files" and name in _FILES_WRITES:
-        for index in _FILES_WRITES[name]:
+    elif (receiver == "Files" and name in _FILES_WRITES) or (
+        receiver in ("FileChannel", "AsynchronousFileChannel") and name == "open"
+    ):
+        for index in _FILES_WRITES.get(name, (0,)):
             if not args or not (-len(args) <= index < len(args)):
                 file_hit("write target missing")
                 continue
-            a, b = args[index]
-            if not _inline_path_factory(toks, match, a, b):
+            if not _inline_path_factory(src, *args[index]):
                 file_hit("write target is not a constant Paths.get/Path.of inside the working directory")
 
     # --- network
-    if (is_new and name in _HOST_SINK_CTORS) or (not is_new and name in _HOST_SINK_CALLS and receiver is not None):
+    if (is_new and name in _HOST_SINK_CTORS) or (
+        not is_new and (name in _HOST_SINK_CALLS and receiver is not None or name == "host")
+    ):
         if args:
             a, b = args[0]
             if b - a == 1 and toks[a].kind == "num":
@@ -708,7 +541,7 @@ def _check_call(toks: list[_Tok], match: dict[int, int], k: int, allow) -> list[
     elif (is_new and name in ("URL", "URI")) or (receiver in ("URI", "URL") and name in ("create", "of")):
         if len(args) == 1:
             a, b = args[0]
-            if not any(toks[j].kind in ("str", "chr") for j in range(a, b)):
+            if not any(toks[j].kind in ("str", "chr") for j in range(a, b)) and src.literal(a, b) is None:
                 net_hit("address is not a constant; cannot verify it is in the allow list")
         elif len(args) > 1:
             for (a, b), v in zip(args, values):
@@ -725,89 +558,95 @@ def _check_call(toks: list[_Tok], match: dict[int, int], k: int, allow) -> list[
                 authority = re.match(r"[^/?#]*", authority).group()
                 if problem := _authority_problem(authority, allow):
                     net_hit(problem)
+    elif not is_new and name in ("proxy", "setProxy"):
+        net_hit("sets a proxy; every request could leave through it")
+    elif receiver == "System" and name in ("setProperty", "clearProperty"):
+        if not args or values[0] is None or _NETWORK_PROPERTY.search(values[0]):
+            net_hit("system property can redirect network traffic")
+    elif not is_new and name in _RA_CONFIG and args and (after_dot or {"*", name} & ra_static):
+        hits.extend(_restassured_setting(src, k, name, *args[0], allow))
+    elif not is_new and name in _RA_REQUESTS and _is_restassured_request(src, k, ra_static):
+        target = args[1] if name == "request" and len(args) >= 2 else (args[0] if name != "request" and args else None)
+        if target and (problem := _request_target_problem(src, *target, allow)):
+            net_hit(problem)
     return hits
 
 
-# --- string chains ----------------------------------------------------------
+def _is_restassured_request(src: Source, k: int, ra_static: set[str]) -> bool:
+    toks, match = src.toks, src.match
+    name = toks[k].text
+    if k == 0 or toks[k - 1].text != ".":
+        prev = toks[k - 1] if k else None
+        declaration = prev is not None and (prev.kind == "id" and prev.text not in ("return", "throw", "else", "yield")
+                                            or prev.text in (">", "]"))
+        return not declaration and bool({"*", name} & ra_static)
+    if src.receiver(k) == "RestAssured":
+        return True
+    j = k - 1  # the '.' before the call
+    while j >= 1 and toks[j - 1].text == ")":
+        fn = match[j - 1] - 1
+        if fn < 0 or toks[fn].kind != "id":
+            return False
+        if toks[fn].text in _RA_RESPONSE:
+            return False
+        if toks[fn].text in _RA_ROOTS:
+            return True
+        if fn < 1 or toks[fn - 1].text != ".":
+            return False
+        j = fn - 1
+    return False
 
 
-def _operand_end(toks: list[_Tok], match: dict[int, int], i: int) -> int | None:
-    n = len(toks)
-    t = toks[i]
-    if t.kind in ("str", "chr", "num"):
-        j = i + 1
-    elif t.kind == "id" and t.text == "new":
-        j = i + 1
-        while j < n and (toks[j].kind == "id" or toks[j].text == "."):
-            j += 1
-        if j < n and toks[j].text == "<":
-            depth = 0
-            while j < n:
-                if toks[j].text == "<":
-                    depth += 1
-                elif toks[j].text == ">":
-                    depth -= 1
-                    if depth == 0:
-                        j += 1
-                        break
-                elif toks[j].kind == "op" and toks[j].text not in (",", ".", "?", "[", "]"):
-                    break
-                j += 1
-        while j < n and toks[j].kind == "op" and toks[j].text in "([{":
-            j = match[j] + 1
-    elif t.kind == "id":
-        j = i + 1
-    elif t.kind == "op" and t.text == "(":
-        j = match[i] + 1
-    else:
+def _system_property_default(src: Source, a: int, b: int) -> tuple[int, int] | None | bool:
+    """For ``System.getProperty("k", d)`` return d's range; False if there is no default; None otherwise."""
+    toks = src.toks
+    texts = [t.text for t in toks[a : min(a + 4, b)]]
+    if texts != ["System", ".", "getProperty", "("] or src.match[a + 3] != b - 1:
         return None
-    while j < n:
-        tt = toks[j]
-        if tt.kind == "op" and tt.text == "." and j + 1 < n and toks[j + 1].kind == "id":
-            j += 2
-        elif tt.kind == "op" and tt.text in ("(", "["):
-            j = match[j] + 1
+    args = src.args(a + 3)
+    if len(args) == 2 and src.literal(*args[0]) is not None:
+        return args[1]
+    return False
+
+
+def _request_target_problem(src: Source, a: int, b: int, allow) -> str | None:
+    """A RestAssured request target must be a relative path or a constant URL (checked globally)."""
+    shape, _ = src.shape(a, b)
+    if shape.startswith("/") and not shape.startswith("//"):
+        return None
+    if GAP not in shape:
+        return None  # constant: URLs in it are checked with every string constant
+    return _RUNTIME_URL
+
+
+def _restassured_setting(src: Source, k: int, name: str, a: int, b: int, allow) -> list[tuple[int, str, str]]:
+    line = src.toks[k].line
+    if name == "proxy":
+        return [(line, "network-host", "RestAssured proxy: every request could leave through it")]
+    kind = _RA_CONFIG[name]
+    default = _system_property_default(src, a, b)
+    if default is False:
+        return [(line, "network-host", f"{name}: value comes from a system property with no allowed default")]
+    if default:
+        a, b = default
+    problem = None
+    if kind == "port":
+        texts = [t.text for t in src.toks[a:b]]
+        if not (src.number(a, b) or (texts[:4] == ["Integer", ".", "getInteger", "("] and src.match[a + 3] == b - 1
+                                     and all(src.literal(*r) is not None or src.number(*r) for r in src.args(a + 3)))):
+            problem = "port is not a constant"
+    else:
+        shape, _ = src.shape(a, b)
+        if GAP in shape:
+            problem = _RUNTIME_URL
+        elif kind == "path":
+            if "://" in shape or shape.startswith("//"):
+                problem = f"base path {shape!r} names a host"
+        elif "://" in shape:
+            problem = next(iter(_url_problems(shape, allow)), None)
         else:
-            break
-    return j
-
-
-def _chains(toks: list[_Tok], match: dict[int, int]):
-    """Yield (first literal index, shape) for each string concatenation.
-
-    The shape is the concatenation with constants filled in and every
-    non-constant operand replaced by ``_GAP``.
-    """
-    n = len(toks)
-    for i in range(n):
-        if i > 0 and toks[i - 1].kind == "op" and toks[i - 1].text in ("+", "."):
-            continue
-        end = _operand_end(toks, match, i)
-        if end is None:
-            continue
-        operands = [(i, end)]
-        j = end
-        while j + 1 < n and toks[j].kind == "op" and toks[j].text == "+":
-            nxt = _operand_end(toks, match, j + 1)
-            if nxt is None:
-                break
-            operands.append((j + 1, nxt))
-            j = nxt
-        pieces: list[str] = []
-        first = None
-        for a, b in operands:
-            if b - a == 1 and toks[a].kind in ("str", "chr"):
-                pieces.append(toks[a].value)
-                first = a if first is None else first
-            elif b - a == 1 and toks[a].kind == "num" and len(operands) > 1:
-                pieces.append(toks[a].text.rstrip("lLfFdD"))
-            elif toks[a].text == "(" and match[a] == b - 1 and (v := _literal(toks, match, a + 1, b - 1)) is not None:
-                pieces.append(v)
-                first = a if first is None else first
-            else:
-                pieces.append(_GAP)
-        if first is not None:
-            yield first, "".join(pieces)
+            problem = _host_problem(shape, allow)
+    return [(line, "network-host", f"{name}: {problem}")] if problem else []
 
 
 # --- hosts -------------------------------------------------------------------
@@ -815,13 +654,13 @@ def _chains(toks: list[_Tok], match: dict[int, int]):
 
 def _host_problem(host: str, allow) -> str | None:
     """A bare host name (as given to Socket or InetAddress)."""
-    if _GAP in host:
+    if GAP in host:
         return "host is built at run time; cannot verify it is in the allow list"
     return _authority_problem(host, allow)
 
 
 def _authority_problem(authority: str, allow) -> str | None:
-    if _GAP in authority:
+    if GAP in authority:
         return "URL host is built at run time; cannot verify it is in the allow list"
     if any(c in authority for c in "\\%") or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in authority):
         return f"address {authority!r} has characters URL parsers disagree on"
@@ -866,8 +705,8 @@ def _url_problems(shape: str, allow) -> list[str]:
         problems.extend(_authority_at(shape, start, allow))
     if shape.startswith("//") and 2 not in seen_authority_starts:
         problems.extend(_authority_at(shape, 2, allow))
-    if _GAP in shape:
-        pieces = shape.split(_GAP)
+    if GAP in shape:
+        pieces = shape.split(GAP)
         for idx, piece in enumerate(pieces):
             if idx < len(pieces) - 1 and _SCHEME_BEFORE_GAP.search(piece):
                 problems.append("URL is built at run time; cannot verify its host is in the allow list")
@@ -879,7 +718,7 @@ def _url_problems(shape: str, allow) -> list[str]:
 def _authority_at(shape: str, start: int, allow) -> list[str]:
     rest = shape[start:]
     authority = re.match(r"[^/?#]*", rest).group()
-    if authority == "" and (rest == "" or rest.startswith(_GAP)):
+    if authority == "" and (rest == "" or rest.startswith(GAP)):
         return ["URL host is built at run time; cannot verify it is in the allow list"]
     problem = _authority_problem(authority, allow)
     return [problem] if problem else []
@@ -955,13 +794,15 @@ def _semgrep_files(semgrep: str | None, files: list[str], allow, timeout: float)
 
 
 def _snippet_network_problems(path: str, result: dict, allow) -> list[str]:
-    """Re-check a semgrep network-host match against the allow list (fail closed)."""
+    """Re-check a semgrep network-host match against the allow list (fail closed).
+
+    The whole file is analyzed, so constants declared elsewhere in it count,
+    and the builtin network-host findings on the matched lines are kept.
+    """
     try:
-        raw = Path(path).read_bytes()
-        snippet = raw[int(result["start"]["offset"]) : int(result["end"]["offset"])].decode("utf-8")
-        hits = _analyze(snippet, allow)
-    except (OSError, KeyError, TypeError, ValueError, _LexError):
+        text = Path(path).read_bytes().decode("utf-8")
+        first, last = int(result["start"]["line"]), int(result["end"]["line"])
+        hits = _analyze(text, allow)
+    except (OSError, KeyError, TypeError, ValueError, LexError):
         return ["semgrep match could not be re-checked against the allow list"]
-    if not snippet.strip():
-        return ["semgrep match could not be re-checked against the allow list"]
-    return [detail for _, rule, detail in hits if rule == "network-host"]
+    return [detail for line, rule, detail in hits if rule == "network-host" and first <= line <= last]

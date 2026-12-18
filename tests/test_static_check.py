@@ -45,7 +45,7 @@ def no_semgrep(monkeypatch):
 
 def test_fixture_lists_are_not_empty():
     assert len(BYPASS) >= 50
-    assert len(NORMAL) >= 2
+    assert len(NORMAL) >= 3
     assert {_expected(p) for p in BYPASS} <= RULE_IDS
 
 
@@ -242,6 +242,127 @@ def test_file_expressions(tmp_path, expr, ok, no_semgrep):
     assert rules == ([] if ok else ["file-outside-workdir"]), rules
 
 
+@pytest.mark.parametrize(
+    "name",
+    ["IgnorableZwjEscapeIdentifier", "IgnorableZwjRawIdentifier", "IgnorableSoftHyphenIdentifier",
+     "IgnorableControlCharIdentifier", "IgnorableCharInSystemLoad"],
+)
+def test_ignorable_characters_are_dropped_from_identifiers_and_reported(name, no_semgrep):
+    found = scan([FIXTURES / "bypass" / "java" / f"{name}.java"], ALLOW)
+    rules = {f.rule_id for f in found}
+    assert "hidden-character" in rules, [f.message for f in found]
+    assert rules & {"process-exec", "native-code"}
+
+
+@pytest.mark.parametrize(
+    ("literal", "hidden"),
+    [
+        ('"a\\u200db"', False),  # escaped in a string literal: visible in the source
+        ('"a\u200db"', True),  # raw in a string literal: invisible
+        ('"a\u202eb"', True),  # raw bidi override (Trojan Source)
+        ('"caf\u00e9 \u4e2d"', False),  # ordinary non-ASCII text
+    ],
+)
+def test_hidden_characters_in_strings(tmp_path, literal, hidden, no_semgrep):
+    src = tmp_path / "H.java"
+    src.write_text(f"class H {{ String s = {literal}; }}\n", encoding="utf-8")
+    rules = [f.rule_id for f in scan([src], ALLOW)]
+    assert rules == (["hidden-character"] if hidden else [])
+
+
+@pytest.mark.parametrize(
+    ("stmt", "ok"),
+    [
+        ('RestAssured.baseURI = "http://sut:9966";', True),
+        ('RestAssured.baseURI = SUT;', True),
+        ('RestAssured.baseURI = System.getProperty("sut.url", "http://localhost");', True),
+        ('RestAssured.baseURI = System.getProperty("sut.url", SUT);', True),
+        ('RestAssured.baseURI = System.getProperty("sut.url", "http://evil.example");', False),
+        ('RestAssured.baseURI = System.getProperty("sut.url");', False),
+        ('RestAssured.baseURI = "evil.example";', False),
+        ('RestAssured.baseURI = h;', False),
+        ('RestAssured.baseURI = SUT + h;', False),  # h can extend the host
+        ('RestAssured.baseURI = "http://" + h;', False),
+        ('RestAssured.port = 8080;', True),
+        ('RestAssured.port = PORT;', True),
+        ('RestAssured.port = Integer.parseInt(h);', False),
+        ('RestAssured.basePath = "/api";', True),
+        ('RestAssured.basePath = h;', False),
+        ('given().baseUri(SUT).get("/x");', True),
+        ('given().baseUri(h).get("/x");', False),
+        ('given().proxy("localhost", 3128);', False),
+        ('RestAssured.proxy = null;', False),
+        ('given().get("/owners/" + h);', True),
+        ('given().when().post(h);', False),
+        ('given().request(Method.GET, "/owners/" + h);', True),
+        ('given().request(Method.GET, h);', False),
+        ('RestAssured.get(String.format("/owners/%s", h));', True),
+        ('RestAssured.get(String.format("%s/owners", h));', False),
+        ('m.get(h);', True),  # not a RestAssured call
+        ('given().get("/x").jsonPath().get(h);', True),  # a Response, not a request
+        ('java.util.Properties p = new java.util.Properties(); p.setProperty("bootstrap.servers", "localhost:9092");', True),
+    ],
+)
+def test_restassured_and_jvm_network_sinks(tmp_path, stmt, ok, no_semgrep):
+    src = tmp_path / "N.java"
+    src.write_text(
+        "import static io.restassured.RestAssured.given;\n"
+        "import io.restassured.RestAssured;\n"
+        "import io.restassured.http.Method;\n"
+        "class N {\n"
+        '    static final String SUT = "http://localhost";\n'
+        "    static final int PORT = 8080;\n"
+        "    void t(String h, java.util.Map<String, Object> m) {\n"
+        f"        {stmt}\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    found = scan([src], ALLOW)
+    if ok:
+        assert list(found) == [], [f.message for f in found]
+    else:
+        assert {f.rule_id for f in found} == {"network-host"}, [f.message for f in found]
+
+
+@pytest.mark.parametrize(
+    ("expr", "ok"),
+    [
+        ('new java.io.PrintWriter(System.out)', True),
+        ('new java.io.PrintStream(new java.io.ByteArrayOutputStream())', True),
+        ('new java.io.PrintWriter(new java.io.FileWriter("target/x.txt"))', True),
+        ('new java.io.PrintWriter(new java.io.FileWriter("/etc/x"))', False),
+        ('new java.io.PrintWriter(name)', False),
+        ('new java.io.FileWriter(new java.io.File("target/x"))', True),
+        ('new java.io.FileOutputStream(".git/config")', False),
+        ('java.nio.file.Path.of("a/.git/hooks/x")', False),
+        ('new java.util.logging.FileHandler("target/log%u.txt")', True),
+        ('new java.util.logging.FileHandler("%t/x.log")', False),
+        ('new java.util.logging.FileHandler()', False),
+        ('new javax.xml.transform.stream.StreamResult(new java.io.StringWriter())', True),
+        ('new javax.xml.transform.stream.StreamResult("target/out.xml")', True),
+        ('new javax.xml.transform.stream.StreamResult(name)', False),
+        ('java.nio.channels.FileChannel.open(java.nio.file.Path.of("target/x"))', True),
+    ],
+)
+def test_file_write_sinks(tmp_path, expr, ok, no_semgrep):
+    src = tmp_path / "W.java"
+    src.write_text(f"class W {{ Object f(String name) throws Exception {{ return {expr}; }} }}\n")
+    rules = [f.rule_id for f in scan([src], ALLOW)]
+    assert rules == ([] if ok else ["file-outside-workdir"]), rules
+
+
+def test_constant_is_not_trusted_when_shadowed(tmp_path, no_semgrep):
+    src = tmp_path / "S.java"
+    src.write_text(
+        "import io.restassured.RestAssured;\n"
+        'class S { static final String SUT = "http://localhost";\n'
+        "  void a() { java.util.function.Consumer<String> c = SUT -> RestAssured.baseURI = SUT; }\n"
+        "}\n"
+    )
+    assert {f.rule_id for f in scan([src], ALLOW)} == {"network-host"}
+
+
 def test_rules_file_matches_builtin_rule_list():
     data = yaml.safe_load(static_check.RULES_FILE.read_text(encoding="utf-8"))
     ids = [r["id"] for r in data["rules"]]
@@ -312,6 +433,28 @@ def test_semgrep_results_are_read_and_marked(tmp_path):
     argv = json.loads((tmp_path / "argv.json").read_text())
     assert argv[argv.index("--config") + 1] == str(static_check.RULES_FILE)
     assert "--metrics=off" in argv and "--json" in argv
+
+
+def test_semgrep_network_match_is_rechecked_with_file_constants(tmp_path):
+    src = tmp_path / "T.java"
+    text = (
+        "import io.restassured.RestAssured;\n"
+        'class T { static final String SUT = "http://sut:9966";\n'
+        "  void a() { RestAssured.baseURI = SUT; }\n"
+        "  void b(String h) { RestAssured.baseURI = h; }\n"
+        "}\n"
+    )
+    src.write_text(text)
+    payload = {
+        "results": [
+            _result(src, "network-host", text, "RestAssured.baseURI = SUT"),
+            _result(src, "network-host", text, "RestAssured.baseURI = h"),
+        ],
+        "errors": [],
+        "paths": {"scanned": [str(src)]},
+    }
+    found = scan([src], ALLOW, engine="semgrep", semgrep_bin=str(_fake_semgrep(tmp_path, payload)))
+    assert [(f.rule_id, f.line) for f in found] == [("network-host", 4)]
 
 
 def test_auto_runs_both_engines_when_semgrep_is_on_path(tmp_path, monkeypatch):
