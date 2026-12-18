@@ -191,7 +191,7 @@ agentic-bbtg/
 
 **Files:** Create `src/agentic_bbtg/context/{digest,store,manifest}.py`, `tests/test_context.py`
 
-**Interfaces:** Produces `inputs_digest(repo, rev, globs) -> "sha256:..."`(0단계 코드 이식, 경로 포함), `ContextStore`(git | path, s3는 `NotImplemented`로 설정 검사에서 거부), `ContextManifest.resolve(item, producer, inputs, rev, refresh, max_age_days, now) -> hit|miss|refresh`, `save(item, files, producer, inputs, digest, run_id)`(항목 파일 먼저, manifest 마지막).
+**Interfaces:** Produces `inputs_digest(repo, rev, globs) -> "sha256:..."`(0단계 코드 이식, 경로 포함), `ContextStore`(git | path, s3는 `NotImplemented`로 설정 검사에서 거부), `ContextManifest.resolve(item, producer, inputs, rev, refresh, max_age_days, now) -> Resolution(status: hit|miss|refresh, reason, digest, entry, files)`, `save(item, files, producer, inputs, *, run_id, base_commit, path)`(digest는 save가 base_commit에서 직접 계산; 저장마다 새 폴더, manifest가 확정 지점). 구현 뒤 확정: `refresh: never`라도 producer가 바뀌면 refresh, 서브모듈은 커밋 id로 digest에 포함.
 
 - [ ] 실패하는 테스트: digest가 파일 내용·경로 변경에 반응하고 무관한 파일 변경에는 그대로, `changed_only`/`never`/`always` 동작, 만든 도구 버전이 바뀌면 refresh, 테스트 환경 항목은 `max_age_days` 지나면 refresh, git store 동시 쓰기 충돌 시 다시 읽고 다시 계산, path store는 임시 파일 + rename.
 - [ ] 실패 확인. 구현. 통과 확인.
