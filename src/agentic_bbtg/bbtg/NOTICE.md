@@ -5,7 +5,7 @@ from a separate checkout named by the org policy key `bbtg.home`. bbtg is used
 as an external dependency pinned by commit and is **not vendored**: no bbtg
 source file, test, fixture or excerpt is part of this repository. This package
 holds only the wrapper (`runner.py`), which knows each tool's entry script as a
-path relative to the checkout and the option names it passes.
+path relative to the checkout and the few option names it passes.
 
 - Pinned: bbtg main **v1.1.6**, commit
   `83ea6fdb51934a6202084aeb660d92de8e0e9b56`. Set
@@ -27,10 +27,9 @@ Tools run (entry scripts relative to `bbtg.home`):
 | find-external-calls | `skills/find-external-calls/cli.py` | yes | read-only copy |
 | inspect-stack | `skills/inspect-stack/cli.py` | yes | read-only copy |
 | inspect-auth | `skills/inspect-auth/cli.py` | yes | read-only copy |
-| assess-coverage | `skills/assess-coverage/cli.py` | no (run result) | read-only copy |
-| server-coverage | `skills/server-coverage/cli.py` | no (run result; builds and runs the module) | module |
-| triage-ci-failures | `skills/triage-ci-failures/ci_failure_triage.py` | no (`analyze` only) | module |
-| troubleshoot-failures | `skills/troubleshoot-failures/cli.py` | no (run result) | read-only copy |
+
+Only the options the orchestrator passes are named, and no output path can be
+given. Other tools and options are added when a caller needs them.
 
 `skills/common_lib` is the tools' shared library; it is not run directly.
 

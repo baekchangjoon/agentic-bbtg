@@ -12,24 +12,29 @@ resolve their inputs and outputs against the working directory, and run from a
 repository root they read another module's configuration (0단계 10번, 16-1); so
 they run from the module directory.
 
-- **Paths.** ``module_dir``, ``out_dir``, ``bbtg.home`` and ``allowed_paths`` are
-  resolved (all links followed) before anything runs. ``module_dir``,
-  ``out_dir`` and ``allowed_paths`` may neither lie inside ``bbtg.home`` nor
-  contain it, and ``out_dir`` may neither lie inside the module nor contain it.
+- **Paths.** ``module_dir``, ``out_dir`` and ``bbtg.home`` are resolved (all
+  links followed) before anything runs. ``module_dir`` and ``out_dir`` may
+  neither lie inside ``bbtg.home`` nor contain it, and ``out_dir`` may neither
+  lie inside the module nor contain it.
   A link or special file anywhere under the module's ``.bbtg`` (or ``.bbtg``
   itself as a link) is refused before the run, and a run that leaves ``.bbtg``
   as a link fails.
 - **Read-only view.** Tools that only read the module run in a temporary copy of
   it (regular files and directories only; links, special files and ``.git`` are
-  left out), so the module itself is not written. ``server-coverage`` (builds
-  and runs the module) and ``triage-ci-failures`` (reads the module's git
-  history) run in place. Either way every change outside ``.bbtg`` is listed in
-  ``tree_changes``, and after a view run the real module is checked as well.
+  left out), so the module itself is not written. A tool with ``view=False``
+  would run in place; every tool of :data:`TOOLS` runs in a view. Either way
+  every change outside ``.bbtg`` is listed in ``tree_changes``, and after a view
+  run the real module is checked as well.
 - **Arguments.** argv is built only from each tool's allow list of full option
   names (:attr:`Tool.options`), as ``--name=value``: an option that is not on the
-  list, including a partial name that argparse would expand, is refused. Output
-  path values must resolve inside the module; input path values inside the
-  module or ``allowed_paths``.
+  list, including a partial name that argparse would expand, is refused. The
+  list holds only the options the orchestrator passes; no output path can be
+  given (the tools write under ``.bbtg`` and to stdout, which the wrapper
+  collects). A path value must be relative, without a ``..`` segment, and is
+  resolved with ``os.path.realpath`` (links followed on the real filesystem)
+  against the directory the tool runs in, once before the run against the
+  module and again after the view is made against the view; it must stay
+  inside that directory.
 - **Interpreter.** ``bbtg.python`` (absolute) or the orchestrator's own Python,
   with ``-E -B -X utf8``. The tool's own directory is the script directory, so a
   file in the module cannot shadow a module.
@@ -38,8 +43,6 @@ they run from the module directory.
   ``extra_env`` from the caller (e.g. the run's sidecar ``DOCKER_HOST``).
   :func:`guardrails.credentials.assert_no_credentials` refuses credential-looking
   names and values; ``PYTHON*``, ``LD_*``, ``DYLD_*`` and ``GIT_*`` are refused.
-  ``triage-ci-failures`` runs only ``analyze`` (its other subcommands use
-  network credentials) and is refused while the checkout holds ``skills/.env``.
 - **Time.** ``timeout_sec`` (default ``bbtg.timeout_sec``). The tool runs in its
   own process group; on timeout the group gets SIGTERM, then SIGKILL after
   :data:`KILL_GRACE_SEC`.
@@ -53,8 +56,9 @@ they run from the module directory.
   analysis tools it holds the material of a context-store entry (spec '맥락 저장과
   재사용'): item ``bbtg-<tool>`` (or ``item``), producer
   ``bbtg/<tool>@<version>+<commit12>#<key>``, where ``key`` digests the tool
-  name, its arguments, the module's content (and that of input paths outside
-  it) and the bbtg commit (:func:`context_key`), so another argument, module
+  name, its arguments, the content the tool reads (the view as made, or the
+  module in place) and the bbtg commit, plus the content of every changed file
+  of a dirty checkout (:func:`context_key`), so another argument, module
   content or checkout never hits this run's entry.
 
 ``run`` raises :class:`BbtgError` before starting anything when the tool, the
@@ -89,7 +93,6 @@ from agentic_bbtg.guardrails.credentials import (CredentialLeak, assert_no_crede
 
 PLUGIN_JSON = ".claude-plugin/plugin.json"
 LIBRARY_DIR = "skills/common_lib"   # imported by the tools; not a tool itself
-SECRETS_FILE = "skills/.env"
 MANIFEST_NAME = "bbtg-run.json"
 KILL_GRACE_SEC = 5.0
 MISMATCH_MODES = ("fail", "warn")
@@ -101,9 +104,10 @@ _VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:[-+.][0-9A-Za-z.+-]*)?$")
 _COMMIT = re.compile(r"^[0-9a-f]{40}$")
 _ITEM = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
 
-# Option kinds: an input path (inside the module or allowed_paths), an output
-# path (inside the module), a value that is not a path, a flag without a value.
-PATH, OUT, VALUE, FLAG = "path", "out", "value", "flag"
+# Option kinds: an input path (relative, inside the directory the tool runs in),
+# a value that is not a path, a flag without a value. There is no output-path
+# kind: the tools write under .bbtg and to stdout, which the wrapper collects.
+PATH, VALUE, FLAG = "path", "value", "flag"
 
 
 @dataclass(frozen=True)
@@ -111,8 +115,7 @@ class Tool:
     """One bbtg tool: its entry script (relative to ``bbtg.home``) and how it is run.
 
     ``options``: the only options passed, by full name, with their kind.
-    ``subcommands``: the only first arguments allowed. ``positionals``: kinds of
-    the positional arguments after the subcommand. ``context_inputs``: globs
+    ``context_inputs``: globs
     (relative to the module) whose change makes the output stale; None for tools
     whose output is a run result. ``writes_tree``: the tool builds or runs the
     module, so changes outside ``.bbtg`` are expected. ``view``: run in a
@@ -124,62 +127,32 @@ class Tool:
     context_inputs: tuple[str, ...] | None = None
     writes_tree: bool = False
     view: bool = True
-    subcommands: tuple[str, ...] | None = None
-    positionals: tuple[str, ...] = ()
 
 
 _SOURCES = ("src/main/**",)
 _BUILD = ("pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle",
           "settings.gradle.kts", "gradle.properties")
 
-# Entry points and option names of bbtg main v1.1.6 (83ea6fd). Paths and option
+# Entry points of bbtg main v1.1.6 (83ea6fd) and only the options the
+# orchestrator passes (REST generation: endpoints, dependencies, external calls,
+# stack, auth). Add an option or a tool when a caller needs it. Paths and option
 # names only: no bbtg code lives in this repository.
 TOOLS: Mapping[str, Tool] = {
     "dependency-map": Tool(
-        "skills/dependency-map/cli.py",
-        {"--file": PATH, "--method": VALUE, "--src-root": PATH, "--mapper-root": PATH,
-         "--orm-type": VALUE, "--output": OUT},
+        "skills/dependency-map/cli.py", {"--file": PATH, "--method": VALUE},
         context_inputs=_SOURCES),
     "find-external-calls": Tool(
         "skills/find-external-calls/cli.py",
-        {"--file": PATH, "--method": VALUE, "--src-root": PATH, "--include-di-analysis": FLAG},
+        {"--file": PATH, "--method": VALUE, "--include-di-analysis": FLAG},
         context_inputs=_SOURCES),
     "inspect-stack": Tool(
-        "skills/inspect-stack/cli.py",
-        {"--path": PATH, "--save-artifact": FLAG, "--no-save-artifact": FLAG},
+        "skills/inspect-stack/cli.py", {"--path": PATH},
         context_inputs=_BUILD + ("src/main/resources/**", "docker/**", "Dockerfile",
                                  "docker-compose.yml", "docker-compose.yaml",
                                  "compose.yml", "compose.yaml")),
     "inspect-auth": Tool(
-        "skills/inspect-auth/cli.py",
-        {"--src-root": PATH, "--endpoint": VALUE, "--ddl-path": PATH, "--save-artifact": OUT},
+        "skills/inspect-auth/cli.py", {"--src-root": PATH, "--endpoint": VALUE},
         context_inputs=_SOURCES + ("docker/init-db/**", "db/**")),
-    "assess-coverage": Tool(
-        "skills/assess-coverage/cli.py",
-        {"--classes": VALUE, "--dependency-map": PATH, "--uncovered": FLAG,
-         "--threshold": VALUE, "--report-dir": PATH, "--max-lines": VALUE,
-         "--classification": PATH}),
-    "server-coverage": Tool(
-        "skills/server-coverage/cli.py",
-        {"--project-dir": PATH, "--test-classes": VALUE, "--server-url": VALUE,
-         "--health-url": VALUE, "--db-url": VALUE, "--db-user": VALUE, "--db-password": VALUE,
-         "--server-dir": OUT, "--base-package": VALUE, "--start-cmd": VALUE,
-         "--docker-compose": PATH, "--app-service": VALUE, "--project-name": VALUE,
-         "--includes": VALUE, "--wiremock-url": VALUE, "--test-task": VALUE,
-         "--test-cmd": VALUE, "--test-assets-scan": PATH,
-         "--allow-empty-test-selection": FLAG, "--broker-url": VALUE,
-         "--kafka-bootstrap": VALUE, "--broker-prop": VALUE, "--test-timeout": VALUE,
-         "--start-only": FLAG, "--report-only": FLAG, "--stop-and-report": FLAG,
-         "--max-wait": VALUE},
-        writes_tree=True, view=False),
-    "triage-ci-failures": Tool(
-        "skills/triage-ci-failures/ci_failure_triage.py",
-        {"--git-log-count": VALUE},
-        view=False, subcommands=("analyze",), positionals=(PATH,)),
-    "troubleshoot-failures": Tool(
-        "skills/troubleshoot-failures/cli.py",
-        {"--maven-log": PATH, "--app-log": PATH, "--java-file": PATH, "--sql-file": PATH,
-         "--wiremock-dir": PATH, "--junit-properties": PATH, "--save-artifact": OUT}),
 }
 
 
@@ -255,6 +228,7 @@ class Checkout:
     dirty: bool
     status: bytes          # ``git status --porcelain`` output (empty if not git)
     warnings: tuple[str, ...]
+    dirty_digest: str = ""  # digest of the status and every changed file's content
 
 
 # ------------------------------------------------------------------ checkout
@@ -303,6 +277,53 @@ def _git_status(home: Path) -> bytes:
     return out
 
 
+def _status_paths(status: bytes) -> list[bytes]:
+    """Paths named by ``git status --porcelain=v1 -z`` (both sides of a rename)."""
+    tokens = status.split(b"\0")
+    paths = []
+    i = 0
+    while i < len(tokens):
+        t = tokens[i]
+        i += 1
+        if len(t) < 4:
+            continue
+        paths.append(t[3:])
+        if t[:1] in (b"R", b"C") and i < len(tokens):
+            paths.append(tokens[i])
+            i += 1
+    return paths
+
+
+def _dirty_digest(home: Path, status: bytes) -> str:
+    """sha256 over the status and the content of every path it names (links not
+    followed), so two different edits of the same files differ."""
+    if not status:
+        return ""
+    h = hashlib.sha256(status)
+    for rel in sorted(set(_status_paths(status))):
+        full = os.path.join(os.fsencode(home), rel)
+        try:
+            mode = os.lstat(full).st_mode
+        except FileNotFoundError:
+            kind, digest = b"missing", b""
+        else:
+            if stat.S_ISREG(mode):
+                kind, digest = b"f", _sha(Path(os.fsdecode(full)))[0].encode()
+            elif stat.S_ISLNK(mode):
+                kind, digest = b"l", os.readlink(full)
+            elif stat.S_ISDIR(mode):
+                kind, digest = b"d", _tree_digest(Path(os.fsdecode(full))).encode()
+            else:
+                kind, digest = b"s", b""
+        h.update(rel + b"\0" + kind + b"\0" + digest + b"\n")
+    return h.hexdigest()
+
+
+def _checkout_state(home: Path) -> tuple[bytes, str]:
+    status = _git_status(home)
+    return status, _dirty_digest(home, status)
+
+
 def _home(settings: BbtgSettings) -> Path:
     if settings.home is None or not settings.home.is_absolute():
         raise BbtgError("bbtg.home must be the absolute path of a bbtg checkout")
@@ -336,7 +357,7 @@ def check_checkout(settings: BbtgSettings) -> Checkout:
     else:
         warnings.append("bbtg.expected_commit is not set; running bbtg "
                         f"{commit or '(not a git checkout)'} unpinned")
-    status = _git_status(home) if commit else b""
+    status, digest = _checkout_state(home) if commit else (b"", "")
     if status:
         msg = "bbtg checkout has uncommitted changes (git status is not clean)"
         if settings.on_dirty == "fail":
@@ -347,7 +368,7 @@ def check_checkout(settings: BbtgSettings) -> Checkout:
     elif version != settings.expected_version:
         mismatch(f"bbtg checkout is version {version}, bbtg.expected_version is "
                  f"{settings.expected_version}")
-    return Checkout(home, version, commit, bool(status), status, tuple(warnings))
+    return Checkout(home, version, commit, bool(status), status, tuple(warnings), digest)
 
 
 def _script(home: Path, name: str, tool: Tool) -> Path:
@@ -367,7 +388,9 @@ def _script(home: Path, name: str, tool: Tool) -> Path:
 
 
 def _real(p: Path | str) -> Path:
-    return Path(os.path.realpath(os.path.abspath(p)))
+    """All links followed on the real filesystem (``..`` is not collapsed as text
+    first). A relative ``p`` is taken from the current directory."""
+    return Path(os.path.realpath(p))
 
 
 def _inside(p: Path, root: Path) -> bool:
@@ -378,8 +401,13 @@ def _overlaps(a: Path, b: Path) -> bool:
     return _inside(a, b) or _inside(b, a)
 
 
+def _given(p: Path | str) -> Path:
+    """``p`` made absolute without collapsing ``..`` as text."""
+    return Path(os.path.join(os.getcwd(), p))
+
+
 def _module(module_dir: Path | str, home: Path) -> Path:
-    raw = Path(os.path.abspath(module_dir))
+    raw = _given(module_dir)
     if raw.is_symlink() or not raw.is_dir():
         raise BbtgError(f"module_dir is not a directory: {raw}")
     module = _real(raw)
@@ -389,7 +417,7 @@ def _module(module_dir: Path | str, home: Path) -> Path:
 
 
 def _out_dir(out_dir: Path | str, module: Path, home: Path) -> Path:
-    raw = Path(os.path.abspath(out_dir))
+    raw = _given(out_dir)
     if raw.is_symlink():
         raise BbtgError(f"out_dir must be a new or empty directory, not a link: {raw}")
     out = _real(raw)
@@ -430,12 +458,12 @@ def _check_bbtg_dir(module: Path) -> None:
 # ------------------------------------------------------------------ arguments and env
 
 
-def _parse_args(name: str, tool: Tool, args: Sequence[Any], module: Path,
-                allowed: Sequence[Path]) -> list[tuple[str, str | None, str]]:
+def _parse_args(name: str, tool: Tool, args: Sequence[Any]) -> list[tuple[str, str | None, str]]:
     """Check ``args`` against the tool's allow list: [(option, value, kind)].
 
-    A subcommand or positional argument has option "". Every option must be one
-    of :attr:`Tool.options` by its full name (argparse would also take a prefix).
+    Every option must be one of :attr:`Tool.options` by its full name (argparse
+    would also take a prefix); positional arguments are refused. A path value
+    must be relative and hold no ``..`` segment; :func:`_check_paths` resolves it.
     """
     if isinstance(args, (str, bytes)):
         raise BbtgError("args must be a list of strings")
@@ -446,63 +474,50 @@ def _parse_args(name: str, tool: Tool, args: Sequence[Any], module: Path,
         items.append(a)
     parsed: list[tuple[str, str | None, str]] = []
     i = 0
-    if tool.subcommands is not None:
-        if not items or items[0] not in tool.subcommands:
-            raise BbtgError(f"{name}: only the subcommand(s) {', '.join(tool.subcommands)} may run")
-        parsed.append(("", items[0], "subcommand"))
-        i = 1
-    positionals = list(tool.positionals)
     while i < len(items):
         a = items[i]
         i += 1
-        if a.startswith("-"):
-            opt, eq, value = a.partition("=")
-            kind = tool.options.get(opt)
-            if kind is None:
-                raise BbtgError(f"{name}: {opt[:60]} is not an allowed option "
-                                f"(allowed: {', '.join(sorted(tool.options)) or 'none'})")
-            if kind == FLAG:
-                if eq:
-                    raise BbtgError(f"{name}: {opt} takes no value")
-                parsed.append((opt, None, kind))
-                continue
-            if not eq:
-                if i >= len(items):
-                    raise BbtgError(f"{name}: {opt} needs a value")
-                value = items[i]
-                i += 1
-            parsed.append((opt, value, kind))
-        else:
-            if not positionals:
-                raise BbtgError(f"{name}: unexpected argument {a[:60]!r}")
-            parsed.append(("", a, positionals.pop(0)))
-    roots = [module, *allowed]
-    for opt, value, kind in parsed:
-        if kind not in (PATH, OUT) or not value:
+        if not a.startswith("-"):
+            raise BbtgError(f"{name}: unexpected argument {a[:60]!r}")
+        opt, eq, value = a.partition("=")
+        kind = tool.options.get(opt)
+        if kind is None:
+            raise BbtgError(f"{name}: {opt[:60]} is not an allowed option "
+                            f"(allowed: {', '.join(sorted(tool.options)) or 'none'})")
+        if kind == FLAG:
+            if eq:
+                raise BbtgError(f"{name}: {opt} takes no value")
+            parsed.append((opt, None, kind))
             continue
-        target = _real(module / value)
-        if not any(_inside(target, r) for r in ([module] if kind == OUT else roots)):
-            where = ("the module" if kind == OUT
-                     else "the module (add it to allowed_paths to read it)")
-            raise BbtgError(f"{name}: path argument {value[:80]!r} is outside {where}")
+        if not eq:
+            if i >= len(items):
+                raise BbtgError(f"{name}: {opt} needs a value")
+            value = items[i]
+            i += 1
+        if kind == PATH:
+            if os.path.isabs(value) or value.startswith("~"):
+                raise BbtgError(f"{name}: path argument {value[:80]!r} must be relative "
+                                "to the module")
+            if ".." in re.split(r"[/\\]", value):
+                raise BbtgError(f"{name}: path argument {value[:80]!r} may not hold '..'")
+        parsed.append((opt, value, kind))
     return parsed
 
 
-def _argv(parsed: Sequence[tuple[str, str | None, str]], module: Path, work: Path) -> list[str]:
-    """argv after the script; absolute paths into the module point into ``work``."""
-    out = []
+def _check_paths(name: str, parsed: Sequence[tuple[str, str | None, str]], cwd: Path) -> None:
+    """Resolve every path value against ``cwd`` (the directory the tool runs in)
+    with all links followed on the real filesystem; it must stay inside ``cwd``."""
     for opt, value, kind in parsed:
-        if value and kind in (PATH, OUT) and work != module and os.path.isabs(value):
-            target = _real(value)
-            if _inside(target, module):
-                value = str(work / target.relative_to(module))
-        if not opt:
-            out.append(value)
-        elif value is None:
-            out.append(opt)
-        else:
-            out.append(f"{opt}={value}")
-    return out
+        if kind != PATH or value is None:
+            continue
+        target = Path(os.path.realpath(os.path.join(cwd, value)))
+        if not _inside(target, cwd):
+            raise BbtgError(f"{name}: path argument {value[:80]!r} is outside the module")
+
+
+def _argv(parsed: Sequence[tuple[str, str | None, str]]) -> list[str]:
+    """argv after the script: ``--name=value`` or a bare flag."""
+    return [opt if value is None else f"{opt}={value}" for opt, value, _ in parsed]
 
 
 def _redact(args: Sequence[str]) -> list[str]:
@@ -621,8 +636,11 @@ def _sha(path: Path) -> tuple[str, int]:
     return h.hexdigest(), size
 
 
-def _tree_digest(root: Path, skip_top: frozenset[str] = frozenset()) -> str:
-    """sha256 over the paths, kinds and contents under ``root`` (links not followed)."""
+def _tree_digest(root: Path, skip_top: frozenset[str] = frozenset(), view: bool = False) -> str:
+    """sha256 over the paths, kinds and contents under ``root`` (links not followed).
+
+    ``view``: only what :func:`_copy_view` copies (regular files; links and special
+    files left out), so the digest of a module equals that of its view."""
     try:
         mode = os.lstat(root).st_mode
     except FileNotFoundError:
@@ -644,6 +662,8 @@ def _tree_digest(root: Path, skip_top: frozenset[str] = frozenset()) -> str:
             m = os.lstat(p).st_mode
             if stat.S_ISREG(m):
                 entries.append((rel, "f", _sha(Path(p))[0]))
+            elif view:
+                continue
             elif stat.S_ISLNK(m):
                 entries.append((rel, "l", os.readlink(p)))
             else:
@@ -654,19 +674,19 @@ def _tree_digest(root: Path, skip_top: frozenset[str] = frozenset()) -> str:
     return h.hexdigest()
 
 
-def _key(tool: str, argv: Sequence[str], module: Path, parsed, checkout: Checkout) -> str:
-    """Digest of what a run's output depends on: tool name, arguments, module
-    content, the content of input paths outside the module, and the bbtg commit."""
-    outside = {}
-    for _, value, kind in parsed:
-        if kind == PATH and value:
-            target = _real(module / value)
-            if not _inside(target, module):
-                outside[str(target)] = _tree_digest(target)
-    doc = {"tool": tool, "argv": list(argv), "module": _tree_digest(module, frozenset({".git"})),
-           "outside": outside, "bbtg_commit": checkout.commit, "bbtg_version": checkout.version,
-           "bbtg_dirty": hashlib.sha256(checkout.status).hexdigest() if checkout.dirty else ""}
+def _key(tool: str, argv: Sequence[str], content: str, checkout: Checkout) -> str:
+    """Digest of what a run's output depends on: tool name, arguments, the digest
+    of the content the tool reads, and the bbtg commit (with the content of a
+    dirty checkout's changed files)."""
+    doc = {"tool": tool, "argv": list(argv), "module": content,
+           "bbtg_commit": checkout.commit, "bbtg_version": checkout.version,
+           "bbtg_dirty": checkout.dirty_digest}
     return hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _content(spec: Tool, root: Path) -> str:
+    """Digest of what the tool reads in ``root`` (its view, or the module in place)."""
+    return _tree_digest(root, frozenset({".git"}), view=spec.view)
 
 
 @dataclass
@@ -678,12 +698,12 @@ class _Plan:
     script: Path
     module: Path
     parsed: list
-    argv: list[str]          # as given for the module itself (manifest, cache key)
-    context: dict | None
+    argv: list[str]
+    item: str
 
 
 def _plan(tool: str, module_dir: Path | str, args: Sequence[str], settings: Any,
-          allowed_paths: Sequence[Path | str], item: str | None) -> _Plan:
+          item: str | None) -> _Plan:
     if not isinstance(tool, str) or tool not in TOOLS:
         raise BbtgError(f"not an allowed bbtg tool: {str(tool)[:40]!r}")
     spec = TOOLS[tool]
@@ -694,36 +714,35 @@ def _plan(tool: str, module_dir: Path | str, args: Sequence[str], settings: Any,
     checkout = check_checkout(settings)
     home = checkout.home
     script = _script(home, tool, spec)
-    if tool == "triage-ci-failures" and (home / SECRETS_FILE).exists():
-        raise BbtgError(f"{tool}: the bbtg checkout holds {SECRETS_FILE}; remove it "
-                        "(the orchestrator passes no credentials to bbtg)")
     module = _module(module_dir, home)
     _check_bbtg_dir(module)
-    allowed = []
-    for p in allowed_paths:
-        r = _real(p)
-        if _overlaps(r, home):
-            raise BbtgError(f"allowed_paths must not overlap bbtg.home: {r}")
-        allowed.append(r)
-    parsed = _parse_args(tool, spec, args, module, allowed)
-    argv = _argv(parsed, module, module)
-    context = None
-    if spec.context_inputs is not None:
-        name = item or f"bbtg-{tool}"
-        pin = checkout.version + (f"+{checkout.commit[:12]}" if checkout.commit else "")
-        context = {"item": name,
-                   "producer": f"bbtg/{tool}@{pin}#{_key(tool, argv, module, parsed, checkout)}",
-                   "inputs": list(spec.context_inputs), "path": f"{name}/stdout.txt"}
-    return _Plan(tool, spec, settings, checkout, script, module, parsed, argv, context)
+    parsed = _parse_args(tool, spec, args)
+    _check_paths(tool, parsed, module)
+    return _Plan(tool, spec, settings, checkout, script, module, parsed, _argv(parsed),
+                 item or f"bbtg-{tool}")
+
+
+def _context(plan: _Plan, content: str) -> dict | None:
+    if plan.spec.context_inputs is None:
+        return None
+    c = plan.checkout
+    pin = c.version + (f"+{c.commit[:12]}" if c.commit else "")
+    key = _key(plan.tool, plan.argv, content, c)
+    return {"item": plan.item, "producer": f"bbtg/{plan.tool}@{pin}#{key}",
+            "inputs": list(plan.spec.context_inputs), "path": f"{plan.item}/stdout.txt"}
 
 
 def context_key(tool: str, module_dir: Path | str, args: Sequence[str] = (), *,
-                settings: BbtgSettings | Mapping[str, Any],
-                allowed_paths: Sequence[Path | str] = (), item: str | None = None) -> dict | None:
+                settings: BbtgSettings | Mapping[str, Any], item: str | None = None) -> dict | None:
     """The context entry (item, producer, inputs, path) that :func:`run` with the
     same arguments would record now, without running anything; None for tools
-    whose output is a run result. Use it to ``resolve`` an item before running."""
-    return _plan(tool, module_dir, args, settings, allowed_paths, item).context
+    whose output is a run result. Use it to ``resolve`` an item before running.
+    The digest is taken over what the tool's view would hold, so it equals the
+    run's as long as the module does not change in between."""
+    plan = _plan(tool, module_dir, args, settings, item)
+    if plan.spec.context_inputs is None:
+        return None
+    return _context(plan, _content(plan.spec, plan.module))
 
 
 # ------------------------------------------------------------------ run
@@ -818,14 +837,14 @@ def _collect(work: Path, out: Path, before: Mapping[str, tuple], existed: bool,
 
 def run(tool: str, module_dir: Path | str, out_dir: Path | str, args: Sequence[str] = (), *,
         settings: BbtgSettings | Mapping[str, Any], timeout_sec: float | None = None,
-        extra_env: Mapping[str, str] | None = None, allowed_paths: Sequence[Path | str] = (),
+        extra_env: Mapping[str, str] | None = None,
         item: str | None = None, check: bool = True,
         environ: Mapping[str, str] | None = None) -> Path:
     """Run ``tool`` from ``module_dir``; outputs and the manifest go to ``out_dir``.
 
     Returns the manifest path (``out_dir/bbtg-run.json``). See the module docstring.
     """
-    plan = _plan(tool, module_dir, args, settings, allowed_paths, item)
+    plan = _plan(tool, module_dir, args, settings, item)
     spec, settings, checkout, module = plan.spec, plan.settings, plan.checkout, plan.module
     home = checkout.home
     warnings = list(checkout.warnings)
@@ -838,7 +857,6 @@ def run(tool: str, module_dir: Path | str, out_dir: Path | str, args: Sequence[s
 
     with _module_lock(module):
         _check_bbtg_dir(module)
-        _make_out(out)
         view_root = None
         try:
             if spec.view:
@@ -852,8 +870,15 @@ def run(tool: str, module_dir: Path | str, out_dir: Path | str, args: Sequence[s
                 env = {**env, "GIT_CEILING_DIRECTORIES": str(view_root)}
             else:
                 work = module
-            argv = [python, "-E", "-B", "-X", "utf8", str(plan.script),
-                    *_argv(plan.parsed, module, work)]
+            # Paths are checked again against the directory the tool really runs
+            # in, and the key is taken over the bytes it will read.
+            _check_paths(tool, plan.parsed, work)
+            context = _context(plan, _content(spec, work))
+            if checkout.commit and _checkout_state(home) != (checkout.status,
+                                                              checkout.dirty_digest):
+                raise BbtgError("the bbtg checkout changed after it was checked")
+            _make_out(out)
+            argv = [python, "-E", "-B", "-X", "utf8", str(plan.script), *plan.argv]
             base = work / ".bbtg"
             existed = base.exists()
             bbtg_before = _walk(base, frozenset())
@@ -877,8 +902,10 @@ def run(tool: str, module_dir: Path | str, out_dir: Path | str, args: Sequence[s
                     tree_changes = sorted(set(tree_changes) | set(real_changes))
                     hard.append("changed the module itself, outside its read-only view: "
                                 + ", ".join(real_changes[:20]))
-            if checkout.commit and _git_status(home) != checkout.status:
-                hard.append("changed the bbtg checkout (its git status differs after the run)")
+            if checkout.commit and _checkout_state(home) != (checkout.status,
+                                                              checkout.dirty_digest):
+                hard.append("changed the bbtg checkout (its git status or a changed file "
+                            "differs after the run)")
         finally:
             if view_root is not None:
                 shutil.rmtree(view_root, ignore_errors=True)
@@ -897,7 +924,7 @@ def run(tool: str, module_dir: Path | str, out_dir: Path | str, args: Sequence[s
         "timeout_sec": timeout, "status": status, "exit_code": code,
         "stdout": "stdout.txt", "stderr": "stderr.txt", "files": files, "skipped": skipped,
         "tree_changes": tree_changes, "env_names": sorted(env), "warnings": warnings,
-        "context": plan.context,
+        "context": context,
     }
     schemas.validate("bbtg-run", manifest)
     path = out / MANIFEST_NAME

@@ -30,7 +30,8 @@ import pytest
 
 from agentic_bbtg import bbtg, schemas
 from agentic_bbtg.bbtg import (BbtgError, BbtgRunFailed, BbtgSettings, BbtgTreeModified,
-                               TOOLS)
+                               TOOLS, Tool)
+from agentic_bbtg.bbtg import runner
 from agentic_bbtg.config import load as config_load
 from agentic_bbtg.config.load import load_defaults
 
@@ -99,6 +100,24 @@ def module(tmp_path: Path) -> Path:
     return m
 
 
+# Tools made up for these tests (not bbtg tools): one that runs in place and may
+# write the module, one whose output is a run result (no context entry).
+IN_PLACE = "in-place-probe"
+RESULT = "result-probe"
+
+
+@pytest.fixture
+def probes(home, monkeypatch) -> None:
+    for name, tool in ((IN_PLACE, Tool(f"skills/{IN_PLACE}/cli.py",
+                                       {"--dir": runner.PATH, "--api-token": runner.VALUE},
+                                       writes_tree=True, view=False)),
+                       (RESULT, Tool(f"skills/{RESULT}/cli.py", {"--dir": runner.PATH}))):
+        script = home / tool.script
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text(FAKE_TOOL)
+        monkeypatch.setitem(runner.TOOLS, name, tool)
+
+
 def _settings(home: Path, **kw) -> BbtgSettings:
     cfg = {"bbtg": {"home": str(home), "expected_version": VERSION, **kw}}
     return BbtgSettings.from_config(cfg)
@@ -134,10 +153,16 @@ def _stdout(manifest_path: Path) -> dict:
 
 
 def test_tool_table_is_the_fixed_allowlist():
-    assert set(TOOLS) == {"dependency-map", "find-external-calls", "inspect-stack",
-                          "inspect-auth", "assess-coverage", "server-coverage",
-                          "triage-ci-failures", "troubleshoot-failures"}
+    """Only the tools and options the orchestrator passes (re-review 2, Minor 1)."""
+    P, V, F = runner.PATH, runner.VALUE, runner.FLAG
+    assert {n: dict(t.options) for n, t in TOOLS.items()} == {
+        "dependency-map": {"--file": P, "--method": V},
+        "find-external-calls": {"--file": P, "--method": V, "--include-di-analysis": F},
+        "inspect-stack": {"--path": P},
+        "inspect-auth": {"--src-root": P, "--endpoint": V},
+    }
     for name, tool in TOOLS.items():
+        assert tool.view and not tool.writes_tree and tool.context_inputs
         assert tool.script.startswith("skills/") and tool.script.endswith(".py")
         assert ".." not in tool.script.split("/")
     assert "common_lib" not in TOOLS
@@ -171,8 +196,7 @@ def test_runs_tool_script_from_module_dir_with_args(home, module, tmp_path):
 
 def test_each_tool_runs_its_own_script(home, module, tmp_path):
     for i, name in enumerate(TOOLS):
-        args = ["analyze", "reports"] if name == "triage-ci-failures" else []
-        mp = bbtg.run(name, module, tmp_path / f"out{i}", args, settings=_settings(home))
+        mp = bbtg.run(name, module, tmp_path / f"out{i}", [], settings=_settings(home))
         assert Path(_stdout(mp)["script"]) == (home / TOOLS[name].script).resolve()
 
 
@@ -232,13 +256,13 @@ def test_extra_env_is_passed_but_credentials_are_refused(home, module, tmp_path)
             _run(home, module, tmp_path / f"o-{name}", extra_env={name: "/x"})
 
 
-def test_credential_flag_values_are_redacted_in_manifest(home, module, tmp_path):
-    mp = _run(home, module, tmp_path / "out", "--db-password", "s3cret-pw",
-              "--db-user", "clinic", tool="server-coverage")
+def test_credential_flag_values_are_redacted_in_manifest(home, module, tmp_path, probes):
+    mp = _run(home, module, tmp_path / "out", "--api-token", "s3cret-pw", "--dir", "src",
+              tool=IN_PLACE)
     m = bbtg.load_manifest(mp)
-    assert m["argv"] == ["--db-password=***", "--db-user=clinic"]
+    assert m["argv"] == ["--api-token=***", "--dir=src"]
     assert "s3cret-pw" not in mp.read_text()
-    assert _stdout(mp)["argv"][0] == "--db-password=s3cret-pw"  # the tool itself got it
+    assert _stdout(mp)["argv"][0] == "--api-token=s3cret-pw"  # the tool itself got it
 
 
 # --- timeout and exit status ---------------------------------------------------------
@@ -365,22 +389,6 @@ def test_missing_script_is_refused(home, module, tmp_path):
 # --- arguments -----------------------------------------------------------------------
 
 
-def test_triage_runs_only_the_local_analyze_subcommand(home, module, tmp_path):
-    for sub in ("other", "analyzer", "anal", "--help"):
-        with pytest.raises(BbtgError, match="analyze"):
-            _run(home, module, tmp_path / "out", sub, tool="triage-ci-failures")
-    with pytest.raises(BbtgError, match="analyze"):
-        _run(home, module, tmp_path / "out", tool="triage-ci-failures")
-    mp = _run(home, module, tmp_path / "ok", "analyze", "reports", tool="triage-ci-failures")
-    assert bbtg.load_manifest(mp)["status"] == "ok"
-
-
-def test_triage_refused_when_checkout_holds_a_secrets_file(home, module, tmp_path):
-    (home / "skills" / ".env").write_text("GITHUB_TOKEN=x\n")
-    with pytest.raises(BbtgError, match=r"\.env"):
-        _run(home, module, tmp_path / "out", "analyze", "reports", tool="triage-ci-failures")
-
-
 def test_inspect_stack_may_not_generate_infra(home, module, tmp_path):
     for arg in ("--generate-test-infra", "--generate-test-infra=1"):
         with pytest.raises(BbtgError, match="--generate-test-infra"):
@@ -406,41 +414,46 @@ def test_option_shapes_are_checked(home, module, tmp_path):
     with pytest.raises(BbtgError, match="unexpected argument"):
         _run(home, module, tmp_path / "o3", "--file", "A.java", "extra")
     with pytest.raises(BbtgError, match="unexpected argument"):
-        _run(home, module, tmp_path / "o4", "analyze", "r1", "r2", tool="triage-ci-failures")
+        _run(home, module, tmp_path / "o4", "analyze", "--file", "A.java")
     # a value that looks like an option is bound to its option (--name=value)
     mp = _run(home, module, tmp_path / "o5", "--method", "--generate-test-infra",
               "--file", "A.java")
     assert _stdout(mp)["argv"] == ["--method=--generate-test-infra", "--file=A.java"]
 
 
-@pytest.mark.parametrize("args", [["--file", "/etc/passwd"], ["--output=/tmp/x"],
-                                  ["--file", "../other/A.java"], ["--src-root", "src/../../x"]])
-def test_path_arguments_must_stay_in_module(home, module, tmp_path, args):
-    with pytest.raises(BbtgError, match="outside the module"):
-        _run(home, module, tmp_path / "out", *args)
+@pytest.mark.parametrize("tool,args,match", [
+    ("dependency-map", ["--file", "/etc/passwd"], "must be relative"),
+    ("dependency-map", ["--file", "~/x.java"], "must be relative"),
+    ("dependency-map", ["--output=/tmp/x"], "not an allowed option"),
+    ("dependency-map", ["--file", "../other/A.java"], r"may not hold '\.\.'"),
+    ("inspect-auth", ["--src-root", "src/../../x"], r"may not hold '\.\.'"),
+    ("inspect-auth", ["--src-root", "src/main/.."], r"may not hold '\.\.'"),
+    ("inspect-stack", ["--path", ".."], r"may not hold '\.\.'"),
+])
+def test_path_arguments_must_stay_in_module(home, module, tmp_path, tool, args, match):
+    with pytest.raises(BbtgError, match=match):
+        _run(home, module, tmp_path / "out", *args, tool=tool)
+    assert not (tmp_path / "out").exists()
 
 
 def test_url_and_name_options_are_not_paths(home, module, tmp_path):
     mp = _run(home, module, tmp_path / "out", "--src-root", "src/main/java", "--endpoint", "/owners",
               tool="inspect-auth")
     assert _stdout(mp)["argv"][-1] == "--endpoint=/owners"
-    mp = _run(home, module, tmp_path / "out2", "--server-url=http://localhost:8080/x/../y",
-              "--start-cmd", "/usr/bin/env true", tool="server-coverage")
+    mp = _run(home, module, tmp_path / "out2", "--endpoint=/owners/../x", "--src-root=src",
+              tool="inspect-auth")
     assert bbtg.load_manifest(mp)["status"] == "ok"
-    with pytest.raises(BbtgError, match="outside the module"):
+    with pytest.raises(BbtgError, match="must be relative"):
         _run(home, module, tmp_path / "out3", "--src-root", "/etc", "--endpoint", "/owners",
              tool="inspect-auth")
 
 
-def test_allowed_paths_admit_outside_reads(home, module, tmp_path):
-    reports = tmp_path / "reports"
-    reports.mkdir()
-    mp = _run(home, module, tmp_path / "out", "--report-dir", str(reports),
-              tool="assess-coverage", allowed_paths=[reports])
-    assert _stdout(mp)["argv"] == [f"--report-dir={reports}"]
-    inside = module / "target" / "site"
-    mp = _run(home, module, tmp_path / "out2", "--report-dir", str(inside), tool="assess-coverage")
-    assert bbtg.load_manifest(mp)["status"] == "ok"
+def test_absolute_paths_are_refused_even_inside_the_module(home, module, tmp_path):
+    """Input paths are given relative to the module, never as absolute paths."""
+    with pytest.raises(BbtgError, match="must be relative"):
+        _run(home, module, tmp_path / "out", f"--path={module}", tool="inspect-stack")
+    with pytest.raises(BbtgError, match="must be relative"):
+        _run(home, module, tmp_path / "out", "--file", str(module / "src/main/java/A.java"))
 
 
 @pytest.mark.parametrize("bad", ["a\x00b", 3, b"x"])
@@ -489,12 +502,12 @@ def test_changed_existing_artifact_is_collected(home, module, tmp_path):
     assert old.read_text() == "{}"  # the tool changed its read-only copy, not the module
 
 
-def test_changed_existing_artifact_in_place(home, module, tmp_path):
-    old = module / ".bbtg" / "artifacts" / "server-coverage" / "result.json"
+def test_changed_existing_artifact_in_place(home, module, tmp_path, probes):
+    old = module / ".bbtg" / "artifacts" / IN_PLACE / "result.json"
     old.parent.mkdir(parents=True)
     old.write_text("{}")
-    mp = _run(home, module, tmp_path / "out", tool="server-coverage")
-    assert json.loads((mp.parent / "bbtg/artifacts/server-coverage/result.json").read_text())["tool"]
+    mp = _run(home, module, tmp_path / "out", tool=IN_PLACE)
+    assert json.loads((mp.parent / f"bbtg/artifacts/{IN_PLACE}/result.json").read_text())["tool"]
     assert old.read_text() != "{}"  # a changed file that existed before stays in place
     assert bbtg.load_manifest(mp)["view"] == "in_place"
 
@@ -507,8 +520,8 @@ def test_change_outside_bbtg_fails_closed(home, module, tmp_path):
     assert not (module / "touched.txt").exists()  # it went into the read-only copy
 
 
-def test_server_coverage_may_write_the_tree(home, module, tmp_path):
-    mp = _run(home, module, tmp_path / "out", fake="touch-src", tool="server-coverage")
+def test_tree_writing_tool_may_write_the_tree(home, module, tmp_path, probes):
+    mp = _run(home, module, tmp_path / "out", fake="touch-src", tool=IN_PLACE)
     m = bbtg.load_manifest(mp)
     assert m["status"] == "ok" and m["tree_changes"] == ["touched.txt"]
     assert any("touched.txt" in w for w in m["warnings"])
@@ -555,34 +568,33 @@ def _victim(tmp_path: Path) -> Path:
     return victim
 
 
-@pytest.mark.parametrize("tool", ["dependency-map", "server-coverage", "triage-ci-failures"])
-def test_planted_bbtg_link_is_refused_before_the_run(home, module, tmp_path, tool):
+@pytest.mark.parametrize("tool", ["dependency-map", IN_PLACE])
+def test_planted_bbtg_link_is_refused_before_the_run(home, module, tmp_path, tool, probes):
     victim = _victim(tmp_path)
     (module / ".bbtg").symlink_to(victim)
-    args = ["analyze", "reports"] if tool == "triage-ci-failures" else []
     with pytest.raises(BbtgError, match=r"\.bbtg is a link"):
-        _run(home, module, tmp_path / "out", *args, tool=tool)
+        _run(home, module, tmp_path / "out", tool=tool)
     assert not (tmp_path / "out").exists()
     assert (victim / "artifacts" / "dependency-map" / "result.json").read_text() == "keep"
     assert sorted(p.name for p in victim.rglob("*")) == ["artifacts", "dependency-map",
                                                           "result.json"]
 
 
-def test_bbtg_link_to_home_is_refused(home, module, tmp_path):
+def test_bbtg_link_to_home_is_refused(home, module, tmp_path, probes):
     (module / ".bbtg").symlink_to(home)
     with pytest.raises(BbtgError, match=r"\.bbtg is a link"):
-        _run(home, module, tmp_path / "out", tool="server-coverage")
+        _run(home, module, tmp_path / "out", tool=IN_PLACE)
 
 
 @pytest.mark.parametrize("rel", ["artifacts", "artifacts/dependency-map",
                                  "artifacts/dependency-map/result.json"])
-def test_link_deeper_in_bbtg_is_refused(home, module, tmp_path, rel):
+def test_link_deeper_in_bbtg_is_refused(home, module, tmp_path, rel, probes):
     victim = _victim(tmp_path)
     link = module / ".bbtg" / rel
     link.parent.mkdir(parents=True, exist_ok=True)
     link.symlink_to(victim / rel)
     with pytest.raises(BbtgError, match=f"\\.bbtg/{rel} is a link"):
-        _run(home, module, tmp_path / "out", tool="server-coverage")
+        _run(home, module, tmp_path / "out", tool=IN_PLACE)
     assert (victim / "artifacts" / "dependency-map" / "result.json").read_text() == "keep"
 
 
@@ -597,8 +609,8 @@ def test_special_file_or_file_as_bbtg_is_refused(home, module, tmp_path):
         _run(home, module, tmp_path / "out")
 
 
-@pytest.mark.parametrize("tool", ["dependency-map", "server-coverage"])
-def test_tool_leaving_bbtg_as_a_link_fails(home, module, tmp_path, tool):
+@pytest.mark.parametrize("tool", ["dependency-map", IN_PLACE])
+def test_tool_leaving_bbtg_as_a_link_fails(home, module, tmp_path, tool, probes):
     victim = _victim(tmp_path)
     with pytest.raises(BbtgTreeModified, match=r"\.bbtg") as err:
         _run(home, module, tmp_path / "out", fake=f"replace-bbtg={victim}", tool=tool)
@@ -625,7 +637,7 @@ def test_out_dir_through_a_link_into_module_is_refused(home, module, tmp_path):
     for out in (tmp_path / "to-module" / "out", tmp_path / "to-repo" / "svc" / "out",
                 tmp_path / "to-repo" / "svc" / "a" / "b"):
         with pytest.raises(BbtgError, match="out_dir must be outside module_dir"):
-            _run(home, module, out, tool="server-coverage")
+            _run(home, module, out)
     assert sorted(p.name for p in module.iterdir()) == ["pom.xml", "src"]
 
 
@@ -664,25 +676,70 @@ def test_paths_are_resolved_through_links(home, module, tmp_path):
         _run(home, home.parent, tmp_path / "out3")
 
 
-def test_allowed_paths_may_not_reach_into_home(home, module, tmp_path):
-    with pytest.raises(BbtgError, match="allowed_paths"):
-        _run(home, module, tmp_path / "out", "--report-dir", str(home),
-             tool="assess-coverage", allowed_paths=[home])
-
-
-def test_path_argument_through_a_link_out_of_the_module_is_refused(home, module, tmp_path):
+@pytest.mark.parametrize("tool,opt", [("dependency-map", "--file"), (IN_PLACE, "--dir")])
+def test_path_argument_through_a_link_out_of_the_module_is_refused(home, module, tmp_path,
+                                                                   probes, tool, opt):
     (tmp_path / "secret").mkdir()
+    (tmp_path / "secret" / "A.java").write_text("class S {}\n")
     (module / "src" / "escape").symlink_to(tmp_path / "secret")
     with pytest.raises(BbtgError, match="outside the module"):
-        _run(home, module, tmp_path / "out", "--src-root", "src/escape")
+        _run(home, module, tmp_path / "out", opt, "src/escape/A.java", tool=tool)
+    assert not (tmp_path / "out").exists()
 
 
-def test_output_paths_must_stay_in_the_module(home, module, tmp_path):
-    reports = tmp_path / "reports"
-    reports.mkdir()
+def test_output_paths_cannot_be_given_re_review_probe_a(home, module, tmp_path):
+    """Re-review 2, probe (a): ``--output=../../<repo>/<mod>/out.json`` resolved
+    inside the real module but, from the view, wrote to ``$TMPDIR/<repo>/<mod>``.
+    Callers cannot pass an output path at all now, nor climb with ``..``."""
+    rel = f"../../{module.parent.name}/{module.name}"
+    stray = Path(runner.tempfile.gettempdir()) / module.parent.name / module.name
+    for tool, args in (("dependency-map", [f"--output={rel}/out.json"]),
+                       ("dependency-map", ["--file", f"{rel}/src/main/java/A.java"])):
+        with pytest.raises(BbtgError, match="not an allowed option|may not hold"):
+            _run(home, module, tmp_path / "out", *args, tool=tool)
+    assert not stray.exists()
+    assert not (tmp_path / "out").exists()
+
+
+def test_link_then_dotdot_in_place_re_review_probe_b(home, module, tmp_path, probes):
+    """Re-review 2, probe (b): with a link ``sub -> <elsewhere>/inner``,
+    ``sub/../x`` collapsed as text is ``<module>/x``, but the OS opens
+    ``<elsewhere>/x``. It is refused, and the check itself resolves links before
+    ``..`` (it does not collapse ``..`` as text)."""
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "inner").mkdir(parents=True)
+    (module / "sub").symlink_to(elsewhere / "inner")
+    with pytest.raises(BbtgError):
+        _run(home, module, tmp_path / "out", "--dir=sub/../x", tool=IN_PLACE)
     with pytest.raises(BbtgError, match="outside the module"):
-        _run(home, module, tmp_path / "out", "--file", "A.java", "--output", str(reports),
-             allowed_paths=[reports])
+        _run(home, module, tmp_path / "out", "--dir=sub/x", tool=IN_PLACE)
+    assert not (tmp_path / "out").exists() and sorted(os.listdir(elsewhere)) == ["inner"]
+    parsed = [("--dir", "sub/../x", runner.PATH)]
+    with pytest.raises(BbtgError, match="outside the module"):
+        runner._check_paths(IN_PLACE, parsed, module.resolve())
+    # without the link the same text stays inside
+    (module / "sub").unlink()
+    (module / "sub").mkdir()
+    runner._check_paths(IN_PLACE, parsed, module.resolve())
+
+
+def test_paths_are_checked_again_in_the_view(home, module, tmp_path, monkeypatch):
+    """The check runs against the directory the tool really runs in, after the
+    view is made: a link that appears only in the view is caught."""
+    (tmp_path / "secret").mkdir()
+    (tmp_path / "secret" / "A.java").write_text("class S {}\n")
+    copy = runner._copy_view
+
+    def planting_copy(src, dest):
+        n = copy(src, dest)
+        (dest / "src" / "esc").symlink_to(tmp_path / "secret")
+        return n
+
+    monkeypatch.setattr(runner, "_copy_view", planting_copy)
+    with pytest.raises(BbtgError, match="outside the module"):
+        _run(home, module, tmp_path / "out", "--file", "src/esc/A.java")
+    assert not (tmp_path / "out").exists()
+    assert not list(Path(runner.tempfile.gettempdir()).glob("agentic-bbtg-view-*/svc/src/esc"))
 
 
 # --- read-only view ------------------------------------------------------------------
@@ -696,12 +753,10 @@ def test_read_only_tools_never_write_the_module(home, module, tmp_path):
     assert not (module / ".bbtg").exists()
 
 
-def test_module_paths_point_into_the_view(home, module, tmp_path):
-    mp = _run(home, module, tmp_path / "out", f"--path={module}", tool="inspect-stack")
-    seen = _stdout(mp)
-    value = seen["argv"][0].split("=", 1)[1]
-    assert value == seen["cwd"] and value != str(module)
-    assert bbtg.load_manifest(mp)["argv"] == [f"--path={module}"]
+def test_relative_paths_are_passed_as_given(home, module, tmp_path):
+    mp = _run(home, module, tmp_path / "out", "--path=.", tool="inspect-stack")
+    assert _stdout(mp)["argv"] == ["--path=."]
+    assert bbtg.load_manifest(mp)["argv"] == ["--path=."]
 
 
 def test_write_to_the_real_module_is_caught(home, module, tmp_path):
@@ -773,6 +828,56 @@ def test_dirty_checkout_fails_closed(home, module, tmp_path, change):
     assert m["bbtg_dirty"] is True and any("uncommitted" in w for w in m["warnings"])
 
 
+@pytest.mark.parametrize("edit", ["a", "b"])
+def test_producer_depends_on_dirty_file_content(home, module, tmp_path, edit):
+    """Re-review 2, Minor 3: with on_dirty: warn, two different edits of the same
+    files give different producers (git status lists names only)."""
+    head = _git_home(home)
+    settings = _settings(home, expected_commit=head, on_dirty="warn")
+    script = home / TOOLS["dependency-map"].script
+    producers = []
+    for text in ("\n# edit one\n", "\n# edit two\n"):
+        script.write_text(FAKE_TOOL + text)
+        if edit == "b":
+            (home / "skills" / "common_lib" / "extra.py").write_text(text)
+        producers.append(bbtg.context_key("dependency-map", module, settings=settings)["producer"])
+        m = bbtg.load_manifest(_run(home, module, tmp_path / f"o{len(producers)}",
+                                    settings=settings))
+        assert m["context"]["producer"] == producers[-1] and m["bbtg_dirty"]
+    assert producers[0] != producers[1]
+    script.write_text(FAKE_TOOL)
+    if edit == "b":
+        (home / "skills" / "common_lib" / "extra.py").unlink()
+    clean = _settings(home, expected_commit=head)
+    assert bbtg.context_key("dependency-map", module, settings=clean)["producer"] not in producers
+
+
+def test_edit_of_a_dirty_file_during_a_run_fails(home, module, tmp_path):
+    head = _git_home(home)
+    extra = home / "skills" / "common_lib" / "extra.py"
+    extra.write_text("x = 1\n")
+    with pytest.raises(BbtgTreeModified, match="changed the bbtg checkout"):
+        _run(home, module, tmp_path / "out", fake=f"write={extra}",
+             settings=_settings(home, expected_commit=head, on_dirty="warn"))
+
+
+def test_checkout_changed_after_the_check_is_refused(home, module, tmp_path, monkeypatch):
+    head = _git_home(home)
+    extra = home / "skills" / "common_lib" / "extra.py"
+    extra.write_text("x = 1\n")
+    copy = runner._copy_view
+
+    def editing_copy(src, dest):
+        extra.write_text("x = 2\n")
+        return copy(src, dest)
+
+    monkeypatch.setattr(runner, "_copy_view", editing_copy)
+    with pytest.raises(BbtgError, match="changed after it was checked"):
+        _run(home, module, tmp_path / "out",
+             settings=_settings(home, expected_commit=head, on_dirty="warn"))
+    assert not (tmp_path / "out").exists()
+
+
 def test_write_into_the_checkout_during_a_run_fails(home, module, tmp_path):
     head = _git_home(home)
     with pytest.raises(BbtgTreeModified, match="changed the bbtg checkout"):
@@ -805,8 +910,8 @@ def test_context_entry_material(home, module, tmp_path):
             check_glob(g)
 
 
-def test_result_tools_have_no_context_entry(home, module, tmp_path):
-    for name in ("assess-coverage", "server-coverage", "troubleshoot-failures"):
+def test_result_tools_have_no_context_entry(home, module, tmp_path, probes):
+    for name in (RESULT, IN_PLACE):
         m = bbtg.load_manifest(_run(home, module, tmp_path / f"o-{name}", tool=name))
         assert m["context"] is None
 
@@ -842,11 +947,11 @@ def test_save_to_context_and_hit(home, module, tmp_path):
     assert "bbtg-dependency-map/stderr.txt" not in res.files
 
 
-def test_save_to_context_refuses_failed_or_result_runs(home, module, tmp_path):
+def test_save_to_context_refuses_failed_or_result_runs(home, module, tmp_path, probes):
     mp = _run(home, module, tmp_path / "out", fake="exit=2", check=False)
     with pytest.raises(BbtgError, match="status"):
         bbtg.save_to_context(mp, object(), run_id="r", base_commit="0" * 40)
-    mp = _run(home, module, tmp_path / "out2", tool="assess-coverage")
+    mp = _run(home, module, tmp_path / "out2", tool=RESULT)
     with pytest.raises(BbtgError, match="context"):
         bbtg.save_to_context(mp, object(), run_id="r", base_commit="0" * 40)
 
@@ -890,14 +995,33 @@ def test_producer_depends_on_module_content(home, module, tmp_path):
     assert len({a, b, c}) == 3
 
 
-def test_producer_depends_on_outside_inputs(home, module, tmp_path):
-    shared = tmp_path / "shared" / "java"
-    shared.mkdir(parents=True)
-    (shared / "S.java").write_text("class S {}\n")
-    a = _producer(home, module, tmp_path, "o1", "--src-root", str(shared), allowed_paths=[shared])
-    (shared / "S.java").write_text("class S { int y; }\n")
-    b = _producer(home, module, tmp_path, "o2", "--src-root", str(shared), allowed_paths=[shared])
-    assert a != b
+def test_producer_is_taken_over_the_view(home, module, tmp_path, monkeypatch):
+    """Re-review 2, Minor 4: the key digests the bytes the tool reads (the view
+    as made), not the module as it was before the lock and the copy."""
+    before = bbtg.context_key("dependency-map", module, settings=_settings(home))
+    copy = runner._copy_view
+
+    def changing_copy(src, dest):
+        n = copy(src, dest)
+        (dest / "src" / "main" / "java" / "A.java").write_text("class A { int seen; }\n")
+        return n
+
+    monkeypatch.setattr(runner, "_copy_view", changing_copy)
+    ran = bbtg.load_manifest(_run(home, module, tmp_path / "out"))["context"]["producer"]
+    monkeypatch.setattr(runner, "_copy_view", copy)
+    assert ran != before["producer"]
+    (module / "src" / "main" / "java" / "A.java").write_text("class A { int seen; }\n")
+    assert bbtg.context_key("dependency-map", module, settings=_settings(home))["producer"] == ran
+
+
+def test_links_and_git_left_out_of_the_view_do_not_change_the_key(home, module, tmp_path):
+    a = bbtg.context_key("dependency-map", module, settings=_settings(home))
+    (module / ".git").mkdir()
+    (module / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    (module / "src" / "hosts").symlink_to("/etc/hosts")
+    b = bbtg.context_key("dependency-map", module, settings=_settings(home))
+    assert a == b
+    assert bbtg.load_manifest(_run(home, module, tmp_path / "out"))["context"] == b
 
 
 def test_producer_depends_on_bbtg_commit(home, module, tmp_path):
@@ -911,12 +1035,12 @@ def test_producer_depends_on_bbtg_commit(home, module, tmp_path):
     assert first[:12] in a and second[:12] in b and a.split("#")[1] != b.split("#")[1]
 
 
-def test_context_key_matches_the_run(home, module, tmp_path):
+def test_context_key_matches_the_run(home, module, tmp_path, probes):
     args = ["--file", "src/main/java/A.java"]
     key = bbtg.context_key("dependency-map", module, args, settings=_settings(home))
     m = bbtg.load_manifest(_run(home, module, tmp_path / "out", *args))
     assert key == m["context"]
-    assert bbtg.context_key("assess-coverage", module, settings=_settings(home)) is None
+    assert bbtg.context_key(RESULT, module, settings=_settings(home)) is None
 
 
 def test_different_arguments_do_not_hit_each_other(home, module, tmp_path):
@@ -1040,8 +1164,7 @@ def test_real_checkout_has_every_tool(real_home):
         assert (home / tool.script).is_file(), tool.script
 
 
-SELFTESTS = ["common_lib", "dependency-map", "find-external-calls", "assess-coverage",
-             "server-coverage", "troubleshoot-failures"]
+SELFTESTS = ["common_lib", *TOOLS]
 
 
 @real
