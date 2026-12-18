@@ -294,6 +294,15 @@ class DecisionRecord:
     def __post_init__(self) -> None:
         if type(self.evidence_stats) is not EvidenceStats:
             raise TypeError("evidence_stats must be EvidenceStats")
+        # Spec 634: who confirmed decides whether the confirmation stands in
+        # for the two keys, so the recorded confirmer and the role used for
+        # confidence must be the same.
+        human_role = self.evidence_stats.human_role
+        recorded_role = (self.confirmed_by or {}).get("role")
+        if human_role != recorded_role:
+            raise ValueError(
+                "confirmed_by.role must match evidence_stats.human_role "
+                f"({recorded_role!r} != {human_role!r})")
 
     def confidence_under(self, policy: ConfidencePolicy) -> str:
         return confidence_from(self.evidence_stats, self.kind, policy)

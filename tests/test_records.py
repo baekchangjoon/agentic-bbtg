@@ -602,3 +602,32 @@ def test_rebuild_index_fails_closed(tmp_path):
     store = RefStore(str(tmp_path / "missing.git"), REF, tmp_path / "w")
     with pytest.raises(RecordWriteError):
         rebuild_index(store)
+
+
+# confirmed_by.role and evidence_stats.human_role must agree (spec 634):
+# otherwise an author-only confirmation could be recorded as a confirmer's.
+def _human_stats(role):
+    return EvidenceStats(basis=frozenset({"human"}), candidates=1, two_keys=False,
+                         human_role=role)
+
+
+def test_human_role_must_match_confirmed_by_role():
+    with pytest.raises(ValueError):
+        _record(evidence_stats=_human_stats("confirmer"),
+                confirmed_by={"account": "someone", "role": "author", "at": "2026-12-18T00:00:00Z"})
+
+
+def test_human_role_requires_confirmed_by():
+    with pytest.raises(ValueError):
+        _record(evidence_stats=_human_stats("confirmer"), confirmed_by={})
+
+
+def test_confirmed_by_without_human_basis_rejected():
+    with pytest.raises(ValueError):
+        _record(confirmed_by={"account": "someone", "role": "confirmer", "at": "2026-12-18T00:00:00Z"})
+
+
+def test_matching_human_role_accepted():
+    rec = _record(evidence_stats=_human_stats("author"),
+                  confirmed_by={"account": "someone", "role": "author", "at": "2026-12-18T00:00:00Z"})
+    assert rec.confirmed_by["role"] == "author"
