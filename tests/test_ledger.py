@@ -99,12 +99,14 @@ def test_reserve_over_limit_refused(bare_remote, tmp_path):
     refused = ledger.reserve("run-1", "usd", 2, ALL, trigger="pr")  # 6 > per_run 5
     assert isinstance(refused, ReserveRefused)
     assert refused.reason == "over-limit" and "per_run" in refused.detail
+    assert (refused.scope, refused.unit) == ("per_run", "usd")  # structured, not parsed
     # Another run is not held by run-1's per-run cap, but by the daily one.
     cfg = _cfg(daily=10)
     other = _ledger(bare_remote, tmp_path, "b", cfg)
     assert isinstance(other.reserve("run-2", "usd", 5, ALL, trigger="pr"), Reservation)
     refused = other.reserve("run-3", "usd", 2, ALL, trigger="pr")  # 4 + 5 + 2 > 10
     assert refused.reason == "over-limit" and "daily" in refused.detail
+    assert (refused.scope, refused.unit) == ("daily", "usd")
     assert sum(r["amount"] for r in _remote_reservations(bare_remote)) == 9
 
 
@@ -133,6 +135,7 @@ def test_credits_count_against_money_caps_when_rated(bare_remote, tmp_path):
     assert ledger.totals(day="2026-12-18") == {"usd": 2.0, "credits": 20.0}
     refused = ledger.reserve("run-2", "credits", 20, ALL, trigger="schedule")  # 4.0 usd > 3
     assert refused.reason == "over-limit" and "usd" in refused.detail
+    assert (refused.scope, refused.unit) == ("daily", "usd")  # credits counted as money
 
 
 def test_invalid_run_id_rejected(bare_remote, tmp_path):

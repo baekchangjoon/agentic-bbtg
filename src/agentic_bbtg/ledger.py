@@ -50,7 +50,7 @@ import uuid
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, NamedTuple
 
 from agentic_bbtg import schemas
 from agentic_bbtg.config.load import LoadedConfig, cap_key
@@ -143,13 +143,26 @@ class ReserveRefused:
     """A reservation was not granted; paid work must not start.
 
     ``reason`` is ``over-limit`` or ``ledger-unavailable``; ``detail`` says which cap
-    or which failure. ``pending`` is the reservation when it may have been written
-    anyway (push outcome unknown, or a withdrawal that could not be written).
+    or which failure, for people. ``pending`` is the reservation when it may have
+    been written anyway (push outcome unknown, or a withdrawal that could not be
+    written). For ``over-limit``, ``scope`` (``per_run``, ``daily`` or ``monthly``)
+    and ``unit`` (``usd`` or ``credits``; ``usd`` also when credits counted as
+    money) name the cap that refused; code reads these, never ``detail``.
     """
 
     reason: str
     detail: str = ""
     pending: Reservation | None = None
+    scope: str | None = None
+    unit: str | None = None
+
+
+class _Over(NamedTuple):
+    """The cap a reservation would exceed."""
+
+    scope: str
+    unit: str
+    detail: str
 
 
 Entries = tuple[Reservation, ...]
@@ -201,7 +214,7 @@ class Ledger:
         except LedgerUnavailable as exc:
             return ReserveRefused("ledger-unavailable", str(exc))
         if over:
-            return ReserveRefused("over-limit", over)
+            return ReserveRefused("over-limit", over.detail, scope=over.scope, unit=over.unit)
 
         try:
             self._write(run_id, lambda items: None if any(r.id == res.id for r in items)
@@ -215,15 +228,17 @@ class Ledger:
             if not any(r.id == res.id for r in after):  # landed, but read from a lagging copy
                 after += (res,)
             over = self._over_cap(after, res, trigger, self._now())
-            reason = "over-limit"
+            refused = (None if over is None else
+                       ReserveRefused("over-limit", over.detail, scope=over.scope,
+                                      unit=over.unit))
         except LedgerUnavailable as exc:
-            over, reason = str(exc), "ledger-unavailable"
-        if over:
+            refused = ReserveRefused("ledger-unavailable", str(exc))
+        if refused is not None:
             try:
                 self.release(res)
             except LedgerUnavailable:
-                return ReserveRefused(reason, over, pending=res)
-            return ReserveRefused(reason, over)
+                return replace(refused, pending=res)
+            return refused
         return res
 
     def settle(self, reservation: Reservation, actual: float) -> Reservation:
@@ -327,8 +342,8 @@ class Ledger:
         return 0.0
 
     def _over_cap(self, entries: Entries, new: Reservation, trigger: str | None,
-                  now: datetime) -> str:
-        """Which cap ``entries`` (including ``new``) exceed for ``new``'s scope, or ""."""
+                  now: datetime) -> _Over | None:
+        """Which cap ``entries`` (including ``new``) exceed for ``new``'s scope, if any."""
         units = [new.unit] + (["usd"] if new.unit == "credits" and self._rate > 0 else [])
         same = {
             "per_run": lambda r: r.run_id == new.run_id,
@@ -343,8 +358,9 @@ class Ledger:
                 used = sum(self._value(r, unit, now) for r in entries
                            if scope in r.scope and same[scope](r))
                 if used > caps[scope] + _EPS:
-                    return f"{scope} {unit} cap {caps[scope]:g} exceeded: {used:g}"
-        return ""
+                    return _Over(scope, unit,
+                                 f"{scope} {unit} cap {caps[scope]:g} exceeded: {used:g}")
+        return None
 
     def _store(self, ref: str) -> RefStore:
         with self._lock:

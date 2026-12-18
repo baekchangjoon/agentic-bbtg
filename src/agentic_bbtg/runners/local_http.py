@@ -70,6 +70,9 @@ class _Aborted(Exception):
 
 
 class LocalHttpRunner:
+    #: Token counts, priced in money by the budget (``budget.rates.tokens``).
+    metered_units = ("usd",)
+
     def __init__(self, base_url: str | None = None, model: str = "",
                  timeout: float = 120.0, response_format: str | None = None,
                  max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES) -> None:

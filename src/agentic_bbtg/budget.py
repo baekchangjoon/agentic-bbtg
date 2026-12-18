@@ -22,12 +22,21 @@ keeps the caps, the same way for every runner:
   the run's remaining time, and the lease less a margin (a tenth of it, at most
   five minutes, left for metering, cancel and settle). The next prompt gets a fresh
   reservation and lease, so a 240-minute run never outlives a 60-minute lease.
+* **Every metered unit is reserved.** A runner declares the units it meters
+  (``metered_units``: kiro ``credits``, local-http ``usd`` from tokens).
+  :class:`BudgetedRunner` refuses an estimate that leaves out one of them, so no
+  spend can bypass its caps (a cap of 0 included). A cost that still arrives in a
+  unit the prompt did not reserve is an overrun of a reservation of 0: the turn is
+  cut, the run stops and ``cap-reached`` material is recorded, since that spend
+  cannot be put on the ledger.
 * **Meter while it runs.** :meth:`Budget.on_usage` takes the turn's running usage
-  (runners that meter mid-turn send ``{"usage": {...}}`` progress events, which
+  (runners that meter mid-turn send the running-usage progress events of the
+  runner contract, :func:`~agentic_bbtg.runners.base.usage_event`, which
   :class:`BudgetedRunner` forwards). Past the reservation, or past the run's time,
-  it calls the cancel hook once (the runner's ``cancel``), so the overrun stays
-  within one metering interval. kiro meters only at the end of a turn: there the
-  per-turn reservation at the expected maximum is the bound.
+  it calls the cancel hook of the prompt in flight once (the prompting runner's
+  ``cancel``, given to :meth:`Budget.before_prompt`), so the overrun stays within
+  one metering interval. kiro meters only at the end of a turn: there the per-turn
+  reservation at the expected maximum is the bound.
 * **Settle.** :meth:`Budget.after_prompt` settles each reservation with what the
   turn cost. When the cost is not fully known (``Usage.complete`` false, or ``usd``
   with no token price for the model) the full reservation is charged, or the known
@@ -42,20 +51,23 @@ keeps the caps, the same way for every runner:
   run (``mode`` ``stopped``). The daily or monthly cap follows
   ``budget.on_exceed``: ``run-only`` (default) stops generation and judging but lets
   test execution go on (``mode`` ``run-only``); ``stop`` stops the run. A read cap
-  per prompt cancels that prompt only (the runner does it) and is recorded.
+  per prompt cancels that prompt only (the runner does it) and is recorded. The
+  run's read cap is passed on as the prompt's read limit, so the runner cancels
+  the prompt that reaches it; the run then switches to ``run-only`` (no more
+  prompts, test execution goes on).
 
 Every cap reached is kept as ``cap-reached`` record material in
 :attr:`Budget.materials` (deterministic kind; the pipeline writes the records).
 :meth:`Budget.summary` gives ``runs/<run-id>/cost.json``. A settle that cannot be
 written raises :class:`~agentic_bbtg.ledger.LedgerUnavailable` after stopping the
-run. Reservations a refused reserve may have written anyway are kept in
-:attr:`Budget.pending` (they expire with their lease).
+run. Reservations a refused reserve may have written anyway, and those a failed
+settle left unsettled, are kept in :attr:`Budget.pending` (they expire with their
+lease).
 """
 
 from __future__ import annotations
 
 import math
-import re
 import threading
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -65,13 +77,13 @@ from agentic_bbtg import schemas
 from agentic_bbtg.config.load import LoadedConfig, cap_key
 from agentic_bbtg.ledger import Ledger, LedgerUnavailable, Reservation, ReserveRefused
 from agentic_bbtg.runners.base import (ProgressCallback, Runner, RunnerError,
-                                       RunnerRequest, RunnerTurn, Usage)
+                                       RunnerRequest, RunnerTurn, Usage,
+                                       usage_from_event)
 
 MONEY_UNITS = ("usd", "credits")
 LEDGER_SCOPES = ("per_run", "daily", "monthly")
 MAX_LEASE_MARGIN_SEC = 300.0
 _EPS = 1e-9
-_REFUSAL = re.compile(r"^(per_run|daily|monthly) (usd|credits) cap ")
 _NOTHING = Usage(0.0, 0, 0, 0.0)
 
 
@@ -101,7 +113,10 @@ class PromptReservation:
 
     ledger_reservations: tuple[Reservation, ...]
     limits: Mapping[str, Any]
+    cancel: Callable[[], None] | None = field(default=None, compare=False)
     cut: list = field(default_factory=list, compare=False)  # set once the turn was cut
+    # Highest running cost seen per unit while metering (None: spent, amount unknown).
+    seen: dict = field(default_factory=dict, compare=False)
 
     def reserved(self, unit: str) -> float | None:
         for r in self.ledger_reservations:
@@ -146,7 +161,6 @@ class Budget:
         self._on_exceed = self._budget.get("on_exceed", "run-only")
         self._lock = threading.RLock()
         self._active: PromptReservation | None = None
-        self.cancel_hook: Callable[[], None] | None = None
         self.mode = "full"
         self.refusal: CapReached | None = None
         self.materials: list[dict] = []
@@ -216,8 +230,31 @@ class Budget:
                                            f"run time {limit:g}s reached", "stop"))
 
     # ------------------------------------------------------------ prompts
-    def before_prompt(self, estimate: Mapping[str, Any]) -> PromptReservation | CapReached:
+    def unreserved_units(self, estimate: Mapping[str, Any],
+                         metered_units: Any) -> list[str]:
+        """Units a runner meters (``metered_units``) that have a cap but that
+        ``estimate`` does not reserve. ValueError for a unit the budget cannot cap."""
+        amounts = _check_estimate(estimate)
+        if isinstance(metered_units, (str, bytes)) or not isinstance(
+                metered_units, (tuple, list, set, frozenset)):
+            raise ValueError(f"metered_units must be a sequence of units: {metered_units!r}")
+        missing = []
+        for unit in metered_units:
+            if unit not in MONEY_UNITS:
+                raise ValueError(f"runner meters a unit the budget cannot cap: {unit!r}")
+            capped = any(v is not None for v in self._money_caps(unit).values())
+            if capped and unit not in amounts and unit not in missing:
+                missing.append(unit)
+        return missing
+
+    def before_prompt(self, estimate: Mapping[str, Any], *,
+                      cancel: Callable[[], None] | None = None
+                      ) -> PromptReservation | CapReached:
         """Reserve ``estimate`` (expected maximum per unit) for the next prompt.
+
+        ``cancel`` stops the prompt in flight (the prompting runner's ``cancel``);
+        :meth:`on_usage` calls it when the turn has to be cut. It is kept with this
+        prompt only and dropped by :meth:`after_prompt`.
 
         Returns the reservation, or :class:`CapReached` when no prompt may be sent.
         One prompt at a time: :meth:`after_prompt` must come first.
@@ -263,7 +300,7 @@ class Budget:
             self.prompts += 1
             self._active = PromptReservation(
                 tuple(granted), {"read_requests_per_prompt": reads,
-                                 "prompt_timeout_sec": deadline})
+                                 "prompt_timeout_sec": deadline}, cancel=cancel)
             return self._active
 
     def _zero_cap(self, unit: str) -> CapReached | None:
@@ -298,8 +335,10 @@ class Budget:
     def _from_refusal(self, unit: str, amount: float, res: ReserveRefused) -> CapReached:
         if res.reason != "over-limit":
             return CapReached(unit, "ledger", None, None, f"{res.reason}: {res.detail}", "stop")
-        m = _REFUSAL.match(res.detail)
-        scope, cap_unit = (m.group(1), m.group(2)) if m else ("per_run", unit)
+        scope = getattr(res, "scope", None)
+        cap_unit = getattr(res, "unit", None)
+        if scope not in LEDGER_SCOPES or cap_unit not in MONEY_UNITS:
+            scope, cap_unit = "per_run", unit  # not stated: the stricter reading (stop)
         limit = self._money_caps(cap_unit)[scope]
         return self._scoped(cap_unit, scope, limit, None,
                             f"reserving {amount:g} {unit}: {res.detail}")
@@ -314,20 +353,45 @@ class Budget:
             cut: CapReached | None = None
             for r in active.ledger_reservations:
                 running = self._cost(usage, r.unit)
-                if running is not None and running > r.amount + _EPS:
+                if running is not None:
+                    active.seen[r.unit] = max(running, active.seen.get(r.unit) or 0.0)
+                if cut is None and running is not None and running > r.amount + _EPS:
                     cut = CapReached(r.unit, "reservation", r.amount, running,
                                      f"running {r.unit} {running:g} passed the reservation "
                                      f"{r.amount:g}; turn cancelled", "none")
-                    self._material(cut)
-                    break
-            if cut is None and self._elapsed() >= self._run_seconds():
+            for unit, amount in self._unreserved_spend(usage, active).items():
+                known = active.seen.get(unit)
+                active.seen[unit] = (None if amount is None and known is None
+                                     else max(amount or 0.0, known or 0.0))
+                if cut is None:
+                    cut = CapReached(unit, "reservation", 0, amount,
+                                     f"running {unit} {_fmt(amount)} with no {unit} "
+                                     "reserved; turn cancelled", "none")
+            if cut is not None:
+                self._material(cut)
+            elif self._elapsed() >= self._run_seconds():
                 cut = self.check_time()
             if cut is None:
                 return
             active.cut.append(cut)
-            hook = self.cancel_hook
+            hook = active.cancel
         if hook is not None:
             hook()
+
+    def _unreserved_spend(self, usage: Usage,
+                          active: PromptReservation) -> dict[str, float | None]:
+        """Cost ``usage`` reports in units ``active`` did not reserve (None: some
+        was spent, amount unknown, e.g. tokens with no price)."""
+        reserved = {r.unit for r in active.ledger_reservations}
+        out: dict[str, float | None] = {}
+        if "credits" not in reserved and usage.credits is not None and usage.credits > _EPS:
+            out["credits"] = float(usage.credits)
+        if "usd" not in reserved and ((usage.input_tokens or 0)
+                                      + (usage.output_tokens or 0)) > 0:
+            cost = self._cost(usage, "usd")
+            if cost is None or cost > _EPS:
+                out["usd"] = cost
+        return out
 
     def after_prompt(self, turn: RunnerTurn) -> None:
         """Settle the prompt's reservations with the turn's cost and count its reads.
@@ -341,16 +405,50 @@ class Budget:
                 raise RuntimeError("after_prompt without before_prompt")
             self._active = None
             usage = turn.usage if isinstance(turn.usage, Usage) else Usage.unknown()
+
+            reads = turn.read_requests if isinstance(turn.read_requests, int) else 0
+            self.read_requests += reads
+            limit = active.limits["read_requests_per_prompt"]
+            if reads > 0 and (reads > limit or (reads >= limit and turn.cancelled)):
+                self._material(CapReached("read_requests", "prompt", limit, reads,
+                                          f"prompt read cap {limit} reached; prompt "
+                                          "cancelled", "none"))
+            run_limit = int(self._limits["read_requests_per_run"])
+            if self.read_requests > 0 and self.read_requests >= run_limit:
+                self._refuse(CapReached("read_requests", "run", run_limit, self.read_requests,
+                                        f"run read cap {run_limit} reached; no more "
+                                        "prompts, test execution goes on", "run-only"))
+
+            # Spend in a unit no reservation covers cannot go on the ledger: stop.
+            unreserved = dict(self._unreserved_spend(usage, active))
+            for unit in MONEY_UNITS:
+                if unit in active.seen and all(r.unit != unit
+                                               for r in active.ledger_reservations):
+                    a, b = unreserved.get(unit), active.seen[unit]
+                    unreserved[unit] = None if a is None and b is None else max(a or 0.0,
+                                                                                b or 0.0)
+            for unit, amount in unreserved.items():
+                self.charged[unit] += amount or 0.0
+                self._refuse(CapReached(unit, "reservation", 0, amount,
+                                        f"turn cost {_fmt(amount)} {unit} with no {unit} "
+                                        "reserved; not on the ledger, run stopped", "stop"))
+
+            actuals = []
             for r in active.ledger_reservations:
                 cost = self._cost(usage, r.unit)
                 if usage.complete and cost is not None:
                     actual = cost
                 else:  # unknown: charge the reservation, or the known part if higher
                     actual = max(r.amount, cost or 0.0)
+                actual = max(actual, active.seen.get(r.unit) or 0.0)  # never below metered
+                actuals.append((r, actual))
+            for i, (r, actual) in enumerate(actuals):
                 try:
                     self._ledger.settle(r, actual)
                 except LedgerUnavailable as exc:
-                    self.charged[r.unit] += actual
+                    for left, amount in actuals[i:]:  # this one and the rest: unsettled
+                        self.charged[left.unit] += amount
+                        self.pending.append(left)
                     self._refuse(CapReached(r.unit, "ledger", None, None,
                                             f"settle failed: {exc}", "stop"))
                     raise
@@ -359,17 +457,6 @@ class Budget:
                     self._material(CapReached(r.unit, "reservation", r.amount, actual,
                                               f"turn cost {actual:g} {r.unit}, reserved "
                                               f"{r.amount:g}", "none"))
-            reads = turn.read_requests if isinstance(turn.read_requests, int) else 0
-            self.read_requests += reads
-            limit = active.limits["read_requests_per_prompt"]
-            if reads > 0 and reads >= limit:
-                self._material(CapReached("read_requests", "prompt", limit, reads,
-                                          f"prompt read cap {limit} reached; prompt "
-                                          "cancelled", "none"))
-            run_limit = int(self._limits["read_requests_per_run"])
-            if self.read_requests > 0 and self.read_requests >= run_limit:
-                self._refuse(CapReached("read_requests", "run", run_limit, self.read_requests,
-                                        f"run read cap {run_limit} reached", "stop"))
 
     def _cost(self, usage: Usage, unit: str) -> float | None:
         """Cost of ``usage`` in ``unit``, or None when it cannot be measured."""
@@ -410,27 +497,16 @@ class Budget:
             return doc
 
 
-def _event_usage(event: Any) -> Usage | None:
-    """The running usage in a progress event ``{"usage": {...}}``, if well formed."""
-    raw = event.get("usage") if isinstance(event, Mapping) else None
-    if not isinstance(raw, Mapping):
-        return None
-    try:
-        usage = Usage(credits=raw.get("credits"), input_tokens=raw.get("input_tokens"),
-                      output_tokens=raw.get("output_tokens"),
-                      seconds=float(raw.get("seconds") or 0.0),
-                      unknown_turns=int(raw.get("unknown_turns") or 0))
-    except (TypeError, ValueError):
-        return None
-    for v in (usage.credits, usage.input_tokens, usage.output_tokens):
-        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))
-                              or not math.isfinite(v) or v < 0):
-            return None
-    return usage
+def _fmt(amount: float | None) -> str:
+    return "of unknown amount" if amount is None else f"{amount:g}"
 
 
 class BudgetedRunner:
     """A runner whose every prompt is reserved, metered and settled by ``budget``.
+
+    ``estimate`` must reserve every unit the runner meters (``metered_units``)
+    that has a cap; otherwise ValueError, and nothing is sent. Several wrappers may
+    share one budget: each prompt's cut cancels the runner that is prompting.
 
     A refused reservation sends nothing: the inner runner is cancelled (sticky, so
     :func:`~agentic_bbtg.runners.base.ask_json` stops) and a cancelled turn of zero
@@ -438,10 +514,20 @@ class BudgetedRunner:
     """
 
     def __init__(self, runner: Runner, budget: Budget, estimate: Mapping[str, Any]) -> None:
+        self._estimate = _check_estimate(estimate)
+        metered = getattr(runner, "metered_units", None)
+        if metered is None:
+            raise ValueError("the runner does not declare metered_units")
+        missing = budget.unreserved_units(self._estimate, metered)
+        if missing:
+            raise ValueError(f"the estimate does not reserve {', '.join(missing)}, which "
+                             "the runner meters; its spend would escape the caps")
         self._runner = runner
         self._budget = budget
-        self._estimate = _check_estimate(estimate)
-        budget.cancel_hook = runner.cancel
+
+    @property
+    def metered_units(self) -> tuple[str, ...]:
+        return tuple(self._runner.metered_units)
 
     def start(self) -> None:
         self._runner.start()
@@ -463,7 +549,7 @@ class BudgetedRunner:
                on_progress: ProgressCallback | None = None) -> RunnerTurn:
         if self._runner.cancel_requested:  # sticky cancel: nothing to reserve or send
             return RunnerTurn(text="", usage=_NOTHING, cancelled=True)
-        res = self._budget.before_prompt(self._estimate)
+        res = self._budget.before_prompt(self._estimate, cancel=self._runner.cancel)
         if isinstance(res, CapReached):
             self._runner.cancel()
             return RunnerTurn(text="", usage=_NOTHING, cancelled=True)
@@ -473,7 +559,7 @@ class BudgetedRunner:
         budget = self._budget
 
         def progress(event: dict) -> None:
-            usage = _event_usage(event)
+            usage = usage_from_event(event)
             if usage is not None:
                 budget.on_usage(usage)
             if on_progress is not None:

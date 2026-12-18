@@ -91,6 +91,9 @@ def kiro_command(kiro: Mapping[str, Any]) -> list[str]:
 
 
 class KiroRunner(AcpRunner):
+    #: kiro reports credits (``_kiro.dev/metadata``) at the end of a turn.
+    metered_units = ("credits",)
+
     def __init__(self, cfg: Mapping[str, Any], *, cwd: str | os.PathLike | None = None,
                  on_block: BlockCallback | None = None,
                  cancel_grace_sec: float = DEFAULT_CANCEL_GRACE_SEC,

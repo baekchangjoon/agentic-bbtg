@@ -492,6 +492,9 @@ class AcpRunner:
     working directory, and the session's when the request has no snapshot.
     """
 
+    #: Turn cost comes as credits from the agent's metering messages.
+    metered_units = ("credits",)
+
     def __init__(self, command: Sequence[str], cwd: str | os.PathLike,
                  policy: PermissionPolicy | None = None, *,
                  on_block: BlockCallback | None = None,

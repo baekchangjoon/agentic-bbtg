@@ -35,6 +35,21 @@ the runner attaches it as ``RunnerError.usage`` when it knows it, and
 12) must read an incomplete total as "charge the reservation in full", never as
 the full cost.
 
+Metered units (:attr:`Runner.metered_units`): every runner declares the budget
+units its turns can cost, ``credits`` (kiro) or ``usd`` (priced from tokens:
+local-http). The budget refuses an estimate that does not reserve each of them,
+and treats a cost reported in a unit it did not reserve as an overrun.
+
+Running metering (:func:`usage_event`): a runner that learns the cost while a
+turn is still running passes ``{"usage": {...}}`` progress events to
+``on_progress``. The value holds the fields of :class:`Usage` (``credits``,
+``input_tokens``, ``output_tokens``, ``seconds``, ``unknown_turns``) and is
+**cumulative**: the turn's total so far, never a delta since the last event.
+The budget compares it with the prompt's reservation and cancels the turn once
+it passes, so the overrun stays within one metering interval. Runners that
+meter only at the end of a turn (kiro, local-http today) send none; their
+bound is the per-turn reservation.
+
 Cancel is sticky: after :meth:`Runner.cancel` the runner sends no more prompts
 (``prompt`` returns a cancelled turn at once, and :func:`ask_json` checks
 ``cancel_requested`` before every attempt and returns ``Abandoned("cancelled")``)
@@ -141,6 +156,38 @@ class Usage:
                      unknown_turns=sum(u.unknown_turns for u in items))
 
 
+USAGE_EVENT_KEY = "usage"
+_USAGE_COUNTS = ("credits", "input_tokens", "output_tokens")
+
+
+def usage_event(usage: Usage) -> dict:
+    """The progress event that reports a turn's running usage (cumulative)."""
+    return {USAGE_EVENT_KEY: asdict(usage)}
+
+
+def usage_from_event(event: Any) -> Usage | None:
+    """The running usage in a progress event, or None when ``event`` is not a
+    well-formed usage event (callers ignore those)."""
+    raw = event.get(USAGE_EVENT_KEY) if isinstance(event, Mapping) else None
+    if not isinstance(raw, Mapping):
+        return None
+    values = {}
+    for name in _USAGE_COUNTS:
+        v = raw.get(name)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))
+                              or not math.isfinite(v) or v < 0):
+            return None
+        values[name] = v
+    seconds, unknown = raw.get("seconds") or 0.0, raw.get("unknown_turns") or 0
+    if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
+            or not math.isfinite(seconds) or seconds < 0
+            or isinstance(unknown, bool) or not isinstance(unknown, int) or unknown < 0):
+        return None
+    return Usage(credits=values["credits"], input_tokens=values["input_tokens"],
+                 output_tokens=values["output_tokens"], seconds=float(seconds),
+                 unknown_turns=unknown)
+
+
 @dataclass(frozen=True)
 class RunnerRequest:
     """One job for one prompt (schema ``runner-request``)."""
@@ -191,6 +238,9 @@ class RunnerTurn:
 
 class Runner(Protocol):
     """A model runtime behind the contract. Implementations: fake, local-http, kiro."""
+
+    #: Budget units a turn can cost (``"credits"``, ``"usd"``); see the module notes.
+    metered_units: tuple[str, ...]
 
     def start(self) -> None:
         """Get ready; also clears a previous cancel."""

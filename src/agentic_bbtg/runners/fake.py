@@ -14,7 +14,9 @@ until :meth:`reset_cancel` or :meth:`start`.
 
 Every request sent is kept in ``requests``. A prompt past the end of the script,
 or after :meth:`close`, raises :class:`RunnerError`. ``progress`` events, if
-given, are passed to ``on_progress`` at the start of every prompt.
+given, are passed to ``on_progress`` at the start of every prompt; a
+:class:`Usage` entry is sent as a running-usage event (:func:`usage_event`).
+``metered_units`` is what the fake declares it meters (none by default).
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ import threading
 from typing import Callable
 
 from agentic_bbtg.runners.base import (ProgressCallback, RunnerError,
-                                       RunnerRequest, RunnerTurn, Usage)
+                                       RunnerRequest, RunnerTurn, Usage, usage_event)
 
 _WAIT_LIMIT_SEC = 30  # a wait_for_cancel entry nobody cancels fails the test
 
@@ -42,7 +44,9 @@ class FakeRunner:
     def __init__(self, script: list[ScriptEntry],
                  usage: Usage = Usage(credits=0.0, input_tokens=0, output_tokens=0,
                                       seconds=0.0),
-                 progress: list[dict] | None = None) -> None:
+                 progress: list[dict | Usage] | None = None,
+                 metered_units: tuple[str, ...] = ()) -> None:
+        self.metered_units = tuple(metered_units)
         self._script = list(script)
         self._usage = usage
         self._progress = list(progress or [])
@@ -78,7 +82,8 @@ class FakeRunner:
         try:
             if on_progress is not None:
                 for event in self._progress:
-                    on_progress(dict(event))
+                    on_progress(usage_event(event) if isinstance(event, Usage)
+                                else dict(event))
             if entry is FakeRunner.wait_for_cancel:
                 if not self._cancel.wait(_WAIT_LIMIT_SEC):
                     raise RunnerError("fake runner waited for a cancel that never came")

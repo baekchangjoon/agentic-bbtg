@@ -354,3 +354,17 @@ def test_usage_without_reported_cost_is_not_complete():
     assert _U(0.5, None, None, 1.0).complete
     assert not _U(0.5, None, None, 1.0, unknown_turns=1).complete
     assert _U.total([]).complete
+
+
+def test_usage_event_is_the_contract_for_running_metering():
+    from agentic_bbtg.runners.base import USAGE_EVENT_KEY, usage_event, usage_from_event
+    u = Usage(credits=1.5, input_tokens=10, output_tokens=None, seconds=2.0)
+    event = usage_event(u)
+    assert set(event) == {USAGE_EVENT_KEY} == {"usage"}
+    assert usage_from_event(event) == u
+    assert usage_from_event(usage_event(Usage.unknown(3.0))) == Usage.unknown(3.0)
+    # Not a usage event, or malformed: None (the budget ignores it).
+    for bad in ({}, {"usage": 3}, {"usage": {"credits": -1}}, {"usage": {"credits": "x"}},
+                {"usage": {"input_tokens": float("inf")}}, {"usage": {"credits": True}},
+                {"phase": "x"}, None):
+        assert usage_from_event(bad) is None, bad

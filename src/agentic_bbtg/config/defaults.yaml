@@ -51,7 +51,7 @@ budget:
     push_retries: 20            # 비교 후 교체 push 재시도 횟수. 모두 실패하면 예약 실패, 돈 드는 일 시작 안 함
   rates:
     kiro_credit: 0              # 크레딧당 금액. 0이면 kiro 경로는 크레딧·시간 상한만 건다
-    tokens: {}                  # 모델별 입력·출력 토큰 단가
+    tokens: {}                  # 모델별 입력·출력 토큰 단가. 토큰 1개당 금액(budget.currency)
     gpu_second: 0               # 로컬 LLM
 limits:
   prompts_per_run: 40

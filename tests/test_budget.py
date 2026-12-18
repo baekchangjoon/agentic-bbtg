@@ -23,11 +23,13 @@ import pytest
 from agentic_bbtg import schemas
 from agentic_bbtg.budget import Budget, BudgetedRunner, CapReached, PromptReservation
 from agentic_bbtg.config.load import load_defaults
-from agentic_bbtg.ledger import RUNS_PREFIX, Ledger, LedgerUnavailable
+from agentic_bbtg.ledger import RUNS_PREFIX, Ledger, LedgerUnavailable, ReserveRefused
 from agentic_bbtg.runners.base import (Abandoned, JsonResult, RunnerError,
-                                       RunnerRequest, RunnerTurn, Usage, ask_json)
+                                       RunnerRequest, RunnerTurn, Usage, ask_json,
+                                       usage_event)
 from agentic_bbtg.runners.fake import FakeRunner
 from agentic_bbtg.runners.kiro import KiroRunner
+from agentic_bbtg.runners.local_http import LocalHttpRunner
 
 T0 = datetime(2026, 12, 18, 10, 0, tzinfo=timezone.utc)
 FAKE_ACP = str(Path(__file__).with_name("fake_acp_agent.py"))
@@ -105,7 +107,7 @@ class StreamingRunner(FakeRunner):
     """
 
     def __init__(self, step: float, unit: str = "credits", max_events: int = 1000):
-        super().__init__([])
+        super().__init__([], metered_units=(unit,))
         self.step, self.unit, self.max_events = step, unit, max_events
         self.events = 0
 
@@ -125,7 +127,7 @@ class StreamingRunner(FakeRunner):
             n += 1
             self.events = n
             if on_progress is not None:
-                on_progress({"usage": self._running(n).__dict__})
+                on_progress(usage_event(self._running(n)))
         return RunnerTurn(text="", usage=self._running(n), cancelled=self.cancel_requested)
 
 
@@ -220,7 +222,22 @@ def test_read_request_caps(bare_remote, tmp_path):
     cap = budget.before_prompt({"credits": 1})
     assert isinstance(cap, CapReached)
     assert (cap.unit, cap.scope, cap.limit, cap.used) == ("read_requests", "run", 300, 300)
-    assert budget.mode == "stopped" and budget.summary()["totals"]["read_requests"] == 300
+    # Ruling: the run read cap ends prompting but test execution goes on (run-only).
+    assert cap.effect == "run-only" and budget.mode == "run-only"
+    assert not budget.agent_allowed and budget.tests_allowed
+    assert budget.materials[-1]["effect"] == "run-only"
+    assert budget.summary()["totals"]["read_requests"] == 300
+    assert budget.summary()["cap_reached"] == "read_requests"
+
+
+def test_prompt_using_exactly_its_reads_is_not_a_cut(bare_remote, tmp_path):
+    budget, _ = _make(bare_remote, tmp_path)  # 30 per prompt
+    budget.before_prompt({"credits": 1})
+    budget.after_prompt(_turn(0.1, reads=30))  # finished normally with 30 reads
+    assert budget.materials == []
+    budget.before_prompt({"credits": 1})
+    budget.after_prompt(_turn(0.1, reads=30, cancelled=True))  # cut at the cap
+    assert [(m["unit"], m["scope"]) for m in budget.materials] == [("read_requests", "prompt")]
 
 
 def test_run_timeout(bare_remote, tmp_path):
@@ -465,9 +482,8 @@ def test_invalid_estimate_rejected(estimate):
 def test_metering_past_run_time_cuts_turn(bare_remote, tmp_path):
     clock = Clock()
     budget, _ = _make(bare_remote, tmp_path, clock=clock)
-    budget.before_prompt({"credits": 50})
     cancels = []
-    budget.cancel_hook = lambda: cancels.append(1)
+    budget.before_prompt({"credits": 50}, cancel=lambda: cancels.append(1))
     clock.advance(minutes=31)
     budget.on_usage(Usage(1.0, None, None, 5.0))
     budget.on_usage(Usage(2.0, None, None, 6.0))
@@ -494,9 +510,8 @@ def test_summary_is_cost_json(bare_remote, tmp_path):
 
 def test_concurrent_metering_cancels_once(bare_remote, tmp_path):
     budget, _ = _make(bare_remote, tmp_path)
-    budget.before_prompt({"credits": 1})
     cancels = []
-    budget.cancel_hook = lambda: cancels.append(1)
+    budget.before_prompt({"credits": 1}, cancel=lambda: cancels.append(1))
     threads = [threading.Thread(target=budget.on_usage, args=(Usage(2.0, None, None, 1.0),))
                for _ in range(8)]
     for t in threads:
@@ -504,3 +519,135 @@ def test_concurrent_metering_cancels_once(bare_remote, tmp_path):
     for t in threads:
         t.join()
     assert cancels == [1]
+
+
+# ------------------------------------------------------------ review fix round 1
+def _kiro_runner(tmp_path: Path) -> KiroRunner:
+    cfg = _cfg(runtime__runners__kiro__command=[str(tmp_path / "kiro-cli"), "acp"])
+    return KiroRunner(cfg, cwd=tmp_path)  # not started: nothing runs
+
+
+def test_runners_declare_metered_units(tmp_path):
+    assert _kiro_runner(tmp_path).metered_units == ("credits",)
+    assert LocalHttpRunner("http://127.0.0.1:9", model="m").metered_units == ("usd",)
+    assert FakeRunner([]).metered_units == ()
+
+
+def test_estimate_must_reserve_every_metered_unit(bare_remote, tmp_path):
+    budget, _ = _make(bare_remote, tmp_path)
+    # kiro meters credits: an estimate in usd only would let credits escape the caps.
+    with pytest.raises(ValueError, match="credits"):
+        BudgetedRunner(_kiro_runner(tmp_path), budget, {"usd": 1})
+    with pytest.raises(ValueError, match="usd"):
+        BudgetedRunner(LocalHttpRunner("http://127.0.0.1:9", model="m"), budget,
+                       {"credits": 1})
+    BudgetedRunner(_kiro_runner(tmp_path), budget, {"credits": 1, "usd": 1})  # fine
+
+    class Undeclared:  # a runner that does not say what it meters is refused
+        def cancel(self):
+            pass
+
+    with pytest.raises(ValueError, match="metered_units"):
+        BudgetedRunner(Undeclared(), budget, {"credits": 1})
+
+    # A credits cap of 0 with a credits-metering runner sends nothing: the estimate
+    # must name credits, and then the 0 cap refuses the prompt.
+    budget, _ = _make(bare_remote, tmp_path, _cfg(budget__credits__per_run__pr=0),
+                      run_id="run-2")
+    fake = FakeRunner([ANSWER], metered_units=("credits",))
+    with pytest.raises(ValueError):
+        BudgetedRunner(fake, budget, {"usd": 1})
+    result = ask_json(BudgetedRunner(fake, budget, {"credits": 1}), _req())
+    assert isinstance(result, Abandoned) and fake.requests == []
+    assert (budget.refusal.unit, budget.refusal.scope) == ("credits", "run")
+    assert _entries(bare_remote) == []
+
+
+def test_usage_in_unreserved_unit_is_an_overrun(bare_remote, tmp_path):
+    # After the prompt: credits came back on a usd-only reservation. The spend cannot
+    # be put on the ledger, so it is recorded and the run stops.
+    budget, _ = _make(bare_remote, tmp_path)
+    fake = FakeRunner([ANSWER], usage=_turn(3.0).usage)  # declares nothing
+    assert isinstance(ask_json(BudgetedRunner(fake, budget, {"usd": 1}), _req()), JsonResult)
+    assert budget.mode == "stopped" and not budget.tests_allowed
+    (m,) = budget.materials
+    assert (m["unit"], m["scope"], m["limit"], m["used"], m["effect"]) == \
+        ("credits", "reservation", 0, 3.0, "stop")
+    assert budget.summary()["totals"]["credits"] == 3.0
+    assert isinstance(budget.before_prompt({"usd": 1}), CapReached)
+
+    # While the turn runs: a running credits report cuts the turn at once.
+    budget, _ = _make(bare_remote, tmp_path, run_id="run-2")
+    running = Usage(credits=2.0, input_tokens=None, output_tokens=None, seconds=1.0)
+    fake = FakeRunner([FakeRunner.wait_for_cancel], progress=[running])
+    result = ask_json(BudgetedRunner(fake, budget, {"usd": 1}), _req())
+    assert isinstance(result, Abandoned) and result.reason == "cancelled"
+    assert fake.cancel_calls == 1
+    assert [(m["unit"], m["effect"]) for m in budget.materials][0] == ("credits", "none")
+    assert budget.mode == "stopped"
+
+    # Tokens on a credits-only reservation: usd spend (here of unknown amount, no
+    # price) that no reservation covers.
+    budget, _ = _make(bare_remote, tmp_path, run_id="run-3")
+    budget.before_prompt({"credits": 1})
+    budget.after_prompt(_turn(0.5, input_tokens=10, output_tokens=0))
+    assert budget.mode == "stopped"
+    assert (budget.refusal.unit, budget.refusal.scope) == ("usd", "reservation")
+    # Zero usage in an unreserved unit is no spend.
+    budget, _ = _make(bare_remote, tmp_path, run_id="run-4")
+    budget.before_prompt({"credits": 1})
+    budget.after_prompt(_turn(0.5, input_tokens=0, output_tokens=0))
+    assert budget.mode == "full" and budget.materials == []
+
+
+def test_cancel_hook_follows_the_prompting_runner(bare_remote, tmp_path):
+    budget, ledger = _make(bare_remote, tmp_path)
+    stream = StreamingRunner(3.0)
+    first = BudgetedRunner(stream, budget, {"credits": 5})
+    other = FakeRunner([ANSWER])
+    BudgetedRunner(other, budget, {"credits": 1})  # built last, on the same budget
+    turn = first.prompt(_req())
+    assert turn.cancelled
+    assert stream.cancel_calls == 1 and other.cancel_calls == 0
+    assert stream.events == 2  # 3, then 6 > 5: cut at the first event past it
+    # Cleared after the prompt: late metering cancels nobody.
+    budget.on_usage(Usage(99.0, None, None, 1.0))
+    assert stream.cancel_calls == 1 and other.cancel_calls == 0
+
+
+class _StubLedger:
+    def __init__(self, refused: ReserveRefused):
+        self.refused = refused
+
+    def reserve(self, *a, **kw):
+        return self.refused
+
+    def release(self, r):
+        pass
+
+
+@pytest.mark.parametrize("refused, scope, effect", [
+    (ReserveRefused("over-limit", "free text", scope="daily", unit="credits"),
+     "daily", "run-only"),
+    (ReserveRefused("over-limit", "free text", scope="monthly", unit="credits"),
+     "monthly", "run-only"),
+    (ReserveRefused("over-limit", "free text", scope="per_run", unit="credits"),
+     "run", "stop"),
+    # No structured fields: the stricter reading (per-run, stop), whatever the text.
+    (ReserveRefused("over-limit", "daily credits cap 10 exceeded: 11"), "run", "stop"),
+])
+def test_refusal_scope_read_from_structured_fields(refused, scope, effect):
+    budget = Budget("run-1", "schedule", _cfg(), _StubLedger(refused), Clock())
+    cap = budget.before_prompt({"credits": 1})
+    assert (cap.unit, cap.scope, cap.effect) == ("credits", scope, effect)
+
+
+def test_failed_multi_unit_settle_leaves_reservations_pending(bare_remote, tmp_path):
+    budget, _ = _make(bare_remote, tmp_path)
+    res = budget.before_prompt({"usd": 1, "credits": 2})
+    _reject_pushes(bare_remote)
+    with pytest.raises(LedgerUnavailable):
+        budget.after_prompt(_turn(1.0))
+    assert sorted(r.id for r in budget.pending) == \
+        sorted(r.id for r in res.ledger_reservations)
+    assert budget.mode == "stopped"

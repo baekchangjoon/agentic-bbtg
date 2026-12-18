@@ -83,3 +83,15 @@ def test_waited_cancel_has_unknown_cost():
     runner.cancel()
     worker.join(2)
     assert not out["t"].usage.complete
+
+
+def test_metered_units_configurable_and_usage_events():
+    from agentic_bbtg.runners.base import usage_from_event
+    assert FakeRunner([]).metered_units == ()
+    assert FakeRunner([], metered_units=("credits",)).metered_units == ("credits",)
+    running = Usage(credits=2.0, input_tokens=None, output_tokens=None, seconds=1.0)
+    seen = []
+    FakeRunner(["{}"], progress=[running]).prompt(
+        RunnerRequest(task_kind="t", schema_name="jira-cursor", instructions="x", inputs={}),
+        seen.append)
+    assert [usage_from_event(e) for e in seen] == [running]

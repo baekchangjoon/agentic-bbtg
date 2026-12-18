@@ -83,7 +83,7 @@
           "properties": {
             "kiro_credit": {"$ref": "#/$defs/amount"},
             "tokens": {
-              "description": "Per-model token prices.",
+              "description": "Per-model token prices: amount per token in budget.currency.",
               "type": "object",
               "additionalProperties": {
                 "type": "object",
