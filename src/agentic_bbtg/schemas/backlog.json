@@ -29,6 +29,10 @@
         "description": "run_id of the last run that touched this item.",
         "type": "string",
         "minLength": 1
+      },
+      "origin": {
+        "description": "Optional, augment only: the rule-table slot the deferred work returns to (drop = coverage-drop augment; below-target and input-combo = the below-80% slot). Absent means below-target.",
+        "enum": ["drop", "below-target", "input-combo"]
       }
     }
   }

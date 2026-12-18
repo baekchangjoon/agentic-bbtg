@@ -458,6 +458,16 @@ def test_backlog_reason_out_of_enum():
     _raises("backlog", [{**BACKLOG_ITEM, "reason": "bored"}], "/0/reason")
 
 
+@pytest.mark.parametrize("origin", ["drop", "below-target", "input-combo"])
+def test_backlog_augment_origin_accepted(origin):
+    # Optional: which augment slot a deferred augment goes back to (Task 14).
+    schemas.validate("backlog", [{**BACKLOG_ITEM, "kind": "augment", "origin": origin}])
+
+
+def test_backlog_origin_out_of_enum():
+    _raises("backlog", [{**BACKLOG_ITEM, "origin": "elsewhere"}], "/0/origin")
+
+
 @pytest.mark.parametrize("field", list(BACKLOG_ITEM))
 def test_backlog_item_missing_field(field):
     bad = dict(BACKLOG_ITEM)
