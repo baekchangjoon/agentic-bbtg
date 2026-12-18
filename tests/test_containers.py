@@ -335,6 +335,12 @@ def _sidecar_run(plan):
     return argv
 
 
+@pytest.mark.parametrize("mode", ["rootless", "sysbox", "privileged"])
+def test_sidecar_dns_goes_nowhere(state, mode):
+    """Containers the sidecar daemon starts inherit its resolver: no DNS out."""
+    assert flag_values(_sidecar_run(sidecar(state, mode)), "--dns") == [C.BLACKHOLE_DNS]
+
+
 def test_sidecar_modes(state):
     rootless = _sidecar_run(sidecar(state, "rootless"))
     sysbox = _sidecar_run(sidecar(state, "sysbox"))
@@ -1700,7 +1706,11 @@ def test_argv_backstop_required_flags_in_equals_form():
     C._check_argv(argv, "agent", None)
 
 
-@pytest.mark.parametrize("root", ["/run/user/1000/agentic-bbtg", "/dev/shm/agentic-bbtg-1000"])
+_UID = os.getuid()
+_OTHER = _UID + 1
+
+
+@pytest.mark.parametrize("root", [f"/run/user/{_UID}/agentic-bbtg", f"/dev/shm/agentic-bbtg-{_UID}"])
 def test_default_state_roots_pass_the_bind_check(snap, work, root):
     """The proxy config and settings.xml mounts come from the default roots."""
     agent(snap, Path(root))
@@ -1708,9 +1718,11 @@ def test_default_state_roots_pass_the_bind_check(snap, work, root):
     sidecar(Path(root), "sysbox", registry_hosts=["registry-1.docker.io"], proxy_image=PROXY_IMG)
 
 
-@pytest.mark.parametrize("src", ["/run/user/1000", "/run/user/1000/agentic-bbtg", "/dev/shm",
-                                 "/dev/shm/agentic-bbtg-1000", "/run/user/1000/docker.sock",
-                                 "/run/user/1000/other/x", "/dev/shm/other/x"])
+@pytest.mark.parametrize("src", [f"/run/user/{_UID}", f"/run/user/{_UID}/agentic-bbtg", "/dev/shm",
+                                 f"/dev/shm/agentic-bbtg-{_UID}", f"/run/user/{_UID}/docker.sock",
+                                 f"/run/user/{_UID}/other/x", "/dev/shm/other/x",
+                                 f"/run/user/{_OTHER}/agentic-bbtg/run-x",
+                                 f"/dev/shm/agentic-bbtg-{_OTHER}/run-x"])
 def test_own_state_exemption_is_narrow(snap, state, src):
     with pytest.raises(ContainerError):
         C._check_argv(_agent_argv_with(snap, state, "-v", f"{src}:/h"), "agent", None)

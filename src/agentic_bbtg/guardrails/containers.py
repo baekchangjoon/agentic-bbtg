@@ -278,8 +278,11 @@ def _check_place(real: str, raw: str, what: str) -> None:
 # /dev/shm, which the system-place check refuses. A bind source strictly below
 # such a root is this tool's own per-run directory and is allowed; the roots
 # themselves, and anything else under /run or /dev, are not.
-_OWN_STATE_PLACE = re.compile(
-    r"/(run/user/[0-9]+/agentic-bbtg|dev/shm/agentic-bbtg-[0-9]+)/[^/]+(/.*)?")
+def _own_state_place() -> "re.Pattern[str]":
+    """This user's own state roots only (another uid's root is not ours)."""
+    uid = os.getuid()
+    return re.compile(
+        rf"/(run/user/{uid}/agentic-bbtg|dev/shm/agentic-bbtg-{uid})/[^/]+(/.*)?")
 
 
 def _check_mount_source(src: str, what: str) -> None:
@@ -288,7 +291,7 @@ def _check_mount_source(src: str, what: str) -> None:
         if _PATH_BAD.search(src):
             raise ContainerError(f"{what}: bind source has ',' or control characters")
         real = os.path.realpath(src)
-        if _OWN_STATE_PLACE.fullmatch(real) and ".." not in real.split("/"):
+        if _own_state_place().fullmatch(real) and ".." not in real.split("/"):
             return
         _check_place(real, src, what)
     elif not src.startswith(PREFIX + "-"):
@@ -740,7 +743,7 @@ class ContainerPlan:
         argv = _check_argv(
             ["docker", "run", "--detach", "--name", name, *n.labels("sidecar"),
              "--hostname", n.sidecar_alias, "--network", n.test_net,
-             "--network-alias", n.sidecar_alias, *mode_args,
+             "--network-alias", n.sidecar_alias, "--dns", BLACKHOLE_DNS, *mode_args,
              "--volume", f"{n.certs}:{CERTS_MOUNT}", *_env_args(env, "sidecar"), image],
             "sidecar", mode)
         steps.append(Step("docker", argv))
