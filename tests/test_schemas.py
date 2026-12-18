@@ -449,8 +449,10 @@ def test_backlog_item_passes():
     schemas.validate("backlog", [])
 
 
-@pytest.mark.parametrize("reason", ["budget", "cap", "failed"])
+@pytest.mark.parametrize("reason", ["budget", "cap", "failed", "instruction-scope"])
 def test_backlog_reasons_accepted(reason):
+    # instruction-scope (Task 14 fix): first-adoption targets left out because
+    # an accepted instruction set this run's scope (row 83).
     schemas.validate("backlog", [{**BACKLOG_ITEM, "reason": reason}])
 
 
@@ -738,6 +740,9 @@ def test_plan():
     schemas.validate("plan", PLAN)
     _raises("plan", {**PLAN, "actions": [{**PLAN["actions"][0], "rank": 0}]}, "/actions/0/rank")
     _raises("plan", {**PLAN, "backlog": [{**PLAN["backlog"][0], "reason": "x"}]}, "/backlog/0/reason")
+    schemas.validate("plan", {**PLAN, "backlog": [{**PLAN["backlog"][0], "reason": "instruction-scope"}]})
+    schemas.validate("plan", {**PLAN, "backlog": [{**PLAN["backlog"][0], "kind": "augment", "origin": "drop"}]})
+    _raises("plan", {**PLAN, "backlog": [{**PLAN["backlog"][0], "origin": "x"}]}, "/backlog/0/origin")
 
 
 GATES = {

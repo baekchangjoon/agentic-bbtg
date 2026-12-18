@@ -207,7 +207,119 @@ def test_accepted_instruction_scope_replaces_first_adoption_scope():
     plan = _plan(data, ctx, {"triggers": {"trust": {"instructors": ["instructor-a"]}}})
     gen = [r for r in plan.ranks if r.kind == "generate"]
     assert [list(r.targets) for r in gen] == [["GET /vets"]]
+    # Row 83: the instruction sets this run's scope; the first-adoption targets
+    # it displaces are kept in the backlog, in hotspot order, not lost.
+    assert [(b.target, b.kind, b.reason) for b in plan.backlog] == [
+        ("POST /owners/{id}/pets", "generate", "instruction-scope"),
+        ("PUT /owners/{id}", "generate", "instruction-scope"),
+        ("GET /owners", "generate", "instruction-scope"),
+    ]
+
+
+def _trusted(kind: str, targets: list[str]) -> dict:
+    return {
+        "author": "instructor-a", "text": "x",
+        "request": {"kind": kind, "targets": targets}, "exceeds_limits": False,
+    }
+
+
+TRUST = {"triggers": {"trust": {"instructors": ["instructor-a"]}}}
+
+
+@pytest.mark.parametrize("prefix", ["04", "06"])
+def test_unrelated_generate_instruction_keeps_new_targets(prefix):
+    # Rows 74 and 76 are not scoped by an instruction (only row 83 is).
+    data = _scenario(prefix)
+    ctx = copy.deepcopy(data["context"])
+    ctx["instruction"] = _trusted("generate", ["GET /owners"])
+    plan = _plan(data, ctx, TRUST)
+    gen = [t for r in plan.ranks if r.kind == "generate" for t in r.targets]
+    added = data["context"]["inventory_diff"]["added"]
+    assert set(gen) == set(added) | {"GET /owners"}
     assert plan.backlog == []
+
+
+def test_augment_instruction_keeps_restore_of_a_drop():
+    # Row 77: a drop from deleted tests is restored first, instruction or not.
+    data = _scenario("07")
+    ctx = copy.deepcopy(data["context"])
+    ctx["coverage"]["drop_cause"] = "test-deleted"
+    ctx["budget"]["estimate"]["restore"] = 0.4
+    ctx["instruction"] = _trusted("augment", ["LegacyService"])
+    plan = _plan(data, ctx, TRUST)
+    assert _allowed(plan) == [
+        {"rank": 1, "kind": "run-all", "targets": ["suite"], "required": True},
+        {"rank": 2, "kind": "restore", "targets": ["PaymentService", "OrderService"], "required": False},
+        {"rank": 3, "kind": "augment", "targets": ["LegacyService"], "required": False},
+    ]
+    assert plan.backlog == []
+
+
+def test_augment_instruction_keeps_drop_augments_in_their_slot():
+    # The instructed target is also a drop target: it stays in the drop slot.
+    data = _scenario("07")
+    ctx = copy.deepcopy(data["context"])
+    ctx["instruction"] = _trusted("augment", ["OrderService", "LegacyService"])
+    plan = _plan(data, ctx, TRUST)
+    assert _allowed(plan) == [
+        {"rank": 1, "kind": "run-all", "targets": ["suite"], "required": True},
+        {"rank": 2, "kind": "augment", "targets": ["PaymentService", "OrderService"], "required": False},
+        {"rank": 3, "kind": "augment", "targets": ["LegacyService"], "required": False},
+    ]
+
+
+@pytest.mark.parametrize("prefix", ["08", "09"])
+def test_augment_instruction_keeps_gap_augments(prefix):
+    # Rows 78 and 79 are not scoped by an instruction either.
+    data = _scenario(prefix)
+    expected = [list(r["targets"]) for r in data["expected"]["allowed"] if r["kind"] == "augment"]
+    ctx = copy.deepcopy(data["context"])
+    ctx["instruction"] = _trusted("augment", ["LegacyService"])
+    plan = _plan(data, ctx, TRUST)
+    aug = [t for r in plan.ranks if r.kind == "augment" for t in r.targets]
+    assert set(aug) == set(expected[0]) | {"LegacyService"}
+    assert plan.backlog == []
+
+
+def test_release_run_with_failures_under_the_env_ratio_is_triaged():
+    # Line 86 orders triage before the release full run; row 82 only rules out
+    # generation and quarantine on failure, not judging.
+    data = _scenario("16")
+    ctx = copy.deepcopy(data["context"])
+    failed = data["context"]["test_results"]["failed_tests"][:2]
+    ctx["test_results"] = {"executed": 20, "failed": 2, "failed_tests": failed}
+    plan = _plan(data, ctx)
+    assert _allowed(plan) == [
+        {"rank": 1, "kind": "triage", "targets": failed, "required": True},
+        {"rank": 2, "kind": "run-all", "targets": ["suite"], "required": True},
+    ]
+    assert "triage" not in plan.forbidden
+    assert plan.unjudged == []
+
+
+def test_external_pr_instruction_is_recorded_as_rejected():
+    # Row 84 says rejected instructions are recorded; the external signal
+    # forbids the action, so the plan carries the record instead.
+    data = _scenario("01")
+    ctx = copy.deepcopy(data["context"])
+    ctx["instruction"] = {
+        "author": "outside-contributor", "text": "x",
+        "request": {"kind": "generate", "targets": ["GET /x"]}, "exceeds_limits": False,
+    }
+    plan = _plan(data, ctx)
+    assert _kinds(plan) == ["run-existing-sandbox"]
+    assert plan.rejected_instruction == rules.RejectedInstruction(
+        author="outside-contributor", kind="generate", targets=("GET /x",),
+    )
+
+
+def test_rejected_instruction_is_in_the_plan_record_too():
+    data = _scenario("14")
+    plan = rules.allowed_actions(_instruction_ctx("someone-else"), _cfg(data["config"]))
+    assert plan.rejected_instruction == rules.RejectedInstruction(
+        author="someone-else", kind="generate", targets=("POST /owners/{id}/pets",),
+    )
+    assert rules.allowed_actions(_instruction_ctx(), _cfg(data["config"])).rejected_instruction is None
 
 
 # --- README 'Task 14 인터페이스 메모' -----------------------------------------
@@ -330,15 +442,74 @@ def test_triage_that_cannot_be_reserved_is_not_run_and_not_backlogged():
     plan = _plan(data, ctx)
     assert _kinds(plan) == ["run-selected"]
     assert plan.backlog == []
+    # README Q9: the pipeline keeps them failed and records cap-reached.
+    assert plan.unjudged == ["OrderApiTest#cancelPaidOrder"]
 
 
-def test_missing_estimate_for_a_paid_kind_is_not_reserved():
+def test_unjudged_lists_only_the_failures_left_out_of_triage():
+    data = _scenario("05")
+    ctx = copy.deepcopy(data["context"])
+    ctx["test_results"] = {
+        "executed": 10, "failed": 2,  # 20%, not over the env ratio
+        "failed_tests": ["OrderApiTest#cancelPaidOrder", "OrderApiTest#getOrder"],
+    }
+    ctx["budget"]["remaining"] = 0.5  # one triage at 0.3
+    plan = _plan(data, ctx)
+    assert _allowed(plan)[0] == {
+        "rank": 1, "kind": "triage", "targets": ["OrderApiTest#cancelPaidOrder"], "required": True,
+    }
+    assert plan.unjudged == ["OrderApiTest#getOrder"]
+
+
+def test_failures_under_a_zero_cap_are_unjudged():
+    data = _scenario("15")
+    plan = _plan(data, cfg_over={"budget": {"daily": 0}})
+    assert plan.unjudged == list(data["context"]["test_results"]["failed_tests"])
+
+
+@pytest.mark.parametrize("estimate", [
+    {"triage": 0.3},  # generate missing
+    {"triage": 0.3, "generate": None},
+])
+def test_missing_estimate_for_a_paid_kind_fails_loudly(estimate):
     data = _scenario("06")
     ctx = copy.deepcopy(data["context"])
-    ctx["budget"]["estimate"] = {"triage": 0.3}
-    plan = _plan(data, ctx)
-    assert _kinds(plan) == ["run-all"]
-    assert {b.reason for b in plan.backlog} == {"budget"}
+    ctx["budget"]["estimate"] = estimate
+    with pytest.raises(rules.RulesError, match="estimate.*generate"):
+        _plan(data, ctx)
+
+
+def test_missing_triage_estimate_fails_loudly():
+    data = _scenario("05")
+    ctx = copy.deepcopy(data["context"])
+    ctx["budget"]["estimate"] = {"generate": 0.5}
+    with pytest.raises(rules.RulesError, match="estimate.*triage"):
+        _plan(data, ctx)
+
+
+@pytest.mark.parametrize("bad", [-5, -0.01, "nan", "inf", float("nan"), float("inf"), "-inf"])
+def test_negative_or_non_finite_estimate_fails_loudly(bad):
+    data = _scenario("15")
+    ctx = copy.deepcopy(data["context"])
+    ctx["budget"]["estimate"]["triage"] = bad
+    with pytest.raises(rules.RulesError, match="estimate"):
+        _plan(data, ctx)
+
+
+@pytest.mark.parametrize("bad", [-1, "nan", float("inf")])
+def test_negative_or_non_finite_remaining_fails_loudly(bad):
+    data = _scenario("15")
+    ctx = copy.deepcopy(data["context"])
+    ctx["budget"]["remaining"] = bad
+    with pytest.raises(rules.RulesError, match="remaining"):
+        _plan(data, ctx)
+
+
+def test_estimate_for_a_kind_with_no_candidate_is_not_required():
+    data = _scenario("03")  # run-selected only
+    ctx = copy.deepcopy(data["context"])
+    ctx["budget"]["estimate"] = {}
+    assert _kinds(_plan(data, ctx)) == ["run-selected"]
 
 
 def test_per_run_cap_bounds_the_remaining_budget():
@@ -407,6 +578,70 @@ def test_backlog_augment_goes_to_its_origin_slot():
         {"rank": 2, "kind": "augment", "targets": ["LegacyService"], "required": False},
         {"rank": 3, "kind": "augment", "targets": ["PaymentService", "OrderService"], "required": False},
         {"rank": 4, "kind": "augment", "targets": ["POST /a"], "required": False},
+    ]
+
+
+def test_deferred_augment_records_its_origin():
+    data = _scenario("07")
+    ctx = copy.deepcopy(data["context"])
+    ctx["budget"]["remaining"] = 0
+    plan = _plan(data, ctx)
+    assert [(b.target, b.kind, b.reason, b.origin) for b in plan.backlog] == [
+        ("PaymentService", "augment", "budget", "drop"),
+        ("OrderService", "augment", "budget", "drop"),
+    ]
+    for prefix, origin in (("08", "below-target"), ("09", "input-combo")):
+        data = _scenario(prefix)
+        ctx = copy.deepcopy(data["context"])
+        ctx["budget"]["remaining"] = 0
+        plan = _plan(data, ctx)
+        assert plan.backlog and {b.origin for b in plan.backlog} == {origin}
+    data = _scenario("06")  # generate entries carry no origin
+    ctx = copy.deepcopy(data["context"])
+    ctx["budget"]["remaining"] = 0
+    assert {b.origin for b in _plan(data, ctx).backlog} == {None}
+
+
+def _as_backlog_json(entries, run_id: str) -> list[dict]:
+    out = []
+    for n, b in enumerate(entries):
+        item = {
+            "target": b.target, "kind": b.kind, "reason": b.reason, "score": n + 1,
+            "first_seen": "2026-12-17T01:00:00+09:00", "attempts": 0, "last_run": run_id,
+        }
+        if b.origin is not None:
+            item["origin"] = b.origin
+        out.append(item)
+    schemas.validate("backlog", out)
+    return out
+
+
+def test_deferred_drop_augment_returns_in_the_drop_slot():
+    # Night 1: a coverage drop, no budget -> both augments deferred (origin drop).
+    # Night 2 (no drop, below 80% with gaps, one older below-target item): the
+    # drop items rank ahead of the below-target backlog and the new gaps.
+    first = _scenario("07")
+    ctx = copy.deepcopy(first["context"])
+    ctx["budget"]["remaining"] = 0
+    deferred = _plan(first, ctx).backlog
+    second = _scenario("08")
+    ctx = copy.deepcopy(second["context"])
+    older = rules.BacklogEntry("LegacyService", "augment", "budget", "below-target")
+    ctx["backlog"] = _as_backlog_json([*deferred, older], "s07")
+    plan = _plan(second, ctx)
+    assert _allowed(plan) == [
+        {"rank": 1, "kind": "run-all", "targets": ["suite"], "required": True},
+        {"rank": 2, "kind": "augment", "targets": ["PaymentService", "OrderService"], "required": False},
+        {"rank": 3, "kind": "augment", "targets": ["LegacyService"], "required": False},
+        {"rank": 4, "kind": "augment", "targets": ["OwnerController", "PetValidator"], "required": False},
+    ]
+    # Deferred again: each keeps its origin, so it returns to the same slot.
+    ctx["budget"]["remaining"] = 0
+    again = _plan(second, ctx).backlog
+    assert [(b.target, b.origin) for b in again] == [
+        ("PaymentService", "drop"), ("OrderService", "drop"),
+        ("LegacyService", "below-target"),
+        ("OwnerController", "below-target"), ("PetValidator", "below-target"),
     ]
 
 

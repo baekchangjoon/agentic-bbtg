@@ -20,13 +20,23 @@ at 86). The table lives here as data (:data:`SIGNAL_TABLE`, :data:`RULE_TABLE`,
    (:class:`~fractions.Fraction`). Reservation stops at the first target that
    does not fit, so nothing lower jumps ahead of a deferred higher item. What
    does not fit goes to ``backlog`` with reason ``budget`` (``cap`` when a cap
-   is 0). Run actions, environment stop, manifest backfill and rejected
-   instructions cost nothing and are never cut. A paid kind with no estimate is
-   not reservable (fail-closed). Failed tests left out of ``triage`` were not
-   judged for lack of budget; the pipeline keeps them failed and records
-   ``cap-reached`` (README Q9). The planner (Task 15) does not cut again.
+   is 0); a deferred ``augment`` keeps its ``origin`` so it returns to the same
+   slot (row 80). Run actions, environment stop, manifest backfill and rejected
+   instructions cost nothing and are never cut. A paid kind with no estimate,
+   or a negative or non-finite estimate or remaining budget, raises
+   :class:`RulesError` (fail-closed and loud: a collector bug is not a budget
+   shortfall). Failed tests left out of ``triage`` were not judged for lack of
+   budget: they are listed in ``unjudged``; the pipeline keeps them failed and
+   records ``cap-reached`` (README Q9). The planner (Task 15) does not cut again.
 5. **Caps of 0** (money, credits, prompts) allow no paid action at all; the
    free run actions stay.
+6. **Instructions** (row 84). An accepted instruction adds its own targets; it
+   replaces only the first-adoption scope (row 83, "사용자 지시가 있으면 그 범위").
+   The first-adoption targets it leaves out go to ``backlog`` with reason
+   ``instruction-scope``, never dropped. Every other row still applies. A
+   rejected instruction is a ``rejected-instruction`` action unless a signal
+   forbids it (external PR); either way ``AllowedPlan.rejected_instruction``
+   carries it so the pipeline records it.
 
 Rule results depend only on the context and the config. The failure ratio and
 coverage drop are exact fraction comparisons; the TIA baseline age is the elapsed
@@ -36,7 +46,7 @@ When test results arrive mid-run, the pipeline evaluates the table again.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from fractions import Fraction
 from typing import Any, Callable, Iterable, Iterator, Mapping
@@ -105,7 +115,9 @@ class Rank:
 class BacklogEntry:
     target: str
     kind: str
-    reason: str  # budget | cap
+    reason: str  # budget | cap | instruction-scope
+    # augment only: drop | below-target | input-combo (backlog.json ``origin``)
+    origin: str | None = None
 
 
 @dataclass(frozen=True)
@@ -115,11 +127,24 @@ class Skipped:
 
 
 @dataclass(frozen=True)
+class RejectedInstruction:
+    author: str | None
+    kind: str | None
+    targets: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class AllowedPlan:
     ranks: list[Rank]
     forbidden: frozenset[str]
     backlog: list[BacklogEntry]
     skipped: list[Skipped]
+    # Failed tests that could not be reserved for triage (budget or a cap of 0);
+    # the pipeline keeps them failed and records cap-reached (README Q9).
+    unjudged: list[str] = field(default_factory=list)
+    # Row 84: an instruction that is not carried out, recorded even where a
+    # signal forbids the rejected-instruction action (external PR).
+    rejected_instruction: RejectedInstruction | None = None
 
 
 # --- table ------------------------------------------------------------------
@@ -165,38 +190,45 @@ class Rule:
     triggers: frozenset[str]
     kinds: tuple[str, ...]  # kinds the rule may produce
     produce: str  # key of _PRODUCERS
-    scoped: bool = False  # an accepted instruction of the same kind replaces it (row 83, 84)
+    scoped: bool = False  # an accepted instruction of the same kind replaces its scope (row 83 only)
 
 
 RULE_TABLE = (
     Rule(75, ALL_TRIGGERS, ("environment-stop",), "environment_stop"),
     Rule(84, ALL_TRIGGERS, ("rejected-instruction",), "rejected_instruction"),
-    Rule(75, frozenset({"pr", "schedule"}), ("triage",), "triage"),
+    # Row 75 names PR and schedule; a release run with failures under the
+    # env ratio is judged too (line 86 orders triage before the release run;
+    # row 82 only rules out generation and quarantine).
+    Rule(75, frozenset({"pr", "schedule", "release_tag"}), ("triage",), "triage"),
     Rule(73, frozenset({"pr"}), ("run-existing-sandbox", "run-all", "run-selected"), "tia_run"),
     Rule(97, frozenset({"schedule"}), ("run-all",), "suite_run"),
     Rule(82, frozenset({"release_tag"}), ("run-all",), "suite_run"),
     Rule(81, frozenset({"schedule", "release_tag"}), ("fault-suite",), "fault_suite"),
     Rule(83, ALL_TRIGGERS, ("manifest-backfill",), "manifest_backfill"),
     Rule(80, frozenset({"schedule"}), ("generate", "augment", "restore"), "backlog"),
-    Rule(74, frozenset({"pr"}), ("generate",), "new_targets", scoped=True),
-    Rule(76, frozenset({"schedule"}), ("generate",), "new_targets", scoped=True),
+    Rule(74, frozenset({"pr"}), ("generate",), "new_targets"),
+    Rule(76, frozenset({"schedule"}), ("generate",), "new_targets"),
     Rule(83, ALL_TRIGGERS, ("generate",), "first_adoption", scoped=True),
     Rule(84, ALL_TRIGGERS, tuple(sorted(INSTRUCTABLE)), "instruction"),
-    Rule(77, frozenset({"schedule"}), ("restore", "augment"), "coverage_drop", scoped=True),
-    Rule(78, frozenset({"schedule"}), ("augment",), "below_target", scoped=True),
-    Rule(79, frozenset({"schedule"}), ("augment",), "input_combo", scoped=True),
+    Rule(77, frozenset({"schedule"}), ("restore", "augment"), "coverage_drop"),
+    Rule(78, frozenset({"schedule"}), ("augment",), "below_target"),
+    Rule(79, frozenset({"schedule"}), ("augment",), "input_combo"),
 )
 
 
 # --- facts ------------------------------------------------------------------
 
 
-def _num(value: Any) -> Fraction:
+def _num(value: Any, what: str = "value") -> Fraction:
+    """An exact finite number; anything else (None, bool, nan, inf, text) raises."""
     if isinstance(value, bool) or value is None:
-        raise RulesError(f"not a number: {value!r}")
+        raise RulesError(f"{what}: not a number: {value!r}")
     if isinstance(value, Fraction):
         return value
-    return Fraction(str(value))
+    try:
+        return Fraction(str(value))
+    except (ValueError, TypeError, ZeroDivisionError) as exc:
+        raise RulesError(f"{what}: not a finite number: {value!r}") from exc
 
 
 def _on(value: Any) -> bool:
@@ -226,6 +258,7 @@ def _instant(value: Any, field: str) -> datetime:
 class Target:
     name: str
     key: Fraction | None  # hotspot rank, backlog score or gap rank; None = unranked
+    origin: str | None = None  # augment only, written to the backlog when deferred
 
 
 @dataclass(frozen=True)
@@ -234,6 +267,7 @@ class Candidate:
     sub: int
     kind: str
     targets: tuple[Target, ...]
+    origin: str | None = None  # augment only: drop | below-target | input-combo
 
 
 class Facts:
@@ -267,7 +301,7 @@ class Facts:
         return self.requester == "external" and not self.ctx.get("run_approved_by_writer")
 
     def _judge_instruction(self):
-        """Row 84: None, ("accepted", kind, targets) or ("rejected", targets)."""
+        """Row 84: None, ("accepted", kind, targets) or ("rejected", targets, record)."""
         instr = self.ctx.get("instruction")
         if not instr:
             return None
@@ -283,7 +317,13 @@ class Facts:
             and targets
         ):
             return ("accepted", kind, targets)
-        return ("rejected", targets)
+        author = instr.get("author")
+        record = RejectedInstruction(
+            author=author if isinstance(author, str) else None,
+            kind=kind if isinstance(kind, str) else None,
+            targets=targets,
+        )
+        return ("rejected", targets, record)
 
     def accepted_kind(self) -> str | None:
         if self.instruction and self.instruction[0] == "accepted":
@@ -377,13 +417,15 @@ def _backlog(f: Facts) -> Iterator[Candidate]:
             continue  # reported as skipped
         kind = item["kind"]
         if kind == "augment":
-            slot = AUGMENT_ORIGIN_SLOTS[item.get("origin") or "below-target"]
+            origin = item.get("origin") or "below-target"
+            slot = AUGMENT_ORIGIN_SLOTS[origin]
         elif kind in BACKLOG_SLOTS:
-            slot = BACKLOG_SLOTS[kind]
+            origin, slot = None, BACKLOG_SLOTS[kind]
         else:
             continue  # only deferred paid work comes back from the backlog
         score = item.get("score")
-        yield Candidate(slot, BACKLOG, kind, (Target(item["target"], None if score is None else _num(score)),))
+        target = Target(item["target"], None if score is None else _num(score, "backlog.score"))
+        yield Candidate(slot, BACKLOG, kind, (target,), origin)
 
 
 def _new_targets(f: Facts) -> Iterator[Candidate]:
@@ -405,15 +447,20 @@ def _first_adoption(f: Facts) -> Iterator[Candidate]:
 def _instruction(f: Facts) -> Iterator[Candidate]:
     if f.instruction and f.instruction[0] == "accepted":
         _, kind, targets = f.instruction
-        yield Candidate("generate" if kind == "generate" else "low", NEW, kind, f.ranked(targets))
+        if kind == "generate":
+            yield Candidate("generate", NEW, kind, f.ranked(targets))
+        else:
+            yield Candidate("low", NEW, kind, f.ranked(targets), "below-target")
 
 
 def _coverage_drop(f: Facts) -> Iterator[Candidate]:
     targets = _get(f.ctx, "coverage", "drop_targets") or []
     if f.coverage_drop() and targets:
         cause = _get(f.ctx, "coverage", "drop_cause")
-        kind = "restore" if cause in ("test-deleted", "quarantined") else "augment"
-        yield Candidate("drop", NEW, kind, f.ranked(targets))
+        if cause in ("test-deleted", "quarantined"):
+            yield Candidate("drop", NEW, "restore", f.ranked(targets))
+        else:
+            yield Candidate("drop", NEW, "augment", f.ranked(targets), "drop")
 
 
 def _gap_targets(f: Facts, kinds: set[str]) -> tuple[Target, ...]:
@@ -431,13 +478,13 @@ def _below_target(f: Facts) -> Iterator[Candidate]:
     if _num(now) < _num(_get(f.cfg, "coverage", "branch_target")):
         targets = _gap_targets(f, {"branch"})
         if targets:
-            yield Candidate("low", NEW, "augment", targets)
+            yield Candidate("low", NEW, "augment", targets, "below-target")
 
 
 def _input_combo(f: Facts) -> Iterator[Candidate]:
     targets = _gap_targets(f, {"input_combo", "pairwise"})
     if targets:
-        yield Candidate("low", NEW, "augment", targets)
+        yield Candidate("low", NEW, "augment", targets, "input-combo")
 
 
 _PRODUCERS: dict[str, Callable[[Facts], Iterable[Candidate]]] = {
@@ -477,15 +524,31 @@ def _zero_cap(f: Facts) -> bool:
 
 def _remaining(f: Facts) -> Fraction:
     budget = f.ctx.get("budget") or {}
-    remaining = _num(budget.get("remaining", 0))
+    remaining = _num(budget.get("remaining", 0), "budget.remaining")
+    if remaining < 0:
+        raise RulesError(f"budget.remaining: negative {budget.get('remaining')!r}")
     key = cap_key(f.trigger)
     if budget.get("unit") == "credits":
         run_cap = _get(f.cfg, "budget", "credits", "per_run", key)
     else:
         run_cap = _get(f.cfg, "budget", "per_run", key)
     if run_cap is not None:
-        remaining = min(remaining, _num(run_cap))
+        remaining = min(remaining, _num(run_cap, "per-run cap"))
     return remaining
+
+
+def _estimates(ctx: Mapping, kinds: Iterable[str]) -> dict[str, Fraction]:
+    """Per-target estimate of each paid kind in the plan; fail closed and loud."""
+    given = (ctx.get("budget") or {}).get("estimate") or {}
+    out: dict[str, Fraction] = {}
+    for kind in sorted(set(kinds)):
+        if given.get(kind) is None:
+            raise RulesError(f"budget.estimate.{kind}: missing for a paid kind in the plan")
+        cost = _num(given[kind], f"budget.estimate.{kind}")
+        if cost < 0:
+            raise RulesError(f"budget.estimate.{kind}: negative {given[kind]!r}")
+        out[kind] = cost
+    return out
 
 
 # --- interpreter ------------------------------------------------------------
@@ -504,19 +567,25 @@ def allowed_actions(ctx: Mapping, cfg: Mapping | LoadedConfig) -> AllowedPlan:
     # Backlog items that failed too often leave the backlog and are reported.
     skipped = [Skipped(i["target"], i["kind"]) for i in f.schedule_backlog() if f.exhausted_backlog(i)]
 
-    # Candidates from every matching rule, minus forbidden kinds.
+    # Candidates from every matching rule, minus forbidden kinds. An accepted
+    # instruction replaces only a scoped rule's scope (row 83); what that rule
+    # would have produced is displaced to the backlog, not lost.
     instructed = f.accepted_kind()
     candidates: list[Candidate] = []
+    displaced: list[Candidate] = []
     for rule in RULE_TABLE:
-        if f.trigger not in rule.triggers or (rule.scoped and instructed in rule.kinds):
+        if f.trigger not in rule.triggers:
             continue
+        scoped_out = rule.scoped and instructed in rule.kinds
         for cand in _PRODUCERS[rule.produce](f):
             if cand.kind not in rule.kinds:
                 raise RulesError(f"rule {rule.produce} produced {cand.kind}")
             if cand.kind not in f.forbidden:
-                candidates.append(cand)
+                (displaced if scoped_out else candidates).append(cand)
 
-    # Group by (slot, sub); a target appears once per kind in the whole plan.
+    # Group by (slot, sub), highest slot first, so a target listed by two rules
+    # stays in the higher slot; a target appears once per kind in the whole plan.
+    candidates.sort(key=lambda c: (SLOTS.index(c.slot), c.sub))  # stable
     seen = {(s.kind, s.target) for s in skipped}
     groups: dict[tuple[int, int], dict[str, list[Target]]] = {}
     for cand in candidates:
@@ -524,7 +593,7 @@ def allowed_actions(ctx: Mapping, cfg: Mapping | LoadedConfig) -> AllowedPlan:
         for t in cand.targets:
             if (cand.kind, t.name) not in seen:
                 seen.add((cand.kind, t.name))
-                targets.append(t)
+                targets.append(replace(t, origin=cand.origin))
     ordered: list[list[tuple[str, list[Target]]]] = []
     for group_key in sorted(groups):
         entries = [
@@ -538,26 +607,38 @@ def allowed_actions(ctx: Mapping, cfg: Mapping | LoadedConfig) -> AllowedPlan:
 
     # Reserve paid targets in rank order, hotspot order within a rank.
     zero = _zero_cap(f)
-    left = Fraction(0) if zero else _remaining(f)
-    estimate = (ctx.get("budget") or {}).get("estimate") or {}
+    remaining = _remaining(f)  # checked even under a zero cap
+    left = Fraction(0) if zero else remaining
+    estimate = _estimates(ctx, (kind for entries in ordered for kind, targets in entries
+                                if kind in PAID and targets))
     exhausted = zero
     backlog: list[BacklogEntry] = []
+    unjudged: list[str] = []
     kept: set[tuple[int, str, str]] = set()
     for i, entries in enumerate(ordered):
         paid = sorted(
-            (t.key is None, t.key or 0, j, n, kind, t.name)
+            (t.key is None, t.key or 0, j, n, kind, t.name, t.origin)
             for j, (kind, targets) in enumerate(entries) if kind in PAID
             for n, t in enumerate(targets)
         )
-        for *_, kind, name in paid:
-            cost = estimate.get(kind)
-            if not exhausted and cost is not None and _num(cost) <= left:
-                left -= _num(cost)
+        for *_, kind, name, origin in paid:
+            cost = estimate[kind]
+            if not exhausted and cost <= left:
+                left -= cost
                 kept.add((i, kind, name))
                 continue
             exhausted = True  # nothing lower is reserved ahead of this one
-            if kind != "triage":  # unjudged failures stay failed, not backlogged (README Q9)
-                backlog.append(BacklogEntry(name, kind, "cap" if zero else "budget"))
+            if kind == "triage":  # unjudged failures stay failed, not backlogged (README Q9)
+                unjudged.append(name)
+            else:
+                backlog.append(BacklogEntry(name, kind, "cap" if zero else "budget", origin))
+
+    # First-adoption targets an instruction left out of this run's scope.
+    for cand in displaced:
+        for t in sorted(cand.targets, key=lambda t: (t.key is None, t.key or 0)):
+            if (cand.kind, t.name) not in seen:
+                seen.add((cand.kind, t.name))
+                backlog.append(BacklogEntry(t.name, cand.kind, "instruction-scope", cand.origin))
 
     ranks: list[Rank] = []
     rank = 0
@@ -570,4 +651,8 @@ def allowed_actions(ctx: Mapping, cfg: Mapping | LoadedConfig) -> AllowedPlan:
         if rows:
             rank += 1
             ranks += [Rank(rank, kind, names, kind not in OPTIONAL) for kind, names in rows]
-    return AllowedPlan(ranks=ranks, forbidden=f.forbidden, backlog=backlog, skipped=skipped)
+    rejected = f.instruction[2] if f.instruction and f.instruction[0] == "rejected" else None
+    return AllowedPlan(
+        ranks=ranks, forbidden=f.forbidden, backlog=backlog, skipped=skipped,
+        unjudged=unjudged, rejected_instruction=rejected,
+    )

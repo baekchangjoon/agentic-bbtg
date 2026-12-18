@@ -15,7 +15,10 @@
         "type": "string",
         "pattern": "^[a-z][a-z0-9-]*$"
       },
-      "reason": {"enum": ["budget", "cap", "failed"]},
+      "reason": {
+        "description": "budget | cap | failed (spec line 239); instruction-scope = a first-adoption target left out because an accepted instruction set the run's scope (row 83).",
+        "enum": ["budget", "cap", "failed", "instruction-scope"]
+      },
       "score": {
         "description": "Hotspot compositeRank; null when unranked.",
         "type": ["number", "null"]
