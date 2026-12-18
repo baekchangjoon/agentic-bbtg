@@ -1107,3 +1107,170 @@ def test_real_semgrep_same_lists():
     assert list(scan(NORMAL, ALLOW)) == []
     semgrep_only = scan(BYPASS, ALLOW, engine="semgrep")
     assert not [f for f in semgrep_only if f.rule_id == "engine-error"]
+
+
+# --- re-review 3 (fix round 4) ------------------------------------------------
+
+# Groovy reads '/*' as a comment and '//' as a line comment, never as a slashy string;
+# after =~/==~ only a single-quoted string or a /slashy/ regex is taken.
+_GPATH_BAD_RR3 = [
+    "items.findAll { it.name =~ /*x/ }",
+    "items.findAll { it.name ==~ /*x/ }.size()",
+    "items.findAll { it.name =~ //x/ }",
+    "items.findAll { it.name =~ it.other }",
+    'items.findAll { it.name =~ "^L" }',
+    "items.findAll { it.name =~ 1 }",
+    "items.findAll { it.name =~ /a$/ }",
+    # only space and tab separate tokens (a newline ends a Groovy statement)
+    "find { it.id == 1 }\n.name",
+    "find { it.id ==\t1 }\x85.name",
+    # Groovy maps x.Text, x.Class, x.MetaClass to the same getters as x.text, x.class, x.metaClass
+    "x.Text",
+    "name.Class.name",
+    "x.MetaClass",
+    "x.'Text'",
+    "find { it.Properties }",
+]
+_GPATH_GOOD_RR3 = [
+    "items.findAll { it.name =~ '^L' }.size()",
+    "items.findAll { it.name ==~ /^L.*/ }.size()",
+    "items.findAll { it.name =~ /^L/ && it.id > 1 }.size()",
+    "find { it.Name == 'x' }.Id",
+    "system",
+]
+
+
+@pytest.mark.parametrize("gpath", _GPATH_BAD_RR3)
+def test_rr3_gpath_regex_and_case_forms_are_refused(gpath):
+    from agentic_bbtg.guardrails.gpath import gpath_problem
+
+    assert gpath_problem(gpath) is not None
+
+
+@pytest.mark.parametrize("gpath", _GPATH_BAD_RR3)
+def test_rr3_gpath_regex_and_case_forms_flagged_at_sites(tmp_path, gpath, no_semgrep):
+    stmt = f'given().get("/o").then().body({json.dumps(gpath)}, org.hamcrest.Matchers.notNullValue());'
+    found = _scan_body(tmp_path, f"    void t() {{ {stmt} }}")
+    assert "script-engine" in _rules(found), [f.message for f in found]
+
+
+@pytest.mark.parametrize("gpath", _GPATH_GOOD_RR3)
+def test_rr3_safe_regex_forms_pass(tmp_path, gpath, no_semgrep):
+    from agentic_bbtg.guardrails.gpath import gpath_problem
+
+    assert gpath_problem(gpath) is None
+    stmt = f'given().get("/o").then().body({json.dumps(gpath)}, org.hamcrest.Matchers.notNullValue());'
+    found = _scan_body(tmp_path, f"    void t() {{ {stmt} }}")
+    assert list(found) == [], [f.message for f in found]
+
+
+def test_rr3_format_models_only_plain_percent_s():
+    from agentic_bbtg.guardrails.gpath import format_problem, java_format
+
+    for ok in ("a.%s", "%1$s.%<s", "a%%b.%s", "find { it.id == %2$s }", "no spec"):
+        assert format_problem(ok) is None, ok
+    for bad in ("%.0s", "%5s", "%-5s", "%S", "%d", "%b", "%c", "%h", "%e", "%x", "%n", "%1$.1s", "%<5s", "% s",
+                "%0$s", "%,d"):
+        assert format_problem(bad) is not None, bad
+        assert java_format(bad, ["1"]) is None, bad
+    assert java_format("%1$s.%<s", ["a"]) == "a.a"
+
+
+_FORMAT_SITES_BAD = [
+    'given().get("/o").then().body("find { it.id == %.1s }", withArgs("1 } }"), notNullValue());',
+    'given().get("/o").then().body("find { it.name == \'%c\' }", withArgs(39), notNullValue());',
+    'given().get("/o").then().body("find { it.ok == %b }", withArgs("x"), notNullValue());',
+    'given().get("/o").then().body("find { it.id == %5s }", withArgs("1"), notNullValue());',
+    'given().get("/o").then().body("find { it.id == %d }", withArgs(1), notNullValue());',
+    'given().get("/o").then().body("find { it.id == %S }", withArgs("a"), notNullValue());',
+    'given().get("/o").then().body("a", equalTo(1), "find { it.id == %h }", withArgs("1"), notNullValue());',
+    'given().get("/o").then().extract().path("find { it.id == %.0s }", "1 }");',
+    'given().get("/o").then().rootPath("find { it.id == %c }").body(withArgs(39), notNullValue());',
+    'RestAssured.rootPath = "items[%c]";',
+    'given().get("/o").then().body("find { it.id == %s }", withArgs(1.5), notNullValue());',
+]
+
+
+@pytest.mark.parametrize("stmt", _FORMAT_SITES_BAD)
+def test_rr3_format_conversions_other_than_plain_s_are_unverifiable(tmp_path, stmt, no_semgrep):
+    found = _scan_body(
+        tmp_path, f"    void t(String h) {{ {stmt} }}",
+        header="import static io.restassured.RestAssured.withArgs;\nimport static org.hamcrest.Matchers.*;\n",
+    )
+    assert "unverifiable-gpath" in _rules(found), [f.message for f in found]
+
+
+_FORMAT_SITES_OK = [
+    'given().get("/o").then().body("find { it.id == %1$s }.pets[%<s]", withArgs(1), notNullValue());',
+    'given().get("/o").then().body("find { it.id == %s }", withArgs(0x1F), notNullValue());',
+    'given().get("/o").then().body("find { it.id == %s }", withArgs(1_000L), notNullValue());',
+    'given().get("/o").then().body("find { it.ratio == \'100%%\' }", withArgs(), notNullValue());',
+]
+
+
+@pytest.mark.parametrize("stmt", _FORMAT_SITES_OK)
+def test_rr3_plain_format_passes(tmp_path, stmt, no_semgrep):
+    found = _scan_body(
+        tmp_path, f"    void t(String h) {{ {stmt} }}",
+        header="import static io.restassured.RestAssured.withArgs;\nimport static org.hamcrest.Matchers.*;\n",
+    )
+    assert list(found) == [], [f.message for f in found]
+
+
+def test_rr3_integer_format_values_are_rendered_like_java():
+    from agentic_bbtg.guardrails.java_calls import _java_integer_text
+
+    assert _java_integer_text("0x1F") == "31"
+    assert _java_integer_text("1_000L") == "1000"
+    assert _java_integer_text("017") == "15"
+    assert _java_integer_text("0b101") == "5"
+    assert _java_integer_text("0") == "0"
+    assert _java_integer_text("1.5") is None
+    assert _java_integer_text("1e3") is None
+    assert _java_integer_text("2f") is None
+
+
+_JSONPATH_GET_BAD = [
+    ('Object o = null; ((io.restassured.path.json.JsonPath) o).get(h);', "unverifiable-gpath"),
+    ('Object o = null; ((JsonPath) o).get("x.with { 1 }");', "script-engine"),
+    ('Object o = null; ((XmlPath) o).get(h);', "unverifiable-gpath"),
+    ('Object o = null; ((JsonPath) o).getString(h);', "unverifiable-gpath"),
+    ('Object o = null; ((JsonPath) o).getList(h);', "unverifiable-gpath"),
+    ('Object o = null; ((JsonPath) o).getMap(h);', "unverifiable-gpath"),
+    ('JsonPath jp = null; (jp).get(h);', "unverifiable-gpath"),
+    ('io.restassured.response.Response r = null; r.get(h);', "unverifiable-gpath"),
+    ('io.restassured.response.ValidatableResponse r = null; r.get(h);', "unverifiable-gpath"),
+    ('io.restassured.response.ExtractableResponse<?> r = null; r.get(h);', "unverifiable-gpath"),
+    ('json().get(h);', "unverifiable-gpath"),
+    ('json().get("x.with { 1 }");', "script-engine"),
+]
+
+
+@pytest.mark.parametrize(("stmt", "rule"), _JSONPATH_GET_BAD)
+def test_rr3_jsonpath_get_through_cast_var_or_helper(tmp_path, stmt, rule, no_semgrep):
+    found = _scan_body(
+        tmp_path,
+        "    static JsonPath json() { return JsonPath.from(\"{}\"); }\n"
+        f"    void t(String h) {{ {stmt} }}",
+        header="import io.restassured.path.json.JsonPath;\nimport io.restassured.path.xml.XmlPath;\n",
+    )
+    assert rule in _rules(found), [f.message for f in found]
+
+
+_JSONPATH_GET_OK = [
+    'java.util.Map<String, Object> m = new java.util.HashMap<>(); ((java.util.Map<String, Object>) m).get(h);',
+    'io.restassured.response.Response r = null; r.as(java.util.Map.class).get(h);',
+    'Object o = null; ((JsonPath) o).get("items[0].name");',
+    'json().get("size()");',
+]
+
+
+@pytest.mark.parametrize("stmt", _JSONPATH_GET_OK)
+def test_rr3_jsonpath_get_without_findings(tmp_path, stmt, no_semgrep):
+    found = _scan_body(
+        tmp_path,
+        "    static JsonPath json() { return JsonPath.from(\"{}\"); }\n"
+        f"    void t(String h) {{ {stmt} }}",
+        header="import io.restassured.path.json.JsonPath;\n",
+    )
+    assert list(found) == [], [f.message for f in found]

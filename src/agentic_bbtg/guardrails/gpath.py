@@ -16,7 +16,13 @@ everything else:
 * closures only after ``find findAll collect any every ...``: ``{ [x ->] e }``
   where ``e`` compares paths that start at ``it`` (or a closure parameter) with
   literals or other such paths, using ``== != < > <= >= =~ ==~ in && || !``;
-  a ``/slashy/`` regex is allowed after ``=~``/``==~`` when it has no ``$``.
+  the right side of ``=~``/``==~`` must be a single-quoted string or a
+  ``/slashy/`` regex that has no ``$`` and does not start with ``*`` or ``/``
+  (Groovy's lexer reads ``/*`` and ``//`` as comments, never as a slashy
+  string, so such text would be different code to Groovy than to this parser);
+* tokens are separated by spaces and tabs only (a newline ends a Groovy
+  statement, and other characters that Python calls space can be part of a
+  Groovy identifier).
 
 Refused, among others: any call not in the sets (``invokeMethod``,
 ``execute``, ``with``, ``each``), ``as``, assignment (``=``, ``+=``), method
@@ -26,9 +32,19 @@ such as ``File`` or ``System``), ``$`` (GString interpolation) and every
 backslash, so unicode escapes, which Groovy reads like javac, cannot hide a
 name.
 
+Names in ``FORBIDDEN`` are matched exactly, because Groovy method names and
+class names are case-sensitive. Property names are the exception: Groovy
+reads ``x.Text`` through the getter ``"get" + capitalize(name)``, the same
+``getText()`` as ``x.text``, so the property-style names in
+``_FORBIDDEN_PROPERTIES`` are also refused with any case of their first letter.
+
 ``java_format`` applies Java's ``String.format`` the way RestAssured does with
 ``withArgs(...)`` and ``path(p, args...)``, so the formatted path is what gets
-checked.
+checked. It models only what it can model exactly: ``%%`` and a plain ``%s``
+(optionally ``%n$s`` or ``%<s``) with no flag, width or precision.
+``format_problem`` names any other specifier (``%.0s`` truncates, ``%b``,
+``%c``, ``%h``, ``%d``, ``%n`` ... render the value differently), and the
+caller reports such a template as ``unverifiable-gpath``.
 """
 
 from __future__ import annotations
@@ -51,6 +67,17 @@ FORBIDDEN = frozenset(
     "invokeMethod this super owner delegate thisObject binding properties text as instanceof with each tap "
     "identity call curry getProperty setProperty".split()
 )
+# names Groovy also resolves as a property through a getter, so 'Text' is 'text'
+_FORBIDDEN_PROPERTIES = frozenset(
+    "class metaClass text properties binding owner delegate thisObject runtime".split()
+)
+
+
+def _cap(name: str) -> str:
+    return name[:1].upper() + name[1:]
+
+
+_FORBIDDEN_GETTERS = frozenset(_cap(n) for n in _FORBIDDEN_PROPERTIES)
 _LITERAL_WORDS = frozenset("true false null".split())
 
 _OPS = (
@@ -60,12 +87,16 @@ _OPS = (
 _ID = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*")  # RestAssured quotes hyphenated keys
 _NUM = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 _STR = re.compile(r"'[^'\\$\n]*'|\"[^\"\\$\n]*\"")
-_SLASHY = re.compile(r"/(?:[^/\\$\n]|\\[^u\n])+/")
+_SQ_STR = re.compile(r"'[^'\\$\n]*'")
+# a slashy regex never starts with '*' or '/' (Groovy reads '/*' and '//' as comments)
+_SLASHY = re.compile(r"/(?![*/])(?:[^/\\$\n]|\\[^u\n])+/")
 _CMP = frozenset(("==", "!=", "<", ">", "<=", ">="))
 _REGEX_OPS = frozenset(("=~", "==~"))
 
 # Java format specifiers (java.util.Formatter), with an optional argument index.
 FORMAT_SPEC = re.compile(r"%(?:(?P<idx>[0-9]+\$|<)?[-#+ 0,(]*[0-9]*(?:\.[0-9]+)?(?P<conv>[a-zA-Z%]))")
+# the specifiers java_format models exactly: %% and a plain %s (with an argument index)
+_PLAIN_SPEC = re.compile(r"%(?:%|(?:[1-9][0-9]*\$|<)?s)")
 
 
 class _Bad(Exception):
@@ -78,13 +109,14 @@ def _tokenize(text: str) -> list[tuple[str, str]]:
     n = len(text)
     while pos < n:
         c = text[pos]
-        if c.isspace():
+        if c in " \t":
             pos += 1
             continue
-        if c == "/" and toks and toks[-1] == ("op", "=~") or c == "/" and toks and toks[-1] == ("op", "==~"):
-            m = _SLASHY.match(text, pos)
+        if toks and toks[-1][0] == "op" and toks[-1][1] in _REGEX_OPS:
+            m = (_SLASHY if c == "/" else _SQ_STR).match(text, pos)
             if not m:
-                raise _Bad("has a regular expression with '$' or an escape outside the safe subset")
+                raise _Bad(f"has {toks[-1][1]!r} not followed by a single-quoted string or a /slashy/ regex "
+                           "(with no '$', not starting with '*' or '/')")
             toks.append(("str", m.group()))
             pos = m.end()
             continue
@@ -127,7 +159,7 @@ class _Parser:
 
     @staticmethod
     def name_ok(name: str) -> None:
-        if name in FORBIDDEN:
+        if name in FORBIDDEN or _cap(name) in _FORBIDDEN_GETTERS:
             raise _Bad(f"uses {name!r}")
 
     # --- grammar --------------------------------------------------------
@@ -165,10 +197,9 @@ class _Parser:
             self.operand(scope)
         elif kind == "op" and v in _REGEX_OPS:
             self.i += 1
-            if self.peek()[0] == "str":
-                self.i += 1
-            else:
-                self.operand(scope)
+            if self.peek()[0] != "str":  # the tokenizer allows nothing else
+                raise _Bad(f"has {v!r} without a regular expression literal")
+            self.i += 1
         elif kind == "id" and v == "in":
             self.i += 1
             self.operand(scope)
@@ -340,13 +371,25 @@ def gpath_problem(text: str) -> str | None:
     return None
 
 
+def format_problem(template: str) -> str | None:
+    """None if every format specifier of ``template`` is one ``java_format`` models exactly."""
+    for m in FORMAT_SPEC.finditer(template):
+        if not _PLAIN_SPEC.fullmatch(m.group()):
+            return (f"GPath template {template!r} has the format specifier {m.group()!r}; only a plain '%s' "
+                    "(no flag, width or precision) and '%%' can be checked")
+    return None
+
+
 def java_format(template: str, values: list[str] | None) -> str | None:
-    """``String.format(template, values...)`` for %s/%d-style specifiers.
+    """``String.format(template, values...)`` for ``%%`` and plain ``%s`` specifiers.
 
     ``values`` None: the arguments are not known; each specifier becomes ``0``
     (the arguments are checked on their own). None is returned when the
-    format would fail at run time.
+    format would fail at run time or uses a specifier that is not modelled
+    (see ``format_problem``).
     """
+    if format_problem(template):
+        return None
     out: list[str] = []
     pos = 0
     nxt = 0
@@ -354,12 +397,8 @@ def java_format(template: str, values: list[str] | None) -> str | None:
     for m in FORMAT_SPEC.finditer(template):
         out.append(template[pos : m.start()])
         pos = m.end()
-        conv = m.group("conv")
-        if conv == "%":
+        if m.group("conv") == "%":
             out.append("%")
-            continue
-        if conv == "n":
-            out.append("\n")
             continue
         idx = m.group("idx")
         if idx == "<":
@@ -377,10 +416,7 @@ def java_format(template: str, values: list[str] | None) -> str | None:
             continue
         if not 0 <= index < len(values):
             return None
-        value = values[index]
-        if conv in "dxXo" and not re.fullmatch(r"-?[0-9]+", value):
-            return None
-        out.append(value.upper() if conv.isupper() and conv in "SX" else value)
+        out.append(values[index])
     out.append(template[pos:])
     return "".join(out)
 

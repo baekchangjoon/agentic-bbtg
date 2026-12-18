@@ -24,7 +24,7 @@ import posixpath
 import re
 from dataclasses import dataclass, field
 
-from .gpath import SAFE_UNKNOWN_ARG, gpath_problem, java_format
+from .gpath import SAFE_UNKNOWN_ARG, format_problem, gpath_problem, java_format
 from .java_lexer import GAP, Source
 
 # gpath_problem is imported here for callers of this module; the grammar lives in gpath.py.
@@ -170,6 +170,7 @@ class Ctx:
     var_types: dict[str, set[str]] = field(default_factory=dict)  # declared types by name
     spec_holders: set[str] = field(default_factory=set)  # e.g. Supplier<RequestSpecification> s
     spec_methods: set[str] = field(default_factory=set)  # methods declared to return a request spec
+    gpath_methods: set[str] = field(default_factory=set)  # methods declared to return a JsonPath/XmlPath
     handled_withargs: set[int] = field(default_factory=set)  # '(' of withArgs checked with their template
     declared_methods: set[str] = field(default_factory=set)  # methods declared in this file
     foreign_static: set[str] = field(default_factory=set)  # names (or '*') statically imported from unknown classes
@@ -178,6 +179,8 @@ class Ctx:
 _SPEC_TYPES = frozenset("RequestSpecification RequestSender FilterableRequestSpecification".split())
 _GPATH_TYPES = frozenset("JsonPath XmlPath".split())
 _GPATH_PRODUCERS = frozenset("jsonPath xmlPath htmlPath".split())
+# declared types of a variable whose own get(..) takes a GPath (Response etc.: only as the direct receiver)
+_GPATH_GET_TYPES = _GPATH_TYPES | frozenset("ValidatableResponse Response ExtractableResponse".split())
 _ASSERT_CALLS = frozenset(
     "assertThat assertEquals assertNotEquals assertSame assertNotSame isEqualTo isNotEqualTo isEqualToIgnoringCase "
     "equalTo equalToIgnoringCase is not containsString startsWith endsWith hasItem hasItems contains "
@@ -201,11 +204,16 @@ def build_ctx(src: Source, allow: frozenset[str], ra_static: set[str]) -> Ctx:
         prev = toks[k - 1] if k else None
         if prev is not None and prev.kind == "id" and prev.text not in _DECL_STOP and nxt in (";", ",", ")", "=", ":"):
             types.setdefault(t.text, set()).add(prev.text)
+        if prev is not None and prev.text == ">" and nxt in (";", ",", ")", "=", ":") and \
+                (owner := _generic_owner(toks, k - 1)) in _GPATH_GET_TYPES:
+            types.setdefault(t.text, set()).add(owner)  # ExtractableResponse<Response> r
         if prev is not None and prev.text == ">" and nxt in (";", ",", ")", "=", ":", "("):
             if _type_arguments(toks, k - 1) & _SPEC_TYPES:  # Supplier<RequestSpecification> s = () -> given();
                 (ctx.spec_methods if nxt == "(" else ctx.spec_holders).add(t.text)
         if prev is not None and prev.kind == "id" and prev.text in _SPEC_TYPES and nxt == "(":
             ctx.spec_methods.add(t.text)  # RequestSpecification spec() { return given(); }
+        if prev is not None and prev.kind == "id" and prev.text in _GPATH_TYPES and nxt == "(":
+            ctx.gpath_methods.add(t.text)  # JsonPath json(Response r) { return r.jsonPath(); }
         if nxt == "(" and prev is not None and (
                 (prev.kind == "id" and prev.text not in _DECL_STOP) or prev.text in (">", "]")):
             ctx.declared_methods.add(t.text)
@@ -285,6 +293,20 @@ def build_ctx(src: Source, allow: frozenset[str], ra_static: set[str]) -> Ctx:
             if all(temp_expr(src, a, b, ctx) for a, b in ranges):
                 ctx.temp_paths.add(name)
     return ctx
+
+
+def _generic_owner(toks, gt: int) -> str | None:
+    """The type name before the ``<...>`` that ends at ``toks[gt]`` (a '>')."""
+    depth, j = 0, gt
+    while j >= 0:
+        if toks[j].text == ">":
+            depth += 1
+        elif toks[j].text == "<":
+            depth -= 1
+            if depth == 0:
+                return toks[j - 1].text if j >= 1 and toks[j - 1].kind == "id" else None
+        j -= 1
+    return None
 
 
 def _type_arguments(toks, gt: int) -> set[str]:
@@ -505,27 +527,56 @@ def _uri_expr(src: Source, a: int, b: int) -> bool:
 
 
 def _gpath_receiver(src: Source, k: int, ctx: Ctx) -> bool:
-    """The ``get(`` at ``k`` is called on a JsonPath/XmlPath (a chain or a variable)."""
+    """The ``get(`` at ``k`` is called on a JsonPath/XmlPath.
+
+    A chain from ``jsonPath()``/``JsonPath.from(..)``, a variable of type
+    JsonPath/XmlPath (or assigned from one), a cast ``((JsonPath) o)``, an
+    undotted call of a method declared to return one, or, as the direct
+    receiver, a variable of type Response/ValidatableResponse/ExtractableResponse.
+    """
     toks, match = src.toks, src.match
     j = k - 1  # the '.'
+    direct = True
     while j >= 1:
         prev = toks[j - 1]
         if prev.text == ")":
-            fn = match[j - 1] - 1
+            lp = match[j - 1]
+            fn = lp - 1
             if fn < 0 or toks[fn].kind != "id":
-                return False
+                return _gpath_group(src, lp, j - 1, ctx)
             if toks[fn].text in _GPATH_PRODUCERS or toks[fn].text in _GPATH_TYPES:
+                return True
+            dotted = fn >= 1 and toks[fn - 1].text == "."
+            if toks[fn].text in ctx.gpath_methods and (not dotted or (fn >= 2 and toks[fn - 2].text == "this")):
                 return True
             j = fn
         elif prev.kind == "id":
             if prev.text in _GPATH_TYPES or prev.text in ctx.gpath_vars:
                 return True
+            if direct and not (j >= 2 and toks[j - 2].text == ".") and \
+                    ctx.var_types.get(prev.text, set()) & _GPATH_GET_TYPES:
+                return True
             j -= 1
         else:
             return False
+        direct = False
         if j < 1 or toks[j - 1].text != ".":
             return False
         j -= 1
+    return False
+
+
+def _gpath_group(src: Source, lp: int, rp: int, ctx: Ctx) -> bool:
+    """``( .. )`` at [lp, rp] is a cast to JsonPath/XmlPath or a parenthesized JsonPath variable."""
+    toks, match = src.toks, src.match
+    first = lp + 1
+    if first < rp and toks[first].text == "(":
+        close = match[first]
+        names = [t.text for t in toks[first + 1 : close] if t.kind == "id"]
+        return bool(names) and names[-1] in _GPATH_TYPES and all(
+            t.kind == "id" or t.text == "." for t in toks[first + 1 : close])
+    if rp - first == 1 and toks[first].kind == "id":
+        return toks[first].text in ctx.gpath_vars
     return False
 
 
@@ -636,16 +687,39 @@ def _format_values(src: Source, ranges: list[tuple[int, int]]) -> tuple[list[str
     for a, b in ranges:
         if (v := src.literal(a, b)) is not None:
             values.append(v)
-        elif b - a == 1 and (toks[a].kind == "num" or toks[a].text in ("true", "false", "null")):
-            values.append(toks[a].text.rstrip("lLfFdD") if toks[a].kind == "num" else toks[a].text)
-        elif b - a == 2 and toks[a].text == "-" and toks[a + 1].kind == "num":
-            values.append("-" + toks[a + 1].text.rstrip("lLfFdD"))
-        elif src.number(a, b):
-            values.append(src.consts[toks[a].text][0])
+        elif b - a == 1 and toks[a].text in ("true", "false", "null"):
+            values.append(toks[a].text)
+        elif b - a == 1 and toks[a].kind == "num" and (n := _java_integer_text(toks[a].text)) is not None:
+            values.append(n)
+        elif b - a == 2 and toks[a].text == "-" and toks[a + 1].kind == "num" and \
+                (n := _java_integer_text(toks[a + 1].text)) is not None:
+            values.append(str(-int(n)))
+        elif src.number(a, b) and (n := _java_integer_text(src.consts.get(toks[a].text, (toks[a].text,))[0])) \
+                is not None:
+            values.append(n)
         else:
-            return None, [("unverifiable-gpath", "withArgs/path argument is not a literal of a primitive or "
-                                                 "string type; it is formatted into a GPath that Groovy evaluates")]
+            return None, [("unverifiable-gpath", "withArgs/path argument is not a string, char, boolean or "
+                                                 "integer literal; it is formatted into a GPath that Groovy "
+                                                 "evaluates")]
     return values, []
+
+
+_INT_LITERAL = re.compile(r"(?i)(0x[0-9a-f_]+|0b[01_]+|[0-9][0-9_]*)l?")
+
+
+def _java_integer_text(raw: str) -> str | None:
+    """What ``%s`` prints for the Java integer literal ``raw``; None for anything else (floating point)."""
+    m = _INT_LITERAL.fullmatch(raw)
+    if not m:
+        return None
+    body = m.group(1).replace("_", "").lower()
+    if body.startswith("0x"):
+        return str(int(body[2:], 16))
+    if body.startswith("0b"):
+        return str(int(body[2:], 2))
+    if len(body) > 1 and body.startswith("0"):
+        return str(int(body, 8)) if re.fullmatch(r"[0-7]+", body) else None
+    return str(int(body))
 
 
 def _gpath_text(src: Source, a: int, b: int, ctx: Ctx) -> tuple[str, bool, bool] | None:
@@ -712,6 +786,9 @@ def _path_arg(src: Source, k: int, arg: tuple[int, int], extra: list[tuple[int, 
         out.append(("unverifiable-gpath", _UNVERIFIABLE))
     if built:
         out.append(("script-engine", "GPath expression is built by a method call at run time; cannot verify it"))
+    if "%" in text and (problem := format_problem(text)):
+        out.append(("unverifiable-gpath", problem))
+        return out
     formatted = java_format(text, values) if (extra and values is not None) or "%" in text else text
     if extra and values is not None and formatted is None:
         out.append(("script-engine", f"GPath {text!r} cannot be formatted with its arguments"))

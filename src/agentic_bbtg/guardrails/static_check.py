@@ -29,7 +29,9 @@ Two engines report the same rule ids (``RULE_IDS``):
   helpers, GPath strings, which Groovy evaluates) live in ``java_calls``. A
   GPath must be a literal or a constant of the file and parse in the strict
   grammar of ``gpath`` (after ``withArgs``/``path`` arguments are formatted
-  into it); a GPath that is not a literal is ``unverifiable-gpath``. A URL that is only the expected
+  into it, which is modelled only for plain ``%s`` and ``%%``); a GPath that
+  is not a literal, or a template with any other format specifier, is
+  ``unverifiable-gpath``. A URL that is only the expected
   value of an assertion, a write under a JUnit ``@TempDir`` and a RestAssured
   port parsed from configuration are not findings.
 * ``semgrep`` runs as well when the binary is found (``engine="auto"``), with
