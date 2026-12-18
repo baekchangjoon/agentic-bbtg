@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentic-bbtg:schema:slots",
+  "title": "Template slot values",
+  "description": "The model's answer to a fill-slots request: one value per slot of the template named in the request. Only the shape is checked here; render.render checks every slot against the template's own slot specs (template.yaml) and refuses the whole answer on the first problem.",
+  "type": "object"
+}

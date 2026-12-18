@@ -8,7 +8,7 @@ import pytest
 import agentic_bbtg
 from agentic_bbtg.cli import main
 
-SUBCOMMANDS = ["run", "validate-config", "records", "ledger", "context"]
+SUBCOMMANDS = ["validate-config", "records", "ledger", "context"]
 
 
 def test_version_prints_package_version(capsys):
@@ -50,3 +50,8 @@ def test_python_m_entry_point():
     )
     assert proc.returncode == 0
     assert agentic_bbtg.__version__ in proc.stdout
+
+
+def test_run_without_arguments_is_a_usage_error(capsys):
+    assert main(["run"]) == 2
+    assert "missing" in capsys.readouterr().err

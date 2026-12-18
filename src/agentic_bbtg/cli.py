@@ -27,6 +27,70 @@ def _not_implemented(args: argparse.Namespace) -> int:
     return EXIT_NOT_IMPLEMENTED
 
 
+EXIT_USAGE = 2
+
+
+def _run(args: argparse.Namespace) -> int:
+    """``run``: one trigger end to end (exit 0 done, 2 bad arguments, 4 environment
+    problem, 5 stopped by a cap)."""
+    import json
+    from pathlib import Path
+
+    from agentic_bbtg import pipeline
+
+    missing = [f"--{n.replace('_', '-')}" for n in ("repo", "trigger", "event", "org_policy",
+                                                     "run_id")
+               if getattr(args, n) is None]
+    if missing:
+        print(f"{PROG} run: missing {', '.join(missing)}", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        event = json.loads(Path(args.event).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"{PROG} run: --event: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    if not Path(args.org_policy).is_file():
+        print(f"{PROG} run: --org-policy: no such file", file=sys.stderr)
+        return EXIT_USAGE
+    services = pipeline.Services(create_pr=bool(args.create_pr))
+    try:
+        result = pipeline.run_trigger(
+            repo=args.repo, remote=args.remote, trigger=args.trigger, event=event,
+            org_policy=args.org_policy, run_id=args.run_id, state_dir=args.state_dir,
+            services=services, resume=args.resume)
+    except pipeline.UsageError as exc:
+        print(f"{PROG} run: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    except Exception as exc:  # before the run started: workspace, lock, git
+        print(f"{PROG} run: environment problem: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return pipeline.EXIT_ENVIRONMENT
+    print(json.dumps({"run_id": result.run_id, "exit": result.exit_code,
+                      "status": result.status, "head": result.head,
+                      "work_branch": result.work_branch,
+                      "pull_request": result.pull_request, "notes": result.notes},
+                     ensure_ascii=False))
+    return result.exit_code
+
+
+def _add_run_arguments(cmd: argparse.ArgumentParser) -> None:
+    cmd.add_argument("--repo", help="the checkout of the target repository (read only)")
+    cmd.add_argument("--remote", help="the git remote holding the branches and record refs "
+                                      "(default: the checkout's origin)")
+    cmd.add_argument("--trigger", choices=("pr", "schedule", "release_tag", "manual"))
+    cmd.add_argument("--event", help="the trigger event (JSON file)")
+    cmd.add_argument("--org-policy", dest="org_policy", help="the organisation policy (YAML)")
+    cmd.add_argument("--run-id", dest="run_id")
+    cmd.add_argument("--resume", action="store_true",
+                     help="go on from the run's progress (the same commit resumes anyway)")
+    cmd.add_argument("--state-dir", dest="state_dir",
+                     help="where the run keeps its mirror and buffers between attempts")
+    pr = cmd.add_mutually_exclusive_group()
+    pr.add_argument("--dry-run", dest="create_pr", action="store_false", default=False,
+                    help="describe the pull request instead of opening it (default)")
+    pr.add_argument("--create-pr", dest="create_pr", action="store_true",
+                    help="open the pull request with gh")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=PROG, description=__doc__)
     parser.add_argument(
@@ -35,7 +99,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
     for name, help_text in SUBCOMMANDS.items():
         cmd = sub.add_parser(name, help=help_text, description=help_text)
-        cmd.set_defaults(handler=_not_implemented)
+        if name == "run":
+            _add_run_arguments(cmd)
+            cmd.set_defaults(handler=_run)
+        else:
+            cmd.set_defaults(handler=_not_implemented)
     return parser
 
 

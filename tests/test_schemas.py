@@ -49,6 +49,7 @@ ALL_NAMES = [
     "rca-output",
     "input-matrix",
     "bbtg-run",
+    "slots",
 ]
 
 TRIGGERS = ["pr", "schedule", "release_tag", "manual"]
