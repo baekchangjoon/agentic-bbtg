@@ -537,6 +537,15 @@ def test_cap_of_zero_allows_no_paid_action(over):
     assert len(plan.backlog) == 3
 
 
+def test_zero_cap_needs_no_estimates():
+    data = _scenario("15")
+    ctx = copy.deepcopy(data["context"])
+    ctx["budget"].pop("estimate", None)
+    plan = _plan(data, ctx, cfg_over={"limits": {"prompts_per_run": 0}})
+    assert _kinds(plan) == ["run-selected"]
+    assert {b.reason for b in plan.backlog} == {"cap"}
+
+
 def test_backlog_items_run_before_new_targets_and_exhausted_ones_are_skipped():
     data = _scenario("17")
     ctx = copy.deepcopy(data["context"])

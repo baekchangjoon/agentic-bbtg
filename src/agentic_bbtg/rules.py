@@ -609,8 +609,10 @@ def allowed_actions(ctx: Mapping, cfg: Mapping | LoadedConfig) -> AllowedPlan:
     zero = _zero_cap(f)
     remaining = _remaining(f)  # checked even under a zero cap
     left = Fraction(0) if zero else remaining
-    estimate = _estimates(ctx, (kind for entries in ordered for kind, targets in entries
-                                if kind in PAID and targets))
+    # A zero cap reserves nothing, so it needs no estimates.
+    estimate = {} if zero else _estimates(
+        ctx, (kind for entries in ordered for kind, targets in entries
+              if kind in PAID and targets))
     exhausted = zero
     backlog: list[BacklogEntry] = []
     unjudged: list[str] = []
@@ -622,8 +624,8 @@ def allowed_actions(ctx: Mapping, cfg: Mapping | LoadedConfig) -> AllowedPlan:
             for n, t in enumerate(targets)
         )
         for *_, kind, name, origin in paid:
-            cost = estimate[kind]
-            if not exhausted and cost <= left:
+            if not exhausted and estimate[kind] <= left:
+                cost = estimate[kind]
                 left -= cost
                 kept.add((i, kind, name))
                 continue
