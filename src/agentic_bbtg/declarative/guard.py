@@ -3,13 +3,22 @@
 A call is checked in a fixed order and rejected at the first check it fails:
 run finished, tool name, argument shape, reason and alternatives, secret-like
 text in what the agent wrote, tool-call limit (``finish`` is exempt), target,
-``finish`` status rule, the tool's ``when`` conditions. Only then does the
-backend run. Allowed or not, the call is counted, the state file is rewritten
-and one line goes to the call log.
+``finish`` status rule, the tool's conditions (its mandatory ones and the
+policy's ``when``, :func:`~agentic_bbtg.declarative.policy.effective_conditions`).
+Only then does the backend run. Allowed or not, the call is counted, the state
+file is rewritten and one line goes to the call log.
 
 ``call`` never raises: a rejection is a reply with outcome ``rejected``, a
 tool that failed or a backend that raised is a reply with outcome ``fail``.
 One lock is held for the whole call, so calls are handled one at a time.
+
+The state is the one truth about what is rendered, validated and passed.
+``render`` and ``validate`` clear what came after them before the backend is
+called: a ``render`` (ok, failed or raised) leaves nothing validated and no
+passed run, and nothing rendered unless it succeeded; a ``validate`` leaves no
+passed run, and nothing validated unless it succeeded. A target has passed only
+while its latest ``render``, ``validate`` and ``run`` succeeded in that order
+on the current spec.
 
 Whatever a tool answers passes the secret scanner in one place
 (:meth:`Guard._screened`) before it is returned or logged. On a hit the answer
@@ -44,7 +53,7 @@ from jsonschema import Draft202012Validator
 
 from .backend import SpecError, ToolBackend
 from .conditions import unmet
-from .policy import FINISH_STATUSES, MAX_TEXT_CHARS, Policy, ToolSpec
+from .policy import FINISH_STATUSES, MAX_TEXT_CHARS, Policy, ToolSpec, effective_conditions
 from .state import GuardState, TargetState, load_state, save_state
 
 MAX_SPEC_BYTES = 256 * 1024
@@ -280,7 +289,8 @@ class Guard:
                                  ("target_selected",))
         if tool.name == "finish":
             self._check_finish(status)
-        failed = unmet(tool.when, state, self._limits)
+        # the tool's own conditions whatever the policy lists, then the policy's
+        failed = unmet(effective_conditions(tool), state, self._limits)
         if failed:
             raise _Rejection("unmet conditions: " + ", ".join(failed), failed)
 
@@ -342,13 +352,23 @@ class Guard:
         return reply, reply.detail
 
     def _render(self, tool, args, target: TargetState) -> tuple[GuardReply, dict]:
+        # A render starts the target over: whatever was rendered, validated or
+        # passed before belongs to files the backend no longer holds. Cleared
+        # before the backend is called, so a render that fails or raises leaves
+        # nothing that could be validated, run or committed.
         version = target.spec_version
+        target.rendered_version = target.validated_version = 0
+        target.last_run = None
         reply = _reply(self._backend.render(args["target"], copy.deepcopy(target.spec)))
         if reply.outcome == "ok":
             target.rendered_version = version
         return reply, reply.detail
 
     def _validate(self, tool, args, target: TargetState) -> tuple[GuardReply, dict]:
+        # A validation, passed or failed, replaces the one a run could have
+        # used: an earlier pass is not a pass of what is validated now.
+        target.validated_version = 0
+        target.last_run = None
         reply = _reply(self._backend.validate(args["target"]))
         if reply.outcome == "ok":
             target.validated_version = target.rendered_version

@@ -15,9 +15,9 @@
 ### REQ-001 — 정책 파일에 순서가 없다
 - 유형: Functional
 - 우선순위: Must
-- 설명: 정책 파일은 목표, 제약, 선호, 도구와 도구별 `when` 조건만 가진다. 스키마가 순서를 나타내는 키를 받지 않는다.
+- 설명: 정책 파일은 목표, 제약, 선호, 도구와 도구별 `when` 조건, 그리고 선택 절 `limits`만 가진다. 스키마가 순서를 나타내는 키를 받지 않는다. (설계 4.1과 REQ-003으로 변경: `limits`는 허용되는 다섯 번째 절이다. 조직 정책보다 낮은 상한을 적는 자리다.)
 - 수용기준:
-  - Given 기본 정책 파일, When 로더가 읽으면, Then `goal`, `constraints`, `preferences`, `tools` 네 절만 있고 읽기에 성공한다.
+  - Given 기본 정책 파일, When 로더가 읽으면, Then `goal`, `constraints`, `preferences`, `tools` 네 절이 있고 그 밖의 절은 `limits`뿐이며 읽기에 성공한다. (REQ-003의 `limits` 절)
   - Given 정책 파일에 스키마 밖 키(예: `steps`, `order`)가 있음, When 로더가 읽으면, Then 오류로 거부한다.
 - 검증 레벨: guard black-box
 
@@ -32,7 +32,7 @@
 ### REQ-003 — 정책 파일은 조직 정책보다 엄격하게만 바꾼다
 - 유형: Functional
 - 우선순위: Must
-- 설명: 상한은 조직 정책에서 오고, 정책 파일은 더 낮은 값만 줄 수 있다.
+- 설명: 상한은 조직 정책에서 오고, 정책 파일은 더 낮은 값만 줄 수 있다. 도구의 필수 조건도 정책 파일이 뺄 수 없다. (D-32로 변경: 전에는 `limits` 값에만 성립했다. 필수 조건의 수용기준은 REQ-036에 있다.)
 - 수용기준:
   - Given 조직 정책의 대상당 `run` 상한 3, 정책 파일 값 2, When 로드하면, Then 유효 상한은 2다.
   - Given 조직 정책 3, 정책 파일 값 5, When 로드하면, Then 오류로 거부한다.
@@ -157,9 +157,9 @@
 ### REQ-017 — 모든 호출을 기록한다
 - 유형: Functional
 - 우선순위: Must
-- 설명: 허용이든 거부든 가드 도구 호출마다 기록 한 건이 남는다. 기록에는 도구, 대상, 사유, 대안, 결과(허용·도구 실패·거부), 거부 사유가 있다.
+- 설명: 허용이든 거부든 가드 도구 호출마다 기록 한 건이 남는다. 기록에는 도구, 대상, 사유, 대안, 결과(허용·도구 실패·거부), 거부 사유가 있다. 사유와 대안은 비밀값 검사에 걸리면 `null`로 기록하고, 대상은 목록에 없는 이름이면 `null`로 기록한다. (D-26으로 변경: 에이전트가 쓴 글을 검사 없이 기록하지 않는다. 수용기준은 REQ-033에 있다.)
 - 수용기준:
-  - Given 허용 1건, 도구 실패 1건, 거부 1건의 호출, When 실행이 끝나면, Then 기록이 3건이고 각각 결과 종류가 맞으며 사유와 대안이 호출 때 준 값과 같다.
+  - Given 허용 1건, 도구 실패 1건, 거부 1건의 호출, When 실행이 끝나면, Then 기록이 3건이고 각각 결과 종류가 맞으며 사유와 대안이 호출 때 준 값과 같다(비밀값 검사에 걸리지 않는 글일 때. D-26).
 - 검증 레벨: guard black-box
 
 ### REQ-018 — 동시 호출을 직렬로 처리한다
@@ -173,7 +173,7 @@
 ### REQ-019 — 게이트 통과 대상만 커밋된다
 - 유형: Functional
 - 우선순위: Must
-- 설명: 작업 브랜치에 커밋되는 것은 "현재 spec의 최신 `run`이 게이트를 통과한 대상"의 파일뿐이다. 에이전트의 주장과 무관하다.
+- 설명: 작업 브랜치에 커밋되는 것은 "현재 spec의 최신 `run`이 게이트를 통과한 대상"의 파일뿐이다. 에이전트의 주장과 무관하다. 그 가운데서도 통과한 뒤 `defer`한 대상은 커밋하지 않고(D-12), `run`이 세션이 끝난 뒤에야 끝난 대상도 커밋하지 않는다(D-28: 에이전트가 결과를 보지 못한 통과다). 다시 렌더링하거나 검증한 대상은 통과가 없어진다(D-31, REQ-037).
 - 수용기준:
   - Given 가짜 에이전트가 대상 A는 통과시키고 대상 B는 `defer`한 뒤 `finish partial`, When 실행이 끝나면, Then 작업 브랜치에 A의 테스트 파일만 있고 종료 코드 0이다. B는 백로그에 사유 `agent-deferred`로 있고, 에이전트가 적은 글은 `note`에 있다. (D-22)
   - Given 가짜 에이전트가 대상을 통과시킨 뒤 `edit-spec`만 하고 세션을 끝냄(`finish` 없음), When 실행이 끝나면, Then 그 대상은 커밋되지 않는다.
@@ -194,6 +194,7 @@
 - 설명: `validate`나 `run`이 실패한 뒤 에이전트가 `edit-spec → render → validate → run`으로 고치면 통과한다.
 - 수용기준:
   - Given 첫 `run`이 실패하고 `edit-spec` 뒤 두 번째 `run`이 통과하는 대본과 대역, When `run-declarative`를 실행하면, Then 종료 코드 0이고 커밋된 테스트는 두 번째 spec의 것이다.
+  - Given 첫 `validate`가 컴파일 게이트에서 실패하고 `edit-spec` 뒤 `render`, `validate`, `run`이 통과하는 대본과 대역, When `run-declarative`를 실행하면, Then 종료 코드 0이고, 호출 기록의 순서가 대본과 같고, 실패한 `validate`의 응답에 실패한 게이트 이름(`compile`)이 있고, 커밋된 테스트는 두 번째 spec의 것이다. (설계 6절 AT-2의 "`validate` 실패 뒤 복구" 경로. 리뷰에서 빠진 것으로 지적돼 더했다.)
 - 검증 레벨: E2E scripted-agent
 
 ### REQ-022 — 상한 도달 뒤 멈춘다
@@ -224,7 +225,7 @@
 ### REQ-025 — 가드 밖 도구 호출은 턴을 버린다
 - 유형: Functional
 - 우선순위: Must
-- 설명: 에이전트가 가드 도구와 스냅샷 안 읽기·검색 말고 다른 도구(실행, 편집, 가져오기, 알 수 없는 종류)를 돌리면 세션을 취소하고, 그 세션에서 나온 것은 아무것도 커밋하지 않으며, `guardrail-block` 기록을 남긴다. 가드 도구 호출은 이 규칙에 걸리지 않는다.
+- 설명: 에이전트가 가드 도구와 스냅샷 안 읽기·검색 말고 다른 도구(실행, 편집, 가져오기, 알 수 없는 종류)를 돌리면 세션을 취소하고, 그 세션에서 나온 것은 아무것도 커밋하지 않으며, `guardrail-block` 기록을 남긴다. 가드 도구 호출은 이 규칙에 걸리지 않는다. 에이전트가 보고한 가드 호출 수가 가드 서버가 실제로 받은 수보다 많은 것도 같은 위반이다(D-23: 가드 호출이라고 알렸지만 가드에 닿지 않은 호출이 있다는 뜻이다). 시간 상한으로 취소된 세션은 1건까지 허용한다(D-35: 알린 직후 끊겨 가드에 닿지 못한 호출이 1건 있을 수 있다). 이 두 문장은 `tests/declarative/test_run_unit.py::test_decide_more_reported_guard_calls_than_received_is_a_violation`과 `::test_decide_cancelled_session_may_report_one_call_the_guard_never_got`이 확인한다.
 - 수용기준:
   - Given 가드 도구 `facts`를 부르는 가짜 에이전트, When 턴이 끝나면, Then 턴은 버려지지 않는다.
   - Given 종류 `execute`의 도구를 돌리는 가짜 에이전트, When 턴이 끝나면, Then `guardrail-block` 기록이 남고, 커밋은 0건이고, 모든 대상이 사유 `guardrail`로 백로그에 있고, 종료 코드는 0이다.
@@ -233,7 +234,7 @@
 ### REQ-026 — 세션이 끊겨도 마감은 동작한다
 - 유형: Functional
 - 우선순위: Must
-- 설명: 에이전트가 `finish` 없이 끝나거나, 시간·도구 호출 상한으로 세션이 취소돼도 마감 코드는 REQ-019 규칙으로 커밋하고 기록을 남긴다.
+- 설명: 에이전트가 `finish` 없이 끝나거나 시간 상한으로 세션이 취소돼도 마감 코드는 REQ-019 규칙으로 커밋하고 기록을 남긴다. (D-12, D-28로 변경: 통과한 뒤 `defer`한 대상과, 세션이 끝난 뒤에야 `run`이 끝난 대상은 커밋하지 않는다. 구현에 맞춰 변경: 도구 호출 상한은 세션을 취소하지 않는다. 상한에 닿으면 가드가 `finish` 말고는 모든 호출을 거부할 뿐이고(REQ-009), 세션은 에이전트가 끝내거나 시간 상한에 닿을 때 끝난다. D-34로 변경: `finish`가 받아들여진 뒤 시간 상한에 닿은 경우는 REQ-039다.)
 - 수용기준:
   - Given 대상 A를 통과시킨 뒤 `finish` 없이 멈추는 가짜 에이전트와 짧은 실행 시간 상한, When `run-declarative`를 실행하면, Then 세션이 취소되고, A가 커밋되고, 상한 기록이 남고, 종료 코드 5다.
 - 검증 레벨: E2E scripted-agent
@@ -270,6 +271,98 @@
   - Given `containers.allow_host_agent: false`인 조직 정책, When `run-declarative`를 실행하면, Then 프롬프트 0건, 종료 코드 4, 이유에 호스트 모드만 지원한다는 문구가 나온다.
 - 검증 레벨: E2E scripted-agent
 
+### REQ-031 — 백로그 사유는 고정 값이고 에이전트의 글은 `note`에 있다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 선언형 실행이 백로그에 남기는 사유는 고정 값이다(D-22). 위반은 `guardrail`, 에이전트의 `defer`는 `agent-deferred`, `run` 상한을 다 쓴 대상은 `attempts-exhausted`, 시간 상한으로 끊긴 대상은 `cap`, 그 밖은 `failed`다. 에이전트가 `defer`에 적은 글은 선택 필드 `note`에 500자까지 들어가고, 비밀값 검사에 걸리면 넣지 않는다.
+- 수용기준:
+  - Given 통과한 대상, `run` 상한을 다 쓴 대상, `defer`한 대상, 그 밖의 대상이 섞인 세션 결과, When 마감이 백로그 사유를 정하면, Then 차례로 커밋, `attempts-exhausted`, `agent-deferred`, `failed`다.
+  - Given 에이전트가 사유 글과 함께 `defer`한 대상, When 실행이 끝나면, Then 백로그 항목의 `reason`은 `agent-deferred`이고 그 글은 `note`에 있다.
+  - Given 500자가 넘는 `defer` 사유, When 백로그에 쓰면, Then `note`는 500자다.
+- 검증 레벨: guard black-box (마감 코드 단위), E2E scripted-agent(REQ-019의 첫 수용기준)
+
+### REQ-032 — 모든 도구 응답이 비밀값 검사를 거친다
+- 유형: Non-functional
+- 우선순위: Must
+- 설명: 에이전트에게 돌아가는 모든 가드 도구 응답과 그 기록은 비밀값 검사를 거친다(D-24). 걸리면 내용을 `response withheld: secret-like content`로 바꾸고, `run`과 `validate`는 케이스 이름과 상태 코드 숫자만 남긴다. 도구의 성공·실패 결과는 바꾸지 않는다(`facts`와 `probe-sut`만 실패로 답한다).
+- 수용기준:
+  - Given 실패 메시지에 비밀값 모양 글이 든 `run` 결과를 주는 대역, When `run`을 호출하면, Then 결과는 실패 그대로이고, 응답에는 케이스 이름과 기대·실제 상태 코드만 남으며, 응답·기록·상태 파일 어디에도 그 글이 없다.
+  - Given 출력에 비밀값 모양 글이 든 통과 `run` 결과를 주는 대역, When `run`을 호출하면, Then 결과는 통과 그대로이고 응답 내용은 가려지며 대상은 통과한 대상이다.
+  - Given 응답에 비밀값 모양 글이 든 `validate`, `render`, `facts` 대역, When 각각 호출하면, Then 응답과 기록에 그 글이 없다.
+- 검증 레벨: guard black-box
+
+### REQ-033 — 에이전트가 쓴 글에 비밀값 모양이 있으면 호출을 거부한다
+- 유형: Non-functional
+- 우선순위: Must
+- 설명: 에이전트가 적은 `reason`, `alternatives`, spec은 도구를 부르기 전에 비밀값 검사를 거친다(D-26). 걸리면 호출을 거부하고 응답에는 필드 이름만 알려 준다. 그 글은 기록, 상태 파일, 백로그 어디에도 남지 않는다. 목록에 없는 대상 이름은 기록에 `null`로 남는다.
+- 수용기준:
+  - Given `reason`에 비밀값 모양 글이 든 호출, When 가드가 받으면, Then 거부되고 백엔드는 불리지 않으며 응답과 기록에 그 글이 없다.
+  - Given `alternatives`에 비밀값 모양 글이 든 호출, When 가드가 받으면, Then 같은 결과다.
+  - Given spec 안에 비밀값 모양 글이 든 `write-spec`, When 가드가 받으면, Then 거부되고 spec은 저장되지 않는다.
+  - Given 목록에 없는 대상 이름으로 한 호출, When 기록을 보면, Then `target`은 `null`이고 그 이름은 기록에 없다.
+- 검증 레벨: guard black-box
+
+### REQ-034 — `probe-sut` 헤더는 허용 목록의 이름만 받는다
+- 유형: Non-functional
+- 우선순위: Must
+- 설명: `probe-sut`가 보내는 헤더는 허용 목록의 이름뿐이다(D-27). 대소문자는 구분하지 않고 이름마다 한 번만 받는다. 메서드 재정의 헤더나 `Host` 같은 목록 밖 헤더가 있으면 요청을 보내지 않고 거부한다.
+- 수용기준:
+  - Given 목록 밖 헤더(`X-HTTP-Method-Override`, `Host` 등)가 든 탐침, When 요청을 만들면, Then 거부되고 명령은 한 번도 실행되지 않는다.
+  - Given 허용 목록의 헤더를 대소문자를 섞어 쓴 탐침, When 요청을 만들면, Then 받아들여진다.
+  - Given 대소문자만 다른 같은 이름의 헤더 둘, When 요청을 만들면, Then 거부된다.
+- 검증 레벨: 단위(`probe.py`). 가드는 이 검사를 그대로 거친 백엔드를 부른다.
+
+### REQ-035 — `probe-sut`는 이름에 `method`가 든 쿼리 파라미터를 거부한다
+- 유형: Non-functional
+- 우선순위: Must
+- 설명: 탐침 경로의 쿼리 파라미터 이름을 더 바뀌지 않을 때까지 퍼센트 디코딩하고(최대 3번) 소문자로 바꾼 뒤 `method`가 들어 있으면 요청을 보내지 않고 거부한다(D-27, D-36). 3번 디코딩한 뒤에도 더 풀리는 이름도 거부한다. 값과 경로는 보지 않는다.
+- 수용기준:
+  - Given 쿼리가 `?_method=DELETE`, `?.method=DELETE`, `?_method[x]=PUT`, `?%255Fmethod=delete`, `?X-HTTP-Method-Override=PUT`, `?httpMethod=delete`, `?my_method=1` 가운데 하나인 탐침, When 요청을 만들면, Then 거부되고 명령은 한 번도 실행되지 않는다.
+  - Given 쿼리가 `?q=method`이거나 경로가 `/owners/method`인 탐침, When 요청을 만들면, Then 받아들여진다.
+  - Given 이름이 네 번 인코딩된 파라미터, When 요청을 만들면, Then 거부된다.
+- 검증 레벨: 단위(`probe.py`)
+
+### REQ-036 — 정책은 도구의 필수 조건을 뺄 수 없다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 도구마다 필수 조건이 코드에 있다(D-32): `probe-sut`는 `target_selected`, `under_probe_limit`, `write-spec`은 `target_selected`, `edit-spec`과 `render`는 `has_spec`, `validate`는 `rendered_current`, `run`은 `validated_current`, `under_attempt_limit`, `defer`는 `target_selected`. 필수 조건이 빠진 정책은 시작 전에 거부한다. 정책은 아는 조건을 더할 수 있다. 가드는 정책 객체가 무엇을 담고 있든 필수 조건을 판정한다.
+- 수용기준:
+  - Given `run`의 `when`에서 `under_attempt_limit`을 뺀 정책, When `run-declarative`를 실행하면, Then 프롬프트 0건으로 종료 코드 2로 끝나고 오류에 도구 이름 `run`과 조건 이름이 나온다.
+  - Given 필수 조건 하나를 뺀 정책(도구와 조건의 모든 조합), When 로더가 읽으면, Then 오류로 거부하고 메시지에 그 도구와 조건 이름이 있다.
+  - Given `render`에 `under_attempt_limit`을 더한 정책, 기본 정책, 정책 안내 문서의 예시 정책, When 로더가 읽으면, Then 셋 다 읽기에 성공한다.
+  - Given 로더를 거치지 않고 만든, `run`에 `under_attempt_limit`이 없는 정책 객체와 상한 2, When `run`을 세 번 호출하면, Then 세 번째는 `under_attempt_limit`으로 거부되고 게이트는 두 번만 돈다. `probe-sut`와 `under_probe_limit`도 같다.
+- 검증 레벨: guard black-box, E2E scripted-agent
+
+### REQ-037 — 다시 렌더링하거나 검증하면 검증과 통과가 없어진다
+- 유형: Functional
+- 우선순위: Must
+- 설명: `render`는 결과와 무관하게 그 대상의 검증과 통과를 없애고, 실패하면 렌더링도 없앤다. `validate`는 결과와 무관하게 통과를 없애고, 실패하면 검증도 없앤다(D-31). 가드가 통과로 보는 대상과 백엔드가 통과한 커밋을 가진 대상은 호출마다 같다.
+- 수용기준:
+  - Given 통과한 대상, When `render`를 다시 호출하면, Then 그 대상은 통과한 대상이 아니고, `run`은 `validated_current`로 거부되며 `run` 횟수는 쓰이지 않고, `finish --status success`는 거부된다.
+  - Given 통과한 대상, When `validate`가 실패하면, Then 그 대상은 통과한 대상이 아니고 `run`은 `validated_current`로 거부된다. 이어서 `validate`가 성공해도 `run`을 다시 통과하기 전에는 통과한 대상이 아니다.
+  - Given 통과한 대상, When `render`가 실패하면, Then 렌더링·검증·통과가 모두 없고 `validate`는 `rendered_current`로 거부된다.
+  - Given 실제 가드와 실제 백엔드, When 쓰기, 렌더링, 검증, 실행, 다시 렌더링, 다시 검증(성공과 실패), 실패하는 렌더링을 차례로 호출하면, Then 호출마다 가드의 통과 목록과 백엔드가 통과한 커밋을 가진 대상이 같다.
+- 검증 레벨: guard black-box
+
+### REQ-038 — 가드 상태가 남아 있는 실행 id는 시작하지 않는다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 상태 디렉터리에 그 실행 id의 가드 상태 파일이나 호출 기록이 있으면 `run-declarative`는 에이전트를 시작하지 않고 환경 문제로 끝난다(D-30, D-33). `--resume`은 받지 않는다.
+- 수용기준:
+  - Given 상태 디렉터리의 `guard/state.json` 또는 `guard/calls.jsonl`, When `run-declarative`를 실행하면, Then 세션은 시작되지 않고 종료 코드 4이며 이유는 `guard state already exists for run <id>; use a new --run-id`이고 남아 있던 파일은 바뀌지 않는다.
+  - Given `guard/tools.json`만 있는 상태 디렉터리, When 검사하면, Then 거부하지 않는다.
+  - Given `run-declarative --resume`, When 실행하면, Then 종료 코드 2이고 오류에 `--resume`과 새 `--run-id`를 쓰라는 문구가 있다.
+- 검증 레벨: 단위(`run.py`, `cli.py`). 수용 하네스는 실행마다 새 상태 디렉터리를 만들어 프로세스 밖 수준으로는 확인하지 않았다.
+
+### REQ-039 — `finish`가 받아들여진 뒤 시간 상한에 닿으면 정상 종료다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 가드가 `finish`를 받아들인 뒤 에이전트가 세션을 끝내지 않아 시간 상한으로 취소되면, 실행은 `finish`로 끝난 것으로 본다(D-34). 종료 코드 0, 상한 기록 없음, 통과하지 못한 대상의 백로그 사유는 `cap`이 아니라 정상 종료 때의 값이다.
+- 수용기준:
+  - Given 대상 A를 통과시키고 B를 `defer`한 뒤 `finish partial`을 부르고 멈추는 가짜 에이전트와 짧은 세션 시간 상한, When `run-declarative`를 실행하면, Then 세션은 취소되고, 종료 코드 0, A가 커밋되고, 상한 기록은 0건이고, B의 백로그 사유는 `agent-deferred`다.
+  - Given 같은 상황에서 `finish`가 없었던 경우, When 마감이 판정하면, Then 시간 초과이고 통과하지 못한 대상의 사유는 `cap`이다.
+- 검증 레벨: E2E scripted-agent, 단위(`run.py`의 `decide`, `exit_status`)
+
 ## 추적 매트릭스
 
 | REQ-ID | 요구사항 | 수용 테스트 | Level | Status |
@@ -304,8 +397,17 @@
 | REQ-028 | 가드 상태는 스냅샷 밖 | tests/declarative/test_at_e2e.py::test_req028_guard_state_outside_snapshot | E2E | 🟢 green |
 | REQ-029 | probe-sut 응답 비밀값 검사 | tests/declarative/test_at_guard.py::test_req029_probe_response_secret_scanned | guard | 🟢 green |
 | REQ-030 | 컨테이너 모드 거부 | tests/declarative/test_at_e2e.py::test_req030_container_mode_refused | E2E | 🟢 green |
+| REQ-031 | 백로그 사유는 고정 값, 글은 note | tests/declarative/test_run_unit.py::test_decide_commits_what_the_guard_passed_and_names_every_other_reason, tests/declarative/test_run_unit.py::test_finishing_order_after_a_normal_session, tests/declarative/test_run_unit.py::test_defer_note_is_bounded | 단위 | 🟢 green |
+| REQ-032 | 모든 도구 응답 비밀값 검사 | tests/declarative/test_guard_inputs.py::test_run_failure_with_secret_keeps_only_structure, ::test_run_pass_with_secret_is_still_a_pass, ::test_validate_with_secret, ::test_render_with_secret, ::test_facts_with_secret | guard | 🟢 green |
+| REQ-033 | 에이전트가 쓴 글 비밀값 검사 | tests/declarative/test_guard_inputs.py::test_reason_with_secret_is_rejected_before_the_backend, ::test_alternatives_with_secret_is_rejected_before_the_backend, ::test_spec_with_secret_is_rejected_and_never_stored, ::test_unknown_target_text_is_not_recorded | guard | 🟢 green |
+| REQ-034 | probe 헤더 허용 목록 | tests/declarative/test_probe_and_config.py::test_header_outside_the_allowlist_is_refused_before_any_command, ::test_allowed_headers_pass_in_any_case, ::test_header_names_differing_only_by_case_are_refused | 단위 | 🟢 green |
+| REQ-035 | probe 쿼리의 method 파라미터 거부 | tests/declarative/test_probe_and_config.py::test_req035_method_override_in_the_query_is_refused, ::test_req035_ordinary_query_passes, ::test_req035_parameter_name_encoded_too_deeply_is_refused | 단위 | 🟢 green |
+| REQ-036 | 정책은 필수 조건을 뺄 수 없음 | tests/declarative/test_at_e2e.py::test_req036_policy_without_mandatory_condition_stops_before_prompt, tests/declarative/test_guard_inputs.py::test_req036_policy_that_omits_a_mandatory_condition_is_refused, ::test_req036_policy_may_add_known_conditions, ::test_req036_example_policy_of_the_guide_loads, ::test_req036_guard_keeps_the_run_limit_without_the_policy_condition, ::test_req036_guard_keeps_the_probe_limit_without_the_policy_condition, ::test_req036_guard_keeps_the_order_conditions_without_the_policy_conditions | E2E, guard | 🟢 green |
+| REQ-037 | 다시 렌더링·검증하면 검증과 통과가 없어짐 | tests/declarative/test_guard_inputs.py::test_req037_render_again_invalidates_validation_and_pass, ::test_req037_failed_validate_invalidates_validation_and_pass, ::test_req037_validate_again_needs_a_new_run, ::test_req037_failed_render_leaves_nothing_rendered_validated_or_passed, ::test_req037_render_or_validate_that_raises_leaves_no_pass, tests/declarative/test_pipeline_backend.py::test_req037_guard_and_backend_agree_on_what_passed | guard | 🟢 green |
+| REQ-038 | 가드 상태가 남은 실행 id 거부 | tests/declarative/test_run_unit.py::test_req038_rerun_with_existing_guard_state_is_refused, ::test_req038_cli_refuses_resume_for_run_declarative | 단위 | 🟢 green |
+| REQ-039 | finish 뒤 시간 상한은 정상 종료 | tests/declarative/test_at_e2e.py::test_req039_finish_then_time_limit_ends_normally, tests/declarative/test_run_unit.py::test_req039_decide_accepted_finish_then_time_limit_is_a_normal_end, ::test_req039_finish_accepted_then_session_cut_records_no_cap | E2E, 단위 | 🟢 green |
 
-Coverage: 29/29 green (100%) — target 100% (대상: Must 29개. 제외: REQ-023 Should 1건 deferred(🔵), 크레딧을 쓰므로 구현 완료 뒤 사용자 승인을 받아 실행)
+Coverage: 38/38 green (100%) — target 100% (대상: Must 38개 = REQ-001~030 가운데 Must 29개 + 리뷰 뒤에 더한 REQ-031~039 9개. 제외: REQ-023 Should 1건 deferred(🔵), 크레딧을 쓰므로 구현 완료 뒤 사용자 승인을 받아 실행)
 
 상태의 근거(2026-12-20, 커밋 `85a2009`, macOS, Python 3.12.13):
 
@@ -314,6 +416,13 @@ Coverage: 29/29 green (100%) — target 100% (대상: Must 29개. 제외: REQ-02
 - `pytest -q tests/e2e`: 67 passed, 1 failed, 8 skipped, 77 deselected, 1 xfailed (142초).
 - 수용 테스트 28개(`tests/declarative/test_at_guard.py` 18개, `tests/declarative/test_at_e2e.py` 10개)는 `pytest -v`로 따로 한 번 더 돌려 이름별로 통과를 확인했다(28 passed). 매트릭스의 테스트 이름 28개는 실제 테스트 이름과 모두 같다.
 - kiro-cli와 docker는 실행하지 않았다. `docker`, `semgrep`, `kiro`, `bbtg`, `maven` 표시가 붙은 테스트는 기본 설정대로 빠졌다(deselected).
+
+리뷰 지적 반영 뒤의 근거(2026-12-20, 커밋 `684ca16` 위의 커밋하지 않은 변경, 같은 환경):
+
+- `pytest -q tests/declarative`: 395 passed (199초). 이 가운데 `test_at_guard.py` 18개와 `test_at_e2e.py` 12개(기존 10개, REQ-036과 REQ-039의 새 테스트 2개)가 수용 테스트다. `test_at_e2e.py`는 한 번 더 따로 돌려 12 passed를 확인했다.
+- `pytest -q tests/test_schemas.py tests/test_cli.py tests/test_pipeline.py tests/test_config.py tests/test_progress.py`: 412 passed, 1 skipped (328초).
+- REQ-031~039의 매트릭스에 적은 테스트는 모두 위 실행에 들어 있고 통과했다. 전체 스위트(`--ignore=tests/e2e`, `tests/e2e`)는 이번에 다시 돌리지 않았으므로 REQ-027의 상태는 커밋 `85a2009`에서 잰 것이다.
+- 실행 뒤 `scripted_agent`, `mcp_proxy`, `e2e_entry` 프로세스와 `abg-*`, `abt-*` 임시 디렉터리는 0건이었다.
 
 [^baseline]: REQ-027의 판정 기준은 결정 D-18이다: 분기 시점(`eba129f`)에 이 Mac에서 이미 실패하던 6건 말고 새 실패가 없으면 통과다. 이번 실행에서 실패한 6건은 그 6건과 같다. `tests/test_snapshot.py::test_bypass_attempt_is_blocked[more-agent-configs]`, `tests/test_acceptance.py::test_criterion_2_every_bypass_attempt_is_blocked`, `tests/test_kiro_adapter.py::test_cancel_then_kill_process_group`, `tests/test_snapshot.py::test_partial_clone_never_fetches`, `tests/test_snapshot.py::test_cat_file_errors_are_surfaced`, `tests/e2e/test_harness_selftest.py::test_invariants_pass_on_a_clean_run_and_catch_violations`. 원인은 모두 이 기기의 환경(대소문자를 구분하지 않는 파일 시스템, `/proc` 없음, git 오류 문구, 전역 git 훅)이고 `docs/declarative/baseline-tests.md`에 적혀 있다. 따라서 "분기 시점에 통과하던 테스트가 모두 통과한다"는 이 기기에서 확인했고, 이 6건이 Linux CI에서 통과하는지는 확인하지 않았다.
 
@@ -333,7 +442,13 @@ Coverage: 29/29 green (100%) — target 100% (대상: Must 29개. 제외: REQ-02
 | 4.6 에이전트 권한 | REQ-025, 023 |
 | 4.7 phase1과의 관계 | REQ-027 |
 | 6 수용 테스트 AT-1 | REQ-004, 006~010, 014~016 |
-| 6 수용 테스트 AT-2 | REQ-019~022 |
+| 6 수용 테스트 AT-2 | REQ-019~022 (REQ-021의 테스트는 `run` 실패 뒤 복구와 `validate` 실패 뒤 복구를 둘 다 돈다) |
 | 6 수용 테스트 AT-3 | REQ-005 |
 | 6 수용 테스트 AT-4 | REQ-024 |
 | 6 수용 테스트 AT-5 | REQ-023 |
+| 4.2 `defer`, 9절 D-22 | REQ-031 |
+| 9절 D-24, D-26 | REQ-032, 033 |
+| 4.2 `probe-sut` 헤더와 쿼리 (D-27, D-36) | REQ-034, 035 |
+| 4.1, 4.2 필수 조건 (D-32) | REQ-036 |
+| 4.4 상태 전이 표 (D-31) | REQ-037 |
+| 4.3 끝 문단 (D-33, D-34) | REQ-038, 039 |

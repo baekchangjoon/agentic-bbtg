@@ -40,22 +40,22 @@
             "minLength": 1
           },
           "target": {
+            "description": "The target of the call when it is one of the run's targets; null otherwise (no target, or a name that is not a target: decision D-26).",
             "type": [
               "string",
               "null"
             ]
           },
           "reason": {
-            "description": "As given by the caller; null when it gave none.",
+            "description": "As given by the caller; null when it gave none or the secret scanner objected to it (decision D-26).",
             "type": [
               "string",
               "null"
             ]
           },
           "alternatives": {
-            "description": "As given by the caller; null when it gave none.",
+            "description": "As given by the caller; null when it gave none or the secret scanner objected to it (decision D-26).",
             "type": [
-              "array",
               "string",
               "null"
             ]

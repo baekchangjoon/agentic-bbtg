@@ -18,6 +18,11 @@ carried out by this command.
 **Host mode only** (D-03): with an agent image, or without
 ``containers.allow_host_agent``, nothing is started (exit 4).
 
+**A run id is used once** (D-30, D-33): when the state directory already holds
+guard state of this run id (a state file or a call log), nothing is started
+(exit 4). The backend's side of that state was in memory and is gone, so going
+on from it would let the guard and the backend disagree.
+
 **Budget** (D-08): the whole session is one prompt on the budget, reserved
 before it starts and settled when it ends. The session's time limit is
 ``declarative.session_timeout_sec``, the run's remaining time or the
@@ -36,7 +41,12 @@ backlog, pull request, cost and secret records as ``run`` writes them.
 **Violation.** The session reports a tool outside the guard and the snapshot
 (``SessionResult.status == "violation"``), or the agent reported more guard
 calls than the guard server received: something claimed to be a guard call and
-never reached the guard.
+never reached the guard. A session that was cancelled may be one report ahead
+(the call announced when it was cut need not have reached the guard, D-35).
+
+**Finish, then the time limit** (D-34): when the guard accepted a ``finish`` and
+the session then ran into its time limit instead of ending, the run ended with
+that ``finish``: no cap record, no ``cap`` backlog reason, exit 0.
 
 **Backlog reasons** (D-22): ``guardrail`` (violation), ``agent-deferred`` (the
 agent called ``defer``; its reason goes to ``note``), ``attempts-exhausted``
@@ -45,8 +55,9 @@ it), ``failed`` (anything else).
 
 **Exit codes**: 0 done (also after a violation, a session that ended without
 ``finish``, ``finish`` with ``partial`` or ``stopped``); 2 bad arguments or
-policy; 4 environment problem (profile mismatch, container mode, runner
-failure, a refused write); 5 the session's time limit or a cap.
+policy; 4 environment problem (profile mismatch, container mode, guard state of
+an earlier run with this id, runner failure, a refused write); 5 the session's
+time limit (without an accepted ``finish``) or a cap.
 
 **Cleanup** on every path: the guard server and its socket directory, the
 backend's trees in the build root, and (the run's exit stack) the snapshot and
@@ -70,7 +81,8 @@ from agentic_bbtg.budget import CapReached
 from agentic_bbtg.config.load import ConfigError, LoadedConfig, load_config
 from agentic_bbtg.declarative.guard import Guard
 from agentic_bbtg.declarative.pipeline_backend import PipelineBackend
-from agentic_bbtg.declarative.policy import Limits, Policy, PolicyError, load_policy
+from agentic_bbtg.declarative.policy import (Limits, Policy, PolicyError, effective_conditions,
+                                             load_policy)
 from agentic_bbtg.declarative.server import GuardServer, proxy_command, write_tools_file
 from agentic_bbtg.declarative.session import SessionResult, run_session
 from agentic_bbtg.declarative.state import GuardState, StateError, load_state
@@ -85,7 +97,8 @@ from agentic_bbtg.runners.base import RunnerError, RunnerTurn, Usage
 from agentic_bbtg.schemas import SchemaError
 
 __all__ = ["run_declarative", "run_declarative_trigger", "build_prompt", "decide", "exit_status",
-           "SessionOutcome", "Decision", "HOST_MODE_ONLY", "UNMATCHED_REPORTS"]
+           "guard_state_problem", "SessionOutcome", "Decision", "HOST_MODE_ONLY",
+           "UNMATCHED_REPORTS"]
 
 HOST_MODE_ONLY = "run-declarative supports host mode only"
 UNMATCHED_REPORTS = "unmatched guard call reports"
@@ -97,6 +110,9 @@ TOOLS_FILE = "tools.json"
 TOOL_UPDATES_FILE = "acp-tool-updates.jsonl"
 MAX_TOOL_UPDATES = 200
 MAX_NOTE_CHARS = 500
+# Guard calls a cancelled session may have reported without the guard server
+# receiving them: the one that was announced when the session was cut (D-35).
+CANCELLED_REPORT_TOLERANCE = 1
 KIND = "generate"
 
 REASON_GUARDRAIL = "guardrail"
@@ -121,7 +137,8 @@ def build_prompt(policy: Policy) -> str:
     lines += [f"- {text.strip()}" for text in policy.preferences]
     lines += ["", "[가드 도구]"]
     for tool in policy.tools:
-        when = ", ".join(tool.when) if tool.when else "없음"
+        conditions = effective_conditions(tool)
+        when = ", ".join(conditions) if conditions else "없음"
         lines.append(f"- {tool.name}: {tool.does.strip()} (조건: {when})")
     lines += [
         "", "[일하는 방식]",
@@ -164,9 +181,15 @@ class SessionOutcome:
 
     @property
     def unmatched_reports(self) -> int:
-        """Guard calls the agent reported beyond those the server received."""
-        reported = self.result.tool_calls if self.result is not None else 0
-        return max(0, reported - self.received)
+        """Guard calls the agent reported beyond those the server received; 0
+        when that is no more than a cut session explains. A session that ended
+        by itself must not be ahead at all; a cancelled one may be ahead by
+        :data:`CANCELLED_REPORT_TOLERANCE` (D-35)."""
+        if self.result is None:
+            return 0
+        excess = self.result.tool_calls - self.received
+        allowed = CANCELLED_REPORT_TOLERANCE if self.result.status == "cancelled" else 0
+        return excess if excess > allowed else 0
 
     @property
     def timed_out(self) -> bool:
@@ -191,7 +214,9 @@ def decide(outcome: SessionOutcome, targets: Sequence[str], passed: Sequence[str
 
     ``passed`` is :meth:`Guard.passed_targets` (deferred targets are not in it,
     D-12); ``state`` is the guard's state read after the server drained (None
-    when it cannot be read)."""
+    when it cannot be read). A session the time limit cut after the guard had
+    accepted a ``finish`` is not ``timed_out``: the run ended with the finish
+    (D-34)."""
     decision = Decision()
     result = outcome.result
     if outcome.error is not None or result is None:
@@ -207,8 +232,9 @@ def decide(outcome: SessionOutcome, targets: Sequence[str], passed: Sequence[str
         # D-21: a call that outlived the wait may still be changing its target
         decision.environment = decision.environment or \
             "a guard call was still running when the session was closed; nothing is committed"
+    finished = state is not None and bool(state.finished)
     decision.timed_out = decision.violation is None and decision.environment is None \
-        and outcome.timed_out
+        and outcome.timed_out and not finished
 
     if decision.violation is not None:
         decision.backlog = {target: REASON_GUARDRAIL for target in targets}
@@ -312,6 +338,15 @@ def _host_mode_problem(values: Mapping[str, Any]) -> str | None:
     return None
 
 
+def guard_state_problem(state_dir: Path | str, run_id: str) -> str | None:
+    """Why this run id cannot be run (again) with ``state_dir``: the guard of an
+    earlier run left state there (D-33). None when there is none."""
+    guard_dir = Path(state_dir) / GUARD_DIR
+    if any(os.path.lexists(guard_dir / name) for name in (STATE_FILE, CALL_LOG_FILE)):
+        return f"guard state already exists for run {run_id}; use a new --run-id"
+    return None
+
+
 def org_limits(values: Mapping[str, Any]) -> Limits:
     declarative = values["declarative"]
     return Limits(runs_per_target=int(values["limits"]["regenerate_loop"]),
@@ -339,7 +374,7 @@ def run_declarative(trigger_event: Mapping[str, Any], ws: pipeline.Workspace, cf
                              org_limits(cfg.values))
     except PolicyError as exc:
         raise pipeline.UsageError(f"policy: {exc}") from None
-    problem = _host_mode_problem(cfg.values)
+    problem = _host_mode_problem(cfg.values) or guard_state_problem(state_dir, event["run_id"])
     if problem is not None:  # before any agent process, any snapshot, any reservation
         return pipeline.RunResult(event["run_id"], pipeline.EXIT_ENVIRONMENT, "environment",
                                   event.get("head"), notes=[problem])

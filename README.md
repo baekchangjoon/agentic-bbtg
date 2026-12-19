@@ -180,8 +180,9 @@ agentic-bbtg run --repo <checkout> --trigger pr --event event.json \
 
 가드가 코드로 강제하는 것:
 
-- 도구별 조건(`when`). 예: 현재 spec을 렌더링하고 검증한 뒤에만 `run`이 허용된다.
+- 도구별 조건(`when`). 예: 현재 spec을 렌더링하고 검증한 뒤에만 `run`이 허용된다. 다시 렌더링하거나 검증하면 그 뒤 단계(검증, 통과)는 다시 해야 한다.
 - 상한: 대상당 `run` 횟수, 대상당 `probe-sut` 횟수, 실행당 도구 호출 수.
+- 도구마다 필수 조건이 코드에 정해져 있다. 정책 파일은 조건을 더할 수만 있고 뺄 수 없다. 필수 조건이 빠진 정책은 시작 전에 거부한다(종료 코드 2).
 - 모든 호출에 사유(`reason`)와 고르지 않은 대안(`alternatives`)이 있어야 한다.
 - 허용이든 거부든 모든 호출을 기록한다.
 - 에이전트가 쓴 글과 도구가 돌려주는 응답은 비밀값 검사를 거친다.
@@ -225,8 +226,8 @@ agentic-bbtg run-declarative --repo <checkout> --trigger pr --event event.json \
 인자는 `run`과 같고 `--policy`가 더 있다.
 
 - `--policy`: 정책 파일(YAML). 주지 않으면 패키지에 든 기본 정책(`src/agentic_bbtg/declarative/policy.yaml`)을 쓴다.
-- `--run-id`: 실행마다 새 id를 쓴다. 같은 id로 다시 돌리는 것은 지원하지 않는다(아래 '알려진 제한').
-- `--resume`: 받기만 하고 아무 일도 하지 않는다.
+- `--run-id`: 실행마다 새 id를 쓴다. 상태 디렉터리에 그 id의 가드 상태(`guard/state.json`이나 `guard/calls.jsonl`)가 남아 있으면 에이전트를 시작하지 않고 `guard state already exists for run <id>; use a new --run-id`를 남긴 뒤 종료 코드 4로 끝난다.
+- `--resume`: 지원하지 않는다. 주면 종료 코드 2로 끝난다.
 
 끝나면 `run`과 같은 결과 JSON 한 줄을 표준 출력에 쓴다. `status`는 `done`, `stopped`, `environment` 가운데 하나다.
 
@@ -235,9 +236,9 @@ agentic-bbtg run-declarative --repo <checkout> --trigger pr --event event.json \
 | 코드 | 뜻 |
 |---|---|
 | 0 | 끝남. 다음도 모두 0이다: 에이전트가 `finish`를 `partial`이나 `stopped`로 부름, `finish` 없이 세션이 끝남, 가드 밖 도구가 돌아 세션의 결과를 모두 버림(위반) |
-| 2 | 인자, 이벤트, 설정, 정책 파일이 잘못됨. 에이전트를 시작하지 않는다 |
-| 4 | 환경 문제. 호스트 모드가 아님(컨테이너 모드는 지원하지 않는다), 에이전트 프로필 불일치(세션의 도구 목록이 기대와 다름, 프롬프트는 보내지 않는다), 실행기 실패, git·원장·기록 쓰기 실패, 비밀값 검사에서 막힌 쓰기 |
-| 5 | 세션 시간 상한에 닿아 세션을 취소했거나 예산 상한에 닿음. 그 전에 통과한 대상은 커밋된다 |
+| 2 | 인자(`--resume` 포함), 이벤트, 설정, 정책 파일이 잘못됨. 에이전트를 시작하지 않는다 |
+| 4 | 환경 문제. 호스트 모드가 아님(컨테이너 모드는 지원하지 않는다), 같은 실행 id의 가드 상태가 상태 디렉터리에 남아 있음, 에이전트 프로필 불일치(세션의 도구 목록이 기대와 다름, 프롬프트는 보내지 않는다), 실행기 실패, git·원장·기록 쓰기 실패, 비밀값 검사에서 막힌 쓰기 |
+| 5 | 세션 시간 상한에 닿아 세션을 취소했거나 예산 상한에 닿음. 그 전에 통과한 대상은 커밋된다. 가드가 `finish`를 받아들인 뒤에 세션이 시간 상한에 닿은 경우는 5가 아니라 0이다 |
 
 ### 설정 키
 
@@ -255,7 +256,7 @@ agentic-bbtg run-declarative --repo <checkout> --trigger pr --event event.json \
 ### 산출물
 
 - `runs/<run-id>/guard-calls.json`: 기록 ref(`agentic-bbtg/records`)에 쓴다. 가드 도구 호출 전체가 호출 순서대로 들어 있다. 호출마다 시각(`ts`), 도구(`tool`), 대상(`target`), 사유(`reason`), 대안(`alternatives`), 결과(`outcome`: `ok`, `fail`, `rejected`), 도구 응답 요약(`detail`), 거부 사유(`rejection`)가 있다. 스키마는 `src/agentic_bbtg/schemas/guard-calls.json`이다.
-- `runs/<run-id>/gates.json`, `cost.json`, 판단 기록, 백로그, 작업 브랜치 `agentic-bbtg/work/<run-id>`: `run`과 같다.
+- `runs/<run-id>/gates.json`, `cost.json`, 판단 기록, 백로그, 작업 브랜치 `agentic-bbtg/work/<run-id>`: `run`과 같다. `gates.json`에서 달라지는 점 두 가지: 시도 번호(`attempt`)는 실패한 `validate`와 모든 `run`을 순서대로 세므로 `max_attempts`보다 커질 수 있다. 그리고 게이트 결과만 적으므로, 커밋되지 않은 대상(위반으로 버린 세션의 대상, 통과한 뒤 spec을 고치거나 다시 렌더링한 대상)이 통과한 시도로 남아 있을 수 있다. 무엇이 커밋됐는지는 작업 브랜치와 백로그로 확인한다.
 - `<state-dir>/guard/acp-tool-updates.jsonl`: 진단용 파일이다. 상태 디렉터리에만 있고 ref에는 올라가지 않는다. 에이전트가 보낸 도구 호출 알림 가운데 읽기·검색이 아닌 것의 모양(종류 `kind`, 제목 `title`, 상태, 키 이름)을 처음 200건까지 한 줄씩 적는다. 도구 인자의 값은 적지 않는다. `<state-dir>`는 `--state-dir`로 준 곳이고, 주지 않으면 `$AGENTIC_BBTG_STATE_DIR/<run-id>`, 그것도 없으면 시스템 임시 디렉터리의 `agentic-bbtg-state/<run-id>`다.
 - `<state-dir>/guard/` 아래에는 가드의 상태 파일(`state.json`), 호출 기록 원본(`calls.jsonl`), 도구 정의(`tools.json`)도 있다. 이 디렉터리는 에이전트가 읽는 스냅샷 밖에 있다.
 
@@ -263,11 +264,11 @@ agentic-bbtg run-declarative --repo <checkout> --trigger pr --event event.json \
 
 | `reason` | 뜻 | 시도 횟수(`attempts`) |
 |---|---|---|
-| `guardrail` | 가드 밖 도구가 돌아 세션의 결과를 모두 버렸다. 모든 대상이 이 사유로 들어간다 | 오르지 않는다 |
+| `guardrail` | 가드 밖 도구가 돌았거나, 에이전트가 보고한 가드 호출 수가 가드가 받은 수보다 많아(시간 상한으로 끊긴 세션은 1건까지 허용) 세션의 결과를 모두 버렸다. 모든 대상이 이 사유로 들어간다 | 오르지 않는다 |
 | `attempts-exhausted` | 대상이 `run` 상한을 다 쓰고도 통과하지 못했다 | 오른다(`failed`와 같다) |
 | `agent-deferred` | 에이전트가 `defer`를 불렀다 | 오르지 않는다 |
 
-`note`(선택, 500자까지)는 `agent-deferred` 항목에 에이전트가 적은 사유다. 비밀값 검사에 걸리면 넣지 않는다. 세션 시간 상한으로 끊긴 대상은 기존 사유 `cap`으로, 그 밖에 통과하지 못한 대상은 `failed`로 들어간다.
+`note`(선택, 500자까지)는 `agent-deferred` 항목에 에이전트가 적은 사유다. 비밀값 검사에 걸리면 넣지 않는다. 세션 시간 상한으로 끊긴 대상은 기존 사유 `cap`으로, 그 밖에 통과하지 못한 대상은 `failed`로 들어간다. 가드가 `finish`를 받아들인 뒤에 세션이 시간 상한에 닿았다면 `cap`은 쓰지 않는다.
 
 ### 탐침 규칙 (`probe-sut`)
 
@@ -275,7 +276,7 @@ agentic-bbtg run-declarative --repo <checkout> --trigger pr --event event.json \
 
 - 메서드는 `GET`과 `HEAD`뿐이다.
 - `path`는 `/` 하나로 시작하는 경로와 쿼리다. URL이나 `//`로 시작하는 값은 거부한다. 요청은 항상 시험 네트워크의 SUT(`http://sut:<port>`)로 간다.
-- 쿼리에 `_method` 파라미터가 있으면 거부한다(대소문자, 퍼센트 인코딩 무관). 메서드를 바꿔 해석하는 프레임워크가 있기 때문이다.
+- 쿼리 파라미터의 이름에 `method`가 들어 있으면 거부한다. 이름은 더 바뀌지 않을 때까지 퍼센트 디코딩하고(최대 3번, 그래도 더 풀리는 이름은 거부) 소문자로 바꿔서 본다. `_method`, `.method`, `_method[x]`, `httpMethod`, `X-HTTP-Method-Override`, `%255Fmethod`가 모두 걸린다. 메서드를 바꿔 해석하는 프레임워크가 있기 때문이다. `my_method`처럼 관계없는 이름도 거부된다. 값(`?q=method`)과 경로(`/owners/method`)는 보지 않는다.
 - 헤더는 다음 이름만 받는다(대소문자 무관, 이름마다 한 번): `accept`, `accept-language`, `accept-encoding`, `authorization`, `cookie`, `if-none-match`, `if-modified-since`, `user-agent`, `x-request-id`, `x-correlation-id`, `x-api-key`. 목록을 설정으로 넓힐 수 없다. SUT가 다른 헤더를 요구하면 코드(`src/agentic_bbtg/declarative/probe.py`의 `ALLOWED_HEADERS`)를 고쳐야 한다.
 - 응답 본문은 4000자까지 돌려준다. 응답에 비밀값 모양의 글이 있으면 본문을 돌려주지 않고 도구 실패로 답한다.
 - 요청은 빌드 컨테이너 안의 `curl`이 보낸다. 빌드 이미지에 `curl`이 없으면 모든 탐침이 실패한다.
@@ -285,12 +286,12 @@ agentic-bbtg run-declarative --repo <checkout> --trigger pr --event event.json \
 - **호스트 모드만 지원한다.** 에이전트 컨테이너 모드에서는 시작하지 않는다(종료 코드 4). 호스트 모드에서 에이전트의 도구 실행을 막는 것은 도구를 제한한 kiro 프로필과, 프롬프트를 보내기 전에 세션의 도구 목록을 기대값과 비교하는 확인뿐이다.
 - **실제 kiro로 돌린 적이 없다.** 지금까지의 실행은 모두 대본대로 움직이는 가짜 에이전트로 했다. 실제 kiro가 MCP 도구 호출을 알릴 때 쓰는 종류와 제목의 형식을 확인하지 못했다. 코드가 가정한 형식과 다르면 가드 도구 호출이 모두 위반으로 판정돼, 첫 실제 실행이 커밋 0건, 모든 대상 `guardrail` 백로그로 끝날 수 있다. 그때는 `<state-dir>/guard/acp-tool-updates.jsonl`에서 실제 형식을 확인하고 `src/agentic_bbtg/declarative/session.py`의 `is_guard_call`을 맞춘다.
 - **실제 `curl`과 빌드 컨테이너에서 `probe-sut`를 돌린 적이 없다.** 대역으로만 확인했다.
-- **같은 실행 id로 다시 돌릴 수 없다.** 가드 상태는 상태 디렉터리에 남지만 렌더링·검증 결과는 메모리에만 있어 서로 어긋난다. 이것을 막는 검사는 없으므로, 실행마다 새 `--run-id`를 쓴다.
+- **같은 실행 id로 다시 돌릴 수 없다.** 가드 상태는 상태 디렉터리에 남지만 렌더링·검증 결과는 메모리에만 있어 서로 어긋난다. 그래서 가드 상태가 남아 있는 실행 id는 시작 전에 거부한다(종료 코드 4). 실행마다 새 `--run-id`를 쓴다.
+- **`finish` 뒤에 세션을 바로 끝내지 않는다.** 가드가 `finish`를 받아들여도 에이전트가 턴을 끝내지 않으면 세션은 시간 상한까지 기다린다. 결과는 정상 종료(종료 코드 0)와 같고 시간만 더 든다.
 - **`guardrail`, `agent-deferred` 백로그 항목에는 재시도 상한이 없다.** 시도 횟수가 오르지 않아 야간 실행이 계속 다시 집는다.
 - **계획기를 부르지 않는다.** 대상은 규칙 표의 생성 대상 전부다. 규칙 표의 생성 외 행동(스위트 실행 등)은 건너뛰고 진행 기록에 `skipped`로 남긴다.
 - **크레딧은 세션이 끝나야 안다.** kiro는 사용량을 턴이 끝날 때만 알려 준다. 세션 도중에는 크레딧 초과를 막지 못하고, 도구 호출 수 상한과 세션 시간 상한으로 끊는다. 예산은 세션 전체를 프롬프트 한 건으로 예약한다.
 - **읽기·검색은 가드를 거치지 않는다.** 스냅샷 밖을 가리키면 세션이 위반으로 끝나지만, 읽기·검색에는 사유·대안 기록이 남지 않는다.
-- **횟수 상한은 정책의 `when`에 적혀 있을 때만 걸린다.** `--policy`로 준 정책이 `run`에서 `under_attempt_limit`을, `probe-sut`에서 `under_probe_limit`을 빼면 그 상한이 적용되지 않는다. 기본 정책에는 둘 다 있다([policy.md](docs/declarative/policy.md)의 "주의").
 - REST 대상만 다룬다. `run`의 '아직 연결 안 된 것'은 이 명령에도 그대로 해당한다.
 
 ### 테스트

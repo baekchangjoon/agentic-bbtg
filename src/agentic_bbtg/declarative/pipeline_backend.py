@@ -9,10 +9,16 @@ run: no record, no ref, no work branch. What it keeps, the finishing code of
 
 Per target it holds the files of the latest ``render``, what the latest
 ``validate`` left for ``run`` (:class:`~agentic_bbtg.gates.ValidatedAttempt`) and
-every attempt the gates judged. A new ``render`` throws away the validation and
-the passed result of the files before it, and removes their trees from the build
-root; :meth:`cleanup` removes what is left at the end. The gates clean nothing
-themselves.
+every attempt the gates judged. A ``render``, whether it succeeds or not, throws
+away the files, the validation and the passed result that were there before it,
+and removes their trees from the build root; :meth:`cleanup` removes what is left
+at the end. The gates clean nothing themselves.
+
+The guard's state says what has passed; this backend never holds a passed result
+the guard no longer counts (decision D-31). A passed result is dropped by every
+call that makes the guard drop it: a spec that is accepted (``check_spec``), a
+``render``, a ``validate`` (a new validation has not been run yet), a ``run`` that
+does not pass, a ``defer``.
 
 What goes back to the agent (``detail``) is small and structured. Generated file
 contents, build output beyond a bounded tail and the SUT's response beyond what
@@ -115,9 +121,14 @@ class PipelineBackend:
 
     def check_spec(self, target: str, spec: dict) -> None:
         self._rendered(target, spec)
+        # The guard stores a spec that fits: what passed was of the spec before.
+        self._drop_passed(self._work[target])
 
     def render(self, target: str, spec: dict) -> ToolResult:
         work = self._work[target]
+        # Before anything can fail: a render that does not succeed leaves no
+        # files, no validation and no passed result of an earlier one.
+        self._forget(work)
         try:
             files = self._rendered(target, spec)
             # before anything reaches a tree or a commit
@@ -128,7 +139,6 @@ class PipelineBackend:
         except secrets.SecretFound:
             return ToolResult(False, {"error": "render refused: the rendered files would hold "
                                                "secret-like content"})
-        self._forget(work)
         work.files = tuple(files)
         return ToolResult(True, {"files": [f.path for f in files][:MAX_LISTED],
                                  "file_count": len(files)})
@@ -138,6 +148,7 @@ class PipelineBackend:
         if work.files is None:
             return ToolResult(False, {"error": "nothing is rendered for this target"})
         self._drop_validation(work)
+        self._drop_passed(work)   # what passed was run on the validation before
         gate_target = self._gate_target(target, work)
         validated = gates.validate_attempt(gate_target, work.files, len(work.attempts) + 1,
                                            self._ctx)
@@ -155,7 +166,7 @@ class PipelineBackend:
         work = self._work[target]
         if work.validated is None:
             return ToolResult(False, {"error": "nothing is validated for this target"})
-        work.passed_head = work.passed_at = None
+        self._drop_passed(work)
         result = gates.run_attempt(work.validated, self._ctx)
         result = dataclasses.replace(result, attempt=len(work.attempts) + 1)
         work.attempts.append(result)
@@ -168,12 +179,16 @@ class PipelineBackend:
 
     def defer(self, target: str, reason: str) -> None:
         self.deferred[target] = str(reason)[:MAX_DEFER_NOTE_CHARS]
+        work = self._work.get(target)
+        if work is not None:   # D-12: a deferred target is not committed
+            self._drop_passed(work)
 
     # --------------------------------------------------------- for finishing
 
     def passed_head(self, target: str) -> str | None:
         """The commit holding the files whose latest run passed every gate, or
-        None (never run, failed, or rendered again since)."""
+        None (never run, failed, or since then given a new spec, rendered or
+        validated again, or deferred)."""
         work = self._work.get(target)
         return None if work is None else work.passed_head
 
@@ -229,8 +244,12 @@ class PipelineBackend:
     def _forget(self, work: _Work) -> None:
         """New files: what was validated and what passed belong to the old ones."""
         self._drop_validation(work)
-        work.passed_head = work.passed_at = None
+        self._drop_passed(work)
         work.files = None
+
+    @staticmethod
+    def _drop_passed(work: _Work) -> None:
+        work.passed_head = work.passed_at = None
 
     def _drop_validation(self, work: _Work) -> None:
         if work.validated is not None:

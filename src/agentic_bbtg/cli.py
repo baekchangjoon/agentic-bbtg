@@ -37,9 +37,10 @@ RUN_EPILOG = ("exit codes: 0 done; 1 a release run whose suite still has failing
 
 
 DECLARATIVE_EPILOG = ("exit codes: 0 done (also when the agent session was thrown away or "
-                      "ended without finish); 2 bad arguments or policy; 4 environment problem "
-                      "(container mode, agent profile mismatch, runner, git, ledger, records); "
-                      "5 stopped by the session's time limit or a cap.")
+                      "ended without finish); 2 bad arguments (--resume among them) or policy; "
+                      "4 environment problem (container mode, guard state left by an earlier "
+                      "run with this run id, agent profile mismatch, runner, git, ledger, "
+                      "records); 5 stopped by the session's time limit or a cap.")
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -64,6 +65,10 @@ def _run(args: argparse.Namespace) -> int:
         return EXIT_USAGE
     if not Path(args.org_policy).is_file():
         print(f"{PROG} {args.command}: --org-policy: no such file", file=sys.stderr)
+        return EXIT_USAGE
+    if declarative and args.resume:
+        print(f"{PROG} {args.command}: --resume is not supported: a run id is used once; "
+              "use a new --run-id", file=sys.stderr)
         return EXIT_USAGE
     if declarative and args.policy is not None and not Path(args.policy).is_file():
         print(f"{PROG} {args.command}: --policy: no such file", file=sys.stderr)
@@ -95,7 +100,7 @@ def _run(args: argparse.Namespace) -> int:
     return result.exit_code
 
 
-def _add_run_arguments(cmd: argparse.ArgumentParser) -> None:
+def _add_run_arguments(cmd: argparse.ArgumentParser, declarative: bool = False) -> None:
     cmd.add_argument("--repo", help="the checkout of the target repository (read only)")
     cmd.add_argument("--remote", help="the git remote holding the branches and record refs "
                                       "(default: the checkout's origin)")
@@ -104,8 +109,11 @@ def _add_run_arguments(cmd: argparse.ArgumentParser) -> None:
     cmd.add_argument("--org-policy", dest="org_policy", help="the organisation policy (YAML)")
     cmd.add_argument("--run-id", dest="run_id")
     cmd.add_argument("--resume", action="store_true",
-                     help="no-op, kept for scripts: a run id on the same commit always "
-                          "goes on from its progress")
+                     help=("not supported (exit 2): a run id is used once, and a state "
+                           "directory that holds guard state of this run id is refused "
+                           "(exit 4); use a new --run-id") if declarative else
+                          ("no-op, kept for scripts: a run id on the same commit always "
+                           "goes on from its progress"))
     cmd.add_argument("--state-dir", dest="state_dir",
                      help="where the run keeps its mirror and buffers between attempts")
     pr = cmd.add_mutually_exclusive_group()
@@ -125,7 +133,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog = {"run": RUN_EPILOG, "run-declarative": DECLARATIVE_EPILOG}.get(name)
         cmd = sub.add_parser(name, help=help_text, description=help_text, epilog=epilog)
         if name in ("run", "run-declarative"):
-            _add_run_arguments(cmd)
+            _add_run_arguments(cmd, declarative=name == "run-declarative")
             if name == "run-declarative":
                 cmd.add_argument("--policy", help="the policy file (YAML): goal, constraints, "
                                                   "preferences, tools and their conditions "

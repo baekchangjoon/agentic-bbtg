@@ -229,20 +229,34 @@ def test_header_names_differing_only_by_case_are_refused(tmp_path, headers):
     "/owners?_method=DELETE", "/owners?a=1&_METHOD=put", "/owners?%5Fmethod=delete",
     "/owners?%5fMethod=delete", "/owners?_method", "/owners?a=1;_method=DELETE",
     "/owners?_%6Dethod=PUT", "/owners?a=1&&_method=PATCH#top", "/owners?x=?&_method=DELETE",
+    # any parameter whose name contains "method", however it is written (D-36)
+    "/owners?.method=DELETE", "/owners?_method[x]=PUT", "/owners?%255Fmethod=delete",
+    "/owners?X-HTTP-Method-Override=PUT", "/owners?httpMethod=delete", "/owners?my_method=1",
+    "/owners?method=DELETE", "/owners?%256Dethod=PUT", "/owners?%25256Dethod=PUT",
+    "/owners?a=1&x-http-METHOD-override=PUT", "/owners?_method%3DDELETE", "/owners?+_method+=PUT",
 ])
-def test_method_override_in_the_query_is_refused(tmp_path, path):
+def test_req035_method_override_in_the_query_is_refused(tmp_path, path):
     runner = FakeCurl(tmp_path, b"HTTP/1.1 200 OK\r\n\r\n")
-    with pytest.raises(ValueError, match="_method"):
+    with pytest.raises(ValueError, match="'method'"):
         _probe(runner, tmp_path, path=path)
     assert runner.calls == [] and list(tmp_path.iterdir()) == []
 
 
+def test_req035_parameter_name_encoded_too_deeply_is_refused(tmp_path):
+    """Three rounds of decoding are tried; a name that still changes after that
+    is refused rather than guessed at."""
+    runner = FakeCurl(tmp_path, b"HTTP/1.1 200 OK\r\n\r\n")
+    with pytest.raises(ValueError, match="encoded"):
+        _probe(runner, tmp_path, path="/owners?%2525256Dethod=PUT")
+    assert runner.calls == []
+
+
 @pytest.mark.parametrize("path", [
-    "/owners?lastName=Davis&page=2", "/owners?method=DELETE", "/owners?x=_method",
-    "/owners/_method", "/owners?my_method=1", "/owners?a=%5Fmethod", "/owners#_method=DELETE",
-    "/owners?bad=%zz&c=%", "/owners?",
+    "/owners?lastName=Davis&page=2", "/owners?x=_method", "/owners?q=method",
+    "/owners/_method", "/owners/method", "/owners?a=%5Fmethod", "/owners#_method=DELETE",
+    "/owners?bad=%zz&c=%", "/owners?", "/owners?q=X-HTTP-Method-Override",
 ])
-def test_ordinary_query_passes(tmp_path, path):
+def test_req035_ordinary_query_passes(tmp_path, path):
     runner = FakeCurl(tmp_path, b"HTTP/1.1 200 OK\r\n\r\n")
     assert _probe(runner, tmp_path, path=path).status == 200
     assert runner.calls[0][0][-1] == BASE + path
@@ -263,6 +277,8 @@ def test_probe_tool_schema_carries_the_header_allowlist():
         assert not validator.is_valid({name: "x"}), name
     assert schema["maxProperties"] == 20
     assert schema["additionalProperties"] == {"type": "string", "maxLength": 1024}
+    # the query rule is told to the agent where it writes the path
+    assert "contains 'method'" in TOOL_ARGUMENTS["probe-sut"][0]["path"]["description"]
 
 
 @pytest.mark.parametrize("base", ["http://sut", "https://sut:8080", "http://sut:8080/",
@@ -401,7 +417,7 @@ def test_unknown_declarative_key_in_the_repo_file_is_dropped(tmp_path):
 CALLS = [
     {"ts": "2026-12-20T10:00:00+09:00", "tool": "probe-sut",
      "target": "GET /stats/owners/{ownerId}/pets", "reason": "see the 404 body",
-     "alternatives": ["read the controller"], "outcome": "ok",
+     "alternatives": "read the controller", "outcome": "ok",
      "detail": {"status": 404, "body": "{}"}, "rejection": None},
     {"ts": "2026-12-20T10:00:01+09:00", "tool": "run", "target": None, "reason": None,
      "alternatives": None, "outcome": "rejected", "detail": None,
@@ -431,6 +447,7 @@ def test_guard_calls_artifact_round_trips(bare_remote, tmp_path):
     {"run_id": "run-1", "calls": [{**CALLS[0], "body": "x"}]},
     {"run_id": "run-1", "calls": [{**CALLS[0], "tool": ""}]},
     {"run_id": "run-1", "calls": [{**CALLS[0], "outcome": 1}]},
+    {"run_id": "run-1", "calls": [{**CALLS[0], "alternatives": ["read the controller"]}]},
     {"run_id": "run-1", "calls": CALLS, "extra": 1},
     {"run_id": "", "calls": []},
 ])

@@ -233,6 +233,41 @@ def test_req021_recover_after_failure(declarative_run):
     assert len(out.commits) == 2
     assert out.backlog_reasons() == {}
 
+    # 2) The other way to fail (design AT-2): validate fails. The first spec has a
+    #    case the build double does not compile; the agent replaces the spec,
+    #    renders and validates again, runs and finishes.
+    script = {"steps": [
+        call("facts"),
+        call("write-spec", TARGET_A, spec=spec(TARGET_A, "does_not_compile", 200)),
+        call("render", TARGET_A),
+        call("validate", TARGET_A),
+        call("edit-spec", TARGET_A, spec=spec(TARGET_A, "creates_pet", 200)),
+        call("render", TARGET_A),
+        call("validate", TARGET_A),
+        call("run", TARGET_A),
+        call("finish", status="success"),
+    ]}
+    out = declarative_run(script, endpoints=(TARGET_A,),
+                          build={"compile_errors": ["does_not_compile"]})
+
+    assert out.exit_code == 0, out.summary()
+    assert out.call_sequence() == scripted_calls(script)      # the guard's record, in order
+    assert [c["outcome"] for c in out.guard_calls] == \
+        ["ok", "ok", "ok", "fail", "ok", "ok", "ok", "ok", "ok"], out.guard_calls
+    failed, validated = out.replies("validate", TARGET_A)
+    assert failed["outcome"] == "fail" and failed["is_error"] is True, failed
+    assert failed["detail"]["gate"] == "compile", failed["detail"]   # the gate that failed
+    assert validated["outcome"] == "ok", validated
+    assert out.replies("run", TARGET_A)[0]["outcome"] == "ok"
+    assert out.replies("finish")[0]["outcome"] == "ok"
+
+    committed = out.committed_test(TARGET_A)
+    assert committed is not None, out.committed_files
+    assert "creates_pet" in committed                 # the second spec's test
+    assert "does_not_compile" not in committed
+    assert len(out.commits) == 1
+    assert out.backlog_reasons() == {}
+
 
 def test_req022_stops_at_run_limit(declarative_run):
     """REQ-022: 상한 도달 뒤 멈춘다."""
@@ -409,3 +444,46 @@ def test_req030_container_mode_refused(declarative_run):
     assert "host mode only" in out.output, out.summary()
     assert out.commits == []
     assert out.guard_calls == []
+
+
+# -- added with the review fixes (REQ-036, REQ-039) -----------------------------------
+
+
+def test_req036_policy_without_mandatory_condition_stops_before_prompt(declarative_run):
+    """REQ-036: 정책은 도구의 필수 조건을 뺄 수 없다."""
+    policy = default_policy()
+    for tool in policy["tools"]:
+        if tool["name"] == "run":
+            tool["when"] = ["validated_current"]          # under_attempt_limit left out
+    out = declarative_run({"steps": [call("facts"), *through_run(TARGET_A, "creates_pet", 200)]},
+                          policy=policy)
+
+    assert out.exit_code == 2, out.summary()
+    assert "under_attempt_limit" in out.output and "'run'" in out.output, out.summary()
+    assert "usage:" not in out.stderr, out.summary()
+    assert out.prompts == []
+    assert out.mcp_results == []
+    assert out.guard_calls == []
+    assert out.commits == []
+
+
+def test_req039_finish_then_time_limit_ends_normally(declarative_run):
+    """REQ-039: finish가 받아들여진 뒤 세션이 시간 상한에 닿으면 정상 종료다."""
+    script = {"steps": [
+        call("facts"),
+        *through_run(TARGET_A, "creates_pet", 200),
+        call("defer", TARGET_B, reason="no contract for it"),
+        call("finish", status="partial"),
+        {"hang": True},                              # the agent never ends its turn
+    ]}
+    out = declarative_run(script,
+                          org_policy_overrides={"declarative": {"session_timeout_sec": 12}})
+
+    assert out.exit_code == 0, out.summary()
+    assert out.agent_log["cancelled"] is True         # the time limit did cut the session
+    assert out.call_sequence() == scripted_calls(script)
+    assert out.replies("finish")[0]["outcome"] == "ok"
+    assert out.committed_test(TARGET_A) is not None, out.committed_files
+    assert len(out.commits) == 1
+    assert out.decisions("cap-reached") == []
+    assert out.backlog_reasons() == {TARGET_B: "agent-deferred"}, out.backlog

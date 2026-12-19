@@ -512,3 +512,232 @@ def test_no_token_shaped_literal_in_declarative_sources():
                 if TOKEN_SHAPED.search(line):
                     hits.append(f"{path.relative_to(repo)}:{number}")  # the place, never the text
     assert hits == []
+
+
+# --------------------------------- a new rendering or validation starts over (D-31)
+
+
+class FailingRenderBackend(FakeBackend):
+    """``render`` answers a tool failure while ``render_fails`` is set."""
+
+    render_fails = False
+
+    def render(self, target, spec):
+        if self.render_fails:
+            with self._invoked("render", target):
+                return ToolResult(False, {"error": "render refused"})
+        return super().render(target, spec)
+
+
+def passed_once(guard: Guard, target: str = VETS) -> None:
+    ready_to_run(guard, target)
+    assert guard.call("run", {**WHY, "target": target}).outcome == "ok"
+    assert guard.passed_targets() == [target]
+
+
+def test_req037_render_again_invalidates_validation_and_pass(tmp_path):
+    backend = FakeBackend([VETS])
+    guard = make_guard(tmp_path, backend)
+    passed_once(guard)
+
+    assert guard.call("render", {**WHY, "target": VETS}).outcome == "ok"
+    state = read_state(tmp_path)["targets"][VETS]
+    assert (state["spec_version"], state["rendered_version"], state["validated_version"]) == (1, 1, 0)
+    assert state["last_run"] is None
+    assert guard.passed_targets() == []
+    assert "run" not in guard.allowed_tools(VETS) and "validate" in guard.allowed_tools(VETS)
+
+    reply = guard.call("run", {**WHY, "target": VETS})
+    assert reply.outcome == "rejected" and reply.unmet == ("validated_current",)
+    assert read_state(tmp_path)["targets"][VETS]["runs"] == 1   # no run was spent
+    assert backend.count("run", VETS) == 1                      # the gates did not start
+    finish = guard.call("finish", {**WHY, "status": "success"})
+    assert finish.outcome == "rejected"
+
+    # validating and running the new rendering makes it pass again
+    assert guard.call("validate", {**WHY, "target": VETS}).outcome == "ok"
+    assert guard.passed_targets() == []
+    assert guard.call("run", {**WHY, "target": VETS}).outcome == "ok"
+    assert guard.passed_targets() == [VETS]
+    assert guard.call("finish", {**WHY, "status": "success"}).outcome == "ok"
+
+
+def test_req037_failed_validate_invalidates_validation_and_pass(tmp_path):
+    ok, failed = ToolResult(True, {"gates": "validated"}), ToolResult(False, {"gate": "compile"})
+    backend = FakeBackend([VETS], validate_results={VETS: [ok, failed, ok]})
+    guard = make_guard(tmp_path, backend)
+    passed_once(guard)
+
+    assert guard.call("validate", {**WHY, "target": VETS}).outcome == "fail"
+    state = read_state(tmp_path)["targets"][VETS]
+    assert state["validated_version"] == 0 and state["last_run"] is None
+    assert guard.passed_targets() == []
+    reply = guard.call("run", {**WHY, "target": VETS})
+    assert reply.outcome == "rejected" and reply.unmet == ("validated_current",)
+    assert backend.count("run", VETS) == 1
+    assert guard.call("finish", {**WHY, "status": "success"}).outcome == "rejected"
+
+    # a validation that passes again is not a run that passed
+    assert guard.call("validate", {**WHY, "target": VETS}).outcome == "ok"
+    assert read_state(tmp_path)["targets"][VETS]["validated_version"] == 1
+    assert guard.passed_targets() == []
+    assert guard.call("finish", {**WHY, "status": "success"}).outcome == "rejected"
+
+
+def test_req037_validate_again_needs_a_new_run(tmp_path):
+    guard = make_guard(tmp_path, FakeBackend([VETS]))
+    passed_once(guard)
+
+    assert guard.call("validate", {**WHY, "target": VETS}).outcome == "ok"
+    assert read_state(tmp_path)["targets"][VETS]["last_run"] is None
+    assert guard.passed_targets() == []          # the pass was of the validation before
+    assert guard.call("run", {**WHY, "target": VETS}).outcome == "ok"
+    assert guard.passed_targets() == [VETS]
+
+
+def test_req037_failed_render_leaves_nothing_rendered_validated_or_passed(tmp_path):
+    backend = FailingRenderBackend([VETS])
+    guard = make_guard(tmp_path, backend)
+    passed_once(guard)
+
+    backend.render_fails = True
+    assert guard.call("render", {**WHY, "target": VETS}).outcome == "fail"
+    state = read_state(tmp_path)["targets"][VETS]
+    assert (state["spec_version"], state["rendered_version"], state["validated_version"]) == (1, 0, 0)
+    assert state["last_run"] is None
+    assert guard.passed_targets() == []
+    reply = guard.call("validate", {**WHY, "target": VETS})
+    assert reply.outcome == "rejected" and reply.unmet == ("rendered_current",)
+    reply = guard.call("run", {**WHY, "target": VETS})
+    assert reply.outcome == "rejected" and reply.unmet == ("validated_current",)
+    assert backend.count("run", VETS) == 1
+
+
+def test_req037_render_or_validate_that_raises_leaves_no_pass(tmp_path):
+    backend = RaisingBackend([VETS], broken=set())
+    guard = make_guard(tmp_path, backend)
+    passed_once(guard)
+
+    backend.broken = {"render"}
+    assert guard.call("render", {**WHY, "target": VETS}).outcome == "fail"
+    state = read_state(tmp_path)["targets"][VETS]
+    assert (state["rendered_version"], state["validated_version"], state["last_run"]) == (0, 0, None)
+    assert guard.passed_targets() == []
+
+
+# ------------------------------------ a policy cannot take a condition away (D-32)
+
+
+def policy_without(tool_name: str, *removed: str):
+    """The default policy as an object whose ``tool_name`` lacks ``removed``:
+    what a loader that did not check would hand to the guard."""
+    import dataclasses
+    policy = load_policy(None, Limits(runs_per_target=2, probes_per_target=2, tool_calls_per_run=80))
+    tools = tuple(dataclasses.replace(tool, when=tuple(c for c in tool.when if c not in removed))
+                  if tool.name == tool_name else tool for tool in policy.tools)
+    return dataclasses.replace(policy, tools=tools)
+
+
+def guard_with(tmp_path: Path, policy, backend: FakeBackend) -> Guard:
+    return Guard(policy, backend, state_path=tmp_path / "guard-state.json",
+                 log_path=tmp_path / "guard-calls.jsonl")
+
+
+def test_req036_guard_keeps_the_run_limit_without_the_policy_condition(tmp_path):
+    failed = ToolResult(False, {"gate": "green"})
+    backend = FakeBackend([VETS], run_results={VETS: [failed, failed, failed]})
+    guard = guard_with(tmp_path, policy_without("run", "under_attempt_limit"), backend)
+    ready_to_run(guard)
+    assert guard.call("run", {**WHY, "target": VETS}).outcome == "fail"
+    assert guard.call("run", {**WHY, "target": VETS}).outcome == "fail"
+
+    reply = guard.call("run", {**WHY, "target": VETS})        # the limit is 2
+    assert reply.outcome == "rejected" and reply.unmet == ("under_attempt_limit",)
+    assert backend.count("run", VETS) == 2
+    assert "run" not in guard.allowed_tools(VETS)
+
+
+def test_req036_guard_keeps_the_probe_limit_without_the_policy_condition(tmp_path):
+    backend = FakeBackend([VETS])
+    guard = guard_with(tmp_path, policy_without("probe-sut", "under_probe_limit"), backend)
+    probe = {**WHY, "target": VETS, "method": "GET", "path": "/stats/vets"}
+    assert guard.call("probe-sut", probe).outcome == "ok"
+    assert guard.call("probe-sut", probe).outcome == "ok"
+
+    reply = guard.call("probe-sut", probe)                    # the limit is 2
+    assert reply.outcome == "rejected" and reply.unmet == ("under_probe_limit",)
+    assert len(backend.probes) == 2
+
+
+def test_req036_guard_keeps_the_order_conditions_without_the_policy_conditions(tmp_path):
+    backend = FakeBackend([VETS])
+    policy = policy_without("run", "validated_current")
+    policy = type(policy)(**{**vars(policy), "tools": tuple(
+        type(tool)(**{**vars(tool), "when": ()}) if tool.name in ("render", "validate") else tool
+        for tool in policy.tools)})
+    guard = guard_with(tmp_path, policy, backend)
+
+    assert guard.call("render", {**WHY, "target": VETS}).unmet == ("has_spec",)
+    assert guard.call("validate", {**WHY, "target": VETS}).unmet == ("rendered_current",)
+    assert guard.call("run", {**WHY, "target": VETS}).unmet == ("validated_current",)
+    assert [name for name, _ in backend.calls if name != "facts"] == []
+
+
+DEFAULT_POLICY_FILE = Path(__file__).resolve().parents[2] / "src/agentic_bbtg/declarative/policy.yaml"
+POLICY_GUIDE = Path(__file__).resolve().parents[2] / "docs/declarative/policy.md"
+MANDATORY = {
+    "probe-sut": ("target_selected", "under_probe_limit"), "write-spec": ("target_selected",),
+    "edit-spec": ("has_spec",), "render": ("has_spec",), "validate": ("rendered_current",),
+    "run": ("validated_current", "under_attempt_limit"), "defer": ("target_selected",),
+}
+
+
+def policy_file(tmp_path: Path, change) -> Path:
+    import yaml
+    document = yaml.safe_load(DEFAULT_POLICY_FILE.read_text(encoding="utf-8"))
+    change({tool["name"]: tool for tool in document["tools"]})
+    path = tmp_path / "policy.yaml"
+    path.write_text(yaml.safe_dump(document, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    return path
+
+
+def test_req036_policy_that_omits_a_mandatory_condition_is_refused(tmp_path):
+    import pytest
+    from agentic_bbtg.declarative.policy import MANDATORY_CONDITIONS, PolicyError
+
+    assert {name: tuple(conditions) for name, conditions in MANDATORY_CONDITIONS.items()
+            if conditions} == MANDATORY
+    for tool_name, conditions in MANDATORY.items():
+        for condition in conditions:
+            def drop(tools, tool_name=tool_name, condition=condition):
+                tools[tool_name]["when"] = [c for c in tools[tool_name]["when"] if c != condition]
+            with pytest.raises(PolicyError) as refused:
+                load_policy(policy_file(tmp_path, drop), LIMITS)
+            assert repr(tool_name) in str(refused.value) and condition in str(refused.value)
+
+    def no_when(tools):
+        del tools["run"]["when"]
+    with pytest.raises(PolicyError) as refused:
+        load_policy(policy_file(tmp_path, no_when), LIMITS)
+    assert "'run'" in str(refused.value) and "validated_current" in str(refused.value)
+
+
+def test_req036_policy_may_add_known_conditions(tmp_path):
+    def tighten(tools):
+        tools["render"]["when"] = ["has_spec", "under_attempt_limit"]
+        tools["facts"]["when"] = []
+    policy = load_policy(policy_file(tmp_path, tighten), LIMITS)
+    assert {tool.name: tool.when for tool in policy.tools}["render"] == ("has_spec",
+                                                                         "under_attempt_limit")
+    load_policy(None, LIMITS)   # the packaged policy has every mandatory condition
+
+
+def test_req036_example_policy_of_the_guide_loads(tmp_path):
+    blocks = re.findall(r"```yaml\n(.*?)```", POLICY_GUIDE.read_text(encoding="utf-8"), re.DOTALL)
+    examples = [block for block in blocks if block.lstrip().startswith("goal:")]
+    assert len(examples) == 1
+    path = tmp_path / "example.yaml"
+    path.write_text(examples[0], encoding="utf-8")
+    policy = load_policy(path, LIMITS)
+    assert policy.limits.runs_per_target == 2 and policy.limits.tool_calls_per_run == 40
+    assert "probe-sut" not in {tool.name for tool in policy.tools}

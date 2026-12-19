@@ -290,3 +290,73 @@ def test_defer_keeps_a_bounded_reason(repo, base, tpl, tmp_path):
     backend, _ = make(repo, base, tpl, tmp_path)
     backend.defer(TARGET, "x" * 2000)
     assert backend.deferred == {TARGET: "x" * 500}
+
+
+# ------------------------------------------------------------------ with the real guard
+
+
+def test_req037_guard_and_backend_agree_on_what_passed(repo, base, tpl, tmp_path):
+    """The real guard over the real backend: after every call, the targets the
+    guard reports as passed are exactly those the backend holds a passed commit
+    for (D-31)."""
+    from agentic_bbtg.declarative.guard import Guard
+    from agentic_bbtg.declarative.policy import Limits, load_policy
+
+    work = tmp_path / "work"
+    work.mkdir()
+    runner = tg.FakeRunner(work, outcomes=[True] * 40, compile_rc=[0, 0, 0, 1, 0, 0, 0])
+    backend, _ = make(repo, base, tpl, tmp_path, runner)
+    policy = load_policy(None, Limits(runs_per_target=5, probes_per_target=5,
+                                      tool_calls_per_run=80))
+    guard = Guard(policy, backend, state_path=tmp_path / "guard" / "state.json",
+                  log_path=tmp_path / "guard" / "calls.jsonl")
+    why = {"reason": "the next thing", "alternatives": "not doing it"}
+    fake = "FAKE-SECRET-" + "0" * 24
+    leaking = copy.deepcopy(tg.SLOTS)
+    leaking["cases"][0]["description"] = f"uses {fake}"
+    steps = []
+
+    def step(tool, expected_outcome, passed, **arguments):
+        reply = guard.call(tool, {**why, "target": TARGET, **arguments})
+        steps.append((tool, reply.outcome))
+        assert reply.outcome == expected_outcome, (steps, reply)
+        assert guard.passed_targets() == ([TARGET] if passed else []), steps
+        assert (backend.passed_head(TARGET) is not None) == passed, steps
+        return reply
+
+    step("write-spec", "ok", False, spec=copy.deepcopy(tg.SLOTS))
+    step("render", "ok", False)
+    step("validate", "ok", False)
+    step("run", "ok", True)
+
+    # rendering again: nothing is validated or passed for the new rendering
+    step("render", "ok", False)
+    assert step("run", "rejected", False).unmet == ("validated_current",)
+    assert guard.call("finish", {**why, "status": "success"}).outcome == "rejected"
+    step("validate", "ok", False)
+    step("run", "ok", True)
+
+    # validating again, passing: the pass was of the validation before
+    step("validate", "ok", False)
+    step("run", "ok", True)
+
+    # validating again, failing (the fourth compile fails)
+    step("validate", "fail", False)
+    assert step("run", "rejected", False).unmet == ("validated_current",)
+    step("validate", "ok", False)
+    step("run", "ok", True)
+
+    # a render that fails (its files would hold a secret): nothing is left
+    step("edit-spec", "ok", False, spec=leaking)
+    with secrets.active(secrets.Scanner((("TEST_TOKEN", fake),))):
+        step("render", "fail", False)
+    assert step("validate", "rejected", False).unmet == ("rendered_current",)
+    assert backend.validate(TARGET).detail == {"error": "nothing is rendered for this target"}
+
+    # and the way back
+    step("edit-spec", "ok", False, spec=copy.deepcopy(tg.SLOTS))
+    step("render", "ok", False)
+    step("validate", "ok", False)
+    step("run", "ok", True)
+    assert guard.call("finish", {**why, "status": "success"}).outcome == "ok"
+    backend.cleanup()

@@ -40,11 +40,11 @@
 |---|---|---|
 | `name` | 예 | 아래 아홉 개 가운데 하나. 같은 이름을 두 번 적으면 거부한다 |
 | `does` | 예 | 도구가 하는 일. 에이전트에게 도구 설명으로 보인다 |
-| `when` | 아니오 | 조건 이름의 목록. 모두 참이어야 호출이 허용된다. 없거나 빈 목록이면 조건이 없다 |
+| `when` | 도구에 필수 조건이 있으면 예 | 조건 이름의 목록. 모두 참이어야 호출이 허용된다. 도구의 필수 조건(아래 표의 마지막 열)을 모두 적어야 하고, 다른 조건을 더 적을 수 있다. `facts`와 `finish`는 필수 조건이 없어 생략해도 된다 |
 
 쓸 수 있는 도구 이름과 각 도구가 받는 인자는 코드에 고정돼 있다(`src/agentic_bbtg/declarative/policy.py`의 `TOOL_ARGUMENTS`). 정책으로 바꿀 수 없다. 모든 도구는 아래 인자에 더해 `reason`(왜 지금 이 호출인지)과 `alternatives`(고르지 않은 대안)를 받는다. 둘 다 필수이고 4000자까지다.
 
-| 도구 | 인자 | 하는 일 | 기본 정책의 `when` |
+| 도구 | 인자 | 하는 일 | 필수 조건(기본 정책의 `when`과 같다) |
 |---|---|---|---|
 | `facts` | 없음 | 트리거 종류, 대상 목록(이름, 메서드, 경로), 슬롯 스키마, SUT 기본 URL, 남은 횟수(도구 호출, 대상별 `run`·`probe-sut`)를 돌려준다 | 없음 |
 | `probe-sut` | `target`, `method`, `path`, `headers`(선택) | SUT에 읽기 요청 1건을 보내 상태 코드, 헤더, 본문(4000자까지)을 돌려준다 | `target_selected`, `under_probe_limit` |
@@ -56,7 +56,7 @@
 | `defer` | `target` | 대상을 백로그로 보낸다. `reason`이 백로그 항목의 `note`가 된다 | `target_selected` |
 | `finish` | `status` | 실행을 끝낸다. `status`는 `success`, `partial`, `stopped` 중 하나 | 없음(아래 "`finish`의 상태 규칙") |
 
-`spec`은 JSON으로 256 KiB까지다. `probe-sut`의 인자 규칙은 README의 "탐침 규칙"에 있다.
+`spec`은 JSON으로 256 KiB까지다. `probe-sut`의 인자 규칙은 README의 "탐침 규칙"에 있다. 요약하면 메서드는 GET과 HEAD, 헤더는 허용 목록의 이름만, 쿼리 파라미터는 이름에 `method`가 들어 있으면(퍼센트 디코딩과 소문자 변환 뒤) 거부한다.
 
 ## 조건 이름
 
@@ -65,8 +65,9 @@
 가드가 대상마다 세는 값:
 
 - `spec_version`: `write-spec`이나 `edit-spec`이 저장에 성공할 때마다 1 오른다. 처음은 0.
-- `rendered_version`: `render`가 성공하면 그때의 `spec_version`이 된다.
-- `validated_version`: `validate`가 성공하면 그때의 `rendered_version`이 된다.
+- `rendered_version`: `render`가 성공하면 그때의 `spec_version`이 된다. 실패하면 0이 된다.
+- `validated_version`: `validate`가 성공하면 그때의 `rendered_version`이 된다. `validate`가 실패하거나 `render`를 부르면(성공·실패 무관) 0이 된다.
+- `last_run`: 마지막 `run`의 결과. `render`나 `validate`를 부르면(성공·실패 무관) 없어진다.
 - `runs`: `run`을 부른 횟수. 통과·실패와 무관하게, 게이트가 돌기 전에 오른다.
 - `probes`: `probe-sut`를 부른 횟수. 요청이 실패해도 오른다.
 - `deferred`: `defer`가 성공하면 참.
@@ -82,21 +83,34 @@
 
 조건이 거짓이면 가드는 도구를 실행하지 않고 거부한다. 거부 응답의 `unmet`에 거짓인 조건 이름이 들어 있다.
 
-`target`을 받는 도구는 `when`에 무엇을 적었든 대상이 목록에 있고 `defer`되지 않았는지를 먼저 검사한다. 그래서 `target_selected`는 이 도구들에 적지 않아도 적용된다.
+`target`을 받는 도구는 `when`에 무엇을 적었든 대상이 목록에 있고 `defer`되지 않았는지를 먼저 검사한다.
 
-### 주의: 횟수 상한은 `when`에 적어야 걸린다
+다시 렌더링하거나 검증하면 그 뒤 단계는 처음부터다. 통과한 대상에 `render`를 다시 부르면 검증과 통과가 없어져, `validate`와 `run`을 다시 해야 통과한 대상이 된다. `validate`를 다시 부르면(성공해도) 통과가 없어져 `run`을 다시 해야 한다. 이때 `run` 횟수가 한 번 더 든다([decisions.md](decisions.md) D-31).
 
-대상당 `run` 상한과 `probe-sut` 상한은 `under_attempt_limit`, `under_probe_limit` 조건으로만 걸린다. 정책의 `run`에서 `under_attempt_limit`을 빼면 `run`은 `limits.runs_per_target`을 넘어서도 실행되고, `probe-sut`에서 `under_probe_limit`을 빼면 탐침 횟수 상한이 없어진다. 이때 남는 상한은 실행당 도구 호출 수(`tool_calls_per_run`)와 세션 시간뿐이다. 정책 로더는 이 조건이 빠진 것을 오류로 보지 않는다.
+### 필수 조건: 정책은 조건을 더할 수만 있다
 
-따라서 직접 쓰는 정책에서도 `run`에는 `under_attempt_limit`을, `probe-sut`에는 `under_probe_limit`을 둔다.
+도구마다 필수 조건이 코드에 정해져 있다(`src/agentic_bbtg/declarative/policy.py`의 `MANDATORY_CONDITIONS`). 위 "도구 항목" 표의 마지막 열이 그것이다.
 
-마찬가지로 `run`에서 `validated_current`를 빼면 검증하지 않은 상태에서도 `run` 호출이 허용된다. 다만 커밋 대상 판정은 `when`과 무관하게 "최신 `run`이 통과했고 그 `run`이 현재 spec을 검증한 것"을 요구하므로, 조건을 빼도 검증하지 않은 테스트가 커밋되지는 않는다.
+| 도구 | 필수 조건 |
+|---|---|
+| `probe-sut` | `target_selected`, `under_probe_limit` |
+| `write-spec` | `target_selected` |
+| `edit-spec` | `has_spec` |
+| `render` | `has_spec` |
+| `validate` | `rendered_current` |
+| `run` | `validated_current`, `under_attempt_limit` |
+| `defer` | `target_selected` |
+| `facts`, `finish` | 없음 |
+
+- 정책의 도구 항목이 필수 조건을 하나라도 빼면 정책을 읽을 때 거부한다(종료 코드 2). 오류 메시지에 도구 이름과 빠진 조건 이름이 나온다.
+- 정책은 여섯 개 조건 가운데 다른 것을 더 적어 도구를 더 엄격하게 만들 수 있다. 예: `render`에 `under_attempt_limit`을 더하면 `run` 횟수를 다 쓴 대상은 렌더링도 거부된다.
+- 가드는 정책이 무엇을 담고 있든 "필수 조건과 정책의 `when`을 합친 것"으로 판정한다. 그래서 대상당 `run` 상한, `probe-sut` 상한, "현재 spec을 렌더링하고 검증한 뒤에만 `run`"은 정책 파일을 어떻게 쓰든 걸린다([decisions.md](decisions.md) D-32).
 
 ## `finish`의 상태 규칙
 
 `finish`는 `when`이 아니라 `status`별 규칙으로 판정한다. 정책으로 바꿀 수 없다.
 
-"통과한 대상"은 `defer`되지 않았고, 최신 `run`이 게이트를 통과했고, 그 `run`이 현재 spec(`spec_version == validated_version`)으로 돈 대상이다. 통과한 뒤 spec을 고치면 통과한 대상이 아니다.
+"통과한 대상"은 `defer`되지 않았고, 최신 `run`이 게이트를 통과했고, 그 `run`이 현재 spec(`spec_version == validated_version`)으로 돈 대상이다. 통과한 뒤 spec을 고치거나, 다시 렌더링하거나, 다시 검증하면 통과한 대상이 아니다.
 
 "열려 있는 대상"은 통과하지 못했고, `defer`되지 않았고, `runs < limits.runs_per_target`인 대상이다.
 
@@ -138,7 +152,7 @@
 | 6 | 실행당 도구 호출 수가 상한 안인가(`finish`는 면제) | 거부 |
 | 7 | `target`을 받는 도구라면 대상이 `facts`의 목록에 있고 `defer`되지 않았는가 | 거부. `unmet`에 `target_selected` |
 | 8 | `finish`라면 `status` 규칙을 만족하는가 | 거부. 응답에 걸린 대상 이름이 온다 |
-| 9 | 도구의 `when` 조건이 모두 참인가 | 거부. `unmet`에 거짓인 조건 이름 |
+| 9 | 도구의 필수 조건과 정책의 `when` 조건이 모두 참인가 | 거부. `unmet`에 거짓인 조건 이름(필수 조건이 먼저) |
 
 아홉 개를 모두 지나면 도구를 실행한다. 그 뒤에 하는 일:
 
@@ -159,6 +173,7 @@
 | 모르는 도구 이름 | `/tools/7/name: 'shell' is not one of ['facts', 'probe-sut', …]` |
 | 같은 도구를 두 번 적음 | `tool 'facts' is listed twice` |
 | 모르는 조건 이름 | `tool 'write-spec': unknown condition 'no_such_condition' (known: has_spec, …)` |
+| 도구의 필수 조건이 빠짐 | `tool 'run': mandatory condition 'under_attempt_limit' is missing from when (needed: validated_current, under_attempt_limit); a policy may add conditions, not remove them` |
 | 조직 정책보다 높은 상한 | `limits.runs_per_target is 5, above the organisation's 3; a policy may only lower a limit` |
 | YAML이 아니거나 읽을 수 없음, 최상위가 매핑이 아님 | `not valid YAML: …`, `cannot read: …`, `top level must be a mapping` |
 
@@ -229,6 +244,7 @@ agentic-bbtg run-declarative --repo <checkout> --trigger pr --event event.json \
 - **새 조건 추가.** 조건은 `conditions.py`의 `CONDITIONS`에 있는 여섯 개뿐이다. 새 조건은 그 표에 판정 함수를 더해야 쓸 수 있다.
 - **도구 인자 바꾸기, `finish` 규칙 바꾸기.** 코드에 고정돼 있다.
 - **상한 올리기.** `limits`는 낮추기만 된다. 올리려면 조직 정책을 바꾼다.
+- **조건 빼기.** 도구의 필수 조건은 뺄 수 없다. 조건은 더하기만 된다.
 - **대상 고르기.** 대상 목록은 정책이 아니라 기존 규칙 표가 트리거와 변경 내용으로 정한다([decisions.md](decisions.md) D-04). 에이전트는 그 목록 안에서 무엇을 먼저 할지, 어떻게 할지, 포기할지를 정한다.
-- **탐침 범위 넓히기.** `probe-sut`의 메서드(GET, HEAD)와 허용 헤더 목록은 코드에 고정돼 있다(D-06, D-27).
+- **탐침 범위 넓히기.** `probe-sut`의 메서드(GET, HEAD), 허용 헤더 목록, 그리고 이름에 `method`가 든 쿼리 파라미터를 거부하는 규칙은 코드에 고정돼 있다(D-06, D-27, D-36).
 - **읽기·검색 제한.** 에이전트의 파일 읽기와 검색(kiro의 `read`, `grep`, `glob`)은 가드를 거치지 않는다. 스냅샷 밖을 가리키면 세션이 위반으로 끝나지만, 정책으로 범위를 조절할 수는 없고 사유·대안 기록도 남지 않는다.

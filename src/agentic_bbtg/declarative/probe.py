@@ -12,8 +12,14 @@ A header or query parameter must not turn the read into something else: many
 frameworks take the method from ``X-HTTP-Method-Override`` and the like or
 from a ``_method`` parameter, and ``Host``, ``Content-Length`` or
 ``Transfer-Encoding`` change where a request goes or where it ends. So only
-the listed header names are sent, each once, and a query with a ``_method``
-parameter is refused.
+the listed header names are sent, each once, and a query is refused when the
+name of any of its parameters contains ``method``: the name is percent-decoded
+until it no longer changes (at most :data:`MAX_DECODE_ROUNDS` times; a name
+that still changes after that is refused as well) and compared in lower case.
+``_method``, ``.method``, ``_method[x]``, ``httpMethod`` and
+``X-HTTP-Method-Override`` as a parameter are all refused, and so is an
+ordinary ``my_method``; a value that says ``method`` and a path segment named
+``method`` are not.
 
 The build runner keeps only the last 4000 characters of a command's output, so
 a long body would push the status line out. curl therefore writes the response
@@ -46,7 +52,9 @@ CURL_FILESIZE_EXCEEDED = 63
 ALLOWED_HEADERS = ("accept", "accept-language", "accept-encoding", "authorization", "cookie",
                    "if-none-match", "if-modified-since", "user-agent", "x-request-id",
                    "x-correlation-id", "x-api-key")
-METHOD_OVERRIDE_PARAMETER = "_method"
+# A query parameter whose decoded, lower-cased name contains this is refused.
+METHOD_OVERRIDE_MARK = "method"
+MAX_DECODE_ROUNDS = 3
 
 _BASE_URL = re.compile(r"http://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?:[0-9]{1,5}")
 _PATH = re.compile(r"/(?!/)[\x21-\x5b\x5d-\x7e]*")  # printable ASCII, no space or backslash
@@ -82,8 +90,9 @@ def check_request(method: Any, path: Any, headers: Any, timeout: Any) -> None:
     if not isinstance(path, str) or not _PATH.fullmatch(path):
         raise ValueError("probe path must start with a single '/' and hold only printable "
                          f"ASCII without spaces or backslashes: {str(path)[:80]!r}")
-    if _overrides_method(path):
-        raise ValueError(f"probe path must not have a {METHOD_OVERRIDE_PARAMETER} query parameter")
+    problem = _query_problem(path)
+    if problem is not None:
+        raise ValueError(problem)
     if not isinstance(headers, Mapping):
         raise ValueError("probe headers must be a mapping of names to values")
     seen: set[str] = set()
@@ -104,12 +113,27 @@ def check_request(method: Any, path: Any, headers: Any, timeout: Any) -> None:
         raise ValueError(f"probe timeout must be a positive number of seconds: {timeout!r}")
 
 
-def _overrides_method(path: str) -> bool:
-    """Whether the query of ``path`` has a parameter named ``_method``, in any
-    case, written out or percent-encoded."""
+def _query_problem(path: str) -> str | None:
+    """Why the query of ``path`` is refused, or None: a parameter whose name
+    contains ``method`` once it is percent-decoded and lower-cased, or whose
+    name is still encoded after :data:`MAX_DECODE_ROUNDS` rounds of decoding."""
     query = path.partition("#")[0].partition("?")[2]
-    return any(unquote_plus(part.partition("=")[0]).strip().lower() == METHOD_OVERRIDE_PARAMETER
-               for part in _QUERY_SEPARATOR.split(query))
+    for part in _QUERY_SEPARATOR.split(query):
+        # Decoded whole: an encoded "=" must not hide the rest of the name.
+        # What follows a real "=" is the value and is not looked at.
+        name = part.partition("=")[0]
+        for _ in range(MAX_DECODE_ROUNDS):
+            decoded = unquote_plus(name)
+            if decoded == name:
+                break
+            name = decoded
+        if METHOD_OVERRIDE_MARK in name.lower():
+            return (f"probe path must not have a query parameter whose name contains "
+                    f"{METHOD_OVERRIDE_MARK!r} (a method override)")
+        if unquote_plus(name) != name:
+            return ("probe path has a query parameter name that is percent-encoded more than "
+                    f"{MAX_DECODE_ROUNDS} times")
+    return None
 
 
 def curl_argv(base_url: str, method: str, path: str, headers: Mapping[str, str],

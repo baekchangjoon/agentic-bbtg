@@ -349,6 +349,53 @@ def test_decide_runner_failure_and_profile_mismatch_are_environment_problems():
     assert "kiro_default" in mismatch.environment and "agentic-bbtg-guard" in mismatch.environment
 
 
+def test_req039_decide_accepted_finish_then_time_limit_is_a_normal_end():
+    """D-34: the agent finished (the guard accepted it) and then did not end its
+    session; the time limit that cut it is not what ended the run."""
+    state = state_of(**{A: {"runs": 1}, B: {"runs": 3}, "C": {"deferred": True}, "D": {"runs": 1}})
+    state.finished = "partial"
+    cut = SessionOutcome(ended("cancelled", reason="session passed 12s", seconds=12.3,
+                               tool_calls=6), received=6, timeout_sec=12.0)
+    decision = decide(cut, [A, B, "C", "D"], [A], state, 3)
+    assert not decision.timed_out
+    assert decision.violation is None and decision.environment is None
+    assert decision.commit == [A]
+    assert decision.backlog == {B: "attempts-exhausted", "C": "agent-deferred", "D": "failed"}
+    assert "cap" not in decision.backlog.values()
+    assert exit_status(decision.timed_out, False, False) == ("done", pipeline.EXIT_OK)
+
+    # the same cut without an accepted finish is the time limit's doing
+    state.finished = None
+    decision = decide(cut, [A, B, "C", "D"], [A], state, 3)
+    assert decision.timed_out and decision.backlog["D"] == "cap"
+    assert exit_status(decision.timed_out, False, False) == ("stopped", pipeline.EXIT_CAP)
+
+    # a state that cannot be read is no accepted finish
+    assert decide(cut, [A], [], None, 3).timed_out
+
+
+def test_decide_cancelled_session_may_report_one_call_the_guard_never_got():
+    """D-35: a call announced when the session was cut may not have reached the guard."""
+    def cut(reported, received):
+        return SessionOutcome(ended("cancelled", reason="session passed 12s", seconds=12.3,
+                                    tool_calls=reported), received=received, timeout_sec=12.0)
+
+    one_over = decide(cut(6, 5), [A, B], [A], state_of(), 3)
+    assert one_over.violation is None and one_over.commit == [A] and one_over.timed_out
+    assert cut(6, 5).unmatched_reports == 0
+
+    two_over = decide(cut(7, 5), [A, B], [A], state_of(), 3)
+    assert two_over.commit == [] and two_over.backlog == {A: "guardrail", B: "guardrail"}
+    assert two_over.violation.startswith("unmatched guard call reports")
+    assert "7" in two_over.violation and "5" in two_over.violation
+    assert cut(7, 5).unmatched_reports == 2
+
+    # a session that ended by itself has no such gap: one over is a violation
+    strict = SessionOutcome(ended(tool_calls=6), received=5)
+    assert strict.unmatched_reports == 1
+    assert decide(strict, [A, B], [A], state_of(), 3).violation is not None
+
+
 @pytest.mark.parametrize("timed_out, cap_stopped, environment, expected", [
     (False, False, False, ("done", pipeline.EXIT_OK)),
     (True, False, False, ("stopped", pipeline.EXIT_CAP)),
@@ -578,6 +625,91 @@ def test_unmatched_guard_call_reports_throw_the_session_away(tmp_path):
     [record] = run.records("guardrail-block")
     assert "unmatched guard call reports" in record
     assert run.environment_problems == [] and not timed_out
+
+
+def test_req039_finish_accepted_then_session_cut_records_no_cap(tmp_path):
+    def script(path, kw):
+        assert [r["outcome"] for r in through_run(path, A)] == ["ok"] * 4
+        assert call(path, "defer", B, reason="no contract for it")["outcome"] == "ok"
+        assert call(path, "finish", status="partial")["outcome"] == "ok"
+        # the agent never ends its turn; the time limit does
+        return ended("cancelled", reason=f"session passed {kw['timeout_sec']:g}s",
+                     seconds=kw["timeout_sec"] + 0.5, tool_calls=6, credits=None)
+
+    run, backend, outcome, timed_out = drive(tmp_path, script)
+    assert outcome.timed_out and not timed_out          # cut by the limit, ended by finish
+    assert run.commits() == [A]
+    assert run.reasons() == {B: "agent-deferred"}
+    assert run.records("cap-reached") == []
+    assert run.environment_problems == []
+    assert exit_status(timed_out, False, False) == ("done", pipeline.EXIT_OK)
+
+
+def test_session_cut_without_finish_records_the_cap(tmp_path):
+    def script(path, kw):
+        assert [r["outcome"] for r in through_run(path, A)] == ["ok"] * 4
+        return ended("cancelled", reason=f"session passed {kw['timeout_sec']:g}s",
+                     seconds=kw["timeout_sec"] + 0.5, tool_calls=4, credits=None)
+
+    run, backend, outcome, timed_out = drive(tmp_path, script)
+    assert timed_out and run.commits() == [A] and run.reasons() == {B: "cap"}
+    assert len(run.records("cap-reached")) == 1
+
+
+def test_cancelled_session_with_one_unreceived_report_keeps_what_passed(tmp_path):
+    def script(path, kw):
+        assert [r["outcome"] for r in through_run(path, A)] == ["ok"] * 4
+        return ended("cancelled", reason=f"session passed {kw['timeout_sec']:g}s",
+                     seconds=kw["timeout_sec"] + 0.5, tool_calls=5, credits=None)
+
+    run, backend, outcome, timed_out = drive(tmp_path, script)
+    assert outcome.received == 4 and outcome.unmatched_reports == 0
+    assert run.commits() == [A] and run.records("guardrail-block") == []
+
+
+# ------------------------------------------------------------------ a run id is used once
+
+
+def _host_values():
+    values = copy.deepcopy(tg.DEFAULTS)
+    values["containers"]["allow_host_agent"] = True
+    values["containers"]["agent_image"] = ""
+    return values
+
+
+@pytest.mark.parametrize("left", ["state.json", "calls.jsonl"])
+def test_req038_rerun_with_existing_guard_state_is_refused(tmp_path, left):
+    state_dir = tmp_path / "state"
+    assert run_mod.guard_state_problem(state_dir, "run-7") is None
+    (state_dir / "guard").mkdir(parents=True)
+    (state_dir / "guard" / "tools.json").write_text("[]", "utf-8")     # no state by itself
+    assert run_mod.guard_state_problem(state_dir, "run-7") is None
+    (state_dir / "guard" / left).write_text("{}", "utf-8")
+    assert run_mod.guard_state_problem(state_dir, "run-7") == \
+        "guard state already exists for run run-7; use a new --run-id"
+
+    started = []
+    result = run_mod.run_declarative(
+        {"run_id": "run-7", "head": "c" * 40}, None, SimpleNamespace(values=_host_values()),
+        services=object(), state_dir=state_dir, env={},
+        session_runner=lambda **kw: started.append(kw))
+    assert (result.exit_code, result.status) == (pipeline.EXIT_ENVIRONMENT, "environment")
+    assert result.notes == ["guard state already exists for run run-7; use a new --run-id"]
+    assert started == []
+    assert sorted(p.name for p in (state_dir / "guard").iterdir()) == sorted(["tools.json", left])
+
+
+def test_req038_cli_refuses_resume_for_run_declarative(tmp_path, capsys):
+    from agentic_bbtg import cli
+    event, org = tmp_path / "event.json", tmp_path / "org.yaml"
+    event.write_text("{}", "utf-8")
+    org.write_text("{}", "utf-8")
+    code = cli.main(["run-declarative", "--repo", str(tmp_path), "--trigger", "pr", "--event",
+                     str(event), "--org-policy", str(org), "--run-id", "r1", "--resume"])
+    err = capsys.readouterr().err
+    assert code == 2 and "--resume" in err and "new --run-id" in err and "usage:" not in err
+    # ``run`` keeps the option as it was
+    assert cli.build_parser().parse_args(["run", "--resume"]).resume is True
 
 
 def test_runner_failure_commits_nothing_and_is_an_environment_problem(tmp_path):

@@ -4,6 +4,12 @@ The policy says what the goal is and which tool may be used under which
 conditions; it has no order. Its shape is fixed by the ``declarative-policy``
 schema. What a tool takes as arguments is not policy: it is fixed here
 (:data:`TOOL_ARGUMENTS`) and is the same table the guard checks calls against.
+
+A policy may add conditions to a tool, never take one away: every tool has
+conditions of its own (:data:`MANDATORY_CONDITIONS`) that a policy must list,
+and the guard applies them whatever the policy object says
+(:func:`effective_conditions`). So the limits and the "current spec, rendered,
+validated" chain do not depend on how a policy file was written.
 """
 from __future__ import annotations
 
@@ -42,7 +48,8 @@ TOOL_ARGUMENTS: dict[str, tuple[dict[str, dict], frozenset[str]]] = {
         "method": {"enum": list(PROBE_METHODS)},
         "path": {"type": "string", "pattern": "^/([^/]|$)", "maxLength": 2048,
                  "description": "Path and query on the SUT, starting with one '/'. Not a URL. "
-                                "A query parameter named _method is refused."},
+                                "A query parameter whose name contains 'method' (in any "
+                                "case, percent-encoded or not) is refused."},
         "headers": {"type": "object", "maxProperties": 20,
                     "propertyNames": {"pattern": _PROBE_HEADER_NAME},
                     "additionalProperties": {"type": "string", "maxLength": 1024},
@@ -56,6 +63,20 @@ TOOL_ARGUMENTS: dict[str, tuple[dict[str, dict], frozenset[str]]] = {
     "run": ({"target": _TARGET}, frozenset()),
     "defer": ({"target": _TARGET}, frozenset()),
     "finish": ({"status": {"enum": list(FINISH_STATUSES)}}, frozenset()),
+}
+
+# Tool name -> the conditions the guard checks for it whatever the policy says
+# (design 4.2). A policy file must list them and may add further ones.
+MANDATORY_CONDITIONS: dict[str, tuple[str, ...]] = {
+    "facts": (),
+    "probe-sut": ("target_selected", "under_probe_limit"),
+    "write-spec": ("target_selected",),
+    "edit-spec": ("has_spec",),
+    "render": ("has_spec",),
+    "validate": ("rendered_current",),
+    "run": ("validated_current", "under_attempt_limit"),
+    "defer": ("target_selected",),
+    "finish": (),
 }
 
 
@@ -97,8 +118,9 @@ class Policy:
                 "alternatives": {**_TEXT, "description": "What else was considered and not chosen."},
             }
             description = tool.does
-            if tool.when:
-                description += f" (when: {', '.join(tool.when)})"
+            when = effective_conditions(tool)
+            if when:
+                description += f" (when: {', '.join(when)})"
             definitions.append({
                 "name": tool.name,
                 "description": description,
@@ -112,11 +134,19 @@ class Policy:
         return definitions
 
 
+def effective_conditions(tool: ToolSpec) -> tuple[str, ...]:
+    """The conditions the guard checks for ``tool``: its mandatory ones, then
+    whatever else the policy lists for it, each once."""
+    mandatory = MANDATORY_CONDITIONS.get(tool.name, ())
+    return (*mandatory, *(name for name in dict.fromkeys(tool.when) if name not in mandatory))
+
+
 def load_policy(path: Path | None, org_limits: Limits) -> Policy:
     """Read the policy at ``path`` (the packaged default when ``None``).
 
     Raises :class:`PolicyError` when the file does not match the schema, names
-    a condition the guard cannot judge, or asks for a limit above ``org_limits``.
+    a condition the guard cannot judge, leaves out a mandatory condition of a
+    tool, or asks for a limit above ``org_limits``.
     """
     where = str(path) if path is not None else "default policy"
     document = _read(path, where)
@@ -135,6 +165,12 @@ def load_policy(path: Path | None, org_limits: Limits) -> Policy:
                 raise PolicyError(
                     f"{where}: tool {name!r}: unknown condition {condition!r} "
                     f"(known: {', '.join(sorted(CONDITIONS))})")
+        for condition in MANDATORY_CONDITIONS[name]:
+            if condition not in when:
+                raise PolicyError(
+                    f"{where}: tool {name!r}: mandatory condition {condition!r} is missing from "
+                    f"when (needed: {', '.join(MANDATORY_CONDITIONS[name])}); a policy may add "
+                    "conditions, not remove them")
         tools.append(ToolSpec(name=name, does=entry["does"], when=when,
                               takes_target="target" in TOOL_ARGUMENTS[name][0]))
 

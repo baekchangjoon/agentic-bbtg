@@ -309,11 +309,11 @@
 - **대상 목록은 규칙 표가 정한다.** `allowed_actions`가 낸 `generate` 행동의 대상이 `facts`의 대상 목록이다. 순서나 범위는 정하지 않는다(계획기를 부르지 않는다). `r.allowed`를 채워 두어 예외 경로의 `_salvage`가 동작하게 한다.
 - **`facts`가 돌려주는 것:** 트리거 종류, 대상 목록(메서드, 경로), 대상별 남은 `run`·`probe` 횟수, 남은 도구 호출 수, 슬롯 스키마(`template.yaml`의 `slots`), SUT 기본 URL. 비밀값과 가드 상태 파일 경로는 넣지 않는다.
 - **`render`:** `render.render(template, spec, rest_target)`을 부르고, 생성 파일을 `secrets.check`에 통과시킨다. 파일 내용은 에이전트에게 돌려주지 않고 경로 목록만 준다.
-- **`validate`/`run`:** Task 3의 `validate_attempt`, `run_attempt`를 부른다. 시도 번호는 가드의 `runs + 1`이다. `run`의 실패 `detail`에는 게이트 이름, 사유, `failures`(기대값 대 실제값), 커버리지 게이트라면 케이스별 새 줄 수를 넣는다. 결과는 `gates_entries`에 쌓아 `gates.json`에 남는다.
+- **`validate`/`run`:** Task 3의 `validate_attempt`, `run_attempt`를 부른다. 시도 번호는 가드의 `runs + 1`이다(구현은 다르다: 백엔드가 `gates.json`에 남긴 시도를 순서대로 세므로 실패한 `validate`도 번호를 쓰고, `max_attempts`보다 커질 수 있다. D-37). `run`의 실패 `detail`에는 게이트 이름, 사유, `failures`(기대값 대 실제값), 커버리지 게이트라면 케이스별 새 줄 수를 넣는다. 결과는 `gates_entries`에 쌓아 `gates.json`에 남는다.
 - **호스트 모드 확인:** `containers.agent_image`가 있거나 `allow_host_agent`가 거짓이면 세션을 시작하지 않고 종료 코드 4, 이유는 `run-declarative supports host mode only`.
 - **예산:** 세션 전체를 프롬프트 1건으로 예약한다(`budget.before_prompt`). 세션이 끝나면 `after_prompt`로 정산한다. 세션 시간 상한은 `declarative.session_timeout_sec`과 남은 실행 시간 중 작은 값이다. 예약이 거부되면 세션을 시작하지 않고 기존 상한 처리로 간다.
 - **프롬프트:** 한국어 한 덩어리다. 정책의 목표·제약·선호를 그대로 싣고, "도구와 조건은 도구 목록에 있다. 어떤 순서로 쓸지는 상황을 보고 스스로 정하라. 모든 가드 도구 호출에 사유와 고르지 않은 대안을 적어라. 끝낼 때 `finish`를 호출하라"를 덧붙인다. 도구를 순서대로 나열하지 않는다.
-- **마감:** 세션이 어떻게 끝났든 다음 순서로 한다. `GuardServer.stop_accepting()` → 진행 중 호출 대기 → `SessionResult.status == "violation"`이 아니면 `guard.passed_targets()`를 `commit_passed`로 커밋 → 나머지 대상은 `defer`(사유: 에이전트가 준 사유, `attempts-exhausted`, `session-ended`, `guardrail` 중 하나) → `guard-calls` 산출물 저장 → `write_gates`, `cap_records`, `write_backlog`, `pull_request`, `write_cost`, `secret_records`.
+- **마감:** 세션이 어떻게 끝났든 다음 순서로 한다. `GuardServer.stop_accepting()` → 진행 중 호출 대기 → `SessionResult.status == "violation"`이 아니면 `guard.passed_targets()`를 `commit_passed`로 커밋 → 나머지 대상은 `defer`(사유: 에이전트가 준 사유, `attempts-exhausted`, `session-ended`, `guardrail` 중 하나. 구현은 다르다: 사유는 고정 값 `agent-deferred`, `attempts-exhausted`, `guardrail`, `cap`, `failed`이고 에이전트가 준 글은 `note`에 들어간다. `session-ended`라는 값은 없고, 세션이 시간 상한으로 끊긴 대상은 `cap`, 그 밖에 통과하지 못한 대상은 `failed`다. D-22, D-34) → `guard-calls` 산출물 저장 → `write_gates`, `cap_records`, `write_backlog`, `pull_request`, `write_cost`, `secret_records`.
 - **종료 코드:** `profile-mismatch`는 4, `cancelled`(시간 상한)는 5, 그 밖은 기존 `run()`의 규칙을 따른다.
 - 기존 `run()`과 `run_trigger()`는 고치지 않는다. 공통 준비 부분은 `run_trigger`와 같은 순서로 부르는 새 진입 함수를 만든다.
 
