@@ -94,6 +94,9 @@ LEFTOVER_PREFIX = "progress.leftover."
 WRITER_FILE = "writer"
 ARTIFACTS: tuple[str, ...] = ("context", "plan", "input-matrix", "gates", "cost")
 """Artifact names; each is both the schema name and ``runs/<run-id>/<name>.json``."""
+DECLARATIVE_ARTIFACTS: tuple[str, ...] = ("guard-calls",)
+"""Artifacts only a ``run-declarative`` run writes; named and stored like ``ARTIFACTS``."""
+_ARTIFACT_NAMES = frozenset(ARTIFACTS + DECLARATIVE_ARTIFACTS)
 
 
 class ArtifactWriteError(RuntimeError):
@@ -443,12 +446,13 @@ class RunArtifacts:
     def write_json(self, name: str, obj: dict) -> str:
         """Write ``runs/<run-id>/<name>.json`` after checking it against schema ``name``.
 
-        ``name`` must be one of ``ARTIFACTS`` and ``obj["run_id"]`` this run's id.
+        ``name`` must be one of ``ARTIFACTS`` or ``DECLARATIVE_ARTIFACTS`` and
+        ``obj["run_id"]`` this run's id.
         Returns the path written. Raises ``ValueError`` (``SchemaError`` included)
         before any write, and ``ArtifactWriteError`` when the write fails
         (``WriterConflictError`` when another instance took the run over).
         """
-        if not isinstance(name, str) or name not in ARTIFACTS:
+        if not isinstance(name, str) or name not in _ARTIFACT_NAMES:
             raise ValueError(f"unknown run artifact: {name!r}")
         text = _dumps(obj, indent=2) + "\n"
         schemas.validate(name, json.loads(text))
@@ -460,3 +464,23 @@ class RunArtifacts:
             self._update(lambda snap: None if snap.files.get(path) == data else {path: data},
                          f"artifact {self.run_id} {name}")
         return path
+
+    def read_json(self, name: str) -> dict | None:
+        """``runs/<run-id>/<name>.json`` as on the records ref, checked against
+        schema ``name``; None when this run has not written it.
+
+        Raises ``ValueError`` for an unknown name or stored text that is not
+        JSON, ``SchemaError`` when it does not match the schema, and
+        ``GitStoreError`` when the ref cannot be read.
+        """
+        if not isinstance(name, str) or name not in _ARTIFACT_NAMES:
+            raise ValueError(f"unknown run artifact: {name!r}")
+        raw = self.store.read().files.get(self._ref_path(self.run_id, f"{name}.json"))
+        if raw is None:
+            return None
+        try:
+            obj = json.loads(raw)
+        except ValueError as exc:  # JSON or UTF-8
+            raise ValueError(f"{name}: stored artifact is not JSON: {exc}") from exc
+        schemas.validate(name, obj)
+        return obj

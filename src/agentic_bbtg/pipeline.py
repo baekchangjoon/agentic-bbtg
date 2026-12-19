@@ -112,6 +112,8 @@ from agentic_bbtg.collect import (GIT_SAFE, CollectError, CollectInputs, collect
 from agentic_bbtg.config.load import ConfigError, LoadedConfig, cap_key, load_config
 from agentic_bbtg.context.manifest import HIT, ContextManifest
 from agentic_bbtg.context.store import ContextStoreError, open_store
+from agentic_bbtg.declarative import probe as probe_mod
+from agentic_bbtg.declarative.probe import ProbeError, ProbeResponse
 from agentic_bbtg.generate.render import (RenderError, RestTarget, SlotError, Template,
                                           load_template, render)
 from agentic_bbtg.gitstore import GitStoreError, RefStore
@@ -229,6 +231,12 @@ class BuildEnvironment(Protocol):
     def run_tests(self, kind: str, targets: Sequence[str], commit: str) -> Mapping[str, Any]:
         """Run tests of ``commit``: ``{"executed", "passed", "failed", "skipped",
         "failed_tests"}``."""
+
+    def probe(self, method: str, path: str, headers: Mapping[str, str],
+              timeout: float) -> ProbeResponse:
+        """One ``GET`` or ``HEAD`` request to the SUT at ``path`` (starts with one
+        ``/``). ``ValueError`` for parts that are not a plain read request, before
+        anything is sent; ``ProbeError`` when there is no HTTP response."""
 
     def close(self) -> None: ...
 
@@ -1803,6 +1811,17 @@ class ContainerBuild:
             raise RuntimeError(f"suite run failed without reports: {res.output[-300:]}")
         return {"executed": executed, "passed": executed - failed, "failed": failed,
                 "skipped": skipped, "failed_tests": failed_tests}
+
+    def probe(self, method: str, path: str, headers: Mapping[str, str],
+              timeout: float) -> ProbeResponse:
+        """One read request from the build container to ``http://sut:<port><path>``
+        (:func:`agentic_bbtg.declarative.probe.run_probe`)."""
+        probe_mod.check_request(method, path, headers, timeout)
+        if self.generation_problem is not None:
+            raise ProbeError(f"there is no SUT to probe: {self.generation_problem}")
+        return probe_mod.run_probe(self.runner, self.workdir,
+                                   f"http://sut:{self.settings.sut.port}",
+                                   method, path, headers, timeout)
 
     def close(self):
         kw = {"runner": self.docker} if self.docker is not None else {}

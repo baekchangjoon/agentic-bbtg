@@ -120,6 +120,14 @@ class E2EBuild:
         self.runner = E2EMaven(workdir, _int("AGENTIC_BBTG_E2E_FAIL_RUNS"))
         self.coverage_reader = E2ECoverage()
         self.suite_failed = _int("AGENTIC_BBTG_E2E_SUITE_FAILED")
+        self.probe_response = None  # None: 200 with an empty body
+        self.probes: list[tuple[str, str, dict, float]] = []
+
+    def probe(self, method, path, headers, timeout):
+        """The configured ``probe_response``; never goes through ``E2EMaven``."""
+        from agentic_bbtg.pipeline import ProbeResponse
+        self.probes.append((method, path, dict(headers), timeout))
+        return self.probe_response or ProbeResponse(200, {}, "")
 
     def measure_base_coverage(self, commit):
         from agentic_bbtg import gates

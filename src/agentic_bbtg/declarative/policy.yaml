@@ -1,0 +1,59 @@
+# run-declarative의 기본 정책.
+# 목표, 제약, 선호, 그리고 도구와 도구별 조건(when)만 적는다. 순서는 적지 않는다.
+# when에는 가드가 코드로 판정하는 조건 이름만 쓸 수 있다(conditions.py).
+# 상한(limits)은 조직 정책에서 온다. 이 파일에 limits 절을 두면 더 낮은 값만 줄 수 있다.
+
+goal: >-
+  이번 변경으로 생긴 REST 대상마다, 실제 SUT의 동작과 맞고 게이트를 통과하는
+  블랙박스 테스트를 만든다. 통과시킬 수 없는 대상은 사유와 함께 백로그로 보낸다.
+
+constraints:
+  - id: spec-only
+    rule: 테스트 코드는 render만 만든다. 고칠 수 있는 것은 대상의 spec(슬롯 값)뿐이다.
+  - id: reason-and-alternatives
+    rule: 모든 도구 호출에 사유(reason)와 고르지 않은 대안(alternatives)을 적는다. 비어 있으면 거부된다.
+  - id: known-targets
+    rule: 대상은 facts가 돌려준 목록 안의 것만 다룬다. defer한 대상은 다시 다룰 수 없다.
+  - id: limits
+    rule: 대상당 run 횟수, 대상당 probe-sut 횟수, 실행당 도구 호출 수에 상한이 있다. 남은 횟수는 facts에 있다. 거부된 호출도 도구 호출 수에 든다.
+  - id: read-only-probe
+    rule: probe-sut는 SUT의 경로에 GET 또는 HEAD 요청만 보낸다.
+  - id: finish
+    rule: >-
+      finish의 status가 success이려면 모든 대상이 현재 spec으로 run을 통과한 상태여야 한다.
+      partial은 통과한 대상이 하나 이상이고 나머지가 모두 defer됐거나 run 상한을 다 썼을 때,
+      stopped는 통과한 대상이 없고 모든 대상이 defer됐거나 run 상한을 다 썼을 때만 받아들여진다.
+
+preferences:
+  - 실패의 원인은 추측하지 않고 도구 결과(run의 기대값 대 실제값, probe-sut의 실제 응답)에서 찾는다.
+  - 통과시킬 근거가 없는 대상은 run 횟수를 다 쓰기 전에 defer한다.
+  - 같은 결과가 나올 호출은 되풀이하지 않는다.
+
+tools:
+  - name: facts
+    does: 트리거, 변경으로 생긴 대상 목록, 남은 시도와 도구 호출 수, SUT 환경을 돌려준다.
+    when: []
+  - name: probe-sut
+    does: SUT에 읽기 요청(GET, HEAD) 1건을 보내 실제 상태 코드와 본문(4000자까지)을 돌려준다.
+    when: [target_selected, under_probe_limit]
+  - name: write-spec
+    does: 대상의 spec(슬롯 JSON) 전체를 새로 쓴다. 슬롯 스키마에 맞지 않으면 저장하지 않고 틀린 곳을 알려 준다.
+    when: [target_selected]
+  - name: edit-spec
+    does: 대상의 spec을 고친 내용 전체로 바꾼다. 슬롯 스키마에 맞지 않으면 저장하지 않고 틀린 곳을 알려 준다.
+    when: [has_spec]
+  - name: render
+    does: 대상의 현재 spec을 테스트 코드로 렌더링한다.
+    when: [has_spec]
+  - name: validate
+    does: 렌더링한 테스트에 경로, 정적 검사, 컴파일, 템플릿 일치 게이트를 돌린다.
+    when: [rendered_current]
+  - name: run
+    does: 테스트를 실행해 연속 통과와 케이스별 커버리지를 본다. 실패하면 케이스별 기대값 대 실제값을 돌려준다.
+    when: [validated_current, under_attempt_limit]
+  - name: defer
+    does: 대상을 사유와 함께 백로그로 보낸다.
+    when: [target_selected]
+  - name: finish
+    does: 실행을 끝낸다. status는 success, partial, stopped 중 하나이고 받아들여지는 조건은 제약 finish에 있다.
+    when: []

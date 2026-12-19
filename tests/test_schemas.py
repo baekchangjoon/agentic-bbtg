@@ -50,6 +50,8 @@ ALL_NAMES = [
     "input-matrix",
     "bbtg-run",
     "slots",
+    "guard-calls",
+    "declarative-policy",
 ]
 
 TRIGGERS = ["pr", "schedule", "release_tag", "manual"]

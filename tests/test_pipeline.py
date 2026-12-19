@@ -225,7 +225,14 @@ class FakeBuild:
         self.on_measure = on_measure
         self.measured: list[str] = []
         self.suite_runs: list[tuple[str, tuple[str, ...]]] = []
+        self.probe_response = pipeline.ProbeResponse(200, {}, "")
+        self.probes: list[tuple[str, str, dict, float]] = []
         self.closed = False
+
+    def probe(self, method, path, headers, timeout):
+        """The configured ``probe_response``; never goes through ``FakeMaven``."""
+        self.probes.append((method, path, dict(headers), timeout))
+        return self.probe_response
 
     def measure_base_coverage(self, commit):
         self.measured.append(commit)

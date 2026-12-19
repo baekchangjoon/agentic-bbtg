@@ -184,6 +184,15 @@ TRUST_FLAG_PREFIXES = ("--trust-", "--dangerously-", "--allow-dangerously-")
 PROFILE_FLAGS = frozenset({"--agent", "--profile"})
 RUNNER_PROFILE_READ_SEARCH = "agentic-bbtg-read-search"
 RUNNER_PROFILES = frozenset({RUNNER_PROFILE_READ_SEARCH})
+# The guard profile of run-declarative (read, search and the guard's own MCP
+# tools; :func:`agentic_bbtg.runners.kiro.guard_profile`). Only a session
+# (:meth:`AcpRunner.session`) starts with it: it is not one of RUNNER_PROFILES,
+# so no configuration value and no agent container can name it.
+RUNNER_PROFILE_GUARD = "agentic-bbtg-guard"
+_ALLOWED_PROFILES = RUNNER_PROFILES | {RUNNER_PROFILE_GUARD}
+# kiro tells the client that an MCP server of the session finished starting.
+MCP_SERVER_INITIALIZED = "_kiro.dev/mcp/server_initialized"
+_MAX_MCP_READY = 100
 # Flags refused only with these values (Claude Code --permission-mode, Gemini CLI
 # --approval-mode).
 TRUST_FLAG_VALUES = {
@@ -253,6 +262,12 @@ _MAX_KEYS = 20    # rawInput key names kept (then "+N more")
 _HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs"})
 
 BlockCallback = Callable[[dict], None]
+# Judges a tool call the runtime ran without asking, in place of
+# :func:`unasked_tool_problem`: ``(call_id, kind, info, root, session_cwd,
+# partial)`` gives why it is a problem, or ``None``. Called holding the runner's
+# lock, from the reader thread or the thread running the session: it must not
+# block or call the runner.
+ToolJudge = Callable[[Any, Any, Mapping, "str | None", "str | None", bool], "str | None"]
 
 
 class TrustFlagError(ValueError):
@@ -294,7 +309,7 @@ def trust_flags_in(command: Sequence[str], allowed_profile: str | None = None) -
     if _INTERPRETER.fullmatch(exe) and any(a in _INLINE_CODE_FLAGS for a in argv[1:]):
         found.append(f"inline code for {exe}")
     skip: set[int] = set()
-    if allowed_profile is not None and allowed_profile in RUNNER_PROFILES:
+    if allowed_profile is not None and allowed_profile in _ALLOWED_PROFILES:
         pairs = [i for i in range(1, len(argv) - 1)
                  if argv[i] == "--agent" and argv[i + 1] == allowed_profile]
         if len(pairs) == 1:
@@ -672,6 +687,7 @@ class _Turn:
     metering_bad: bool = False
     last_metering: float = 0.0
     dropped: str | None = None                    # why the answer must not be used
+    judge: ToolJudge | None = None                # a session's own judge of unasked tools
 
 
 class _SetupStopped(Exception):
@@ -681,6 +697,40 @@ class _SetupStopped(Exception):
     def __init__(self, why: str) -> None:
         super().__init__(why)
         self.why = why
+
+
+class SessionSetup:
+    """What :meth:`AcpRunner.session` gives its ``before_prompt`` hook: the new
+    session, before any prompt went out."""
+
+    def __init__(self, runner: "AcpRunner", conn: _Conn, session_id: str,
+                 result: dict, deadline: float) -> None:
+        self._runner = runner
+        self._conn = conn
+        self._deadline = deadline
+        self.session_id = session_id
+        #: the ``result`` of ``session/new``
+        self.result = result
+
+    def call(self, method: str, params: dict) -> dict:
+        """Send a request and return its ``result`` (an object). Stops at the
+        session's deadline or a cancel like any setup request;
+        :class:`RunnerTransportError` when the agent fails or answers an error."""
+        return self._runner._call(self._conn, method, params, self._deadline)["result"]
+
+    def wait_mcp_server(self, name: str, timeout_sec: float) -> bool:
+        """Wait until the agent reported the MCP server ``name`` of this session
+        as started (:data:`MCP_SERVER_INITIALIZED`), at most ``timeout_sec`` and
+        not past the session's deadline. True when it did."""
+        runner, key = self._runner, (self.session_id, name)
+        end = min(time.monotonic() + max(0.0, timeout_sec), self._deadline)
+        with runner._cv:
+            while key not in runner._mcp_ready:
+                now = time.monotonic()
+                if now >= end or self._conn.eof or runner._cancelled or runner._closed:
+                    return False
+                runner._cv.wait(min(end - now, _SETUP_SLICE_SEC))
+        return True
 
 
 class AcpRunner:
@@ -719,7 +769,7 @@ class AcpRunner:
         if isinstance(command, (str, bytes)) or not command or \
                 not all(isinstance(c, str) and c for c in command):
             raise ValueError("ACP command must be a non-empty list of strings")
-        if allowed_profile is not None and allowed_profile not in RUNNER_PROFILES:
+        if allowed_profile is not None and allowed_profile not in _ALLOWED_PROFILES:
             raise ValueError("allowed_profile must be one of the runner's own profiles")
         flags = trust_flags_in(command, allowed_profile)
         if flags:
@@ -772,6 +822,10 @@ class AcpRunner:
         self._next_id = 0
         self._cancelled = False
         self._closed = False
+        #: ``session/prompt`` requests written to the agent so far
+        self.prompts_sent = 0
+        self._watch_mcp = False                # only a session records MCP servers
+        self._mcp_ready: set[tuple[Any, str]] = set()
 
     # -- Runner protocol -------------------------------------------------------
 
@@ -849,10 +903,65 @@ class AcpRunner:
         if not isinstance(sid, str) or not sid:
             raise RunnerTransportError("ACP session/new gave no sessionId", usage=_NOTHING_SENT)
 
-        turn = _Turn(sid, policy, cap, session_cwd)
+        return self._send_turn(conn, _Turn(sid, policy, cap, session_cwd), text,
+                               started, timeout)
+
+    def session(self, snapshot_dir: str | os.PathLike, text: str, *, timeout_sec: float,
+                judge: ToolJudge | None = None,
+                before_prompt: Callable[[SessionSetup], bool] | None = None
+                ) -> RunnerTurn:
+        """One session with one prompt, for a caller that drives the agent
+        through its own tools (run-declarative). It differs from :meth:`prompt`
+        only in this: ``text`` is sent as it is (nothing is added to it), there
+        is no read cap, ``judge`` (when given) judges tools the runtime ran
+        without asking in place of :func:`unasked_tool_problem`, and
+        ``before_prompt`` runs after ``session/new`` and before the prompt: when
+        it returns false nothing is sent and a cancelled turn of zero cost comes
+        back. ``timeout_sec`` counts from the start of setup. Connection,
+        permission requests, cancel, kill, metering and output limits are those
+        of :meth:`prompt`, and so are the exceptions."""
+        if self._closed:
+            raise RunnerError("ACP runner is closed", usage=_NOTHING_SENT)
+        with self._cv:
+            if self._cancelled:  # sticky cancel: send nothing
+                return RunnerTurn(text="", usage=_NOTHING_SENT, cancelled=True)
+            self._watch_mcp = True
+            self._mcp_ready.clear()
+        policy = PermissionPolicy(snapshot_dir)
+        session_cwd = policy.root
+        if session_cwd is None:
+            raise RunnerError("no snapshot for this session", usage=_NOTHING_SENT)
+        timeout = float(timeout_sec)
+        if timeout <= 0:
+            raise RunnerTimeout("ACP session has no time left (deadline 0)",
+                                usage=_NOTHING_SENT)
+        started = time.monotonic()
+        deadline = started + timeout
+        try:
+            conn = self._ensure_process(deadline)
+            res = self._call(conn, "session/new", {"cwd": session_cwd, "mcpServers": []},
+                             deadline)
+            result = res["result"]
+            sid = result.get("sessionId")
+            if not isinstance(sid, str) or not sid:
+                raise RunnerTransportError("ACP session/new gave no sessionId",
+                                           usage=_NOTHING_SENT)
+            if before_prompt is not None and \
+                    not before_prompt(SessionSetup(self, conn, sid, result, deadline)):
+                return RunnerTurn(text="", usage=_NOTHING_SENT, cancelled=True)
+        except _SetupStopped as stop:
+            return self._not_sent(stop.why, timeout)
+        return self._send_turn(conn, _Turn(sid, policy, None, session_cwd, judge=judge),
+                               text, started, timeout)
+
+    def _send_turn(self, conn: _Conn, turn: _Turn, text: str, started: float,
+                   timeout: float) -> RunnerTurn:
+        """Send ``text`` as the session's prompt unless a cancel, a close or the
+        deadline came first, and run the turn."""
+        sid = turn.session_id
         with self._cv:  # the last look before the prompt goes out
             why = "closed" if self._closed else "cancel" if self._cancelled else \
-                "deadline" if time.monotonic() >= deadline else None
+                "deadline" if time.monotonic() >= started + timeout else None
             if why is None:
                 self._turn = turn
         if why is not None:
@@ -903,6 +1012,7 @@ class AcpRunner:
                   timeout: float) -> RunnerTurn:
         rid = self._send_request(conn, "session/prompt", {
             "sessionId": turn.session_id, "prompt": [{"type": "text", "text": text}]})
+        self.prompts_sent += 1
         deadline = started + timeout
         reason: str | None = None  # see _stop_reason
         block_error: BaseException | None = None
@@ -1342,6 +1452,13 @@ class AcpRunner:
     def _on_notification(self, msg: dict) -> None:
         params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
         with self._cv:
+            if self._watch_mcp and msg.get("method") == MCP_SERVER_INITIALIZED:
+                name, sid = params.get("serverName"), params.get("sessionId")
+                if isinstance(name, str) and isinstance(sid, str) and \
+                        len(self._mcp_ready) < _MAX_MCP_READY:
+                    self._mcp_ready.add((sid, name))
+                    self._cv.notify_all()
+                return
             turn = self._turn
             if turn is None or params.get("sessionId") != turn.session_id:
                 return
@@ -1469,8 +1586,12 @@ class AcpRunner:
         the turn."""
         if call_id in turn.blocked:
             return
-        why = unasked_tool_problem(kind, info, turn.policy.root, turn.session_cwd,
-                                   partial=partial)
+        if turn.judge is not None:
+            why = turn.judge(call_id, kind, info, turn.policy.root, turn.session_cwd,
+                             partial)
+        else:
+            why = unasked_tool_problem(kind, info, turn.policy.root, turn.session_cwd,
+                                       partial=partial)
         if why is None:
             return
         turn.blocked.add(call_id)

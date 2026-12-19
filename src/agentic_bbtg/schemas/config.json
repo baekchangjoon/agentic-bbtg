@@ -358,6 +358,17 @@
         }
       }
     },
+    "declarative": {
+      "description": "Caps of the run-declarative command (policy + guard). Org policy only: no STRICTNESS rule, so other layers cannot change it. The per-target run cap is limits.regenerate_loop.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "probes_per_target": {"$ref": "#/$defs/count"},
+        "tool_calls_per_run": {"type": "integer", "minimum": 1},
+        "session_timeout_sec": {"type": "integer", "minimum": 1},
+        "probe_timeout_sec": {"type": "integer", "minimum": 1}
+      }
+    },
     "bbtg": {
       "description": "External bbtg checkout whose analysis scripts the orchestrator runs (used as a dependency, not vendored). Org policy only: no STRICTNESS rule, so other layers cannot change it.",
       "type": "object",

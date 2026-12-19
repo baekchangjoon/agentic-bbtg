@@ -75,10 +75,11 @@ import re
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from agentic_bbtg.runners.acp import (DEFAULT_CANCEL_GRACE_SEC,
                                       DEFAULT_METERING_WAIT_SEC,
+                                      RUNNER_PROFILE_GUARD,
                                       RUNNER_PROFILE_READ_SEARCH, AcpRunner,
                                       BlockCallback, TrustFlagError)
 
@@ -105,6 +106,13 @@ READ_SEARCH_PROFILE = RUNNER_PROFILE_READ_SEARCH
 KIRO_READ_SEARCH_TOOLS = ("read", "grep", "glob")
 # Where kiro-cli looks for a local agent profile, under the process directory.
 AGENT_DIR = (".kiro", "agents")
+# run-declarative's profile: the read and search tools plus the guard's own MCP
+# tools, each named one by one. Not a ``tool_profile`` value: only a session of
+# run-declarative starts with it (``kiro_command(kiro, profile=...)``).
+GUARD_PROFILE_NAME = RUNNER_PROFILE_GUARD
+# The MCP server kiro starts for the guard (the proxy), as the profile names it.
+GUARD_MCP_SERVER = "bbtg-guard"
+_GUARD_TOOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 
 
 def tool_profile(kiro: Mapping[str, Any]) -> str:
@@ -138,6 +146,58 @@ def read_search_profile() -> dict:
     }
 
 
+def guard_profile(tool_names: Sequence[str], proxy_command: Sequence[str]) -> dict:
+    """The kiro agent profile of run-declarative: kiro's read and search tools
+    and the guard tools ``tool_names`` of the MCP server :data:`GUARD_MCP_SERVER`,
+    which kiro starts as ``proxy_command``. Each tool is named one by one
+    (``@bbtg-guard/<tool>``), in ``tools`` (shown) and ``allowedTools`` (run
+    without asking), so a tool the server adds later is not offered. Measured on
+    kiro-cli 2.37.1 without a prompt (0단계): with this form ``/tools`` lists
+    exactly these tools, all ``allowed``; ``@bbtg-guard___<tool>`` lists none."""
+    if isinstance(tool_names, (str, bytes)) or not tool_names:
+        raise ValueError("guard profile needs the guard tool names")
+    names = list(tool_names)
+    for name in names:
+        if not isinstance(name, str) or not _GUARD_TOOL_NAME.fullmatch(name):
+            raise ValueError(f"guard tool name not allowed: {str(name)[:60]!r}")
+    if len(set(names)) != len(names):
+        raise ValueError("guard tool named twice")
+    if isinstance(proxy_command, (str, bytes)) or not proxy_command or \
+            not all(isinstance(c, str) and c for c in proxy_command):
+        raise ValueError("guard proxy command must be a non-empty list of strings")
+    tools = list(KIRO_READ_SEARCH_TOOLS) + [f"@{GUARD_MCP_SERVER}/{name}" for name in names]
+    return {
+        "name": GUARD_PROFILE_NAME,
+        "description": "agentic-bbtg: read, search and the guard tools, made by the runner",
+        "tools": tools,
+        "allowedTools": list(tools),
+        "mcpServers": {GUARD_MCP_SERVER: {"command": proxy_command[0],
+                                          "args": list(proxy_command[1:])}},
+        "resources": [],
+        "hooks": {},
+        "includeMcpJson": False,
+    }
+
+
+def guard_profile_tools(profile: Mapping[str, Any]) -> list[str]:
+    """The guard tool names of ``profile``, after checking that it is what
+    :func:`guard_profile` builds and nothing more (:class:`ValueError`
+    otherwise): a profile handed in from outside is never written as it is."""
+    try:
+        server = profile["mcpServers"][GUARD_MCP_SERVER]
+        command = [server["command"], *server["args"]]
+        prefix = f"@{GUARD_MCP_SERVER}/"
+        mcp_tools = profile["tools"][len(KIRO_READ_SEARCH_TOOLS):]
+        names = [tool[len(prefix):] if tool.startswith(prefix) else None
+                 for tool in mcp_tools]
+        expected = guard_profile(names, command)
+    except (KeyError, TypeError, AttributeError, ValueError) as exc:
+        raise ValueError(f"not a guard profile: {type(exc).__name__}") from None
+    if dict(profile) != expected:
+        raise ValueError("not a guard profile: it holds more than guard_profile() builds")
+    return names
+
+
 def profile_json(name: str) -> str:
     if name != READ_SEARCH_PROFILE:
         raise ValueError(f"unknown runner profile {name[:60]!r}")
@@ -154,6 +214,19 @@ def write_profile(directory: str | os.PathLike, name: str) -> Path:
     the file is created new, 0444, never through a link. Nothing is written
     outside ``directory``."""
     text = profile_json(name)  # refuses an unknown profile before anything is made
+    return _write_profile_text(directory, name, text)
+
+
+def write_guard_profile(directory: str | os.PathLike, profile: Mapping[str, Any]) -> Path:
+    """Write the guard profile ``profile`` (checked: :func:`guard_profile_tools`)
+    to ``<directory>/.kiro/agents/agentic-bbtg-guard.json``, as
+    :func:`write_profile` writes the runner's own."""
+    guard_profile_tools(profile)  # refuses anything else before anything is made
+    text = json.dumps(dict(profile), indent=2) + "\n"
+    return _write_profile_text(directory, GUARD_PROFILE_NAME, text)
+
+
+def _write_profile_text(directory: str | os.PathLike, name: str, text: str) -> Path:
     flags_dir = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     fds: list[int] = []
     try:
@@ -176,9 +249,16 @@ def write_profile(directory: str | os.PathLike, name: str) -> Path:
     return Path(directory, *AGENT_DIR, filename)
 
 
-def kiro_command(kiro: Mapping[str, Any]) -> list[str]:
+def kiro_command(kiro: Mapping[str, Any], *, profile: str | None = None) -> list[str]:
     """The argv for ``runtime.runners.kiro``, built from the allowlist only, plus
-    ``--agent <profile>`` when ``tool_profile`` asks for the runner's profile."""
+    ``--agent <profile>`` when ``tool_profile`` asks for the runner's profile.
+
+    ``profile`` is given only by run-declarative and can only be
+    :data:`GUARD_PROFILE_NAME`: the command then ends in ``--agent
+    agentic-bbtg-guard`` whatever ``tool_profile`` says. A configured ``--agent``
+    stays refused."""
+    if profile is not None and profile != GUARD_PROFILE_NAME:
+        raise TrustFlagError(f"kiro runner starts no agent profile {str(profile)[:60]!r}")
     command = kiro.get("command") or []
     if not isinstance(command, list) or not command:
         raise ValueError("runtime.runners.kiro.command is empty")
@@ -215,7 +295,10 @@ def kiro_command(kiro: Mapping[str, Any]) -> list[str]:
         if not _SAFE_VALUE.fullmatch(value):
             raise TrustFlagError(f"value for kiro option {opt} not allowed: {value[:100]!r}")
         argv += [opt, value]
-    profile = profile_name(kiro)
+    if profile is None:
+        profile = profile_name(kiro)
+    else:
+        tool_profile(kiro)  # a bad tool_profile is still refused
     if profile is not None:
         # added by the runner, after the user's part passed the allowlist
         argv += ["--agent", profile]

@@ -182,3 +182,8 @@ bbtg:                           # 외부 bbtg 체크아웃에서 분석 스크�
   on_dirty: fail                # 체크아웃에 커밋 안 된 변경이 있을 때 fail | warn
   timeout_sec: 600              # 도구 한 번의 실행 시간 상한(초)
   python: ""                    # 도구를 돌릴 Python. 비우면 오케스트레이터의 Python
+declarative:                    # run-declarative(정책 + 가드)의 상한. 조직 정책에서만 바꾼다. 대상당 run 상한은 limits.regenerate_loop
+  probes_per_target: 5          # 한 대상에 보낼 수 있는 probe-sut 횟수
+  tool_calls_per_run: 80        # 한 실행의 가드 도구 호출 횟수(거부된 호출 포함)
+  session_timeout_sec: 1500     # 에이전트 세션 한 번의 시간 상한(초)
+  probe_timeout_sec: 10         # probe-sut 요청 한 번의 시간 상한(초)

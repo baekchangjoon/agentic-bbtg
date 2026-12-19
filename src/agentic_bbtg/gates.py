@@ -120,6 +120,8 @@ GATE_NAMES = ("paths", "static", "compile", "template", "green", "coverage",
               "mutation", "contract", "unslop")
 BUILD_GATES = GATE_NAMES[:6]
 PHASE1_SKIPPED = GATE_NAMES[6:]
+VALIDATE_GATES = BUILD_GATES[:4]  # run no test (validate_attempt)
+RUN_GATES = BUILD_GATES[4:]  # run the tests (run_attempt)
 MAX_REGENERATE_LOOP = 100  # sanity bound on limits.regenerate_loop (attempts per target)
 DEFAULT_GREEN_RUNS = 3
 MAX_GREEN_RUNS = 100
@@ -128,11 +130,15 @@ STATIC_ENGINE = "builtin"  # semgrep rules not yet proven on a semgrep host (Tas
 
 MAX_REPORT_BYTES = 16 * 1024 * 1024
 MAX_OUTPUT_CHARS = 4000
+MAX_FAILURE_MESSAGE_CHARS = 1000  # of one failed case, in the green gate's detail
+MAX_FAILURES = 50
 _FULL_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _TEST_ID = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*#[A-Za-z_$][A-Za-z0-9_$]*")
 _IDENT = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
 _MODULE = re.compile(r"(?:[A-Za-z0-9_][A-Za-z0-9._-]*/)*")
 _TREE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*")
+_STATUS_MISMATCH = re.compile(r"Expected status code <(\d{3})> but was <(\d{3})>")
+_FAILURE_TAGS = ("failure", "error", "rerunFailure", "flakyFailure")
 _MISSING_PACKAGE = re.compile(r"package ([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*) does not exist")
 _JAVA_ERROR = re.compile(r"\[ERROR\][^\n]*\.java(?::\[\d+,\d+\]|:\d+)")
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
@@ -397,13 +403,15 @@ def _exists_in_tree(root: Path | str, rel: str) -> bool:
         os.close(fd)
 
 
-def _parse_xml(data: bytes, what: str, error: type[Exception]) -> ET.Element:
+def _parse_xml(data: bytes, what: str, error: type[Exception],
+               encoding: str | None = None) -> ET.Element:
+    """``encoding`` overrides the document's own declaration (for text already decoded)."""
     head = data[:4096].upper()
     if b"<!ENTITY" in data.upper() or (b"<!DOCTYPE" in head and b"[" in head.split(b"<!DOCTYPE", 1)[1]
                                          .split(b">", 1)[0]):
         raise error(f"{what}: XML with a DTD subset or entity declarations is refused")
     try:
-        return ET.fromstring(data)
+        return ET.fromstring(data, ET.XMLParser(encoding=encoding) if encoding else None)
     except ET.ParseError as exc:
         raise error(f"{what}: not well-formed XML ({exc})") from None
 
@@ -438,6 +446,49 @@ def parse_surefire(data: bytes) -> SurefireReport:
     # a case reported twice counts by its worst result
     return SurefireReport(frozenset(passed - failed - skipped), frozenset(failed),
                           frozenset(skipped - failed))
+
+
+@dataclass(frozen=True)
+class CaseFailure:
+    """Why one test case failed, as its surefire report says."""
+
+    case: str
+    message: str
+    expected_status: int | None  # both from RestAssured's "Expected status code <N> but was <M>",
+    actual_status: int | None    # None when the message is not of that form
+
+
+def surefire_failures(xml_text: str | bytes) -> list[CaseFailure]:
+    """The failed cases of a surefire report, in report order, with their messages.
+
+    A case counts when it has a ``failure`` or ``error`` (or a rerun or flaky
+    one); the first such element speaks for it. ``message`` is its ``message``
+    attribute, or its text (the stack trace) when there is none, cut to
+    :data:`MAX_FAILURE_MESSAGE_CHARS`. A report that cannot be read (not
+    well-formed, or with entity declarations) gives an empty list: this is
+    feedback for the next attempt, the verdict stays :func:`parse_surefire`'s.
+    """
+    try:
+        if isinstance(xml_text, str):
+            root = _parse_xml(xml_text.encode("utf-8"), "surefire report", GateError, "utf-8")
+        else:
+            root = _parse_xml(xml_text, "surefire report", GateError)
+    except (GateError, ValueError, LookupError):
+        return []
+    failures = []
+    for case in root.iter("testcase"):
+        found = next((el for tag in _FAILURE_TAGS if (el := case.find(tag)) is not None), None)
+        if found is None:
+            continue
+        attribute, text = found.get("message") or "", (found.text or "").strip()
+        message = attribute or text
+        status = _STATUS_MISMATCH.search(attribute) or _STATUS_MISMATCH.search(text)
+        if len(message) > MAX_FAILURE_MESSAGE_CHARS:
+            message = message[:MAX_FAILURE_MESSAGE_CHARS] + "…"
+        failures.append(CaseFailure(case.get("name") or "", message,
+                                    int(status.group(1)) if status else None,
+                                    int(status.group(2)) if status else None))
+    return failures
 
 
 def green_run(runner: BuildRunner, commands: BuildCommands, root: Path | str, tree: str,
@@ -1216,41 +1267,98 @@ def _fresh_tree(ctx: _Ctx, target_dir: str, step: str, head: str,
     return rel
 
 
-def check_attempt(target: GateTarget, files: Sequence[GeneratedFile], attempt: int,
-                  ctx: _Ctx) -> AttemptResult:
-    """Run the gates once, in order, for ``files``; stop at the first failure."""
-    started = ctx.now().isoformat(timespec="seconds").replace("+00:00", "Z")
-    t0 = ctx.clock()
-    files = tuple(files)
-    results: list[GateResult] = []
+@dataclass
+class ValidatedAttempt:
+    """What :func:`validate_attempt` found, and what :func:`run_attempt` goes on with.
+
+    ``gates`` holds the results of :data:`VALIDATE_GATES` in order (``not-run``
+    after a failure). The rest is what the earlier gates worked out: the commit
+    holding the files (``head``), the test class, its module and test ids, the
+    build root directory of this attempt's trees (``target_dir``) and the
+    source and compile trees in it. :func:`run_attempt` reads these and changes
+    nothing here.
+    """
+
+    target: GateTarget
+    files: tuple[GeneratedFile, ...]
+    attempt: int
+    target_dir: str
+    started_at: str
+    clock_start: float  # ctx.clock() when validation began
+    gates: list[GateResult] = field(default_factory=list)
     head: str | None = None
-    target_dir = new_tree_name("target")
-    state: dict[str, Any] = {}
+    fqcn: str = ""
+    module: str = ""
+    ids: list[str] = field(default_factory=list)
+    source: str = ""
+    compile_tree: str = ""
+    seconds: float = 0.0  # what validation took
+
+    @property
+    def ok(self) -> bool:
+        """Every validation gate passed: the tests may run."""
+        return len(self.gates) == len(VALIDATE_GATES) and all(g.status == "pass" for g in self.gates)
+
+
+def _run_steps(ctx: _Ctx, steps: Mapping[str, Callable[[], GateResult]],
+               results: list[GateResult]) -> None:
+    """Run ``steps`` in order onto ``results``; nothing runs after a failure there."""
+    failed = any(r.status == "fail" for r in results)
+    for name, step in steps.items():
+        if failed:
+            results.append(GateResult(name, "not-run", "earlier-gate-failed"))
+            continue
+        start = ctx.clock()
+        try:
+            res = _timed(ctx, step)
+        except GateError as exc:  # export or git failure while building trees
+            res = GateResult(name, "fail", "environment", str(exc)[:500], ctx.clock() - start,
+                             retryable=False)
+        except _STOP_SIGNALS:
+            raise
+        # a crashing gate is a fail, never a pass or an abort of the whole run
+        except Exception as exc:  # noqa: BLE001
+            res = GateResult(name, "fail", "gate-crashed", f"{type(exc).__name__}: {exc}"[:500],
+                             ctx.clock() - start, retryable=False)
+        results.append(res)
+        failed = res.status == "fail"
+
+
+def validate_attempt(target: GateTarget, files: Sequence[GeneratedFile], attempt: int,
+                     ctx: _Ctx) -> ValidatedAttempt:
+    """The gates that run no test (:data:`VALIDATE_GATES`), in order, for ``files``.
+
+    Stops at the first failure. Commits the files (``head``) and leaves the
+    source and compile trees in the build root for :func:`run_attempt`.
+    """
+    v = ValidatedAttempt(target=target, files=tuple(files), attempt=attempt,
+                         target_dir=new_tree_name("target"),
+                         started_at=ctx.now().isoformat(timespec="seconds").replace("+00:00", "Z"),
+                         clock_start=ctx.clock())
+    files = v.files
 
     def paths() -> GateResult:
-        nonlocal head
         try:
-            fqcn, module, ids = _manifest(files)
+            v.fqcn, v.module, v.ids = _manifest(files)
         except GateError as exc:
             return GateResult("paths", "fail", "write-refused", str(exc), retryable=False)
-        state.update(fqcn=fqcn, module=module, ids=ids)
         try:
-            head = ctx.materializer.materialize(target, files, attempt)
+            v.head = ctx.materializer.materialize(target, files, attempt)
         except MaterializeError as exc:
             return GateResult("paths", "fail", "write-refused", str(exc), retryable=False)
         try:
-            check = check_changed_paths(ctx.repo, ctx.base, head, ctx.allowed_globs)
+            check = check_changed_paths(ctx.repo, ctx.base, v.head, ctx.allowed_globs)
         except PathCheckError as exc:
             return GateResult("paths", "fail", "environment", str(exc), retryable=False)
         if not check.ok:
             return GateResult("paths", "fail", "path-violation", {"violations": [
-                {"path": v.path, "reason": v.reason, "status": v.status, "detail": v.detail}
-                for v in check.violations]}, retryable=False)
-        return GateResult("paths", "pass", detail={"head": head})
+                {"path": bad.path, "reason": bad.reason, "status": bad.status, "detail": bad.detail}
+                for bad in check.violations]}, retryable=False)
+        return GateResult("paths", "pass", detail={"head": v.head})
 
     def static() -> GateResult:
-        src = _fresh_tree(ctx, target_dir, "source", head)
-        state["source"] = src
+        src = _fresh_tree(ctx, v.target_dir, "source", v.head)
+        v.source = src
         java = [str(ctx.root / src / f.path) for f in files if f.path.endswith(".java")]
         findings = static_check.scan(java, target.allow_hosts, engine=ctx.static_engine)
         detail = {"engines": list(findings.engines), "files": len(java)}
@@ -1262,9 +1370,9 @@ def check_attempt(target: GateTarget, files: Sequence[GeneratedFile], attempt: i
 
     def compile_() -> GateResult:
         links: list[str] = []
-        tree = _fresh_tree(ctx, target_dir, "compile", head, links)
-        state["compile_tree"] = tree
-        res = ctx.runner.run(ctx.commands.compile(tree, state["module"]), ctx.commands.compile_timeout)
+        tree = _fresh_tree(ctx, v.target_dir, "compile", v.head, links)
+        v.compile_tree = tree
+        res = ctx.runner.run(ctx.commands.compile(tree, v.module), ctx.commands.compile_timeout)
         detail = {"tree": tree, "returncode": res.returncode, "output": res.output[-2000:]}
         if links:
             detail["skipped_links"] = links[:50]
@@ -1282,24 +1390,47 @@ def check_attempt(target: GateTarget, files: Sequence[GeneratedFile], attempt: i
         return GateResult("compile", "pass", detail=ok)
 
     def template() -> GateResult:
-        return check_template(target.template, files, ctx.root / state["source"])
+        return check_template(target.template, files, ctx.root / v.source)
+
+    # always all of them: a template cannot switch one off
+    _run_steps(ctx, {"paths": paths, "static": static, "compile": compile_, "template": template},
+               v.gates)
+    v.seconds = ctx.clock() - v.clock_start
+    return v
+
+
+def _green_failures(ctx: _Ctx, tree: str, v: ValidatedAttempt) -> list[dict]:
+    """The failed cases of the GREEN run in ``tree`` (see :func:`surefire_failures`)."""
+    try:
+        data = read_in_tree(ctx.root, f"{tree}/{v.module}target/surefire-reports/TEST-{v.fqcn}.xml")
+    except (OSError, GateError):
+        return []
+    return [vars(f) for f in surefire_failures(data or b"")[:MAX_FAILURES]]
+
+
+def _run_gates_of(v: ValidatedAttempt, ctx: _Ctx, since: float, before: float) -> AttemptResult:
+    """Green and coverage after ``v``; the attempt took ``before`` plus the time since ``since``."""
+    results = list(v.gates)
+    last_tree = ""
 
     def green() -> GateResult:
+        nonlocal last_tree
         runs = []
         passes = 0
         for _ in range(ctx.green_runs):
-            tree = _fresh_tree(ctx, target_dir, "green", head)
-            run = green_run(ctx.runner, ctx.commands, ctx.root, tree, state["module"], state["fqcn"],
-                            [i.split("#", 1)[1] for i in state["ids"]], ctx.commands.test_timeout)
+            tree = _fresh_tree(ctx, v.target_dir, "green", v.head)
+            run = green_run(ctx.runner, ctx.commands, ctx.root, tree, v.module, v.fqcn,
+                            [i.split("#", 1)[1] for i in v.ids], ctx.commands.test_timeout)
             run["tree"] = tree
             runs.append(run)
-            state["last_tree"] = tree
+            last_tree = tree
             if run["result"] != "pass":
                 result = run["result"]
                 if result == "failing" and passes:
                     result = "flaky"  # 3회 연속 GREEN 중 한 번 실패: 불안정
                 retryable = result not in ("environment",)
-                return GateResult("green", "fail", result, {"runs": runs}, retryable=retryable)
+                detail = {"runs": runs, "failures": _green_failures(ctx, tree, v)}
+                return GateResult("green", "fail", result, detail, retryable=retryable)
             passes += 1
         return GateResult("green", "pass", detail={"runs": runs})
 
@@ -1310,9 +1441,9 @@ def check_attempt(target: GateTarget, files: Sequence[GeneratedFile], attempt: i
                               "no base coverage to compare with (pass EMPTY_COVERAGE when the "
                               "base has no coverage yet)", retryable=False)
         try:
-            got = ctx.coverage_reader.read(ctx.runner, state["last_tree"], state["module"], state["ids"],
-                                           classes_tree=state["compile_tree"])
-            covs = {tid: got.get(tid) for tid in state["ids"]}
+            got = ctx.coverage_reader.read(ctx.runner, last_tree, v.module, v.ids,
+                                           classes_tree=v.compile_tree)
+            covs = {tid: got.get(tid) for tid in v.ids}
         except CoverageError as exc:
             return GateResult("coverage", "fail", "environment", str(exc)[:500], retryable=False)
         for tid, c in covs.items():
@@ -1337,31 +1468,30 @@ def check_attempt(target: GateTarget, files: Sequence[GeneratedFile], attempt: i
             return GateResult("coverage", "fail", "no-increase", detail)
         return GateResult("coverage", "pass", detail=detail)
 
-    steps = {"paths": paths, "static": static, "compile": compile_, "template": template,
-             "green": green, "coverage": coverage}
-    failed = False
-    for name in BUILD_GATES:  # always all of them: a template cannot switch one off
-        if failed:
-            results.append(GateResult(name, "not-run", "earlier-gate-failed"))
-            continue
-        start = ctx.clock()
-        try:
-            res = _timed(ctx, steps[name])
-        except GateError as exc:  # export or git failure while building trees
-            res = GateResult(name, "fail", "environment", str(exc)[:500], ctx.clock() - start,
-                             retryable=False)
-        except _STOP_SIGNALS:
-            raise
-        # a crashing gate is a fail, never a pass or an abort of the whole run
-        except Exception as exc:  # noqa: BLE001
-            res = GateResult(name, "fail", "gate-crashed", f"{type(exc).__name__}: {exc}"[:500],
-                             ctx.clock() - start, retryable=False)
-        results.append(res)
-        failed = res.status == "fail"
+    _run_steps(ctx, {"green": green, "coverage": coverage}, results)
     for name in PHASE1_SKIPPED:
         results.append(GateResult(name, "skipped", "phase-1-scope"))
-    return AttemptResult(target.target, attempt, tuple(results), head, files, started,
-                         ctx.clock() - t0)
+    return AttemptResult(v.target.target, v.attempt, tuple(results), v.head, v.files, v.started_at,
+                         before + ctx.clock() - since)
+
+
+def run_attempt(validated: ValidatedAttempt, ctx: _Ctx) -> AttemptResult:
+    """The gates that run the tests (:data:`RUN_GATES`) on what validation left.
+
+    The result holds the validation gates too. After a failed validation
+    nothing runs (green and coverage are ``not-run``). ``validated`` is not
+    changed, so the tests can be run again on it; the compile tree it names
+    must still be in the build root. ``seconds`` is validation plus this call,
+    without the time between the two.
+    """
+    return _run_gates_of(validated, ctx, ctx.clock(), validated.seconds)
+
+
+def check_attempt(target: GateTarget, files: Sequence[GeneratedFile], attempt: int,
+                  ctx: _Ctx) -> AttemptResult:
+    """Run the gates once, in order, for ``files``; stop at the first failure."""
+    validated = validate_attempt(target, files, attempt, ctx)
+    return _run_gates_of(validated, ctx, validated.clock_start, 0.0)
 
 
 def gate_target(target: GateTarget, ctx: _Ctx, *, regenerate: Callable[..., Sequence[GeneratedFile]],
@@ -1420,6 +1550,44 @@ def _inside(a: Path, b: Path) -> bool:
     return a == b or b in a.parents
 
 
+def make_gate_context(workdir: Path | str, cfg: Mapping[str, Any],
+                      containers: BuildRunner | containers_mod.ContainerPlan, *,
+                      repo: Path | str, base: str, coverage_reader: CoverageReader,
+                      base_coverage: Coverage | None, materializer: Materializer | None = None,
+                      static_engine: str = STATIC_ENGINE, commands: BuildCommands | None = None,
+                      allowed_globs: Iterable[str] = DEFAULT_ALLOWED_GLOBS,
+                      clock: Callable[[], float] = time.monotonic,
+                      now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> _Ctx:
+    """What :func:`validate_attempt`, :func:`run_attempt` and :func:`check_attempt` run with.
+
+    The arguments are :func:`run_gates`'s and are checked the same way.
+    """
+    if isinstance(containers, containers_mod.ContainerPlan):
+        runner: BuildRunner = ContainerBuildRunner(containers)
+    elif callable(getattr(containers, "run", None)):
+        runner = containers
+    else:
+        raise GateError("containers must be a build runner or the build container's plan")
+    if static_engine not in static_check.ENGINES:
+        raise GateError(f"unknown static engine {static_engine!r}")
+    if base_coverage is not None and not isinstance(base_coverage, Coverage):
+        raise GateError("base_coverage must be a Coverage (EMPTY_COVERAGE for none) or None")
+    if coverage_reader is None or not callable(getattr(coverage_reader, "read", None)):
+        raise GateError("a coverage reader is required")
+    green_runs = _green_runs(cfg)
+    root = Path(workdir).resolve()
+    if not root.is_dir() or Path(workdir).is_symlink():
+        raise GateError(f"build root {workdir} must be an existing directory, not a link")
+    repo_p = Path(repo).resolve()
+    if _inside(repo_p, root) or _inside(root, repo_p):
+        raise GateError("the build root and the repository must not contain each other")
+    base = _full_commit(repo_p, base, "base")
+    return _Ctx(root=root, repo=repo_p, base=base, runner=runner, commands=commands or BuildCommands(),
+                coverage_reader=coverage_reader, base_coverage=base_coverage, green_runs=green_runs,
+                static_engine=static_engine, allowed_globs=tuple(allowed_globs),
+                materializer=materializer or GitMaterializer(repo_p, base), clock=clock, now=now)
+
+
 def run_gates(workdir: Path | str, generated: Sequence[GateTarget], cfg: Mapping[str, Any],
               containers: BuildRunner | containers_mod.ContainerPlan, *, run_id: str,
               repo: Path | str, base: str, regenerate: Callable[..., Sequence[GeneratedFile]],
@@ -1445,41 +1613,21 @@ def run_gates(workdir: Path | str, generated: Sequence[GateTarget], cfg: Mapping
     target come from ``cfg["limits"]["regenerate_loop"]`` (total tries, see
     the module docstring). gates.json is ``result.document()``.
     """
-    if isinstance(containers, containers_mod.ContainerPlan):
-        runner: BuildRunner = ContainerBuildRunner(containers)
-    elif callable(getattr(containers, "run", None)):
-        runner = containers
-    else:
-        raise GateError("containers must be a build runner or the build container's plan")
     if not isinstance(run_id, str) or not run_id:
         raise GateError("run_id must be a non-empty string")
-    if static_engine not in static_check.ENGINES:
-        raise GateError(f"unknown static engine {static_engine!r}")
     if not callable(recorder):
         raise GateError("a give-up recorder is required (a target given up needs a decision record)")
-    if base_coverage is not None and not isinstance(base_coverage, Coverage):
-        raise GateError("base_coverage must be a Coverage (EMPTY_COVERAGE for none) or None")
-    if coverage_reader is None or not callable(getattr(coverage_reader, "read", None)):
-        raise GateError("a coverage reader is required")
-    green_runs = _green_runs(cfg)
     max_attempts = _max_attempts(cfg)
-    root = Path(workdir).resolve()
-    if not root.is_dir() or Path(workdir).is_symlink():
-        raise GateError(f"build root {workdir} must be an existing directory, not a link")
-    repo_p = Path(repo).resolve()
-    if _inside(repo_p, root) or _inside(root, repo_p):
-        raise GateError("the build root and the repository must not contain each other")
-    base = _full_commit(repo_p, base, "base")
+    ctx = make_gate_context(workdir, cfg, containers, repo=repo, base=base,
+                            coverage_reader=coverage_reader, base_coverage=base_coverage,
+                            materializer=materializer, static_engine=static_engine, commands=commands,
+                            allowed_globs=allowed_globs, clock=clock, now=now)
     for t in generated:
         if not isinstance(t, GateTarget):
             raise GateError("generated must hold GateTarget entries")
-    ctx = _Ctx(root=root, repo=repo_p, base=base, runner=runner, commands=commands or BuildCommands(),
-               coverage_reader=coverage_reader, base_coverage=base_coverage, green_runs=green_runs,
-               static_engine=static_engine, allowed_globs=tuple(allowed_globs),
-               materializer=materializer or GitMaterializer(repo_p, base), clock=clock, now=now)
     outcomes = [gate_target(t, ctx, regenerate=regenerate, recorder=recorder, max_attempts=max_attempts)
                 for t in generated]
-    return GatesResult(run_id, outcomes, green_runs, max_attempts, static_engine)
+    return GatesResult(run_id, outcomes, ctx.green_runs, max_attempts, static_engine)
 
 
 # ------------------------------------------------------------------ base (suite) coverage

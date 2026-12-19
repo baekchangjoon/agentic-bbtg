@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentic-bbtg:schema:declarative-policy",
+  "title": "Declarative policy",
+  "description": "The policy file of run-declarative: goal, constraints, preferences, and the guard tools with their `when` conditions (declarative guard design 4.1). It has no place for an order: unknown keys are rejected at every level.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "goal",
+    "constraints",
+    "preferences",
+    "tools"
+  ],
+  "properties": {
+    "goal": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "constraints": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "rule"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "rule": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "preferences": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "tools": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "does"
+        ],
+        "properties": {
+          "name": {
+            "enum": [
+              "facts",
+              "probe-sut",
+              "write-spec",
+              "edit-spec",
+              "render",
+              "validate",
+              "run",
+              "defer",
+              "finish"
+            ]
+          },
+          "does": {
+            "description": "What the tool does, as shown to the agent.",
+            "type": "string",
+            "minLength": 1
+          },
+          "when": {
+            "description": "Names of guard conditions that must all hold. The loader rejects a name the guard does not know.",
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "limits": {
+      "description": "Optional. May only lower the organisation's limits.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "runs_per_target": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "probes_per_target": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tool_calls_per_run": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  }
+}

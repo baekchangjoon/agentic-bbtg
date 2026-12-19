@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:agentic-bbtg:schema:guard-calls",
+  "title": "Guard calls",
+  "description": "runs/<run-id>/guard-calls.json: every guard tool call of a run-declarative run, allowed or rejected, in call order (declarative guard design; plan Task 4). One entry is one line of the guard's call log.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "run_id",
+    "calls"
+  ],
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "calls": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ts",
+          "tool",
+          "target",
+          "reason",
+          "alternatives",
+          "outcome",
+          "detail",
+          "rejection"
+        ],
+        "properties": {
+          "ts": {
+            "description": "When the call was made.",
+            "type": "string",
+            "minLength": 1
+          },
+          "tool": {
+            "type": "string",
+            "minLength": 1
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "description": "As given by the caller; null when it gave none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "alternatives": {
+            "description": "As given by the caller; null when it gave none.",
+            "type": [
+              "array",
+              "string",
+              "null"
+            ]
+          },
+          "outcome": {
+            "description": "Allowed and succeeded, allowed and the tool failed, or rejected by the guard.",
+            "type": "string",
+            "minLength": 1
+          },
+          "detail": {
+            "description": "The tool's answer, without response bodies.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "rejection": {
+            "description": "Why the guard rejected the call; null when it did not.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    }
+  }
+}
