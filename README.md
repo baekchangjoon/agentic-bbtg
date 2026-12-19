@@ -22,7 +22,8 @@ agentic-bbtg는 CI 트리거 하나를 받아 처음부터 끝까지 처리하�
 
 - 1단계다. 코드는 `phase1` 브랜치에 있고, 아직 `main`에 병합하지 않았다.
 - 합격 기준 결과는 [docs/acceptance.md](docs/acceptance.md)에 있다.
-- 실제 docker, semgrep, kiro, Maven 프로젝트에서는 아직 돌리지 않았다. 생성된 Java도 실제 pjacoco testkit으로 컴파일해 보지 않았다. 이 확인은 다음 단계(Task 25, 26)에서 한다.
+- 실제 kiro-cli 2.37.1(`acp`)에서는 돌렸다. Task 25 실측(phase1 ce6af56)과 그 결과를 고친 뒤의 재측정(phase1 eeacaa8)이다. 결과는 [docs/acceptance.md](docs/acceptance.md)의 '기준 2 판단'에 있다. `tool_profile: read-search`는 아직 실제 kiro에서 확인하지 않아 기본값이 `none`이다.
+- 실제 docker, semgrep에서는 아직 돌리지 않았다. 생성된 Java를 실제 Maven 프로젝트에서 pjacoco testkit으로 컴파일하는 것도 아직 확인하지 않았다(아래 '확인하지 않은 것').
 
 ## 설치
 
@@ -249,7 +250,7 @@ e2e 테스트 전략은 [docs/testing/e2e-test-strategy.md](docs/testing/e2e-tes
 
 - 실제 docker에서의 실행. 특히 rootless dind가 `--privileged` 없이 뜨는지.
 - 실제 kiro. kiro가 크레딧을 턴마다 보내는지 누계로 보내는지, 읽기 도구 호출에 경로를 항상 밝히는지(밝히지 않으면 그 턴은 버려진다).
-- `tool_profile: read-search`. `--agent` 옵션이 `acp`에서 먹는지, kiro가 작업 디렉터리의 `.kiro/agents/<이름>.json`을 찾는지, 같은 이름의 전역 설정(`~/.kiro/agents`)보다 앞서는지, 도구 이름 `read`·`grep`·`glob`이 맞는지, 그때 kiro가 다른 도구(턴 끝의 `Goal complete` 같은 `other` 도구 포함)를 쓰지 않는지.
+- `tool_profile: read-search`. `--agent` 옵션이 `acp`에서 먹는지, kiro가 작업 디렉터리의 `.kiro/agents/<이름>.json`을 찾는지, 같은 이름의 전역 설정(`~/.kiro/agents`)보다 앞서는지, 도구 이름 `read`·`grep`·`glob`이 맞는지, 그때 kiro가 다른 도구(턴 끝의 `Goal complete` 같은 `other` 도구 포함)를 쓰지 않는지. 프로필을 쓰면 프로세스 작업 디렉터리(호스트의 임시 디렉터리, 컨테이너의 `/agent`)와 ACP 세션 작업 디렉터리(스냅샷, `/snapshot`)가 달라지므로, kiro가 상대 경로를 프로세스 작업 디렉터리가 아니라 세션 작업 디렉터리 기준으로 푸는지, 두 디렉터리의 상위 디렉터리에서도 `.kiro/`를 찾는지.
 - 실제 Maven 프로젝트(petclinic 등)에서 생성 테스트의 컴파일과 pjacoco exec 파일 기록 시점.
 
 코드 주석의 'spec line N'은 비공개 설계 문서의 줄 번호다. 공개 저장소에서는 따라갈 수 없다.

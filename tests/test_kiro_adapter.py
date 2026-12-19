@@ -1396,3 +1396,101 @@ def test_denied_material_with_title_fits_the_response_schema(workdir, snap):
     from agentic_bbtg import schemas
     turn, _ = _run_tools(workdir, snap, _goal_complete())
     schemas.validate("runner-response", turn.to_dict())
+
+
+# I-20 review: every control, line/paragraph separator, bidi and other format
+# character in agent-chosen text becomes a space in the record.
+_HIDDEN_CHARS = ["\x85", "\x9b", "\x80", "\x9f",               # C1 controls
+                 "\u2028", "\u2029",                           # line/paragraph separators
+                 "\u202a", "\u202b", "\u202c", "\u202d", "\u202e",  # bidi embeddings/overrides
+                 "\u2066", "\u2067", "\u2068", "\u2069",       # bidi isolates
+                 "\u200e", "\u200f",                           # LRM, RLM
+                 "\u200b", "\u200d", "\u2060", "\ufeff", "\u00ad",
+                 "\u061c", "\U000e0041"]                       # other format characters
+
+
+@pytest.mark.parametrize("char", _HIDDEN_CHARS, ids=lambda c: f"U+{ord(c):04X}")
+def test_shown_text_replaces_hidden_characters(char):
+    from agentic_bbtg.runners.acp import _shown_text
+    shown = _shown_text(f"bidi{char}evil{char}{char}next", 80)
+    assert char not in shown
+    assert shown == "bidi evil next"
+
+
+def test_drop_record_title_and_keys_hold_no_hidden_characters(workdir, snap):
+    hidden = "".join(_HIDDEN_CHARS)
+    title = f"bidi\u202eevil\u2028next\x85nel {hidden} end"
+    raw = {f"key\u202e{hidden}x": 1}
+    turn, blocks = _run_tools(workdir, snap, _goal_complete(title=title, raw=raw))
+    assert turn.dropped
+    item = blocks.items[0]
+    for char in _HIDDEN_CHARS:
+        assert char not in item["title"], f"U+{ord(char):04X}"
+        assert char not in "".join(item["input_keys"]), f"U+{ord(char):04X}"
+    assert item["title"].startswith("bidi evil next nel") and item["title"].endswith("end")
+    assert item["input_keys"] == ["key x"]
+
+
+def test_write_profile_makes_0700_dirs_whatever_the_umask(tmp_path):
+    from agentic_bbtg.runners.kiro import write_profile
+    old = os.umask(0o022)
+    try:
+        path = write_profile(tmp_path, PROFILE)
+    finally:
+        os.umask(old)
+    assert (tmp_path / ".kiro").stat().st_mode & 0o777 == 0o700
+    assert (tmp_path / ".kiro" / "agents").stat().st_mode & 0o777 == 0o700
+    assert path.stat().st_mode & 0o777 == 0o444
+    assert json.loads(path.read_text())["name"] == PROFILE
+
+
+def test_write_profile_refuses_an_existing_kiro_dir(tmp_path):
+    from agentic_bbtg.runners.kiro import write_profile
+    (tmp_path / ".kiro" / "agents").mkdir(parents=True)
+    with pytest.raises(FileExistsError):
+        write_profile(tmp_path, PROFILE)
+    assert not _profile_file(tmp_path).exists()
+
+
+@pytest.mark.parametrize("dangling", [False, True])
+def test_write_profile_never_writes_through_a_kiro_link(tmp_path, dangling):
+    from agentic_bbtg.runners.kiro import write_profile
+    base = tmp_path / "own"
+    base.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    if not dangling:
+        elsewhere.mkdir()
+    (base / ".kiro").symlink_to(elsewhere)
+    with pytest.raises(OSError):
+        write_profile(base, PROFILE)
+    assert not (elsewhere / "agents").exists()
+    assert not (base / ".kiro").resolve().joinpath("agents").exists()
+
+
+def test_write_profile_never_writes_through_an_agents_link(tmp_path):
+    """Even when .kiro is the runner's own, a planted agents link is refused."""
+    from agentic_bbtg.runners import kiro
+    base = tmp_path / "own"
+    base.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    real_mkdir = os.mkdir
+
+    def plant(path, mode=0o777, *, dir_fd=None):
+        real_mkdir(path, mode, dir_fd=dir_fd)
+        if str(path) == ".kiro":
+            (base / ".kiro" / "agents").symlink_to(elsewhere)
+
+    import unittest.mock
+    with unittest.mock.patch.object(kiro.os, "mkdir", plant):
+        with pytest.raises(OSError):
+            kiro.write_profile(base, PROFILE)
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_write_profile_refuses_a_kiro_file(tmp_path):
+    from agentic_bbtg.runners.kiro import write_profile
+    (tmp_path / ".kiro").write_text("x")
+    with pytest.raises(OSError):
+        write_profile(tmp_path, PROFILE)
+    assert (tmp_path / ".kiro").read_text() == "x"

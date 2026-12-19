@@ -134,6 +134,7 @@ import signal
 import subprocess
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -246,7 +247,10 @@ _TEXT_CAP = 300  # characters of a target kept in guardrail-block material
 _TITLE_CAP = 80   # characters of a tool's title kept in guardrail-block material
 _KEY_CAP = 40     # characters of one rawInput key name kept
 _MAX_KEYS = 20    # rawInput key names kept (then "+N more")
-_CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
+# Unicode categories replaced by a space in agent-chosen text: controls (C0, DEL,
+# C1), format characters (bidi embeddings, overrides, isolates and marks, zero-width
+# characters, tags), line and paragraph separators, and lone surrogates.
+_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs"})
 
 BlockCallback = Callable[[dict], None]
 
@@ -1534,9 +1538,26 @@ SENSITIVE = re.compile(
     re.IGNORECASE)
 
 
+def _unhide(text: str) -> str:
+    """``text`` with every run of characters in :data:`_HIDDEN_CATEGORIES` made
+    one space, so a record cannot hold a line break or reorder how it reads."""
+    out: list[str] = []
+    hidden = False
+    for ch in text:
+        if unicodedata.category(ch) in _HIDDEN_CATEGORIES:
+            if not hidden:
+                out.append(" ")
+            hidden = True
+        else:
+            out.append(ch)
+            hidden = False
+    return "".join(out)
+
+
 def _shown_text(text: Any, cap: int) -> str:
     """Agent-chosen text (a tool's title, a rawInput key name) for a record:
-    control characters become spaces, URL credentials are removed, it is cut to
+    control, format (bidi, zero-width) and separator characters become spaces
+    (:func:`_unhide`), URL credentials are removed, it is cut to
     ``cap`` characters, and if the secret scan (the run's scanner, or the token
     shapes when none is active) finds anything in it, whole or cut, only the
     kind of secret is kept. Records are scanned again when written; withholding
@@ -1546,7 +1567,7 @@ def _shown_text(text: Any, cap: int) -> str:
         return ""
     scanner = secrets.current() or secrets.Scanner()
     kind = scanner.find(text)
-    shown = secrets.redact_urls(_CONTROL.sub(" ", text)).strip()
+    shown = secrets.redact_urls(_unhide(text)).strip()
     if len(shown) > cap:
         shown = shown[:cap] + "\u2026"
     kind = kind or scanner.find(shown)

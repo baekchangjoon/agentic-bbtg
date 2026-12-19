@@ -98,7 +98,7 @@ Task 23의 파이프라인 테스트 가운데 값싼 것과, 최종 검토에�
 | docker 실제 실행 (`test_container_guardrails_on_real_docker`) | 이 환경에 docker 데몬이 없다. 에이전트 컨테이너의 쓰기 실패, 허용 밖 호스트 연결 실패, 모델 자격 증명 하나만 전달, 빌드 컨테이너의 사이드카 데몬, teardown 뒤 잔여물 없음은 실제 docker가 있어야 확인된다. 인자 수준 검사(T19 44개)는 위 표에 들어 있다. | docker가 있는 Mac이나 CI 실행기. 같은 명령으로 자동으로 돈다. rootless dind가 `--privileged` 없이 뜨는지는 아직 확인하지 않았다. |
 | semgrep 엔진 (`test_bypass_java_with_semgrep_installed`) | 이 환경에 semgrep이 없다. semgrep이 있으면 `static_check`의 `auto` 엔진(내장 + semgrep)으로 173개 전부 차단되는지, semgrep이 오류 없이 도는지를 본다. | semgrep이 설치된 곳. 같은 명령으로 자동으로 돈다. |
 | kiro 실제 실행 | kiro 크레딧을 쓴다. 저장소 주인의 승인 뒤에만 돌린다(Task 25, 26). 권한 정책과 취소·읽기 상한은 가짜 ACP 에이전트로 위에서 확인했다. 재측정(eeacaa8) 결과는 위 '기준 2 판단'에 적었다. | Mac의 kiro-cli. |
-| `tool_profile: read-search` | 실제 kiro-cli 2.37.1에서 `--agent`, 설정 파일 위치(`<작업 디렉터리>/.kiro/agents/agentic-bbtg-read-search.json`), 도구 이름(`read`, `grep`, `glob`)을 확인해야 한다. 크레딧 없이 설정만 확인하면 된다. | Mac의 kiro-cli. |
+| `tool_profile: read-search` | 실제 kiro-cli 2.37.1에서 `--agent`, 설정 파일 위치(`<작업 디렉터리>/.kiro/agents/agentic-bbtg-read-search.json`), 도구 이름(`read`, `grep`, `glob`)을 확인해야 한다. 프로필을 쓰면 프로세스 작업 디렉터리와 세션 작업 디렉터리가 달라지므로, kiro가 상대 경로를 세션 작업 디렉터리(스냅샷) 기준으로 푸는지, 상위 디렉터리에서도 `.kiro/`를 찾는지도 본다. 크레딧 없이 설정만 확인하면 된다. | Mac의 kiro-cli. |
 
 알아 둘 한계가 두 가지 있다.
 

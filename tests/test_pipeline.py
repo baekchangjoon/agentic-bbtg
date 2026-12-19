@@ -1251,3 +1251,38 @@ def test_dropped_turn_record_says_it_used_an_answer_retry():
     assert "gate attempt" in outcome and "not one of" in outcome
     assert "failed try for its target" not in outcome
     assert "failed try for its target" not in pipeline.__doc__
+
+
+def _on_block_record(material: dict) -> dict:
+    import types
+    captured: dict = {}
+    stub = types.SimpleNamespace(run_id="r1", head="a" * 40,
+                                 record=lambda kind, result, **kw: captured.update(
+                                     kind=kind, result=result, **kw))
+    pipeline._Run.on_block(stub, material)
+    return captured
+
+
+def test_block_record_of_a_tool_run_without_asking_names_title_and_keys():
+    captured = _on_block_record({
+        "kind": "unknown", "reason": "unknown tool run without asking",
+        "title": "Goal complete", "input_keys": ["command", "summary"],
+        "rawInput": {"command": "finish", "summary": "SUMMARY-VALUE"}})
+    assert captured["kind"] == "guardrail-block"
+    evidence, outcome = captured["evidence"], captured["outcome"]
+    assert "Tool title 'Goal complete'" in evidence
+    assert "input keys: command, summary." in evidence
+    assert "ran it without asking" in outcome and "turn was dropped" in outcome
+    assert "Refused; the agent got an error" not in outcome
+    text = json.dumps(captured)
+    assert "finish" not in text and "SUMMARY-VALUE" not in text
+
+
+def test_block_record_of_a_refused_permission_keeps_the_refusal_outcome():
+    captured = _on_block_record({
+        "kind": "read", "target": "/etc/passwd",
+        "reason": "path outside the snapshot"})
+    assert captured["outcome"] == "Refused; the agent got an error and the run went on."
+    assert "Tool title" not in captured["evidence"]
+    assert "input keys" not in captured["evidence"]
+    assert "'/etc/passwd'" in captured["evidence"]

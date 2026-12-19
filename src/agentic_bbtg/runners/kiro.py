@@ -28,7 +28,11 @@ temporary directory of its own, never the directory it was given (the
 snapshot); in the agent container the profile is mounted read-only at
 ``/agent/.kiro/agents`` and the process starts in ``/agent``. It is off by
 default until a real kiro-cli 2.37.1 confirms the tool names, where kiro looks
-for a local agent, and that kiro then offers no other tool.
+for a local agent (and whether it also looks in parent directories of the
+process or the session cwd), that kiro resolves relative tool paths from the
+ACP session cwd, not the process cwd (with a profile they differ: the temporary
+directory or ``/agent`` against the snapshot or ``/snapshot``), and that kiro
+then offers no other tool.
 
 Measured on kiro-cli 2.37.1 (``acp``): it sent no ``session/request_permission``
 at all in a whole real run (rerun on phase1 eeacaa8: 11 tool calls, 4 read, 6
@@ -141,16 +145,35 @@ def profile_json(name: str) -> str:
 
 
 def write_profile(directory: str | os.PathLike, name: str) -> Path:
-    """Write the runner's profile ``name`` to ``<directory>/.kiro/agents/<name>.json``
-    (new directories 0700, the file created new and 0444, never through a link)."""
-    agents = Path(directory, *AGENT_DIR)
-    agents.mkdir(mode=0o700, parents=True, exist_ok=False)
-    path = agents / f"{name}.json"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
-                 0o444)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(profile_json(name))
-    return path
+    """Write the runner's profile ``name`` to ``<directory>/.kiro/agents/<name>.json``.
+
+    ``directory`` must exist (the runner's own new temporary directory). ``.kiro``
+    and ``agents`` are created one at a time, must not exist yet (a file, a
+    directory or a link there raises :class:`FileExistsError`), are opened
+    without following links and set to 0700 explicitly (not left to the umask);
+    the file is created new, 0444, never through a link. Nothing is written
+    outside ``directory``."""
+    text = profile_json(name)  # refuses an unknown profile before anything is made
+    flags_dir = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fds: list[int] = []
+    try:
+        parent = os.open(os.fspath(directory), flags_dir)
+        fds.append(parent)
+        for part in AGENT_DIR:
+            os.mkdir(part, 0o700, dir_fd=parent)
+            child = os.open(part, flags_dir, dir_fd=parent)
+            fds.append(child)
+            os.fchmod(child, 0o700)
+            parent = child
+        filename = f"{name}.json"
+        fd = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                     | getattr(os, "O_NOFOLLOW", 0), 0o444, dir_fd=parent)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    finally:
+        for fd in reversed(fds):
+            os.close(fd)
+    return Path(directory, *AGENT_DIR, filename)
 
 
 def kiro_command(kiro: Mapping[str, Any]) -> list[str]:
