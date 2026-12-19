@@ -26,14 +26,30 @@ JSON; the orchestrator never relies on the runtime's own settings.
   Every refusal is guardrail-block material: it goes to ``on_block`` (called
   in the thread that runs :meth:`AcpRunner.prompt`) and to the turn's
   ``denied_requests``. If ``on_block`` raises, the turn is cancelled and
-  :class:`RunnerError` is raised (records fail closed). A read the runtime ran
-  without asking whose visible paths lie outside the snapshot, or whose paths
-  it does not show, is recorded the same way (it cannot be refused; the
-  container is the defence there).
+  :class:`RunnerError` is raised (records fail closed).
+* **Tools run without asking** (:func:`unasked_tool_problem`). A runtime may
+  run some tools without ``session/request_permission`` (kiro-cli 2.37.1 runs
+  its ``read`` and ``search`` tools so). They cannot be refused (the container
+  is the defence there), so they are judged from the session updates: a read
+  whose visible paths (``locations`` and path keys in ``rawInput``) lie outside
+  the snapshot, or which shows none; a search whose ``rawInput`` is not shown,
+  holds a key other than :data:`SEARCH_KEYS`, whose ``path`` (the session's
+  ``cwd`` when left out) or a ``locations`` path lies outside, or whose
+  ``include`` glob is absolute, starts at ``~`` or holds ``..``; and any other
+  kind (edit, execute, fetch, delete, move, think, other, unknown or no kind)
+  run without asking at all. Each is guardrail-block material and drops the
+  turn (fail closed).
+* **Snapshot required.** Every prompt is judged against a snapshot: the
+  runner's fixed ``policy`` or the request's ``snapshot_dir``. With neither,
+  :meth:`AcpRunner.prompt` raises :class:`RunnerError` before it opens a
+  session (nothing sent, nothing spent), because every read would be judged
+  outside and every turn that reads dropped. A fixed policy names the snapshot
+  as the agent sees it (``/snapshot`` in the agent container); a request may
+  then name that path or the host path mounted there (``mounted_from``).
 * **Dropped turns** (final review, finding 1(a)). A turn during which the
   agent read, or tried to read, anything outside the snapshot is dropped: a
-  read the runtime ran without asking outside the snapshot or with no visible
-  path, a refused read request (any reason but the read cap), a client
+  tool the runtime ran without asking that is judged above, a refused read
+  request (any reason but the read cap), a client
   ``fs/*`` call, or any refused request whose target names a sensitive place
   (``/proc``, the environment, credential files; :data:`SENSITIVE`). The turn
   is cancelled at once, its text is emptied and ``RunnerTurn.dropped`` says
@@ -42,8 +58,8 @@ JSON; the orchestrator never relies on the runtime's own settings.
   above.
 * **Read cap.** ``read_requests_per_prompt`` (the smaller of the runner's and
   the request's ``limits``). Reads are counted once per tool call id: an allowed
-  read permission, or a read tool call the runtime ran without asking (kiro
-  trusts its read tool). A read asked for at the cap is rejected; reaching the
+  read permission, or a read or search tool call the runtime ran without asking
+  (kiro trusts its read and search tools). A read asked for at the cap is rejected; reaching the
   cap either way cancels that prompt only (not sticky): the turn comes back with
   ``cancelled=True``. Reads the runtime runs without asking can go on past the
   cap until the agent honours the cancel or is killed, so the overrun is
@@ -188,6 +204,13 @@ READ_MODES = frozenset({"Line", "Directory"})
 # Keys named in refusals because they always mean more than a read.
 FORBIDDEN_KEYS = frozenset({"command", "cwd", "pattern"})
 _MAX_PATHS = 100
+# Tool kinds a runtime may run without asking that are judged, not refused
+# outright: reads and searches inside the snapshot keep the turn.
+UNASKED_READ_KINDS = frozenset({"read", "search"})
+# rawInput keys of a search run without asking (kiro-cli 2.37.1 grep); any other
+# key drops the turn.
+SEARCH_KEYS = frozenset({"pattern", "path", "include", "output_mode", "max_total_lines"})
+_GLOB_ROOTED = re.compile(r"(?:^|[{,])\s*(?:[/~\\]|[A-Za-z]:)")
 _DRIVE = re.compile(r"[A-Za-z]:")
 _BAD_PATH_CHARS = ("\\", "%", "$", "*", "?", "[")
 
@@ -446,6 +469,98 @@ def _visible_paths(info: Mapping | None) -> list[str]:
     return paths[:_MAX_PATHS]
 
 
+def _location_paths(info: Mapping) -> tuple[list[str], str | None]:
+    paths: list[str] = []
+    locations = info.get("locations")
+    if locations is None:
+        return paths, None
+    if not isinstance(locations, list):
+        return paths, "locations is not a list"
+    for loc in locations[:_MAX_PATHS + 1]:
+        if not isinstance(loc, Mapping) or not isinstance(loc.get("path"), str):
+            return paths, "a location without a path"
+        paths.append(loc["path"])
+    return paths, None
+
+
+def _glob_problem(glob: str) -> str | None:
+    """Why an ``include`` glob may reach outside the search path (``None``: it
+    cannot)."""
+    if any(ord(c) < 32 or ord(c) == 127 for c in glob):
+        return "control character"
+    if _GLOB_ROOTED.search(glob):
+        return "absolute or home glob"
+    if ".." in glob:
+        return "glob climbs with .."
+    if "$" in glob or "%" in glob or "://" in glob:
+        return "glob the agent might expand or translate"
+    return None
+
+
+def _search_problem(info: Mapping, root: str, session_cwd: str | None) -> str | None:
+    raw = info.get("rawInput")
+    if not isinstance(raw, Mapping):
+        return "search input not shown"
+    for key in raw:
+        if not isinstance(key, str) or key not in SEARCH_KEYS:
+            return f"unknown key in search input: {str(key)[:50]}"
+    if not isinstance(raw.get("pattern", ""), str):
+        return "a malformed pattern"
+    if raw.get("output_mode") is not None and not isinstance(raw["output_mode"], str):
+        return "a malformed output_mode"
+    if not _is_number(raw.get("max_total_lines")):
+        return "max_total_lines is not a whole number"
+    path = raw.get("path")
+    if path is None or path == "":
+        if session_cwd is None or os.path.realpath(session_cwd) != root:
+            return "search with no path, and the session does not run in the snapshot"
+    elif not isinstance(path, str):
+        return "a malformed path"
+    else:
+        why = _path_problem(path, root, session_cwd)
+        if why is not None:
+            return f"search path outside the snapshot: {path[:_TEXT_CAP]} ({why})"
+    include = raw.get("include")
+    if include is not None:
+        globs = include if isinstance(include, list) else [include]
+        if len(globs) > _MAX_PATHS or not all(isinstance(g, str) for g in globs):
+            return "a malformed include"
+        for glob in globs:
+            why = _glob_problem(glob)
+            if why is not None:
+                return f"search include outside the snapshot: {glob[:_TEXT_CAP]} ({why})"
+    paths, problem = _location_paths(info)
+    if problem is not None:
+        return problem
+    for p in paths:
+        why = _path_problem(p, root, session_cwd)
+        if why is not None:
+            return f"search location outside the snapshot: {p[:_TEXT_CAP]} ({why})"
+    return None
+
+
+def unasked_tool_problem(kind: Any, info: Mapping | None, root: str | None,
+                         session_cwd: str | None) -> str | None:
+    """Why a tool call the runtime ran without asking must drop the turn
+    (``None``: it is a read or search inside ``root``). See the module notes."""
+    info = info if isinstance(info, Mapping) else {}
+    if kind not in UNASKED_READ_KINDS:
+        name = kind[:100] if isinstance(kind, str) and kind else "unknown"
+        return f"{name} tool run without asking"
+    if root is None:
+        return f"{kind} run without asking, and the prompt has no snapshot"
+    if kind == "search":
+        why = _search_problem(info, root, session_cwd)
+        return None if why is None else f"search run without asking: {why}"
+    paths = _visible_paths(info)
+    if not paths:
+        return "read run without asking, path not shown"
+    outside = [p for p in paths if _path_problem(p, root, session_cwd) is not None]
+    if outside:
+        return "read run without asking, outside the snapshot"
+    return None
+
+
 @dataclass
 class _Conn:
     """One agent process and what its reader threads collected."""
@@ -471,7 +586,8 @@ class _Turn:
     reads: set = field(default_factory=set)       # tool call ids counted as reads
     kinds: dict = field(default_factory=dict)     # tool call id -> kind
     tools: dict = field(default_factory=dict)     # tool call id -> locations/rawInput seen
-    unasked: set = field(default_factory=set)     # reads the runtime ran without asking
+    unasked: set = field(default_factory=set)     # reads/searches run without asking
+    unasked_other: set = field(default_factory=set)  # other tools run without asking
     unasked_checked: set = field(default_factory=set)
     denied_ids: set = field(default_factory=set)
     denied: list[dict] = field(default_factory=list)
@@ -498,10 +614,12 @@ class _SetupStopped(Exception):
 class AcpRunner:
     """A runner over ACP. See the module docstring for the rules it enforces.
 
-    ``policy`` fixes the snapshot for every prompt (a request naming another
-    snapshot is refused); without it each prompt gets
-    ``PermissionPolicy(req.snapshot_dir)``. ``cwd`` is the agent process's
-    working directory, and the session's when the request has no snapshot.
+    ``policy`` fixes the snapshot for every prompt as the agent sees it (a
+    request naming another snapshot is refused; ``mounted_from`` is the host
+    directory mounted there, which a request may name instead); without it each
+    prompt gets ``PermissionPolicy(req.snapshot_dir)``, and a prompt with no
+    snapshot is refused before anything is sent. ``cwd`` is the agent process's
+    working directory.
     """
 
     #: Turn cost comes as credits from the agent's metering messages.
@@ -509,6 +627,7 @@ class AcpRunner:
 
     def __init__(self, command: Sequence[str], cwd: str | os.PathLike,
                  policy: PermissionPolicy | None = None, *,
+                 mounted_from: str | os.PathLike | None = None,
                  on_block: BlockCallback | None = None,
                  cancel_grace_sec: float = DEFAULT_CANCEL_GRACE_SEC,
                  term_grace_sec: float = DEFAULT_TERM_GRACE_SEC,
@@ -548,7 +667,10 @@ class AcpRunner:
                 raise ValueError(f"{name} must be a positive integer")
         self.command = list(command)
         self.cwd = Path(cwd)
+        if mounted_from is not None and (policy is None or policy.snapshot_dir is None):
+            raise ValueError("mounted_from needs a fixed policy with a snapshot")
         self.policy = policy
+        self.mounted_from = None if mounted_from is None else os.path.abspath(mounted_from)
         self.on_block = on_block
         self.cancel_grace_sec = float(cancel_grace_sec)
         self.term_grace_sec = float(term_grace_sec)
@@ -641,10 +763,7 @@ class AcpRunner:
         deadline = started + timeout
         try:
             conn = self._ensure_process(deadline)
-            root = policy.root
-            session_cwd = root if root is not None else os.path.realpath(self.cwd)
-            if root is not None and session_cwd != root:  # relative reads depend on it
-                raise RunnerError("ACP session cwd is not the snapshot", usage=_NOTHING_SENT)
+            session_cwd = policy.root  # relative reads depend on it (checked in _policy_for)
             res = self._call(conn, "session/new", {"cwd": session_cwd, "mcpServers": []},
                              deadline)
         except _SetupStopped as stop:
@@ -750,9 +869,10 @@ class AcpRunner:
             self._wait_metering(conn, turn)
         with self._cv:
             for call_id in sorted(turn.unasked - turn.unasked_checked, key=str):
-                # an unasked read that never reported completion is judged all the same
+                # an unasked read or search that never reported completion is
+                # judged all the same
                 turn.unasked_checked.add(call_id)
-                self._check_unasked_read(turn, turn.tools.get(call_id))
+                self._check_unasked(turn, call_id)
             if turn.denied_count > self.max_denied_records:
                 summary = {"kind": "refusals-not-recorded", "target": "",
                            "reason": f"{turn.denied_count - self.max_denied_records} more "
@@ -843,13 +963,25 @@ class AcpRunner:
         return mine
 
     def _policy_for(self, req: RunnerRequest) -> PermissionPolicy:
+        """The prompt's policy; :class:`RunnerError` (nothing sent) when it has no
+        snapshot or the request names a snapshot the fixed policy is not."""
         if self.policy is None:
-            return PermissionPolicy(req.snapshot_dir)
-        if req.snapshot_dir is not None and self.policy.snapshot_dir is not None and \
-                os.path.realpath(req.snapshot_dir) != self.policy.root:
-            raise RunnerError("request snapshot differs from the runner's fixed snapshot",
-                              usage=_NOTHING_SENT)
-        return self.policy
+            policy = PermissionPolicy(req.snapshot_dir)
+        else:
+            policy = self.policy
+            if req.snapshot_dir is not None and policy.snapshot_dir is not None:
+                asked = os.path.realpath(req.snapshot_dir)
+                known = {policy.root}
+                if self.mounted_from is not None:
+                    known.add(os.path.realpath(self.mounted_from))
+                if asked not in known:
+                    raise RunnerError("request snapshot differs from the runner's fixed "
+                                      "snapshot", usage=_NOTHING_SENT)
+        if policy.root is None:
+            # every read would be judged outside and every turn that reads dropped
+            raise RunnerError("no snapshot for this prompt: the agent may only read a "
+                              "snapshot (pass the request's snapshot_dir)", usage=_NOTHING_SENT)
+        return policy
 
     # -- process ---------------------------------------------------------------
 
@@ -1174,38 +1306,58 @@ class AcpRunner:
             else:
                 turn.kinds.setdefault(call_id, None)
             info = turn.tools.setdefault(call_id, {})
-            for key in ("locations", "rawInput"):
+            for key in ("locations", "rawInput", "title"):
                 if key in update:
                     info[key] = update[key]
             status = update.get("status")
-            if status in ("in_progress", "completed") and turn.kinds.get(call_id) == "read" \
-                    and call_id not in turn.reads and call_id not in turn.denied_ids:
-                turn.reads.add(call_id)  # the runtime read without asking
-                turn.unasked.add(call_id)
-                if turn.cap is not None and len(turn.reads) > turn.cap:
-                    turn.cap_hit = True
+            kind_now = turn.kinds.get(call_id)
+            if status in ("in_progress", "completed") and call_id not in turn.reads \
+                    and call_id not in turn.denied_ids and call_id not in turn.unasked_other:
+                if kind_now in UNASKED_READ_KINDS:
+                    turn.reads.add(call_id)  # the runtime read or searched without asking
+                    turn.unasked.add(call_id)
+                    if turn.cap is not None and len(turn.reads) > turn.cap:
+                        turn.cap_hit = True
+                else:
+                    # anything else run without asking: nothing to wait for (fail closed)
+                    turn.unasked_other.add(call_id)
+                    self._check_unasked(turn, call_id)
             if status == "completed" and call_id in turn.unasked and \
                     call_id not in turn.unasked_checked:
                 turn.unasked_checked.add(call_id)
-                self._check_unasked_read(turn, turn.tools.get(call_id))
+                self._check_unasked(turn, call_id)
 
-    def _check_unasked_read(self, turn: _Turn, info: Mapping | None) -> None:  # holds self._cv
-        """A read the runtime ran without asking cannot be refused; when its
-        paths are visible and lie outside the snapshot, record it."""
-        root = turn.policy.root
-        paths = _visible_paths(info)
-        if not paths:
-            # nothing to check it against: it may have read anything (fail closed)
-            self._block({"kind": "read", "target": "",
-                         "reason": "read run without asking, path not shown"},
-                        drop="the runtime read a file it did not name")
+    def _check_unasked(self, turn: _Turn, call_id: Any) -> None:  # holds self._cv
+        """A tool the runtime ran without asking cannot be refused; unless it is
+        a read or search inside the snapshot, record it and drop the turn."""
+        kind = turn.kinds.get(call_id)
+        info = turn.tools.get(call_id) or {}
+        why = unasked_tool_problem(kind, info, turn.policy.root, turn.session_cwd)
+        if why is None:
             return
-        outside = [p for p in paths
-                   if root is None or _path_problem(p, root, turn.session_cwd) is not None]
-        if outside:
-            self._block({"kind": "read", "target": ", ".join(outside)[:_TEXT_CAP],
-                         "reason": "read run without asking, outside the snapshot"},
-                        drop="the runtime read outside the snapshot")
+        kind_name = kind[:100] if isinstance(kind, str) and kind else "unknown"
+        if kind == "read":
+            root = turn.policy.root
+            shown = [p for p in _visible_paths(info)
+                     if root is None or _path_problem(p, root, turn.session_cwd) is not None]
+            drop = ("the runtime read outside the snapshot" if shown
+                    else "the runtime read a file it did not name")
+        elif kind == "search":
+            shown = _visible_paths(info)
+            raw = info.get("rawInput")
+            if isinstance(raw, Mapping) and isinstance(raw.get("include"), (str, list)):
+                inc = raw["include"]
+                shown += [g for g in (inc if isinstance(inc, list) else [inc])
+                          if isinstance(g, str)]
+            drop = "the runtime searched outside the snapshot"
+        else:
+            shown = _visible_paths(info)
+            title = info.get("title")
+            if not shown and isinstance(title, str):
+                shown = [title]
+            drop = f"the runtime ran a tool without asking (kind {kind_name})"
+        self._block({"kind": kind_name, "target": ", ".join(shown)[:_TEXT_CAP],
+                     "reason": why[:_TEXT_CAP]}, drop=drop)
 
     def _on_metering(self, turn: _Turn, usage: Any) -> None:  # holds self._cv
         if usage is None:

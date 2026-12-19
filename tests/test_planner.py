@@ -526,3 +526,19 @@ def test_fallback_code_names_every_fallback(tmp_path):
     p = plan(allowed_actions(*_scenario("01")), _scenario("01")[0], FakeRunner([]), env.budget,
              records=env.records)
     assert p.source == "deterministic" and p.fallback_code is None
+
+
+def test_plan_prompt_carries_the_snapshot(tmp_path):
+    """I-01: in host mode the ACP runner judges reads against the request's
+    snapshot; a plan prompt without it would have every read dropped."""
+    ctx, cfg = _new_targets_ctx()
+    allowed = allowed_actions(ctx, cfg)
+    env = Env(tmp_path, cfg, ctx)
+    snap = tmp_path / "snapshot"
+    snap.mkdir()
+    runner = FakeRunner([_answer(ctx["run_id"],
+                                 {"rank": 1, "kind": "run-all", "targets": ["suite"]},
+                                 {"rank": 2, "kind": "generate", "targets": ["GET /a"]})])
+    p = plan(allowed, ctx, runner, env.budget, records=env.records, snapshot_dir=snap)
+    assert p.source == "llm"
+    assert [r.snapshot_dir for r in runner.requests] == [snap]

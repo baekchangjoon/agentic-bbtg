@@ -777,6 +777,71 @@ def test_kiro_on_the_host_with_the_org_switch_is_noted(tmp_path, monkeypatch):
         pipeline.default_runner_factory(rc)
 
 
+def test_kiro_on_the_host_gets_the_snapshot_in_every_request(tmp_path, monkeypatch):
+    """I-01: with kiro on the host (no agent container) the ACP runner judges reads
+    against the request's snapshot, so the plan and slot prompts must carry it."""
+    from agentic_bbtg.runners import kiro as kiro_mod
+    made: list = []
+    calls: list = []
+
+    class RecordingKiro(FakeRunner):
+        def __init__(self, cfg, **kw):
+            super().__init__([_brain(calls)] * 40, metered_units=("credits",))
+            made.append(kw)
+
+    monkeypatch.setattr(kiro_mod, "KiroRunner", RecordingKiro)
+    t = Target(tmp_path)
+    t.pr_branch()
+    policy = _policy(tmp_path, {"runtime": {"default": "kiro", "json_retries": 2},
+                                "containers": {"allow_host_agent": True}})
+    result = _run(t, tmp_path, event=MEMBER_PR, policy=policy, default_runner=True,
+                  estimates={"credits": 1.0, "usd": 0.1})
+    assert result.exit_code == 0, result.summary()
+    assert len(made) == 1
+    kinds = {r.schema_name for r in calls}
+    assert {"plan", "slots"} <= kinds, kinds
+    snapshot = made[0]["cwd"]
+    assert snapshot is not None and Path(snapshot).name.startswith("snapshot-")
+    assert [r.snapshot_dir for r in calls] == [snapshot] * len(calls)
+
+
+def test_kiro_in_the_agent_container_accepts_the_host_snapshot(tmp_path, monkeypatch):
+    """Container mode keeps its fixed ``/snapshot`` policy; the requests' host path
+    (the directory mounted there) is accepted, any other path is refused."""
+    import types
+
+    from agentic_bbtg.config.load import load_defaults
+    from agentic_bbtg.guardrails import containers as containers_mod
+    from agentic_bbtg.runners.base import RunnerError, RunnerRequest
+
+    monkeypatch.setattr(containers_mod.ContainerPlan, "for_agent",
+                        classmethod(lambda cls, *a, **kw: types.SimpleNamespace(
+                            argv=["agent-in-container", "acp"])))
+    monkeypatch.setattr(containers_mod, "run", lambda plan, environ=None: None)
+    monkeypatch.setattr(containers_mod, "teardown", lambda run_id, state_root=None: None)
+    values = load_defaults()
+    values["runtime"]["default"] = "kiro"
+    values["containers"]["agent_image"] = "registry.example/agent@sha256:" + "0" * 64
+    snap = tmp_path / "snapshot-1"
+    snap.mkdir()
+    rc = pipeline.RunContext(run_id="r1", values=values, trigger="pr", requester="member",
+                             snapshot_dir=snap, state_dir=tmp_path, build_root=tmp_path,
+                             mirror=tmp_path, head="a" * 40, on_block=lambda m: None, env={})
+    runner = pipeline.default_runner_factory(rc)
+    try:
+        def ask(path):
+            return RunnerRequest(task_kind="t", schema_name="slots", instructions="x",
+                                 inputs={}, snapshot_dir=path)
+        policy = runner._policy_for(ask(snap))
+        assert policy.snapshot_dir == containers_mod.SNAPSHOT_MOUNT
+        other = tmp_path / "other"
+        other.mkdir()
+        with pytest.raises(RunnerError, match="snapshot"):
+            runner._policy_for(ask(other))
+    finally:
+        runner.close()
+
+
 def test_generation_without_sut_db_wiremock_is_refused_before_any_prompt(tmp_path):
     t = Target(tmp_path)
     t.pr_branch()

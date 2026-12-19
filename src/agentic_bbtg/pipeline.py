@@ -850,7 +850,8 @@ class _Run:
             estimate = None if no_agent else self.prompt_estimate_lazy()
             try:
                 p = make_plan(allowed, self.ctx, runner, self.budget, records=self.writer,
-                              retries=self.retries, estimate=estimate)
+                              retries=self.retries, estimate=estimate,
+                              snapshot_dir=self.snapshot_dir)
             except PlannerError as exc:
                 raise _EnvironmentProblem(f"plan: {exc}") from None
         doc = p.to_dict()
@@ -1143,7 +1144,8 @@ class _Run:
         why = "invalid-response"
         while left > 0:
             req = RunnerRequest(task_kind="fill-slots", schema_name="slots",
-                                instructions=SLOT_INSTRUCTIONS + note, inputs=inputs)
+                                instructions=SLOT_INSTRUCTIONS + note, inputs=inputs,
+                                snapshot_dir=self.snapshot_dir)
             res = ask_json(wrapped, req, retries=left - 1)
             left -= len(res.attempts)
             if isinstance(res, Abandoned):
@@ -1641,9 +1643,10 @@ def _kiro_runner(rc: RunContext, spec: Mapping[str, Any]) -> Runner:
         model_credential_env=containers_mod.model_credential_name(values), cfg=values)
     try:
         containers_mod.run(plan, environ=rc.env)
+        # the requests carry the host snapshot, which is what /snapshot mounts
         runner = AcpRunner(plan.argv, rc.state_dir,
                            policy=PermissionPolicy(containers_mod.SNAPSHOT_MOUNT),
-                           on_block=rc.on_block,
+                           mounted_from=rc.snapshot_dir, on_block=rc.on_block,
                            prompt_timeout_sec=float(limits["prompt_timeout_sec"]),
                            read_requests_per_prompt=limits.get("read_requests_per_prompt"),
                            env=credentials.env_for("docker", values, environ=rc.env))

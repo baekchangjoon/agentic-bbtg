@@ -16,6 +16,18 @@ must confirm that ``--model`` exists for ``acp`` and that no default turns on
 trusted tools. ``--agent`` stays refused until a reviewed agent profile can be
 allowed (Task 19), because a stored profile can trust tools by itself.
 
+Measured on kiro-cli 2.37.1 (``acp``): it runs its ``read`` and ``search``
+tools without ``session/request_permission``. Reads carry their paths in both
+``locations`` and ``rawInput.operations[].path``; a search's ``rawInput`` keys
+are ``pattern``, ``path``, ``include``, ``output_mode`` and
+``max_total_lines``. Such calls cannot be refused, so the ACP runner judges
+them from the session updates and drops the turn of any that reaches outside
+the snapshot, and of any other tool kind run without asking
+(:func:`~agentic_bbtg.runners.acp.unasked_tool_problem`); searches count
+toward the read cap like reads. Every prompt therefore needs a snapshot: the
+request's ``snapshot_dir`` on the host, ``/snapshot`` in the agent container.
+Credits arrive only at the end of a turn.
+
 The per-prompt read cap and time limit default to
 ``limits.read_requests_per_prompt`` and ``limits.prompt_timeout_sec``; a
 request's ``limits`` can only lower them. Everything else (deny-by-default

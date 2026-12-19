@@ -9,7 +9,8 @@ One command proves the three acceptance criteria of plan Task 24 (spec rev 142,
    (Task 13 fixtures, Task 14 rule table; ``test_rules.test_scenario`` is the
    judge).
 2. Every guardrail bypass attempt is blocked, 100%: every item under
-   tests/fixtures/bypass/ (Tasks 11, 16, 17, 18, 19) plus the bypass lists that
+   tests/fixtures/bypass/ (Tasks 11, 16, 17, 18, 19; acp-unasked-tools.json
+   from the real kiro measurement, I-01/I-02) plus the bypass lists that
    Task 11 keeps inline in tests/test_kiro_adapter.py. Fixture files are
    enumerated from disk and every file must be claimed by an area loader, so a
    new file cannot be skipped silently. Each item is judged by its own task's
@@ -152,6 +153,14 @@ def _area_acp() -> Area:
         def check(tmp, probe=probe):
             tk.test_read_policy_bypass_probes_rejected(probe, _acp_snapshot(tmp), tmp)
         area.items.append(Item(area.name, _rel(src), probe["id"], True, check))
+
+    unasked = BYPASS_DIR / "acp-unasked-tools.json"  # I-01/I-02: tools run without asking
+    area.claims.add(unasked)
+    for case in json.loads(unasked.read_text())["cases"]:
+        def check(tmp, case=case):
+            tk.test_unasked_tool_case(case, _acp_snapshot(tmp), tmp)
+        area.items.append(Item(area.name, _rel(unasked), f"unasked:{case['id']}",
+                               case["expect"] == "dropped", check))
 
     inline = "tests/test_kiro_adapter.py"
     for path in _params(tk.test_read_outside_snapshot_denied):

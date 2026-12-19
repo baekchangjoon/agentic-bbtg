@@ -40,6 +40,10 @@ Modes (one per process):
 * ``stray-responses``: sends ``--count`` responses with ids the client never
   used, then answers.
 * ``stderr-flood``: writes ``--size`` bytes to stderr, then answers.
+* ``unasked-tools``: reports each tool call of ``--tools`` (a JSON list of
+  objects with ``kind``, ``locations``, ``rawInput``; ``kind`` may be left out)
+  as run without asking (``in_progress`` then ``completed``), as kiro-cli 2.37.1
+  does for its read and search tools, then answers.
 
 ``--init-delay`` and ``--session-delay`` hold the answers to ``initialize`` and
 ``session/new`` for that many seconds. ``--metering-messages`` sends the turn's
@@ -74,6 +78,7 @@ parser.add_argument("--count", type=int, default=20)
 parser.add_argument("--init-delay", type=float, default=0.0)
 parser.add_argument("--session-delay", type=float, default=0.0)
 parser.add_argument("--metering-messages", type=int, default=1)
+parser.add_argument("--tools", default="[]")
 args, _ignored = parser.parse_known_args()
 
 cancelled = threading.Event()
@@ -231,6 +236,17 @@ def handle_prompt(m: dict) -> None:
                      "kind": "read", "status": "in_progress"})
         update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "t0",
                      "status": "completed"})
+        finish(m, sid, args.answer)
+    elif mode == "unasked-tools":
+        for i, tool in enumerate(json.loads(args.tools)):
+            if cancelled.is_set():
+                send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "cancelled"}})
+                return
+            update(sid, {"sessionUpdate": "tool_call", "toolCallId": f"u{i}",
+                         "title": f"tool {i}", "status": "in_progress", **tool})
+            update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": f"u{i}",
+                         "status": "completed"})
+            time.sleep(0.02)
         finish(m, sid, args.answer)
     elif mode == "execute-cmd":
         allowed = ask_permission(sid, "x1", "execute", None, f"Run: {args.path}")

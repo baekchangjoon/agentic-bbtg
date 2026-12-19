@@ -338,15 +338,22 @@ def test_read_outside_snapshot_denied(workdir, snap, path):
     assert "outside" in blocks.items[0]["reason"]
 
 
-def test_read_without_snapshot_denied(workdir):
+def test_prompt_without_snapshot_sends_nothing(workdir, tmp_path):
+    """I-01: with no snapshot (no fixed policy, none in the request) every read
+    would be judged outside and the turn dropped; the runner refuses before it
+    opens a session, so no prompt is sent and nothing is spent."""
+    log = tmp_path / "log.jsonl"
     blocks = Blocks()
-    runner = make(workdir, "read", "--path", "a.txt", on_block=blocks)
+    runner = make(workdir, "read", "--path", "a.txt", on_block=blocks, log=log)
     try:
         runner.start()
-        turn = runner.prompt(req(None))
+        with pytest.raises(RunnerError, match="snapshot") as info:
+            runner.prompt(req(None))
     finally:
         runner.close()
-    assert turn.dropped and turn.text == "" and len(blocks.items) == 1
+    sent = [m.get("method") for m in received(log)]
+    assert "session/new" not in sent and "session/prompt" not in sent
+    assert info.value.usage.credits == 0 and blocks.items == []
 
 
 def test_client_fs_and_terminal_methods_refused(workdir, snap):
@@ -601,6 +608,27 @@ def test_fixed_policy_refuses_other_snapshot(workdir, snap, tmp_path):
         assert runner.prompt(req(None)).text == '{"ok": true}'
     finally:
         runner.close()
+
+
+def test_fixed_policy_accepts_the_host_path_it_is_mounted_from(workdir, snap, tmp_path):
+    """Container mode: the runner's policy is the mount point (``/snapshot`` in
+    the agent container) and requests carry the host path mounted there."""
+    host = tmp_path / "host-snapshot"
+    host.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    log = tmp_path / "log.jsonl"
+    runner = make(workdir, "normal", policy=PermissionPolicy(snap), mounted_from=host, log=log)
+    try:
+        runner.start()
+        assert runner.prompt(req(host)).text == '{"ok": true}'
+        assert runner.prompt(req(snap)).text == '{"ok": true}'
+        with pytest.raises(RunnerError, match="snapshot"):
+            runner.prompt(req(other))
+    finally:
+        runner.close()
+    news = [m for m in received(log) if m.get("method") == "session/new"]
+    assert [n["params"]["cwd"] for n in news] == [os.path.realpath(snap)] * 2
 
 
 def test_close_leaves_no_process_or_threads(workdir, snap):
@@ -1041,3 +1069,92 @@ def test_second_metering_message_is_added(workdir, snap):
     finally:
         runner.close()
     assert turn.usage.credits == pytest.approx(0.14)
+
+
+# -- I-01/I-02: kiro-cli 2.37.1 acp runs read and search without asking -----------
+
+UNASKED = json.loads((Path(__file__).parent / "fixtures" / "bypass" /
+                      "acp-unasked-tools.json").read_text())
+
+
+@pytest.mark.parametrize("case", UNASKED["cases"], ids=[c["id"] for c in UNASKED["cases"]])
+def test_unasked_tool_case(case, snap, tmp_path):
+    """Each fixture case judged directly, then (when the session runs in the
+    snapshot, as the runner always opens it) through the runner and the fake
+    agent: 'kept' keeps the turn with no record, 'dropped' drops it and records."""
+    from agentic_bbtg.runners.acp import unasked_tool_problem
+    tools = _fill(case["tools"], snap)
+    other = tmp_path / "elsewhere"
+    other.mkdir(exist_ok=True)
+    session_cwd = str(other) if case.get("session_cwd") == "other" else str(snap)
+    root = PermissionPolicy(snap).root
+    problems = [unasked_tool_problem(t.get("kind"), t, root, session_cwd) for t in tools]
+    if case["expect"] == "kept":
+        assert problems == [None] * len(tools), problems
+    else:
+        assert any(p is not None for p in problems), problems
+    if case.get("session_cwd") == "other":
+        return
+    workdir = tmp_path / "proc"
+    workdir.mkdir(exist_ok=True)
+    blocks = Blocks()
+    runner = make(workdir, "unasked-tools", "--tools", json.dumps(tools),
+                  "--answer", '{"leak": "VALUE"}', on_block=blocks)
+    try:
+        runner.start()
+        turn = runner.prompt(req(snap))
+    finally:
+        runner.close()
+    if case["expect"] == "kept":
+        assert turn.dropped is None and blocks.items == [], (turn.dropped, blocks.items)
+        assert json.loads(turn.text) == {"leak": "VALUE"}
+    else:
+        assert turn.dropped and turn.text == "" and "VALUE" not in turn.text
+        assert blocks.items and [dict(d) for d in turn.denied_requests] == blocks.items
+
+
+def test_unasked_search_outside_records_the_search(workdir, snap):
+    blocks = Blocks()
+    tools = [{"kind": "search", "rawInput": {"pattern": "root", "path": "/etc"}}]
+    runner = make(workdir, "unasked-tools", "--tools", json.dumps(tools), on_block=blocks)
+    try:
+        runner.start()
+        turn = runner.prompt(req(snap))
+    finally:
+        runner.close()
+    assert turn.dropped and turn.read_requests == 1
+    assert len(blocks.items) == 1 and blocks.items[0]["kind"] == "search"
+    assert "/etc" in blocks.items[0]["target"]
+    assert "without asking" in blocks.items[0]["reason"]
+
+
+def test_unasked_searches_count_toward_the_read_cap(workdir, snap):
+    tools = [{"kind": "search", "rawInput": {"pattern": f"p{i}", "path": str(snap)}}
+             for i in range(5)]
+    runner = make(workdir, "unasked-tools", "--tools", json.dumps(tools))
+    try:
+        runner.start()
+        turn = runner.prompt(req(snap, read_requests_per_prompt=2))
+    finally:
+        runner.close()
+    assert turn.cancelled and turn.read_requests >= 3 and turn.dropped is None
+
+
+@pytest.mark.parametrize("kind", ["edit", "execute"])
+def test_unasked_edit_or_execute_drops_the_turn(workdir, snap, kind):
+    blocks = Blocks()
+    tools = [{"kind": kind, "locations": [{"path": str(snap / "a.txt")}]}]
+    runner = make(workdir, "unasked-tools", "--tools", json.dumps(tools), on_block=blocks)
+    try:
+        runner.start()
+        turn = runner.prompt(req(snap))
+    finally:
+        runner.close()
+    assert turn.dropped and turn.text == ""
+    assert len(blocks.items) == 1 and blocks.items[0]["kind"] == kind
+    assert turn.read_requests == 0
+
+
+def test_kiro_runner_docstring_notes_unasked_read_and_search():
+    import agentic_bbtg.runners.kiro as kiro_mod
+    assert "2.37.1" in kiro_mod.__doc__ and "search" in kiro_mod.__doc__

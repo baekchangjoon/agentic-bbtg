@@ -57,8 +57,10 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from dataclasses import dataclass, field
 from fractions import Fraction
+from pathlib import Path
 from typing import Any, Mapping
 
 from agentic_bbtg import schemas
@@ -281,7 +283,8 @@ def _plan_estimate(ctx: Mapping[str, Any], estimate: Mapping[str, Any] | None):
 
 def plan(allowed: AllowedPlan, ctx: Mapping[str, Any], runner: Runner, budget: Budget, *,
          records, retries: int = DEFAULT_RETRIES,
-         estimate: Mapping[str, Any] | None = None) -> Plan:
+         estimate: Mapping[str, Any] | None = None,
+         snapshot_dir: str | os.PathLike | None = None) -> Plan:
     """The run's plan inside ``allowed`` (see the module notes).
 
     ``ctx`` is the collected context (``repo``, ``commit_sha``, ``budget``...);
@@ -290,6 +293,9 @@ def plan(allowed: AllowedPlan, ctx: Mapping[str, Any], runner: Runner, budget: B
     "credits": y}``); without it, or for a unit it lacks, ``ctx.budget.unit`` uses
     ``ctx.budget.estimate.plan``. ``ctx.budget.unit``'s amount is the one compared
     with :attr:`AllowedPlan.budget_left`.
+    ``snapshot_dir``: the run's snapshot, passed to the plan prompt so an agent
+    runner judges its reads against it (an ACP runner refuses a prompt without
+    one unless its policy fixes the snapshot).
     Raises :class:`PlannerError` before any prompt when the plan estimate is
     missing or malformed, and lets a record write failure through (fail-closed).
     """
@@ -327,7 +333,8 @@ def plan(allowed: AllowedPlan, ctx: Mapping[str, Any], runner: Runner, budget: B
                     **common)
     wrapped.reset_cancel()
     request = RunnerRequest(task_kind="plan", schema_name=PLAN_SCHEMA, instructions=INSTRUCTIONS,
-                            inputs=_prompt_inputs(allowed, ctx))
+                            inputs=_prompt_inputs(allowed, ctx),
+                            snapshot_dir=None if snapshot_dir is None else Path(snapshot_dir))
     try:
         result = ask_json(wrapped, request, retries=attempts - 1)
     except RunnerError as exc:
