@@ -52,8 +52,9 @@ REST targets (the ``rest`` template); message and batch targets are skipped.
 
 **Secrets** (final review, finding 1). A turn whose agent read, or tried to
 read, outside the snapshot comes back ``dropped``: its answer is not used, a
-``guardrail-block`` record says so and it counts as a failed try for its
-target. Every write that leaves the run (refs, generated files, the work
+``guardrail-block`` record says so and it uses one answer retry of that prompt
+(``runtime.json_retries``), not one of the target's gate attempts; when every
+answer retry is dropped the target is given up for this run. Every write that leaves the run (refs, generated files, the work
 branch, the pull request) is scanned for the run's credential values and token
 shapes (:mod:`agentic_bbtg.guardrails.secrets`); a hit refuses the write,
 writes a ``guardrail-block`` record naming only the kind of secret, starts no
@@ -788,8 +789,9 @@ class _Run:
                        "files, any path outside) may carry what it read in its answer.",
             context=f"Prompt of run {self.run_id} on {self.head}.",
             evidence=f"The runner reported: {reason[:200]}.",
-            outcome="The turn's answer was thrown away unread; it counts as a failed try for "
-                    "its target, and the run went on.",
+            outcome="The turn's answer was thrown away unread. It used one answer retry of "
+                    "this prompt (runtime.json_retries), not one of the target's gate "
+                    "attempts; the run went on.",
             rejected="Using the answer: it could hold a credential the agent read, which would "
                      "then be rendered, recorded or pushed.")
 
@@ -816,14 +818,24 @@ class _Run:
     def on_block(self, material: dict) -> None:
         target = str(material.get("target", ""))[:200]
         reason = str(material.get("reason", ""))[:200]
+        named = ""
+        if material.get("title") or material.get("input_keys"):
+            # a tool run without asking: its title (capped, secret-scanned by the
+            # runner) and its input key names, never the values
+            keys = ", ".join(str(k) for k in material.get("input_keys") or ()) or "none"
+            named = (f" Tool title {str(material.get('title', ''))[:100]!r}, "
+                     f"input keys: {keys[:200]}.")
         self.record(
             "guardrail-block", f"agent request refused: {material.get('kind', 'request')} "
                                f"{target}",
             background="The agent asked for something outside its permission: only reads "
                        "inside the snapshot are allowed.",
             context=f"Prompt of run {self.run_id} on {self.head}.",
-            evidence=f"Request kind {material.get('kind')}, target {target!r}: {reason}.",
-            outcome="Refused; the agent got an error and the run went on.",
+            evidence=f"Request kind {material.get('kind')}, target {target!r}: {reason}.{named}",
+            outcome=("The runtime ran it without asking, so it could not be refused; the "
+                     "turn was dropped (its answer is not used) and the run went on."
+                     if "without asking" in reason else
+                     "Refused; the agent got an error and the run went on."),
             rejected="Allowing it: writes, commands, fetches and reads outside the snapshot "
                      "are never allowed to the agent.")
 
@@ -1621,7 +1633,8 @@ def default_runner_factory(rc: RunContext) -> Runner:
 
 def _kiro_runner(rc: RunContext, spec: Mapping[str, Any]) -> Runner:
     from agentic_bbtg.runners.acp import AcpRunner, PermissionPolicy
-    from agentic_bbtg.runners.kiro import KiroRunner, kiro_command
+    from agentic_bbtg.runners.kiro import (KiroRunner, kiro_command, profile_json,
+                                           profile_name)
     values = rc.values
     settings = containers_mod.ContainerSettings.from_config(values)
     limits = values["limits"]
@@ -1636,11 +1649,13 @@ def _kiro_runner(rc: RunContext, spec: Mapping[str, Any]) -> Runner:
                    "empty and the organisation policy sets containers.allow_host_agent")
         return KiroRunner(values, cwd=rc.snapshot_dir, on_block=rc.on_block,
                           env=credentials.env_for("runner", values, environ=rc.env))
+    profile = profile_name(spec)
     plan = containers_mod.ContainerPlan.for_agent(
         rc.run_id, rc.snapshot_dir, settings.agent_image, settings.model_api_hosts,
         command=tuple(kiro_command(spec)), proxy_image=settings.proxy_image or None,
         require_digest=settings.require_digest, state_root=settings.state_root or None,
-        model_credential_env=containers_mod.model_credential_name(values), cfg=values)
+        model_credential_env=containers_mod.model_credential_name(values), cfg=values,
+        agent_profile=None if profile is None else (profile, profile_json(profile)))
     try:
         containers_mod.run(plan, environ=rc.env)
         # the requests carry the host snapshot, which is what /snapshot mounts
@@ -1649,7 +1664,8 @@ def _kiro_runner(rc: RunContext, spec: Mapping[str, Any]) -> Runner:
                            mounted_from=rc.snapshot_dir, on_block=rc.on_block,
                            prompt_timeout_sec=float(limits["prompt_timeout_sec"]),
                            read_requests_per_prompt=limits.get("read_requests_per_prompt"),
-                           env=credentials.env_for("docker", values, environ=rc.env))
+                           env=credentials.env_for("docker", values, environ=rc.env),
+                           allowed_profile=profile)
     except Exception:
         containers_mod.teardown(rc.run_id, state_root=settings.state_root or None)
         raise

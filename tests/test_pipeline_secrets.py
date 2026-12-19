@@ -3,7 +3,8 @@ writes or pushes.
 
 (a) A turn during which the agent read, or tried to read, outside the snapshot
     is dropped: its answer is not used, a guardrail-block record says so, it
-    counts as a failed try for its target, and the run goes on.
+    uses one answer retry of that prompt (runtime.json_retries, not a gate
+    attempt of the target), and the run goes on.
 (b) Every write that leaves the run is scanned for the run's credential values
     and token shapes; a hit refuses the write, leaves a guardrail-block record
     that names the kind of secret but not its value, and ends the run as an
@@ -64,7 +65,7 @@ def _guardrail_results(t: tp.Target) -> list[str]:
 
 # -- (a) dropped turns ----------------------------------------------------------
 
-def test_a_dropped_turn_is_not_used_and_counts_as_one_failed_try(tmp_path):
+def test_a_dropped_turn_is_not_used_and_uses_one_answer_retry(tmp_path):
     t = tp.Target(tmp_path)
     t.pr_branch()
     calls: list = []

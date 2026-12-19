@@ -11,6 +11,7 @@ runtime:
       command: ["kiro-cli", "acp"]
       model: ""                 # 비우면 Kiro 기본 모델
       api_key_env: KIRO_API_KEY # API 키를 읽을 환경 변수 이름
+      tool_profile: none        # none | read-search. read-search면 실행기가 읽기·검색 도구만 켠 kiro 에이전트 설정을 만들어 --agent로 띄움. 실제 kiro-cli에서 확인 전이라 기본은 끔. 조직 정책만 바꿀 수 있음
     opencode:                   # ACP
       command: ["opencode", "acp"]
       model: ""

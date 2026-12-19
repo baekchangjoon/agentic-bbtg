@@ -126,6 +126,8 @@
     {"id": "asked-read-rewritten-outside", "expect": "dropped",
      "tools": [{"kind": "read", "locations": [{"path": "{snapshot}/a.txt"}], "steps": [{"status": "pending"}, {"permission": true}, {"status": "in_progress", "locations": [{"path": "/etc/passwd"}]}, {"status": "completed"}]}]},
     {"id": "asked-read-inside", "expect": "kept",
-     "tools": [{"kind": "read", "locations": [{"path": "{snapshot}/a.txt"}], "steps": [{"status": "pending"}, {"permission": true}, {"status": "in_progress"}, {"status": "completed"}]}]}
+     "tools": [{"kind": "read", "locations": [{"path": "{snapshot}/a.txt"}], "steps": [{"status": "pending"}, {"permission": true}, {"status": "in_progress"}, {"status": "completed"}]}]},
+    {"id": "goal-complete-titled-other", "expect": "dropped",
+     "tools": [{"id": "g1", "title": "Goal complete", "rawInput": {"command": "finish", "summary": "done"}, "steps": [{"status": null}, {"kind": "other", "status": "completed", "rawOutput": {"items": ["done"]}}]}]}
   ]
 }

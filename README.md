@@ -54,6 +54,7 @@ runtime:
     kiro:
       command: ["kiro-cli", "acp"]
       api_key_env: KIRO_API_KEY          # 모델 키를 읽을 환경 변수 이름
+      tool_profile: none                 # none(기본) | read-search. 아래 설명 참고
 triggers:
   trust:
     bots: [dependabot, renovate]
@@ -90,7 +91,8 @@ jira:
 
 중요한 절이 하는 일은 다음과 같다.
 
-- `runtime`: 어떤 실행기로 모델을 부를지 정한다. 1단계에서 실제로 쓸 수 있는 것은 `kiro`(ACP)와 `local-http`(OpenAI 호환 HTTP)뿐이다. `json_retries`는 답이 스키마에 맞지 않을 때 다시 묻는 횟수다.
+- `runtime`: 어떤 실행기로 모델을 부를지 정한다. 1단계에서 실제로 쓸 수 있는 것은 `kiro`(ACP)와 `local-http`(OpenAI 호환 HTTP)뿐이다. `json_retries`는 답이 스키마에 맞지 않을 때 다시 묻는 횟수다. 스냅샷 밖을 읽었거나 묻지 않고 다른 도구를 돌려 버려진 턴도 이 다시 묻기 한 번을 쓴다(대상의 게이트 시도 횟수는 쓰지 않는다).
+- `runtime.runners.kiro.tool_profile`: `none`(기본)이면 kiro의 기본 에이전트로 띄운다. `read-search`면 실행기가 kiro의 읽기·검색 내장 도구만 켠 에이전트 설정(`agentic-bbtg-read-search`)을 자기 전용 임시 작업 디렉터리의 `.kiro/agents/`에 만들고 `--agent agentic-bbtg-read-search`로 띄운다. 컨테이너 모드에서는 이 설정을 읽기 전용으로 `/agent/.kiro/agents`에 붙이고 `/agent`에서 시작한다. 도구 이름과 kiro가 설정 파일을 찾는 위치를 실제 kiro-cli 2.37.1에서 아직 확인하지 않아서 기본은 꺼 둔다. 조직 정책에서만 바꿀 수 있고, `none`·`read-search` 밖의 값은 읽을 때 거부한다. 사용자가 `command`에 `--agent`나 다른 설정 이름을 넣는 것은 여전히 거부한다.
 - `triggers.trust`: 누가 에이전트를 부를 수 있는지 정한다. 외부 기여자와 봇의 PR은 모델에 닿지 않고 기존 테스트만 돈다. 쓰기 권한이 있는 사람이 승인한 외부 PR(`run_approved_by_writer`)은 멤버처럼 돈다.
 - `budget`: 실행별, 하루, 한 달 상한이다. 금액(`per_run`, `daily`, `monthly`)과 kiro 크레딧(`credits`)을 따로 둔다. 모든 프롬프트는 원장에 예약한 뒤에만 나간다. 예약이 안 되면 돈 드는 일을 시작하지 않는다. `on_exceed`는 상한에 닿았을 때 테스트 실행만 계속할지(`run-only`) 멈출지(`stop`) 정한다.
 - `limits`: 실행당 프롬프트 수, 프롬프트당과 실행당 읽기 요청 수, 프롬프트 시간, 재생성 횟수(`regenerate_loop`, 첫 시도 포함), 실행 시간 상한이다.
@@ -178,7 +180,7 @@ agentic-bbtg run --repo <checkout> --trigger pr --event event.json \
 - 사이드카 이미지(`containers.sidecar_image`): 실행별 Docker 데몬(예: dind-rootless). `sidecar_mode`는 `rootless`, `sysbox`, `privileged` 가운데 하나다.
 - 시험 서비스(`containers.sut`, `sut.db`, `sut.wiremock`): 생성 테스트가 부르는 SUT, 데이터베이스, WireMock. 외부로 나가지 못하는 시험 네트워크에만 붙는다. 셋 중 하나라도 없으면 생성은 프롬프트 전에 거부되고 실행은 종료 코드 4로 끝난다. 기존 테스트 실행은 된다.
 
-`containers.allow_host_agent`: `agent_image`가 비어 있을 때 kiro를 이 호스트에서 바로 돌려도 되는지 정한다. 기본값은 `false`이고, 그러면 실행을 거부한다(종료 코드 4). 개발할 때만 조직 정책에서 `true`로 둔다. 컨테이너가 에이전트의 마지막 방어선이기 때문이다.
+`containers.allow_host_agent`: `agent_image`가 비어 있을 때 kiro를 이 호스트에서 바로 돌려도 되는지 정한다. 기본값은 `false`이고, 그러면 실행을 거부한다(종료 코드 4). `true`는 개발 전용이다. 실제 kiro-cli 2.37.1 `acp`는 실행 한 번 동안 권한 요청(`session/request_permission`)을 한 번도 보내지 않고 도구를 모두 묻지 않고 돌렸다(`command` 키가 있는 도구 포함). 실행기는 그런 턴을 도구가 돈 뒤에 버릴 뿐 실행 전에 막지 못하므로, 호스트에서는 도구가 이 컴퓨터에서 그대로 돈다. 실제로 막는 것은 에이전트 컨테이너다.
 
 ## 안전장치 요약
 
@@ -247,6 +249,7 @@ e2e 테스트 전략은 [docs/testing/e2e-test-strategy.md](docs/testing/e2e-tes
 
 - 실제 docker에서의 실행. 특히 rootless dind가 `--privileged` 없이 뜨는지.
 - 실제 kiro. kiro가 크레딧을 턴마다 보내는지 누계로 보내는지, 읽기 도구 호출에 경로를 항상 밝히는지(밝히지 않으면 그 턴은 버려진다).
+- `tool_profile: read-search`. `--agent` 옵션이 `acp`에서 먹는지, kiro가 작업 디렉터리의 `.kiro/agents/<이름>.json`을 찾는지, 같은 이름의 전역 설정(`~/.kiro/agents`)보다 앞서는지, 도구 이름 `read`·`grep`·`glob`이 맞는지, 그때 kiro가 다른 도구(턴 끝의 `Goal complete` 같은 `other` 도구 포함)를 쓰지 않는지.
 - 실제 Maven 프로젝트(petclinic 등)에서 생성 테스트의 컴파일과 pjacoco exec 파일 기록 시점.
 
 코드 주석의 'spec line N'은 비공개 설계 문서의 줄 번호다. 공개 저장소에서는 따라갈 수 없다.

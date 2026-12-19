@@ -196,7 +196,7 @@ def test_proxy_config_denies_by_default_and_anchors_hosts(snap, state):
 
 def test_empty_allow_list_means_no_egress_at_all(snap, state):
     plan = agent(snap, state, hosts=())
-    assert not [s for s in plan.steps if s.kind == "file"]
+    assert not [s for s in plan.steps if s.kind == "file" and "kiro-agents" in s.path]
     assert not [a for a in plan.all_argv() if a[:3] == ("docker", "network", "connect")]
     assert len(runs_of(plan)) == 1
     env = main_env(plan)
@@ -1946,3 +1946,43 @@ def test_real_services_have_no_dns_and_no_published_port(real_docker, real_run_i
         assert inspect.stdout.strip() == "true"
     finally:
         teardown(real_run_id, state_root=_state())
+
+
+# =============================================================================
+# I-20: the runner-generated kiro tool profile in the agent container
+# =============================================================================
+
+PROFILE_NAME = "agentic-bbtg-read-search"
+PROFILE_JSON = '{"name": "agentic-bbtg-read-search", "tools": ["read"]}'
+
+
+def test_agent_without_profile_is_unchanged(snap, state):
+    plan = agent(snap, state)
+    assert flag_values(plan.argv, "--workdir") == ["/snapshot"]
+    assert not [s for s in plan.steps if os.path.basename(os.path.dirname(s.path)) == "kiro-agents"]
+
+
+def test_agent_profile_is_mounted_read_only_as_the_process_directory(snap, state):
+    from agentic_bbtg.runners.acp import trust_flags_in
+    cmd = ["kiro-cli", "acp", "--agent", PROFILE_NAME]
+    plan = agent(snap, state, command=cmd, agent_profile=(PROFILE_NAME, PROFILE_JSON))
+    (step,) = [s for s in plan.steps
+               if s.kind == "file" and os.path.basename(os.path.dirname(s.path)) == "kiro-agents"]
+    assert step.content == PROFILE_JSON
+    assert step.path == os.path.join(plan.state_dir, "kiro-agents", f"{PROFILE_NAME}.json")
+    vols = flag_values(plan.argv, "--volume")
+    assert vols[0] == f"{os.path.realpath(snap)}:/snapshot:ro"
+    assert vols[1:] == [f"{os.path.dirname(step.path)}:/agent/.kiro/agents:ro"]
+    assert flag_values(plan.argv, "--workdir") == ["/agent"]
+    assert plan.argv[-4:] == ("kiro-cli", "acp", "--agent", PROFILE_NAME)
+    assert trust_flags_in(plan.argv, allowed_profile=PROFILE_NAME) == []
+
+
+def test_agent_profile_and_command_must_agree(snap, state):
+    with pytest.raises(ContainerError):
+        agent(snap, state, command=["kiro-cli", "acp", "--agent", PROFILE_NAME])
+    with pytest.raises(ContainerError):
+        agent(snap, state, agent_profile=(PROFILE_NAME, PROFILE_JSON))
+    with pytest.raises(ContainerError):
+        agent(snap, state, command=["kiro-cli", "acp", "--agent", "other"],
+              agent_profile=("other", PROFILE_JSON))

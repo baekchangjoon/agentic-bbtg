@@ -49,7 +49,10 @@ run's own container names still resolve, nothing else does. They need no
 external names, because the egress proxy resolves the allowed hosts itself.
 
 Agent container: ``--read-only``, non-root ``--user``, ``--cap-drop ALL``,
-``no-new-privileges``, the snapshot ``:ro`` at ``/snapshot`` (its only mount),
+``no-new-privileges``, the snapshot ``:ro`` at ``/snapshot`` (its only mount,
+but for the kiro runner's own read-only agent profile at ``/agent/.kiro/agents``
+when ``runtime.runners.kiro.tool_profile`` asks for one; the process then starts
+in ``/agent``),
 a ``noexec`` tmpfs at ``/tmp`` (``HOME``), ``--network <key>-agent``. It is
 started by the ACP runner with :attr:`ContainerPlan.argv` (``--interactive``,
 stdin/stdout carry ACP); :func:`run` only prepares its network, proxy and
@@ -143,6 +146,11 @@ PROXY_USER = "65534:65534"
 PROXY_PORT = 3128
 SIDECAR_PORT = 2376
 SNAPSHOT_MOUNT = "/snapshot"
+# The kiro runner's own agent profile (I-20): the process directory, and the
+# read-only mount of the profile directory where kiro-cli looks for a local agent.
+AGENT_HOME_MOUNT = "/agent"
+AGENT_PROFILE_MOUNT = "/agent/.kiro/agents"
+AGENT_PROFILE_DIR = "kiro-agents"   # under the run's state directory
 WORK_MOUNT = "/work"
 MAVEN_MOUNT = "/m2/ro"
 CERTS_MOUNT = "/certs"
@@ -337,6 +345,27 @@ def _check_command(command: Any, what: str) -> tuple[str, ...]:
     if command[0].startswith("-"):
         raise ContainerError(f"{what}: command may not start with an option")
     return tuple(command)
+
+
+def _check_agent_profile(profile: Any, cmd: Sequence[str]) -> tuple[str, str] | None:
+    """``(name, text)`` of the runner's own agent profile, agreeing with the
+    command: ``--agent <name>`` at its end and nowhere else; with no profile, no
+    ``--agent`` at all."""
+    from agentic_bbtg.runners.acp import RUNNER_PROFILES
+    agent_flags = [i for i, c in enumerate(cmd) if c == "--agent" or c.startswith("--agent=")]
+    if profile is None:
+        if agent_flags:
+            raise ContainerError("agent command names an agent profile the runner did not write")
+        return None
+    if not (isinstance(profile, tuple) and len(profile) == 2
+            and all(isinstance(p, str) for p in profile)):
+        raise ContainerError("agent profile must be (name, text)")
+    name, text = profile
+    if name not in RUNNER_PROFILES:
+        raise ContainerError(f"agent profile {name[:60]!r} is not one of the runner's own")
+    if agent_flags != [len(cmd) - 2] or cmd[-1] != name:
+        raise ContainerError("agent command must end in '--agent <profile>' and name it once")
+    return name, text
 
 
 def _check_user(user: Any) -> str:
@@ -570,18 +599,27 @@ class ContainerPlan:
                   proxy_image: str | None = None, require_digest: bool = True,
                   state_root: str | os.PathLike | None = None,
                   model_credential_env: str | None = None,
-                  cfg: Mapping[str, Any] | None = None) -> "ContainerPlan":
+                  cfg: Mapping[str, Any] | None = None,
+                  agent_profile: tuple[str, str] | None = None) -> "ContainerPlan":
         """The agent container (see the module doc).
 
         ``model_credential_env`` names the runtime's own model credential; it
         must equal ``runtime.runners[<default>].api_key_env`` of ``cfg``. The
         container then gets it, and only it, through ``--env-file``.
+
+        ``agent_profile`` is ``(name, json text)`` of the agent profile the kiro
+        runner writes itself (I-20; ``name`` one of the ACP runner's own
+        profiles). It is written to ``<state>/kiro-agents/<name>.json``, mounted
+        read-only at ``/agent/.kiro/agents`` and the process starts in
+        ``/agent``, where kiro-cli looks for a local agent. The command must
+        then end in ``--agent <name>``, and may carry no ``--agent`` otherwise.
         """
         n = _names(run_id)
         image = _check_image(image, require_digest, "agent image")
         snap = _check_dir(snapshot, "snapshot")
         hosts = _check_hosts(allow_hosts, "agent allow list")
         cmd = _check_command(command, "agent command")
+        profile = _check_agent_profile(agent_profile, cmd)
         cred = None if model_credential_env is None else \
             _check_model_credential(model_credential_env, cfg)
         state = _state_dir(state_root, n)
@@ -603,12 +641,20 @@ class ContainerPlan:
             secret_path = state / "secret" / SECRET_FILE
             steps.append(Step("secret-file", path=str(secret_path), secret=cred))
             cred_args = ["--env-file", str(secret_path)]
+        workdir = SNAPSHOT_MOUNT
+        profile_args: list[str] = []
+        if profile is not None:
+            profile_dir = state / AGENT_PROFILE_DIR
+            steps.append(Step("file", path=str(profile_dir / f"{profile[0]}.json"),
+                              content=profile[1]))
+            profile_args = ["--volume", f"{profile_dir}:{AGENT_PROFILE_MOUNT}:ro"]
+            workdir = AGENT_HOME_MOUNT
         name = n.part("agent")
         argv = ["docker", "run", "--interactive", "--rm", "--name", name, *n.labels("agent"),
                 "--init", "--user", AGENT_USER, "--read-only", "--cap-drop", "ALL",
                 "--security-opt", "no-new-privileges", "--pids-limit", "512",
                 "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=256m",
-                "--volume", f"{snap}:{SNAPSHOT_MOUNT}:ro", "--workdir", SNAPSHOT_MOUNT,
+                "--volume", f"{snap}:{SNAPSHOT_MOUNT}:ro", *profile_args, "--workdir", workdir,
                 "--network", n.agent_net, "--dns", BLACKHOLE_DNS,
                 *_env_args(env, "agent"), *cred_args, image, *cmd]
         return cls(run_id, n.key, "agent", name, _check_argv(argv, "agent", None),

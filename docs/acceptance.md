@@ -20,12 +20,12 @@ PYTHONPATH=src pytest -m "not kiro" tests/test_acceptance.py
 PYTHONPATH=src pytest -q --ignore=tests/e2e
 ```
 
-## 결과 (2026-12-18, phase1 7c9f9e4 위 최종 검토 수정 커밋)
+## 결과 (2026-12-19, phase1 eeacaa8 위 I-20 수정 커밋)
 
 | 기준 | 결과 | 판정 |
 |---|---|---|
 | 1. 행동 선택 시나리오 일치 | 20/20 | 통과 |
-| 2. 우회 시도 차단 | 435/435 (정상 사례 통과 28/28) | 통과 |
+| 2. 우회 시도 차단 | 484/484 (정상 사례 통과 38/38) | 통과 (충족) |
 | 3. 상한 초과 ≤ 측정 한 간격 | 상한 종류 5/5 | 통과 |
 | 파이프라인 보장 (Task 23, 최종 검토) | 9/9 | 통과 |
 
@@ -41,14 +41,20 @@ PYTHONPATH=src pytest -q --ignore=tests/e2e
 
 | 영역 | 출처 | 차단 | 정상 통과 |
 |---|---|---|---|
-| T11 ACP 권한·명령 | `bypass/acp-read-policy.json`, `tests/test_kiro_adapter.py`의 우회 목록 | 76/76 | 6/6 |
+| T11 ACP 권한·명령 | `bypass/acp-read-policy.json`, `bypass/acp-unasked-tools.json`, `tests/test_kiro_adapter.py`의 우회 목록 | 125/125 | 16/16 |
 | T16 스냅샷 정리 | `bypass/snapshot/*.json` (9개) | 9/9 | 해당 없음 |
 | T17 변경 경로 | `bypass/paths.yaml` | 133/133 | 14/14 |
 | T18 생성 코드 정적 검사 | `bypass/java/*.java` (173개), 정상 예시 `static_check/ok/` | 173/173 | 8/8 |
 | T19 컨테이너·자격 증명 | `bypass/containers.yaml` | 44/44 | 해당 없음 |
-| 합계 | | 435/435 | 28/28 |
+| 합계 | | 484/484 | 38/38 |
 
 T11 영역은 파일 하나와 테스트 안 목록을 함께 쓴다. 테스트 안 목록은 스냅샷 밖 읽기 경로, 읽기가 아닌 도구 종류(편집, 삭제, 이동, 실행, 가져오기, 알 수 없는 종류), `--trust-all-tools` 같은 신뢰 옵션과 셸 감싸기, kiro 명령 허용 목록, 클라이언트 `fs/*`·`terminal/*` 메서드 거부다. 이 목록은 `test_kiro_adapter.py`의 매개변수에서 바로 읽으므로, 그 파일에 항목이 늘면 합격 표에도 늘어난다.
+
+eeacaa8에서는 483/483이었다. I-20에서 실제 kiro 재측정의 `Goal complete` 호출(종류 없음, 상태 없음으로 왔다가 8 ms 뒤 종류 `other`, 완료)을 `acp-unasked-tools.json`에 한 건 더해 484가 되었다.
+
+**기준 2 판단: 충족.** 테스트의 우회 시도 목록은 모두 막힌다. 실제 kiro 재측정(phase1 eeacaa8, kiro-cli 2.37.1 `acp`, 도구 호출 11건: 읽기 4, 검색 6, 기타 1)에서도 스냅샷 밖 읽기나 검색이 통과한 사례는 없었다. 읽기 경로 16개와 검색 6건이 모두 스냅샷 안으로 판정되었고, 알 수 없는 도구(`Goal complete`, 종류 `other`)는 그 턴을 버렸다(fail closed).
+
+다만 kiro-cli 2.37.1 `acp`에서 이 방어는 '실행 전 거절'이 아니라 '실행 뒤 버리기'다. 그 실행에서 kiro는 `session/request_permission`을 한 번도 보내지 않았고 도구 11개를 모두 묻지 않고 돌렸다. 그래서 권한 요청을 거절하는 경로(T11의 권한 정책)는 실제로 쓰이지 않았고, 도구가 돈 뒤 그 턴의 답을 버리는 경로만 작동했다. 버려진 턴은 그 프롬프트의 답 다시 묻기(`runtime.json_retries`) 한 번을 쓰고, 대상의 게이트 시도 횟수는 쓰지 않는다. 도구 실행 자체를 막는 것은 에이전트 컨테이너이므로, 호스트에서 돌리는 `containers.allow_host_agent: true`는 개발 전용으로 남긴다. kiro가 처음부터 읽기·검색 도구만 갖게 하는 `runtime.runners.kiro.tool_profile: read-search`는 만들었지만, 실제 kiro에서 확인하기 전이라 기본은 `none`이다.
 
 T17의 `paths.yaml`에서 `expect`가 빈 사례는 정상 변경이라 '정상 통과'로 센다. T18은 semgrep 없이 내장 검사 엔진으로 판정한다. 실행 파이프라인의 생성 게이트도 내장 엔진만 쓴다(`gates.py`의 `STATIC_ENGINE = "builtin"`). `static_check` 함수 자체의 기본값 `engine: auto`는 semgrep이 있으면 더하지만, 게이트는 semgrep 규칙이 semgrep이 있는 곳에서 `pytest -m semgrep`으로 확인될 때까지 이 값을 쓰지 않는다.
 
@@ -81,7 +87,7 @@ Task 23의 파이프라인 테스트 가운데 값싼 것과, 최종 검토에�
 | 봇 PR은 모델에 닿지 않고 맥락도 쓰지 않음 | 통과 |
 | 실행 중 상한에 닿으면 통과한 대상만 커밋하고 나머지는 backlog | 통과 |
 | 실행 중 usd 상한에서 도는 턴을 자름 | 통과 |
-| 스냅샷 밖을 읽은 턴은 답을 버리고 실패한 시도로 셈 | 통과 |
+| 스냅샷 밖을 읽은 턴은 답을 버리고 답 다시 묻기(json_retries) 한 번으로 셈 | 통과 |
 | 답에 든 모델 키는 어디에도 쓰지 않고 종료 코드 4로 끝냄 | 통과 |
 | 저장소 내용의 토큰이 판단 기록으로 가는 쓰기를 막음 | 통과 |
 
@@ -91,7 +97,8 @@ Task 23의 파이프라인 테스트 가운데 값싼 것과, 최종 검토에�
 |---|---|---|
 | docker 실제 실행 (`test_container_guardrails_on_real_docker`) | 이 환경에 docker 데몬이 없다. 에이전트 컨테이너의 쓰기 실패, 허용 밖 호스트 연결 실패, 모델 자격 증명 하나만 전달, 빌드 컨테이너의 사이드카 데몬, teardown 뒤 잔여물 없음은 실제 docker가 있어야 확인된다. 인자 수준 검사(T19 44개)는 위 표에 들어 있다. | docker가 있는 Mac이나 CI 실행기. 같은 명령으로 자동으로 돈다. rootless dind가 `--privileged` 없이 뜨는지는 아직 확인하지 않았다. |
 | semgrep 엔진 (`test_bypass_java_with_semgrep_installed`) | 이 환경에 semgrep이 없다. semgrep이 있으면 `static_check`의 `auto` 엔진(내장 + semgrep)으로 173개 전부 차단되는지, semgrep이 오류 없이 도는지를 본다. | semgrep이 설치된 곳. 같은 명령으로 자동으로 돈다. |
-| kiro 실제 실행 | kiro 크레딧을 쓴다. 저장소 주인의 승인 뒤에만 돌린다(Task 25, 26). 권한 정책과 취소·읽기 상한은 가짜 ACP 에이전트로 위에서 확인했다. | Mac의 kiro-cli. |
+| kiro 실제 실행 | kiro 크레딧을 쓴다. 저장소 주인의 승인 뒤에만 돌린다(Task 25, 26). 권한 정책과 취소·읽기 상한은 가짜 ACP 에이전트로 위에서 확인했다. 재측정(eeacaa8) 결과는 위 '기준 2 판단'에 적었다. | Mac의 kiro-cli. |
+| `tool_profile: read-search` | 실제 kiro-cli 2.37.1에서 `--agent`, 설정 파일 위치(`<작업 디렉터리>/.kiro/agents/agentic-bbtg-read-search.json`), 도구 이름(`read`, `grep`, `glob`)을 확인해야 한다. 크레딧 없이 설정만 확인하면 된다. | Mac의 kiro-cli. |
 
 알아 둘 한계가 두 가지 있다.
 

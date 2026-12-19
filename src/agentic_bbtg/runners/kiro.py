@@ -13,11 +13,33 @@ ACP runner's generic denylist then runs on the result as well.
 Pending owner approval: the allowlist is written from kiro-cli's documented
 options; a real ``kiro-cli acp --help`` check (Task 25, with the repository owner's approval)
 must confirm that ``--model`` exists for ``acp`` and that no default turns on
-trusted tools. ``--agent`` stays refused until a reviewed agent profile can be
-allowed (Task 19), because a stored profile can trust tools by itself.
+trusted tools. A configured ``--agent`` stays refused, because a stored profile
+can trust tools by itself.
 
-Measured on kiro-cli 2.37.1 (``acp``): it runs its ``read`` and ``search``
-tools without ``session/request_permission``. Reads carry their paths in both
+Tool profile (I-20). ``runtime.runners.kiro.tool_profile`` is ``none`` (the
+default: kiro's own default agent) or ``read-search``: the runner then writes
+its own agent profile (:func:`read_search_profile`: only
+:data:`KIRO_READ_SEARCH_TOOLS`, no MCP servers, resources or hooks, nothing
+trusted but those tools) to ``<process dir>/.kiro/agents/agentic-bbtg-read-search.json``
+and adds ``--agent agentic-bbtg-read-search``. That pair is the only
+``--agent`` the ACP runner lets through (``allowed_profile``); the user cannot
+name a profile. With a profile the process always runs in a new empty
+temporary directory of its own, never the directory it was given (the
+snapshot); in the agent container the profile is mounted read-only at
+``/agent/.kiro/agents`` and the process starts in ``/agent``. It is off by
+default until a real kiro-cli 2.37.1 confirms the tool names, where kiro looks
+for a local agent, and that kiro then offers no other tool.
+
+Measured on kiro-cli 2.37.1 (``acp``): it sent no ``session/request_permission``
+at all in a whole real run (rerun on phase1 eeacaa8: 11 tool calls, 4 read, 6
+search and 1 ``other``, all run without asking). It runs its ``read`` and
+``search`` tools so, and also a tool of no kind and no status titled "Goal
+complete" (``rawInput`` keys ``command`` and ``summary``), completed 8 ms later
+as kind ``other``: the runner dropped that turn (fail closed), though it was a
+normal answer. So with kiro the defence is dropping a turn after the tool ran,
+not refusing it before; the agent container is what actually stops a tool, and
+``containers.allow_host_agent`` is for development only. A dropped turn uses one
+answer retry (``runtime.json_retries``), not a gate attempt. Reads carry their paths in both
 ``locations`` and ``rawInput.operations[].path``; a search's ``rawInput`` keys
 are ``pattern``, ``path``, ``include``, ``output_mode`` and
 ``max_total_lines``. Such calls cannot be refused, so the ACP runner judges
@@ -43,6 +65,7 @@ runtime's own: a stored login or the variable named by
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -51,7 +74,8 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from agentic_bbtg.runners.acp import (DEFAULT_CANCEL_GRACE_SEC,
-                                      DEFAULT_METERING_WAIT_SEC, AcpRunner,
+                                      DEFAULT_METERING_WAIT_SEC,
+                                      RUNNER_PROFILE_READ_SEARCH, AcpRunner,
                                       BlockCallback, TrustFlagError)
 
 KIRO_BINARY = "kiro-cli"
@@ -60,9 +84,78 @@ ACP_SUBCOMMAND = "acp"
 ALLOWED_OPTIONS = frozenset({"--model"})
 _SAFE_VALUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}")
 
+# runtime.runners.kiro.tool_profile values. "none" (default): kiro starts with
+# its own default agent. "read-search": the runner writes READ_SEARCH_PROFILE
+# and starts kiro with --agent READ_SEARCH_PROFILE.
+TOOL_PROFILES = ("none", "read-search")
+DEFAULT_TOOL_PROFILE = "none"
+READ_SEARCH_PROFILE = RUNNER_PROFILE_READ_SEARCH
+# kiro's built-in read and search tools, the only tools the read-search profile
+# enables (and the only ones it lists as allowed: kiro 2.37.1 runs them without
+# asking anyway, and the ACP runner still judges every call after it ran).
+# TO CONFIRM on kiro-cli 2.37.1 before tool_profile is turned on anywhere: these
+# names (kiro's file read tool, and the tools behind the ACP kind "search"),
+# that kiro finds a local agent at <process cwd>/.kiro/agents/<name>.json for
+# "acp --agent <name>", that a local agent wins over a global one of the same
+# name (~/.kiro/agents), and that the profile's keys are accepted as written.
+KIRO_READ_SEARCH_TOOLS = ("read", "grep", "glob")
+# Where kiro-cli looks for a local agent profile, under the process directory.
+AGENT_DIR = (".kiro", "agents")
+
+
+def tool_profile(kiro: Mapping[str, Any]) -> str:
+    """``runtime.runners.kiro.tool_profile`` (``none`` when absent); any other
+    value than :data:`TOOL_PROFILES` is refused."""
+    value = kiro.get("tool_profile", DEFAULT_TOOL_PROFILE)
+    if not isinstance(value, str) or value not in TOOL_PROFILES:
+        raise ValueError(f"runtime.runners.kiro.tool_profile must be one of "
+                         f"{', '.join(TOOL_PROFILES)}, not {str(value)[:40]!r}")
+    return value
+
+
+def profile_name(kiro: Mapping[str, Any]) -> str | None:
+    """The agent profile the runner writes for this configuration, or None."""
+    return READ_SEARCH_PROFILE if tool_profile(kiro) == "read-search" else None
+
+
+def read_search_profile() -> dict:
+    """The kiro agent profile with only kiro's read and search tools: no MCP
+    servers, no resources, no hooks (they run commands), nothing trusted but
+    those tools."""
+    return {
+        "name": READ_SEARCH_PROFILE,
+        "description": "agentic-bbtg: read and search only, made by the runner",
+        "tools": list(KIRO_READ_SEARCH_TOOLS),
+        "allowedTools": list(KIRO_READ_SEARCH_TOOLS),
+        "mcpServers": {},
+        "resources": [],
+        "hooks": {},
+        "includeMcpJson": False,
+    }
+
+
+def profile_json(name: str) -> str:
+    if name != READ_SEARCH_PROFILE:
+        raise ValueError(f"unknown runner profile {name[:60]!r}")
+    return json.dumps(read_search_profile(), indent=2) + "\n"
+
+
+def write_profile(directory: str | os.PathLike, name: str) -> Path:
+    """Write the runner's profile ``name`` to ``<directory>/.kiro/agents/<name>.json``
+    (new directories 0700, the file created new and 0444, never through a link)."""
+    agents = Path(directory, *AGENT_DIR)
+    agents.mkdir(mode=0o700, parents=True, exist_ok=False)
+    path = agents / f"{name}.json"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                 0o444)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(profile_json(name))
+    return path
+
 
 def kiro_command(kiro: Mapping[str, Any]) -> list[str]:
-    """The argv for ``runtime.runners.kiro``, built from the allowlist only."""
+    """The argv for ``runtime.runners.kiro``, built from the allowlist only, plus
+    ``--agent <profile>`` when ``tool_profile`` asks for the runner's profile."""
     command = kiro.get("command") or []
     if not isinstance(command, list) or not command:
         raise ValueError("runtime.runners.kiro.command is empty")
@@ -99,6 +192,10 @@ def kiro_command(kiro: Mapping[str, Any]) -> list[str]:
         if not _SAFE_VALUE.fullmatch(value):
             raise TrustFlagError(f"value for kiro option {opt} not allowed: {value[:100]!r}")
         argv += [opt, value]
+    profile = profile_name(kiro)
+    if profile is not None:
+        # added by the runner, after the user's part passed the allowlist
+        argv += ["--agent", profile]
     return argv
 
 
@@ -111,19 +208,30 @@ class KiroRunner(AcpRunner):
                  cancel_grace_sec: float = DEFAULT_CANCEL_GRACE_SEC,
                  metering_wait_sec: float = DEFAULT_METERING_WAIT_SEC,
                  env: Mapping[str, str] | None = None, **kwargs: Any) -> None:
-        command = kiro_command(cfg["runtime"]["runners"]["kiro"])
+        kiro = cfg["runtime"]["runners"]["kiro"]
+        command = kiro_command(kiro)
+        profile = profile_name(kiro)
         limits = cfg.get("limits") or {}
         kwargs.setdefault("read_requests_per_prompt", limits.get("read_requests_per_prompt"))
         if limits.get("prompt_timeout_sec") is not None:
             kwargs.setdefault("prompt_timeout_sec", limits["prompt_timeout_sec"])
         super().__init__(command, "." if cwd is None else cwd, on_block=on_block,
                          cancel_grace_sec=cancel_grace_sec,
-                         metering_wait_sec=metering_wait_sec, env=env, **kwargs)
+                         metering_wait_sec=metering_wait_sec, env=env,
+                         allowed_profile=profile, **kwargs)
         # Made only after the command passed the checks, so a refusal leaves nothing.
+        # With a profile the process always runs in its own directory: the profile
+        # is never written into a directory the runner was given (the snapshot).
         self._own_cwd: str | None = None
-        if cwd is None:
+        if cwd is None or profile is not None:
             self._own_cwd = tempfile.mkdtemp(prefix="agentic-bbtg-kiro-")
             self.cwd = Path(self._own_cwd)
+        if profile is not None:
+            try:
+                write_profile(self.cwd, profile)
+            except BaseException:
+                self.close()
+                raise
 
     def close(self) -> None:
         super().close()

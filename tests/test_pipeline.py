@@ -1171,3 +1171,83 @@ def test_base_coverage_that_cannot_be_measured_refuses_generation_before_any_pro
     assert "base-coverage" not in _manifest_items(t)
     plan_steps = [e for e in _progress(t, "run-1") if e["step"] == "plan"]
     assert plan_steps[-1]["detail"] == "fallback"  # the rule table's order, no planner prompt
+
+
+# -- I-20: kiro tool profile wiring and the dropped-turn record text ---------------
+
+PROFILE_NAME = "agentic-bbtg-read-search"
+
+
+def test_kiro_tool_profile_on_the_host(tmp_path):
+    from agentic_bbtg.config.load import load_defaults
+    values = load_defaults()
+    values["runtime"]["default"] = "kiro"
+    values["runtime"]["runners"]["kiro"]["tool_profile"] = "read-search"
+    values["containers"]["allow_host_agent"] = True
+    snap = tmp_path / "snapshot-1"
+    snap.mkdir()
+    rc = pipeline.RunContext(run_id="r1", values=values, trigger="pr", requester="member",
+                             snapshot_dir=snap, state_dir=tmp_path, build_root=tmp_path,
+                             mirror=tmp_path, head="a" * 40, on_block=lambda m: None, env={},
+                             on_note=lambda n: None)
+    runner = pipeline.default_runner_factory(rc)
+    try:
+        assert runner.command[-2:] == ["--agent", PROFILE_NAME]
+        assert (runner.cwd / ".kiro" / "agents" / f"{PROFILE_NAME}.json").is_file()
+        assert not (snap / ".kiro").exists()  # never written into the snapshot
+    finally:
+        runner.close()
+
+
+def test_kiro_tool_profile_in_the_agent_container(tmp_path, monkeypatch):
+    import types
+
+    from agentic_bbtg.config.load import load_defaults
+    from agentic_bbtg.guardrails import containers as containers_mod
+    from agentic_bbtg.runners.kiro import read_search_profile
+
+    seen: dict = {}
+
+    def for_agent(cls, *a, **kw):
+        seen.update(kw)
+        return types.SimpleNamespace(argv=["agent-in-container", *kw["command"][1:]])
+
+    monkeypatch.setattr(containers_mod.ContainerPlan, "for_agent", classmethod(for_agent))
+    monkeypatch.setattr(containers_mod, "run", lambda plan, environ=None: None)
+    monkeypatch.setattr(containers_mod, "teardown", lambda run_id, state_root=None: None)
+    values = load_defaults()
+    values["runtime"]["default"] = "kiro"
+    values["runtime"]["runners"]["kiro"]["tool_profile"] = "read-search"
+    values["containers"]["agent_image"] = "registry.example/agent@sha256:" + "0" * 64
+    snap = tmp_path / "snapshot-1"
+    snap.mkdir()
+    rc = pipeline.RunContext(run_id="r1", values=values, trigger="pr", requester="member",
+                             snapshot_dir=snap, state_dir=tmp_path, build_root=tmp_path,
+                             mirror=tmp_path, head="a" * 40, on_block=lambda m: None, env={})
+    runner = pipeline.default_runner_factory(rc)
+    try:
+        assert list(seen["command"][-2:]) == ["--agent", PROFILE_NAME]
+        name, content = seen["agent_profile"]
+        assert name == PROFILE_NAME and json.loads(content) == read_search_profile()
+        assert runner.command[-2:] == ["--agent", PROFILE_NAME]
+    finally:
+        runner.close()
+    values["runtime"]["runners"]["kiro"]["tool_profile"] = "none"
+    seen.clear()
+    pipeline.default_runner_factory(rc).close()
+    assert seen["agent_profile"] is None and "--agent" not in seen["command"]
+
+
+def test_dropped_turn_record_says_it_used_an_answer_retry():
+    import types
+    captured: dict = {}
+    stub = types.SimpleNamespace(run_id="r1", head="a" * 40,
+                                 record=lambda kind, result, **kw: captured.update(
+                                     kind=kind, result=result, **kw))
+    pipeline._Run.on_dropped(stub, "the runtime ran a tool without asking (kind other)")
+    assert captured["kind"] == "guardrail-block"
+    outcome = captured["outcome"]
+    assert "json_retries" in outcome and "answer retr" in outcome
+    assert "gate attempt" in outcome and "not one of" in outcome
+    assert "failed try for its target" not in outcome
+    assert "failed try for its target" not in pipeline.__doc__

@@ -19,7 +19,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "kiro": {"$ref": "#/$defs/runner"},
+            "kiro": {"$ref": "#/$defs/kiro_runner"},
             "opencode": {"$ref": "#/$defs/runner"},
             "claude-acp": {"$ref": "#/$defs/runner"},
             "local-http": {"$ref": "#/$defs/runner"},
@@ -388,6 +388,20 @@
         "base_url_env": {"$ref": "#/$defs/env_name"},
         "region": {"type": "string"},
         "aws_profile_env": {"$ref": "#/$defs/env_name"}
+      }
+    },
+    "kiro_runner": {
+      "description": "The kiro runner: a runner plus tool_profile (none, or read-search: the runner writes a kiro agent profile enabling only kiro's read and search tools and starts kiro with it). Org policy only.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": {"$ref": "#/$defs/strings"},
+        "model": {"type": "string"},
+        "api_key_env": {"$ref": "#/$defs/env_name"},
+        "base_url_env": {"$ref": "#/$defs/env_name"},
+        "region": {"type": "string"},
+        "aws_profile_env": {"$ref": "#/$defs/env_name"},
+        "tool_profile": {"enum": ["none", "read-search"]}
       }
     },
     "strings": {"type": "array", "items": {"type": "string"}},

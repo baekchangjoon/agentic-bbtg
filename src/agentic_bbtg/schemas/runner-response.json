@@ -43,7 +43,9 @@
         "properties": {
           "kind": {"type": "string", "minLength": 1},
           "target": {"type": "string"},
-          "reason": {"type": "string"}
+          "reason": {"type": "string"},
+          "title": {"description": "A tool the runtime ran without asking: its title (agent-chosen text, capped and secret-scanned).", "type": "string"},
+          "input_keys": {"description": "A tool the runtime ran without asking: the key names of its rawInput, never the values.", "type": "array", "items": {"type": "string"}}
         }
       }
     },

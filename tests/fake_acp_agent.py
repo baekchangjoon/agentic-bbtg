@@ -54,7 +54,8 @@ Modes (one per process):
 ``--init-delay`` and ``--session-delay`` hold the answers to ``initialize`` and
 ``session/new`` for that many seconds. ``--metering-messages`` sends the turn's
 ``meteringUsage`` that many times. Positional arguments (``acp``) and
-``--model`` are accepted and ignored, so the fake can stand in for kiro-cli.
+``--model`` are accepted and ignored, so the fake can stand in for kiro-cli;
+``--agent`` is logged with the profile file found for it (``startup``).
 
 Every message received is appended as one JSON line to ``--log`` if given.
 """
@@ -85,6 +86,7 @@ parser.add_argument("--init-delay", type=float, default=0.0)
 parser.add_argument("--session-delay", type=float, default=0.0)
 parser.add_argument("--metering-messages", type=int, default=1)
 parser.add_argument("--tools", default="[]")
+parser.add_argument("--agent")
 args, _ignored = parser.parse_known_args()
 
 cancelled = threading.Event()
@@ -318,7 +320,19 @@ def handle_prompt(m: dict) -> None:
         os._exit(3)
 
 
+def report_startup() -> None:
+    """With ``--agent``, log the agent profile name and the profile file found
+    where kiro-cli looks for a local agent (``.kiro/agents/<name>.json`` under
+    the process directory), or ``null``."""
+    if not args.agent:
+        return
+    path = Path.cwd() / ".kiro" / "agents" / f"{args.agent}.json"
+    profile = json.loads(path.read_text()) if path.is_file() else None
+    log({"startup": {"agent": args.agent, "profile": profile}})
+
+
 def main() -> None:
+    report_startup()
     if args.mode == "ignore-cancel" and args.pidfile:
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
         Path(args.pidfile).write_text(f"{os.getpid()} {child.pid}")

@@ -1221,3 +1221,178 @@ def test_kiro_like_read_and_search_inside_are_kept(workdir, snap, statuses):
 def test_kiro_runner_docstring_notes_unasked_read_and_search():
     import agentic_bbtg.runners.kiro as kiro_mod
     assert "2.37.1" in kiro_mod.__doc__ and "search" in kiro_mod.__doc__
+
+
+# -- I-20: kiro tool profile, titles never allow, clearer drop records -------------
+
+PROFILE = "agentic-bbtg-read-search"
+
+
+def _kiro_cfg(profile: str | None = None, **kiro):
+    cfg = load_defaults()
+    if profile is not None:
+        cfg["runtime"]["runners"]["kiro"]["tool_profile"] = profile
+    cfg["runtime"]["runners"]["kiro"].update(kiro)
+    return cfg
+
+
+def _profile_file(cwd: Path) -> Path:
+    return Path(cwd) / ".kiro" / "agents" / f"{PROFILE}.json"
+
+
+def test_tool_profile_is_off_by_default_and_changes_nothing(tmp_path):
+    cfg = load_defaults()
+    assert cfg["runtime"]["runners"]["kiro"]["tool_profile"] == "none"
+    runner = KiroRunner(cfg, cwd=tmp_path)
+    try:
+        assert runner.command == ["kiro-cli", "acp"]
+        assert runner.cwd == tmp_path
+        assert not (tmp_path / ".kiro").exists()
+    finally:
+        runner.close()
+    own = KiroRunner(cfg)
+    try:
+        assert own.command == ["kiro-cli", "acp"]
+        assert not (own.cwd / ".kiro").exists()
+    finally:
+        own.close()
+
+
+def test_read_search_profile_argv_and_file(tmp_path):
+    from agentic_bbtg.runners.kiro import KIRO_READ_SEARCH_TOOLS
+    runner = KiroRunner(_kiro_cfg("read-search", model="m1"), cwd=tmp_path)
+    try:
+        assert runner.command == ["kiro-cli", "acp", "--model", "m1", "--agent", PROFILE]
+        # the profile goes in the runner's own process directory, never the caller's
+        assert runner.cwd != tmp_path and not (tmp_path / ".kiro").exists()
+        path = _profile_file(runner.cwd)
+        doc = json.loads(path.read_text())
+        assert doc["name"] == PROFILE
+        assert doc["tools"] == list(KIRO_READ_SEARCH_TOOLS)
+        assert set(doc["allowedTools"]) <= set(KIRO_READ_SEARCH_TOOLS)
+        assert doc["mcpServers"] == {} and doc["hooks"] == {} and doc["resources"] == []
+        assert doc["includeMcpJson"] is False
+        own = runner.cwd
+    finally:
+        runner.close()
+    assert not own.exists()
+
+
+def test_read_search_profile_never_trusts_anything_else():
+    from agentic_bbtg.runners.kiro import KIRO_READ_SEARCH_TOOLS, read_search_profile
+    doc = read_search_profile()
+    text = json.dumps(doc).lower()
+    for word in ("trust", "*", "@builtin", "shell", "execute", "bash", "write",
+                 "aws", "fetch", "delegate"):
+        assert word not in text, word
+    assert set(doc["tools"]) == set(KIRO_READ_SEARCH_TOOLS)
+    assert set(doc["allowedTools"]) <= set(KIRO_READ_SEARCH_TOOLS)
+    assert len(KIRO_READ_SEARCH_TOOLS) >= 2
+
+
+@pytest.mark.parametrize("profile", ["none", "read-search"])
+@pytest.mark.parametrize("command", [
+    ["kiro-cli", "acp", "--agent", PROFILE],
+    ["kiro-cli", "acp", f"--agent={PROFILE}"],
+    ["kiro-cli", "acp", "--agent", "trusted-profile"],
+])
+def test_user_supplied_agent_flag_is_still_refused(profile, command, tmp_path):
+    with pytest.raises(TrustFlagError):
+        KiroRunner(_kiro_cfg(profile, command=command), cwd=tmp_path)
+    assert not (tmp_path / ".kiro").exists()
+
+
+@pytest.mark.parametrize("value", ["all", "trust-all", "", None, 1, "READ-SEARCH"])
+def test_unknown_tool_profile_refused_by_the_runner(value, tmp_path):
+    from agentic_bbtg.runners.kiro import kiro_command
+    with pytest.raises(ValueError):
+        kiro_command({"command": ["kiro-cli", "acp"], "tool_profile": value})
+
+
+def test_trust_flags_allow_only_the_runner_profile(workdir):
+    cmd = ["kiro-cli", "acp", "--agent", PROFILE]
+    assert trust_flags_in(cmd, allowed_profile=PROFILE) == []
+    assert trust_flags_in(cmd) == ["--agent"]
+    assert trust_flags_in(["kiro-cli", "acp", "--agent", "other"], allowed_profile=PROFILE)
+    assert trust_flags_in(["kiro-cli", "acp", f"--agent={PROFILE}"], allowed_profile=PROFILE)
+    assert trust_flags_in(cmd + ["--agent", PROFILE], allowed_profile=PROFILE)
+    assert trust_flags_in(["kiro-cli", "acp", "--profile", PROFILE], allowed_profile=PROFILE)
+    assert trust_flags_in(cmd + ["--trust-all-tools"], allowed_profile=PROFILE)
+    with pytest.raises(ValueError):
+        AcpRunner(["kiro-cli", "acp", "--agent", "mine"], workdir, allowed_profile="mine")
+    AcpRunner(cmd, workdir, allowed_profile=PROFILE).close()
+
+
+def test_kiro_runner_with_profile_runs_against_fake(snap, tmp_path):
+    log = tmp_path / "log.jsonl"
+    cfg = _kiro_cfg("read-search")
+    cfg["runtime"]["runners"]["kiro"]["command"] = [
+        str(fake_kiro(tmp_path, "--mode", "normal", "--log", str(log))), "acp"]
+    runner = KiroRunner(cfg, cancel_grace_sec=0.5, metering_wait_sec=WAIT)
+    try:
+        runner.start()
+        turn = runner.prompt(req(snap))
+    finally:
+        runner.close()
+    assert turn.text == '{"ok": true}'
+    startup = [m["startup"] for m in received(log) if "startup" in m]
+    assert startup and startup[0]["agent"] == PROFILE
+    assert startup[0]["profile"]["name"] == PROFILE
+
+
+def _goal_complete(title="Goal complete", raw=None, first_kind=None):
+    raw = raw if raw is not None else {"command": "finish", "summary": "SUMMARY-VALUE"}
+    first = {"status": None}
+    if first_kind is not None:
+        first["kind"] = first_kind
+    return [{"id": "g1", "title": title, "rawInput": raw,
+             "steps": [first,
+                       {"kind": "other", "status": "completed",
+                        "rawOutput": {"items": ["OUTPUT-VALUE"]}}]}]
+
+
+@pytest.mark.parametrize("first_kind,recorded", [(None, "unknown"), ("other", "other")])
+def test_goal_complete_other_tool_is_dropped_and_named(workdir, snap, first_kind, recorded):
+    """The real kiro 2.37.1 rerun: a tool call with no kind and no status, titled
+    'Goal complete', then completed as kind 'other' 8 ms later (its first
+    revision, with no kind, is the one recorded). A title is agent-chosen text
+    and never allows a tool."""
+    turn, blocks = _run_tools(workdir, snap, _goal_complete(first_kind=first_kind))
+    assert turn.dropped and turn.text == ""
+    assert len(blocks.items) == 1
+    item = blocks.items[0]
+    assert item["kind"] == recorded
+    assert item["title"] == "Goal complete"
+    assert item["input_keys"] == ["command", "summary"]
+    assert "Goal complete" in turn.dropped and "command, summary" in turn.dropped
+    everything = json.dumps(blocks.items) + turn.dropped
+    for value in ("finish", "SUMMARY-VALUE", "OUTPUT-VALUE"):
+        assert value not in everything
+
+
+def test_title_never_allows_a_tool(snap):
+    from agentic_bbtg.runners.acp import unasked_tool_problem
+    root = PermissionPolicy(snap).root
+    for title in ("Goal complete", "read", "search", "Reading a.txt"):
+        assert unasked_tool_problem("other", {"title": title}, root, str(snap))
+        assert unasked_tool_problem(None, {"title": title}, root, str(snap))
+
+
+def test_drop_record_title_is_capped_and_secret_scanned(workdir, snap):
+    token = "ghp" + "_" + "EXAMPLE0" * 5
+    turn, blocks = _run_tools(workdir, snap, _goal_complete(title=f"done {token}"))
+    assert turn.dropped and token not in json.dumps(blocks.items) + turn.dropped
+    assert "withheld" in blocks.items[0]["title"]
+    turn, blocks = _run_tools(workdir, snap, _goal_complete(title="x" * 500 + "\nnext"))
+    title = blocks.items[0]["title"]
+    assert len(title) <= 81 and "\n" not in title
+    secret_key = {token: 1, "k": 2}
+    turn, blocks = _run_tools(workdir, snap, _goal_complete(raw=secret_key))
+    keys = blocks.items[0]["input_keys"]
+    assert token not in json.dumps(keys) and keys[-1] == "k" and len(keys) == 2
+
+
+def test_denied_material_with_title_fits_the_response_schema(workdir, snap):
+    from agentic_bbtg import schemas
+    turn, _ = _run_tools(workdir, snap, _goal_complete())
+    schemas.validate("runner-response", turn.to_dict())

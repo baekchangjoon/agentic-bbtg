@@ -492,3 +492,25 @@ def test_cap_key_maps_every_trigger():
     }
     with pytest.raises(KeyError):
         cap_key("nightly")
+
+
+# --- I-20: runtime.runners.kiro.tool_profile -------------------------------
+
+
+def test_kiro_tool_profile_defaults_to_none_and_org_may_turn_it_on(tmp_path):
+    assert _load(tmp_path).values["runtime"]["runners"]["kiro"]["tool_profile"] == "none"
+    cfg = _load(tmp_path / "on", org={"runtime": {"runners": {"kiro": {
+        "tool_profile": "read-search"}}}})
+    assert cfg.values["runtime"]["runners"]["kiro"]["tool_profile"] == "read-search"
+
+
+@pytest.mark.parametrize("value", ["all", "trust-all", "", "READ-SEARCH", 1, None])
+def test_kiro_tool_profile_unknown_value_refused_at_load(tmp_path, value):
+    with pytest.raises((SchemaError, ConfigError)):
+        _load(tmp_path, org={"runtime": {"runners": {"kiro": {"tool_profile": value}}}})
+
+
+def test_kiro_tool_profile_is_org_only(tmp_path):
+    cfg = _load(tmp_path, repo={"runtime": {"runners": {"kiro": {"tool_profile": "read-search"}}}},
+                env={"AGENTIC_BBTG__RUNTIME__RUNNERS__KIRO__TOOL_PROFILE": "read-search"})
+    assert cfg.values["runtime"]["runners"]["kiro"]["tool_profile"] == "none"

@@ -63,8 +63,11 @@ JSON; the orchestrator never relies on the runtime's own settings.
   (``/proc``, the environment, credential files; :data:`SENSITIVE`). The turn
   is cancelled at once, its text is emptied and ``RunnerTurn.dropped`` says
   why; :func:`~agentic_bbtg.runners.base.ask_json` never reads its answer and
-  counts it as a failed try. The read itself is guardrail-block material as
-  above.
+  counts it as one failed answer try (one of ``runtime.json_retries``, not a
+  gate attempt of the target). The read itself is guardrail-block material as
+  above. For a tool run without asking that is neither read nor search, the
+  material and the drop reason name its title (capped, secret-scanned) and its
+  ``rawInput`` key names, never the values; a title never allows a tool.
 * **Read cap.** ``read_requests_per_prompt`` (the smaller of the runner's and
   the request's ``limits``). Reads are counted once per tool call id: an allowed
   read permission, or a read or search tool call the runtime ran without asking
@@ -174,8 +177,12 @@ TRUST_FLAGS = frozenset({
 # Any flag starting with these is refused (new spellings of the same).
 TRUST_FLAG_PREFIXES = ("--trust-", "--dangerously-", "--allow-dangerously-")
 # A stored agent profile can trust tools by itself (kiro-cli --agent): refused
-# here; a reviewed profile can be allowed later (Task 19).
+# here. The one exception is a profile the runner itself writes (I-20): only a
+# name in RUNNER_PROFILES, only as "--agent <name>", once, and only when the
+# runner passes it as ``allowed_profile``; a configuration never names one.
 PROFILE_FLAGS = frozenset({"--agent", "--profile"})
+RUNNER_PROFILE_READ_SEARCH = "agentic-bbtg-read-search"
+RUNNER_PROFILES = frozenset({RUNNER_PROFILE_READ_SEARCH})
 # Flags refused only with these values (Claude Code --permission-mode, Gemini CLI
 # --approval-mode).
 TRUST_FLAG_VALUES = {
@@ -236,6 +243,10 @@ _BAD_PATH_CHARS = ("\\", "%", "$", "*", "?", "[")
 
 _NOTHING_SENT = Usage(0.0, None, None, 0.0)
 _TEXT_CAP = 300  # characters of a target kept in guardrail-block material
+_TITLE_CAP = 80   # characters of a tool's title kept in guardrail-block material
+_KEY_CAP = 40     # characters of one rawInput key name kept
+_MAX_KEYS = 20    # rawInput key names kept (then "+N more")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
 
 BlockCallback = Callable[[dict], None]
 
@@ -250,7 +261,7 @@ def _exe_name(arg: str) -> str:
     return name[:-4] if name.endswith(".exe") else name
 
 
-def trust_flags_in(command: Sequence[str]) -> list[str]:
+def trust_flags_in(command: Sequence[str], allowed_profile: str | None = None) -> list[str]:
     """What in ``command`` could let the runtime run tools without asking.
 
     A denylist for generic ACP runtimes: trust flags and their short forms
@@ -261,6 +272,10 @@ def trust_flags_in(command: Sequence[str]) -> list[str]:
     interpreter given inline code (``python -c``, ``node -e``). Each argument is
     also split like a shell would (``shlex``), so a quoted flag inside another
     argument is caught too. Returns the findings, lower-cased; empty is clean.
+
+    ``allowed_profile`` (a name in :data:`RUNNER_PROFILES`, written by the
+    runner itself) lets exactly one ``--agent <allowed_profile>`` through, as
+    two separate arguments; any other profile flag or spelling is still found.
     """
     argv = [str(a) for a in command]
     found: list[str] = []
@@ -274,8 +289,16 @@ def trust_flags_in(command: Sequence[str]) -> list[str]:
         found.append("env -S")
     if _INTERPRETER.fullmatch(exe) and any(a in _INLINE_CODE_FLAGS for a in argv[1:]):
         found.append(f"inline code for {exe}")
+    skip: set[int] = set()
+    if allowed_profile is not None and allowed_profile in RUNNER_PROFILES:
+        pairs = [i for i in range(1, len(argv) - 1)
+                 if argv[i] == "--agent" and argv[i + 1] == allowed_profile]
+        if len(pairs) == 1:
+            skip = {pairs[0], pairs[0] + 1}
     words: list[str] = []
-    for arg in argv:
+    for j, arg in enumerate(argv):
+        if j in skip:
+            continue
         try:
             words += shlex.split(arg)
         except ValueError:
@@ -664,7 +687,9 @@ class AcpRunner:
     directory mounted there, which a request may name instead); without it each
     prompt gets ``PermissionPolicy(req.snapshot_dir)``, and a prompt with no
     snapshot is refused before anything is sent. ``cwd`` is the agent process's
-    working directory.
+    working directory. ``allowed_profile`` names the agent profile the runner
+    itself wrote (:data:`RUNNER_PROFILES`), the only ``--agent`` the command may
+    carry.
     """
 
     #: Turn cost comes as credits from the agent's metering messages.
@@ -685,11 +710,14 @@ class AcpRunner:
                  max_text_bytes: int = DEFAULT_MAX_TEXT_BYTES,
                  max_denied_records: int = DEFAULT_MAX_DENIED_RECORDS,
                  stderr_tail_bytes: int = DEFAULT_STDERR_TAIL_BYTES,
-                 env: Mapping[str, str] | None = None) -> None:
+                 env: Mapping[str, str] | None = None,
+                 allowed_profile: str | None = None) -> None:
         if isinstance(command, (str, bytes)) or not command or \
                 not all(isinstance(c, str) and c for c in command):
             raise ValueError("ACP command must be a non-empty list of strings")
-        flags = trust_flags_in(command)
+        if allowed_profile is not None and allowed_profile not in RUNNER_PROFILES:
+            raise ValueError("allowed_profile must be one of the runner's own profiles")
+        flags = trust_flags_in(command, allowed_profile)
         if flags:
             raise TrustFlagError(
                 f"refusing to start an ACP runtime with {', '.join(sorted(set(flags)))}: "
@@ -1359,9 +1387,10 @@ class AcpRunner:
         call_id = update.get("toolCallId")
         if not isinstance(call_id, (str, int)) or isinstance(call_id, bool):
             kind_name = update.get("kind") if isinstance(update.get("kind"), str) else ""
-            title = update.get("title") if isinstance(update.get("title"), str) else ""
-            self._block({"kind": kind_name[:100] or "unknown", "target": title[:_TEXT_CAP],
-                         "reason": "tool call update without a tool call id"},
+            title = _shown_text(update.get("title"), _TITLE_CAP)
+            self._block({"kind": kind_name[:100] or "unknown", "target": title,
+                         "reason": "tool call update without a tool call id",
+                         "title": title, "input_keys": _input_keys(update)},
                         drop="the runtime reported a tool call it did not identify")
             return
         if call_id not in turn.kinds and len(turn.kinds) >= MAX_TOOL_CALLS_PER_TURN:
@@ -1462,13 +1491,19 @@ class AcpRunner:
                           if isinstance(g, str)]
             drop = "the runtime searched outside the snapshot"
         else:
+            # A title is agent-chosen text: it names the call in the record and
+            # never allows it ("Goal complete" of kind other is dropped too).
             shown = _visible_paths(info)
-            title = info.get("title")
-            if not shown and isinstance(title, str):
+            title = _shown_text(info.get("title"), _TITLE_CAP)
+            if not shown and title:
                 shown = [title]
-            drop = f"the runtime ran a tool without asking (kind {kind_name})"
+            keys = _input_keys(info)
+            drop = (f"the runtime ran a tool without asking (kind {kind_name}, title "
+                    f"{title!r}, input keys: {', '.join(keys) or 'none'})")
         self._block({"kind": kind_name, "target": ", ".join(shown)[:_TEXT_CAP],
-                     "reason": why[:_TEXT_CAP]}, drop=drop)
+                     "reason": why[:_TEXT_CAP],
+                     "title": _shown_text(info.get("title"), _TITLE_CAP),
+                     "input_keys": _input_keys(info)}, drop=drop)
 
     def _on_metering(self, turn: _Turn, usage: Any) -> None:  # holds self._cv
         if usage is None:
@@ -1497,6 +1532,39 @@ SENSITIVE = re.compile(
     r"\.netrc|\.git-credentials|\.config/gh|\.docker/config|\.kiro\b|credential|"
     r"/run/secrets|\$\{?[A-Za-z_]*(?:KEY|TOKEN|SECRET|PASSWORD)",
     re.IGNORECASE)
+
+
+def _shown_text(text: Any, cap: int) -> str:
+    """Agent-chosen text (a tool's title, a rawInput key name) for a record:
+    control characters become spaces, URL credentials are removed, it is cut to
+    ``cap`` characters, and if the secret scan (the run's scanner, or the token
+    shapes when none is active) finds anything in it, whole or cut, only the
+    kind of secret is kept. Records are scanned again when written; withholding
+    here keeps an agent from stopping the run by putting a token in a title."""
+    from agentic_bbtg.guardrails import secrets
+    if not isinstance(text, str):
+        return ""
+    scanner = secrets.current() or secrets.Scanner()
+    kind = scanner.find(text)
+    shown = secrets.redact_urls(_CONTROL.sub(" ", text)).strip()
+    if len(shown) > cap:
+        shown = shown[:cap] + "\u2026"
+    kind = kind or scanner.find(shown)
+    if kind is not None:
+        return f"[withheld: holds a {kind}]"
+    return shown
+
+
+def _input_keys(info: Mapping) -> list[str]:
+    """The key names of a tool call's ``rawInput`` (never its values), each
+    through :func:`_shown_text`; at most :data:`_MAX_KEYS`, then a count."""
+    raw = info.get("rawInput") if isinstance(info, Mapping) else None
+    if not isinstance(raw, Mapping):
+        return []
+    keys = [_shown_text(str(k), _KEY_CAP) for k in list(raw)[:_MAX_KEYS]]
+    if len(raw) > _MAX_KEYS:
+        keys.append(f"+{len(raw) - _MAX_KEYS} more")
+    return keys
 
 
 def _sensitive(text: Any) -> bool:
