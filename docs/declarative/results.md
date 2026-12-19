@@ -1,0 +1,178 @@
+# 선언형 변형 구현 결과 (2026-12-20)
+
+`declarative` 브랜치(커밋 `85a2009`, 분기 시점 `eba129f`)에 `agentic-bbtg run-declarative` 명령을 만든 결과를 적는다. 숫자는 모두 이 문서를 쓰면서 직접 잰 값이다. 재지 않은 값은 "재지 않음"으로 적었다.
+
+## 요약
+
+- `run-declarative` 명령이 가짜 에이전트로 끝까지 돈다. 정상 경로, 실패 뒤 복구, 상한 도달, 위반, 시간 상한 취소, 프로필 불일치, 컨테이너 모드 거부를 수용 테스트로 확인했다.
+- 요구사항 커버리지는 29/29다(Must 29개). REQ-023(실제 kiro 실행)은 연기 상태로 분모에서 빠져 있다.
+- 기존 테스트에서 새로 실패한 것은 0건이다. 분기 시점에 이 Mac에서 이미 실패하던 6건은 그대로 실패한다.
+- 실제 kiro, 실제 `curl`과 빌드 컨테이너, 컨테이너 모드로는 한 번도 돌리지 않았다. 통과율, 크레딧, 시간의 실측값은 없다.
+- 코드 리뷰(규격 준수, 코드 품질)의 지적 처리는 아직 남아 있다.
+
+## 만든 것
+
+새 파일. 줄 수는 `wc -l`이다.
+
+| 파일 | 줄 | 역할 |
+|---|---|---|
+| `src/agentic_bbtg/declarative/policy.yaml` | 59 | 기본 정책. 목표, 제약, 선호, 도구 9개와 도구별 `when` |
+| `src/agentic_bbtg/schemas/declarative-policy.json` | 108 | 정책 스키마. 모르는 키를 모든 수준에서 거부한다 |
+| `src/agentic_bbtg/declarative/policy.py` | 176 | 정책 읽기, 조직 상한과 병합, 조건 이름 검사, 도구 인자 표 |
+| `src/agentic_bbtg/declarative/conditions.py` | 55 | `when` 조건 6개의 판정 함수 |
+| `src/agentic_bbtg/declarative/state.py` | 74 | 가드 상태(대상별 버전·횟수)와 저장 |
+| `src/agentic_bbtg/declarative/guard.py` | 484 | 가드 본체. 호출 검사, 도구 실행, 비밀값 검사, 호출 기록 |
+| `src/agentic_bbtg/declarative/backend.py` | 48 | 도구 백엔드의 인터페이스와 결과 타입 |
+| `src/agentic_bbtg/declarative/pipeline_backend.py` | 321 | 실제 도구. 렌더러, 게이트, SUT 탐침, `defer` |
+| `src/agentic_bbtg/declarative/probe.py` | 230 | SUT에 읽기 요청 1건을 보내는 `curl` 명령 조립과 응답 파싱 |
+| `src/agentic_bbtg/declarative/server.py` | 297 | 가드 본체를 유닉스 소켓으로 내놓는 서버 |
+| `src/agentic_bbtg/declarative/mcp_proxy.py` | 214 | kiro가 띄우는 MCP 서버. 호출을 소켓으로 가드에 넘긴다. 표준 라이브러리만 쓴다 |
+| `src/agentic_bbtg/declarative/session.py` | 455 | 에이전트 세션 한 번. 프로필 확인, 프롬프트 1건, 도구 호출 감시, 취소 |
+| `src/agentic_bbtg/declarative/run.py` | 771 | `run_declarative`. 준비, 세션, 마감(커밋 대상 결정, 백로그, 산출물) |
+| `src/agentic_bbtg/schemas/guard-calls.json` | 86 | 호출 기록 산출물 `runs/<run-id>/guard-calls.json`의 스키마 |
+
+고친 기존 파일. 숫자는 `git diff --numstat eba129f..85a2009`의 추가/삭제 줄이다.
+
+| 파일 | 추가 | 삭제 | 바꾼 것 |
+|---|---|---|---|
+| `src/agentic_bbtg/gates.py` | 229 | 81 | 게이트를 검증 단계와 실행 단계로 나눔. surefire 실패 메시지에서 기대·실제 상태 코드 읽기 |
+| `src/agentic_bbtg/runners/acp.py` | 138 | 6 | 세션 모드(프롬프트 한 건으로 도구 호출을 이어 가는 방식) |
+| `src/agentic_bbtg/runners/kiro.py` | 87 | 4 | 가드 프로필 `agentic-bbtg-guard` |
+| `src/agentic_bbtg/cli.py` | 38 | 14 | 하위 명령 `run-declarative`와 `--policy` |
+| `src/agentic_bbtg/pipeline.py` | 26 | 1 | 빌드 환경의 `probe`, 백로그 `note`와 시도 횟수 규칙 |
+| `src/agentic_bbtg/progress.py` | 26 | 2 | `guard-calls` 산출물 |
+| `src/agentic_bbtg/schemas/config.json` | 11 | 0 | 설정 절 `declarative` |
+| `src/agentic_bbtg/schemas/backlog.json` | 8 | 2 | 사유 `guardrail`, `attempts-exhausted`, `agent-deferred`와 필드 `note` |
+| `src/agentic_bbtg/config/defaults.yaml` | 5 | 0 | `declarative.*` 기본값 |
+
+제품 코드 합계(`git diff --stat eba129f..85a2009 -- src`): 파일 24개, 3946줄 추가, 110줄 삭제. 이 가운데 `src/agentic_bbtg/declarative/` 아래가 3184줄이고, 기존 파일과 스키마에 더한 것이 762줄이다.
+
+테스트 코드(`tests/declarative/`): 파일 13개, 5787줄. 기존 테스트 파일은 3개를 고쳤다(`tests/e2e/harness/entry.py` +8, `tests/test_pipeline.py` +7, `tests/test_schemas.py` +2. 빌드 대역에 `probe`를 더하고 새 스키마를 등록한 것이다).
+
+문서: `README.md`의 "선언형 실행" 절, `docs/declarative/policy.md`(정책 쓰는 법), `docs/declarative/decisions.md`(결정 D-01~D-30), `docs/declarative/baseline-tests.md`(분기 시점 기준과 구현 뒤 비교).
+
+## 테스트 결과
+
+2026-12-20, 커밋 `85a2009`, macOS, Python 3.12.13에서 돌렸다. 명령은 다음과 같다.
+
+```sh
+cd /Users/changjoonbaek/agentic-bbtg-declarative
+
+env -u SECRETARY_ROOT GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 PYTHONPATH=src \
+  .venv/bin/pytest -q --ignore=tests/e2e
+
+env -u SECRETARY_ROOT GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 PYTHONPATH=src \
+  .venv/bin/pytest -q tests/e2e
+```
+
+| 묶음 | passed | failed | skipped | deselected | xfailed | 걸린 시간 |
+|---|---|---|---|---|---|---|
+| `--ignore=tests/e2e` | 3544 | 5 | 5 | 28 | 0 | 1214초 (20분 14초) |
+| `tests/e2e` | 67 | 1 | 8 | 77 | 1 | 142초 (2분 22초) |
+| 합계 | 3611 | 6 | 13 | 105 | 1 | 약 22분 36초 |
+
+층별로 나누면 다음과 같다.
+
+| 층 | 테스트 수 | 결과 | 쓰는 것 |
+|---|---|---|---|
+| 가드 수용 테스트 (`tests/declarative/test_at_guard.py`) | 18 | 18 통과 | 가드를 도구 호출로만 부른다. LLM, docker, 네트워크 없음 |
+| 끝에서 끝 수용 테스트 (`tests/declarative/test_at_e2e.py`) | 10 | 10 통과 | `agentic-bbtg run-declarative`를 별도 프로세스로 실행. 가짜 에이전트, 로컬 bare git 원격, docker 없는 빌드 대역 |
+| 선언형 단위·통합 테스트 (`tests/declarative/`의 나머지 7개 파일) | 330 | 330 통과 | 정책, 가드 입력, 게이트 분리, 탐침과 설정, 서버와 프록시, 세션, 마감 |
+| 기존 단위·통합 테스트 (`tests/`, e2e와 declarative 제외) | 3196 | 3186 통과, 5 실패, 5 건너뜀 | 분기 시점과 같은 테스트에 스키마 파라미터 2건이 늘었다 |
+| 기존 e2e 테스트 (`tests/e2e`) | 77 | 67 통과, 1 실패, 8 건너뜀, 1 xfail | 분기 시점과 같은 테스트에 스키마 파라미터 2건이 늘었다 |
+
+`tests/declarative`의 330건 가운데 파일별 수: `test_probe_and_config.py` 134, `test_session.py` 74, `test_proxy.py` 36, `test_run_unit.py` 36, `test_guard_inputs.py` 19, `test_pipeline_backend.py` 16, `test_gates_split.py` 15.
+
+`docker`, `semgrep`, `kiro`, `bbtg`, `maven` 표시가 붙은 테스트 105건은 기본 설정대로 빠졌다. kiro-cli와 docker는 실행하지 않았다.
+
+### 요구사항 커버리지
+
+29/29 green (100%). 대상은 Must 29개다. REQ-023(실제 kiro에서 가드 밖 도구 호출 0건)은 Should이고 연기 상태라 분모에 없다. 이 요구의 테스트(`tests/declarative/test_at_live.py`)는 아직 작성하지 않았다.
+
+매트릭스는 `docs/superpowers/requirements/2026-12-20-declarative-guard-requirements.md`에 있다. 매트릭스의 수용 테스트 이름 28개는 실제 테스트 이름과 모두 같고, `pytest -v`로 이름별 통과를 확인했다. REQ-027(기존 `run` 명령 회귀 없음)은 아래 기준 비교로 판정했다.
+
+### 분기 시점과의 비교
+
+판정 기준은 결정 D-18이다: 분기 시점(`eba129f`)에 이 Mac에서 이미 실패하던 6건 말고 새 실패가 없어야 한다.
+
+| | 분기 시점 `eba129f` | 구현 뒤 `85a2009` |
+|---|---|---|
+| `--ignore=tests/e2e` passed / failed | 3184 / 5 | 3544 / 5 |
+| `tests/e2e` passed / failed | 65 / 1 | 67 / 1 |
+| 실패한 테스트 id | 6건 | 같은 6건 |
+| 새로 실패한 테스트 | | 0건 |
+
+실패한 6건은 다음과 같고 원인은 모두 이 기기의 환경이다(`docs/declarative/baseline-tests.md`).
+
+1. `tests/test_snapshot.py::test_bypass_attempt_is_blocked[more-agent-configs]` (대소문자를 구분하지 않는 파일 시스템)
+2. `tests/test_acceptance.py::test_criterion_2_every_bypass_attempt_is_blocked` (1번과 같은 픽스처)
+3. `tests/test_kiro_adapter.py::test_cancel_then_kill_process_group` (macOS에 `/proc` 없음)
+4. `tests/test_snapshot.py::test_partial_clone_never_fetches` (git 오류 문구)
+5. `tests/test_snapshot.py::test_cat_file_errors_are_surfaced` (git 오류 문구)
+6. `tests/e2e/test_harness_selftest.py::test_invariants_pass_on_a_clean_run_and_catch_violations` (전역 git 훅)
+
+이 6건이 Linux CI에서 통과하는지는 확인하지 않았다.
+
+### 남은 프로세스와 임시 파일
+
+두 묶음이 끝난 뒤 확인했다.
+
+- `ps`에서 `scripted_agent`, `mcp_proxy`, `e2e_entry`, `fake_acp_agent`: 0건.
+- `/tmp`, `/private/tmp`, `$TMPDIR` 바로 아래의 `abg-*`(가드 소켓 디렉터리), `abt-*`(테스트 임시 디렉터리), `agentic-bbtg-guard-*`(에이전트 프로필 디렉터리): 0건.
+- docker 컨테이너는 띄우지 않았다.
+
+## `phase1`과의 구조 비교
+
+| | `phase1` (`run`) | 선언형 (`run-declarative`) |
+|---|---|---|
+| 순서를 정하는 쪽 | `pipeline.py`의 코드. 대상마다 슬롯 값 묻기 → 렌더링 → 게이트를 코드가 돈다 | 에이전트. 도구 결과를 읽고 다음 호출을 고른다 |
+| 대상 목록을 정하는 쪽 | 규칙 표(`rules.py`). 계획기(LLM)가 순서와 범위를 고른다 | 규칙 표. 계획기는 부르지 않는다 |
+| 제약이 있는 곳 | 파이프라인의 제어 흐름과 게이트, 러너의 스냅샷 경로 검사 | 가드(`guard.py`)의 호출 검사, 정책의 `when`, 게이트, 도구를 제한한 kiro 프로필 |
+| 순서가 적힌 곳 | `pipeline.py`, `rules.py` | 없음. 정책에도 프롬프트에도 제품 코드에도 적지 않았다. 테스트의 대본에만 있다 |
+| 에이전트가 도구 결과를 보는가 | 재시도 때 실패했다는 사실만 본다 | 본다. `run` 실패의 케이스별 기대·실제 상태 코드, 탐침의 실제 응답 |
+| 모델 호출 단위 | 계획기와 대상마다 프롬프트를 따로 보낸다 | 실행 전체에 세션 하나, 프롬프트 한 건 |
+| 에이전트 실행 위치 | 컨테이너 또는 호스트(`allow_host_agent`) | 호스트만 |
+| 더한 제품 코드 | 기준 | 3946줄 추가, 110줄 삭제 (`git diff --stat eba129f..85a2009 -- src`, 파일 24개) |
+| 대상 통과 (petclinic PR 시나리오) | 2개 중 1개 | 재지 않음 |
+| 실행당 크레딧 | 약 1.4 | 재지 않음 |
+| 실행 시간 | 약 270초 | 재지 않음 |
+| 가드가 거부한 호출 수 | 해당 없음 | 재지 않음 |
+
+`phase1`의 세 숫자는 설계 문서 2절에 적힌 실측 기준선이고 이 문서를 쓰면서 다시 재지 않았다. 선언형의 숫자는 실제 kiro로 돌려야 나온다.
+
+## 확인하지 않은 것
+
+- **실제 kiro.** 프롬프트를 한 건도 보내지 않았다. 확인한 것은 프롬프트 없이 본 세션의 도구 목록(가드 프로필을 쓰면 `read`, `grep`, `glob`과 가드 도구만 나온다)까지다. 다음은 모른다.
+  - kiro가 MCP 도구 호출을 알릴 때 쓰는 종류(`kind`)와 제목(`title`)의 형식. 코드는 종류가 실행·편집·삭제·이동·가져오기가 아니고, 제목 전체가 `bbtg-guard/<도구>` 꼴의 참조 하나라고 가정한다(`@`나 `mcp:` 접두, 구분자 `/`, `___`, `__`, `::`, `:`, `.`은 받는다). 가정이 틀리면 가드 호출이 모두 위반으로 판정돼 첫 실행이 커밋 0건으로 끝난다.
+  - 가드 도구가 권한 요청 없이 실행되는지. 요청이 오면 거부하고 세션을 잇게 돼 있어 통과가 0이 된다(D-20).
+  - kiro가 세션 끝에 가드 밖 도구를 부르는지. 부르면 세션 전체를 버린다(D-05).
+  - 에이전트가 이 정책과 도구로 실제로 대상을 통과시키는지, 몇 번의 호출과 얼마의 크레딧이 드는지.
+- **실제 `curl`과 빌드 컨테이너의 `probe-sut`.** 러너 대역으로만 확인했다. 빌드 이미지에 `curl`이 있는지, 응답을 빌드 루트의 임시 파일로 받는 방식이 컨테이너 마운트에서 되는지 모른다(D-15).
+- **실제 docker, 실제 Maven 프로젝트.** `phase1`과 같다. 이 변형의 테스트는 docker 없는 빌드 대역을 쓴다.
+- **컨테이너 모드.** 지원하지 않고, 부르면 종료 코드 4로 거부하는 것만 확인했다.
+- **Linux.** 이 Mac에서만 돌렸다.
+- **같은 실행 id로 다시 돌리기.** 지원하지 않기로 했고(D-30), 그렇게 했을 때 무슨 일이 생기는지 테스트하지 않았다.
+- **코드 리뷰.** 규격 준수 리뷰와 코드 품질 리뷰의 지적 처리가 남아 있다.
+
+문서를 쓰면서 코드에서 확인한 것 하나: 대상당 `run` 상한과 `probe-sut` 상한은 정책의 `when`에 `under_attempt_limit`, `under_probe_limit`이 있을 때만 걸린다. `--policy`로 준 정책이 이 조건을 빼면 상한이 적용되지 않는다(상한 2인 정책에서 `run` 5회, 상한 5에서 `probe-sut` 7회가 허용되는 것을 가드를 직접 불러 확인했다). 기본 정책에는 두 조건이 있다. "정책 파일은 더 엄격하게만 바꾼다"(REQ-003)는 `limits` 값에 대해서만 성립한다. 고칠지는 리뷰에서 정한다.
+
+## 다음 단계 제안
+
+실제 kiro로 petclinic PR 시나리오를 한 번 돌린다(REQ-023, 설계 7절 3단계). kiro 크레딧을 쓰므로 사용자 승인이 필요하다.
+
+준비:
+
+- 조직 정책: `runtime.default: kiro`, `containers.allow_host_agent: true`, `agent_image` 없음. `phase1` 실측 때 쓴 petclinic 조직 정책에서 이 부분만 맞춘다.
+- 크레딧 상한: `budget.credits.per_run.pr`를 낮게 둔다. 설계는 3회 측정에 합계 20을 잡았다. 첫 실행은 한 번만 돌리고 상한을 5로 두는 것을 제안한다(`phase1` 실측이 실행당 약 1.4였다). 이 상한은 세션을 시작할지를 정할 뿐이고, 시작한 세션 도중에는 크레딧으로 끊지 못한다. 도중에 끊는 것은 `declarative.tool_calls_per_run`(기본 80)과 `declarative.session_timeout_sec`(기본 1500초)다. 첫 실행에서는 이 둘도 낮춰 둘 수 있다.
+- 빌드 이미지에 `curl`이 있는지 확인한다.
+- 새 `--run-id`와 `--state-dir`을 준다. 상태 디렉터리는 실행 뒤에 열어 봐야 하므로 임시 디렉터리 말고 남는 곳을 쓴다.
+
+끝난 뒤 먼저 볼 것:
+
+1. `<state-dir>/guard/acp-tool-updates.jsonl`. kiro가 가드 도구 호출을 어떤 `kind`와 `title`로 알렸는지가 여기 있다. 실행이 커밋 0건, 모든 대상 `guardrail`로 끝났다면 이 형식이 가정과 다른 것이다. 그때는 `src/agentic_bbtg/declarative/session.py`의 `is_guard_call`을 실제 형식에 맞추고 다시 돌린다. 이 경우 첫 실행의 크레딧은 형식을 알아내는 데 쓴 것이 된다.
+2. 결과 JSON의 `exit`과 `notes`. 종료 코드 4이고 `profile mismatch`가 있으면 프롬프트는 나가지 않았고 세션의 도구 목록이 기대와 달랐던 것이다.
+3. `runs/<run-id>/guard-calls.json`. 호출 순서, 거부된 호출과 거부 사유(`rejection`), 에이전트가 적은 사유와 대안.
+4. `runs/<run-id>/gates.json`, 백로그, `cost.json`. 통과한 대상 수, 백로그 사유, 크레딧과 시간.
+5. 끝난 뒤 남은 프로세스(`kiro-cli`, `mcp_proxy.py`)와 컨테이너.
+
+형식이 맞는 것을 확인한 뒤에 3회 측정과 `phase1` 기준선 비교(통과율, 크레딧, 시간, 가드 거부 수)로 넘어간다.

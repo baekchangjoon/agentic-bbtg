@@ -79,9 +79,9 @@
 - Create: `docs/declarative/baseline-tests.md`
 - Modify: `.git/info/exclude` (`.codegraph/`, `.venv/` 추가. 추적되는 파일은 바꾸지 않는다)
 
-- [ ] **Step 1:** `/opt/homebrew/bin/python3.12 -m venv .venv && .venv/bin/pip install -e '.[test]'`
-- [ ] **Step 2:** Global Constraints의 환경으로 `pytest -q --ignore=tests/e2e`와 `pytest -q tests/e2e`를 돌린다.
-- [ ] **Step 3:** `docs/declarative/baseline-tests.md`에 커밋 `eba129f`, 명령, 통과·실패·건너뜀 수, 실패한 테스트 id 목록을 적는다. 이 목록이 REQ-027의 "분기 시점에 통과하던 테스트" 기준이다.
+- [x] **Step 1:** `/opt/homebrew/bin/python3.12 -m venv .venv && .venv/bin/pip install -e '.[test]'`
+- [x] **Step 2:** Global Constraints의 환경으로 `pytest -q --ignore=tests/e2e`와 `pytest -q tests/e2e`를 돌린다.
+- [x] **Step 3:** `docs/declarative/baseline-tests.md`에 커밋 `eba129f`, 명령, 통과·실패·건너뜀 수, 실패한 테스트 id 목록을 적는다. 이 목록이 REQ-027의 "분기 시점에 통과하던 테스트" 기준이다.
 
 ### Task 1: 가드 수용 테스트 (실패하는 상태로)
 
@@ -98,15 +98,15 @@
   - `agentic_bbtg.declarative.backend`: `ToolBackend` Protocol, `ToolResult(ok: bool, detail: dict)`, `SpecError(pointer: str, message: str)`
 - Produces: `tests/declarative/fakes.py`의 `FakeBackend(targets: list[str], *, run_results: dict[str, list[ToolResult]], validate_results=…, probe_response=…, spec_errors=…)`. 호출된 도구 이름을 `calls: list[tuple[str, str | None]]`에 쌓는다. Task 5와 Task 7이 다시 쓴다.
 
-- [ ] **Step 1:** `fakes.py`에 `FakeBackend`를 쓴다. `ToolBackend`의 메서드는 Task 2의 Interfaces에 있다.
-- [ ] **Step 2:** `test_at_guard.py`에 매트릭스의 가드 수준 테스트 18개를 쓴다. 각 테스트의 Given-When-Then은 요구사항명세의 수용기준을 그대로 옮긴다. 값은 다음으로 고정한다.
+- [x] **Step 1:** `fakes.py`에 `FakeBackend`를 쓴다. `ToolBackend`의 메서드는 Task 2의 Interfaces에 있다.
+- [x] **Step 2:** `test_at_guard.py`에 매트릭스의 가드 수준 테스트 18개를 쓴다. 각 테스트의 Given-When-Then은 요구사항명세의 수용기준을 그대로 옮긴다. 값은 다음으로 고정한다.
   - 대상은 `"GET /stats/vets"`와 `"GET /stats/owners/{ownerId}/pets"` 두 개.
   - 조직 상한은 `Limits(runs_per_target=3, probes_per_target=5, tool_calls_per_run=80)`.
   - REQ-004는 거부 응답의 `unmet`에 조건 이름(`has_spec`, `rendered_current`, `validated_current`)이 있는지 본다.
   - REQ-013은 `FakeBackend`가 `ToolResult(False, {"gate": "green", "failures": [{"case": "non_numeric_owner_id", "expected_status": 400, "actual_status": 404}]})`를 주게 하고, 가드 응답 `detail["failures"]`가 같은지 본다.
   - REQ-018은 스레드 40개(같은 대상에 `edit-spec` 20, `render` 20)를 `threading.Barrier`로 동시에 출발시킨다.
   - REQ-029는 `scanner`가 `"token"`을 돌려주게 하고, 응답과 `log_path` 파일 어디에도 본문 문자열이 없는지 본다.
-- [ ] **Step 3:** 돌려서 전부 실패(import 오류 포함)하는지 확인한다: `pytest -q tests/declarative/test_at_guard.py`.
+- [x] **Step 3:** 돌려서 전부 실패(import 오류 포함)하는지 확인한다: `pytest -q tests/declarative/test_at_guard.py`.
 
 ### Task 2: 정책, 상태, 조건, 가드 본체
 
@@ -137,12 +137,12 @@
 - `passed_targets()`: `last_run.passed`이고 `last_run.spec_version == spec_version == validated_version`인 대상.
 - 정책의 상한이 조직 상한보다 크면 `PolicyError`. 조건 이름이 `CONDITIONS`에 없으면 `PolicyError`이고 메시지에 그 이름이 들어간다.
 
-- [ ] **Step 1:** Review Focus 1·2의 테스트를 `test_guard_inputs.py`에 쓴다.
+- [x] **Step 1:** Review Focus 1·2의 테스트를 `test_guard_inputs.py`에 쓴다.
   - `test_target_names_with_slashes_and_braces_round_trip`: 대상 `"GET /stats/owners/{ownerId}/pets"`로 `write-spec → render`를 하고 새 `Guard`를 같은 `state_path`로 만들어 `allowed_tools`가 같은지 본다.
   - `test_malformed_arguments_are_rejected_not_raised`: `args`가 `{"reason": {"x": 1}}`, 모르는 키 포함, `target`이 정수, 2 MB짜리 spec인 네 경우 모두 `outcome == "rejected"`이고 예외가 없다. spec 크기 상한은 256 KiB다.
-- [ ] **Step 2:** 실패 확인.
-- [ ] **Step 3:** 위 Interfaces와 결정 사항대로 구현한다. `policy.yaml`의 도구 `when`은 설계 4.2 표 그대로다.
-- [ ] **Step 4:** `pytest -q tests/declarative/test_at_guard.py tests/declarative/test_guard_inputs.py`가 전부 통과한다.
+- [x] **Step 2:** 실패 확인.
+- [x] **Step 3:** 위 Interfaces와 결정 사항대로 구현한다. `policy.yaml`의 도구 `when`은 설계 4.2 표 그대로다.
+- [x] **Step 4:** `pytest -q tests/declarative/test_at_guard.py tests/declarative/test_guard_inputs.py`가 전부 통과한다.
 
 ### Task 3: 게이트를 검증 단계와 실행 단계로 나누기
 
@@ -161,14 +161,14 @@
   - `gates.surefire_failures(xml_text: str) -> list[CaseFailure]`, `CaseFailure(case: str, message: str, expected_status: int | None, actual_status: int | None)`. 상태 코드는 메시지의 `Expected status code <N> but was <M>`에서 읽고, 그 형식이 아니면 둘 다 `None`이다.
   - green 게이트 실패 `GateResult.detail`에 `failures: list[dict]`(위 `CaseFailure`의 필드)가 더해진다. 기존 키는 그대로 둔다.
 
-- [ ] **Step 1:** `test_gates_split.py`를 쓴다.
+- [x] **Step 1:** `test_gates_split.py`를 쓴다.
   - `test_surefire_failures_reads_expected_and_actual`: `<failure message="1 expectation failed.&#10;Expected status code &lt;400&gt; but was &lt;404&gt;.">`가 든 XML에서 `expected_status == 400`, `actual_status == 404`.
   - `test_surefire_failures_keeps_message_when_format_differs`: `message="boom"`이면 `message == "boom"`, 상태 코드는 `None`.
   - `test_validate_then_run_equals_check_attempt`: 기존 `tests/test_gates.py`의 대역으로 같은 입력에 대해 `run_attempt(validate_attempt(...))`와 `check_attempt(...)`의 게이트 이름·상태 목록이 같다.
   - `test_validate_failure_does_not_run_tests`: 컴파일이 실패하면 `validate_attempt(...).ok`가 거짓이고 테스트 실행 명령이 한 번도 나가지 않는다.
-- [ ] **Step 2:** 실패 확인.
-- [ ] **Step 3:** 구현한다. 클로저가 공유하던 `state` dict를 `ValidatedAttempt`로 옮긴다.
-- [ ] **Step 4:** `pytest -q tests/declarative/test_gates_split.py tests/test_gates.py tests/test_pipeline.py`가 통과한다.
+- [x] **Step 2:** 실패 확인.
+- [x] **Step 3:** 구현한다. 클로저가 공유하던 `state` dict를 `ValidatedAttempt`로 옮긴다.
+- [x] **Step 4:** `pytest -q tests/declarative/test_gates_split.py tests/test_gates.py tests/test_pipeline.py`가 통과한다.
 
 ### Task 4: `probe`, 설정 키, 호출 기록 산출물
 
@@ -185,15 +185,15 @@
   - 설정 `declarative.probes_per_target`(기본 5), `declarative.tool_calls_per_run`(기본 80), `declarative.session_timeout_sec`(기본 1500), `declarative.probe_timeout_sec`(기본 10). 조직 정책에서만 바꾼다. 대상당 `run` 상한은 기존 `limits.regenerate_loop`를 쓴다.
   - 실행 산출물 `guard-calls`: `{"calls": [<Task 2의 호출 기록 한 줄>, …]}`. 기존 `gates` 산출물과 같은 방식으로 저장한다.
 
-- [ ] **Step 1:** 테스트를 쓴다.
+- [x] **Step 1:** 테스트를 쓴다.
   - `test_probe_parses_status_headers_body`: `curl -i` 출력 대역(`HTTP/1.1 404 \r\nContent-Type: application/json\r\n\r\n{"a":1}`)에서 `status == 404`, 본문 `{"a":1}`.
   - `test_probe_reports_connection_failure`: 반환 코드 7이면 `ProbeError`.
   - `test_declarative_defaults_load`: 기본 설정에서 네 값이 위와 같다.
   - `test_repo_config_cannot_raise_declarative_limits`: 저장소 설정이 `tool_calls_per_run: 500`을 주면 설정 로드가 거부한다.
   - `test_guard_calls_artifact_round_trips`: 호출 2건을 저장하고 다시 읽으면 같다.
-- [ ] **Step 2:** 실패 확인.
-- [ ] **Step 3:** 구현한다.
-- [ ] **Step 4:** `pytest -q tests/declarative/test_probe_and_config.py tests/test_config.py tests/test_pipeline.py tests/test_progress.py`가 통과한다.
+- [x] **Step 2:** 실패 확인.
+- [x] **Step 3:** 구현한다.
+- [x] **Step 4:** `pytest -q tests/declarative/test_probe_and_config.py tests/test_config.py tests/test_pipeline.py tests/test_progress.py`가 통과한다.
 
 ### Task 5: 가드 서버와 MCP 프록시
 
@@ -213,15 +213,15 @@
   - 프록시는 MCP의 `initialize`, `notifications/initialized`, `tools/list`, `tools/call`을 처리한다. `tools/call` 결과는 `{"content": [{"type": "text", "text": <가드 응답 JSON>}], "isError": <outcome이 ok가 아니면 true>}`다.
   - `mcp_proxy.MCP_SERVER_NAME = "bbtg-guard"`
 
-- [ ] **Step 1:** `test_proxy.py`를 쓴다. 프록시를 subprocess로 띄우고 stdin/stdout으로 MCP를 말한다.
+- [x] **Step 1:** `test_proxy.py`를 쓴다. 프록시를 subprocess로 띄우고 stdin/stdout으로 MCP를 말한다.
   - `test_tools_list_matches_policy`: `tools/list`의 이름 집합이 정책의 가드 도구 9개와 같다.
   - `test_tools_call_reaches_guard_and_is_recorded`: `facts` 호출이 `ok`로 돌아오고 호출 기록이 1건 늘어난다.
   - `test_rejection_is_returned_as_tool_error`: spec 없는 대상의 `render`는 `isError`가 참이고 본문에 `has_spec`이 있다.
   - `test_socket_opens_under_a_deep_state_dir`(Review Focus 3): 200자가 넘는 경로를 `state_path`로 줘도 `start()`가 성공한다.
   - `test_proxy_answers_when_guard_is_gone`(Review Focus 4): 서버를 `close()`한 뒤의 `tools/call`이 5초 안에 `isError`로 답한다.
-- [ ] **Step 2:** 실패 확인.
-- [ ] **Step 3:** 구현한다.
-- [ ] **Step 4:** `pytest -q tests/declarative/test_proxy.py`가 통과하고, 테스트가 띄운 프록시 프로세스가 남지 않는다(테스트 픽스처가 PID로 종료하고 확인한다).
+- [x] **Step 2:** 실패 확인.
+- [x] **Step 3:** 구현한다.
+- [x] **Step 4:** `pytest -q tests/declarative/test_proxy.py`가 통과하고, 테스트가 띄운 프록시 프로세스가 남지 않는다(테스트 픽스처가 PID로 종료하고 확인한다).
 
 ### Task 6: 가드 프로필과 세션 모드, 대본 에이전트
 
@@ -256,17 +256,17 @@
 - 기존 `AcpRunner`의 연결·취소·계량 코드를 재사용한다. 필요한 만큼만 공개하거나 인자를 더하고, 기존 `prompt()` 경로의 동작은 바꾸지 않는다.
 - `kiro_command`는 `--agent agentic-bbtg-guard`도 허용한다. 설정의 `tool_profile` enum에는 넣지 않는다(이 프로필은 `run-declarative`만 쓴다).
 
-- [ ] **Step 1:** `scripted_agent.py`를 쓴다.
-- [ ] **Step 2:** `test_session.py`를 쓴다. 가드는 `FakeBackend`와 Task 5의 `GuardServer`를 쓴다(Task 5가 아직 없으면 테스트 안의 최소 대역 소켓 서버를 쓴다).
+- [x] **Step 1:** `scripted_agent.py`를 쓴다.
+- [x] **Step 2:** `test_session.py`를 쓴다. 가드는 `FakeBackend`와 Task 5의 `GuardServer`를 쓴다(Task 5가 아직 없으면 테스트 안의 최소 대역 소켓 서버를 쓴다).
   - `test_guard_calls_do_not_end_the_session`: 가드 도구 3개를 부르는 대본에서 `status == "ended"`, `tool_calls == 3`.
   - `test_mode_mismatch_sends_no_prompt`: `mode_id: "kiro_default"`면 `status == "profile-mismatch"`, `prompts_sent == 0`, `reason`에 두 이름이 있다.
   - `test_extra_tool_sends_no_prompt`: `extra_tools: ["shell"]`이면 `profile-mismatch`이고 `reason`에 `shell`이 있다.
   - `test_non_guard_tool_is_a_violation`: `acp_tool` 단계에서 `status == "violation"`이고 `on_block`이 한 번 불린다.
   - `test_timeout_cancels_and_leaves_no_process`: `hang` 대본과 `timeout_sec=2`에서 `status == "cancelled"`이고 에이전트와 프록시 프로세스가 남지 않는다.
   - `test_prompt_has_no_json_suffix`: 로그에 적힌 프롬프트가 준 `prompt`와 글자 그대로 같다.
-- [ ] **Step 3:** 실패 확인.
-- [ ] **Step 4:** 구현한다.
-- [ ] **Step 5:** `pytest -q tests/declarative/test_session.py tests/test_kiro_adapter.py tests/test_acceptance.py`가 통과한다.
+- [x] **Step 3:** 실패 확인.
+- [x] **Step 4:** 구현한다.
+- [x] **Step 5:** `pytest -q tests/declarative/test_session.py tests/test_kiro_adapter.py tests/test_acceptance.py`가 통과한다.
 
 ### Task 7: 끝에서 끝 수용 테스트 (실패하는 상태로)
 
@@ -288,9 +288,9 @@
 - REQ-020의 프롬프트 검사: 로그의 프롬프트에 가드 도구 이름 둘 이상을 화살표나 "다음에", "then", "먼저"로 잇는 문장이 없다. 정규식 하나로 본다.
 - REQ-028: 실행 중 스냅샷을 훑기 위해 대본의 `hang` 단계 동안 테스트가 스냅샷 디렉터리를 검사한다. `state`, `guard-calls`, `.sock`, 대본 파일 이름이 없어야 한다.
 
-- [ ] **Step 1:** 픽스처와 `e2e_entry.py`를 쓴다.
-- [ ] **Step 2:** 매트릭스의 E2E 테스트 10개를 요구사항명세의 수용기준대로 쓴다.
-- [ ] **Step 3:** 돌려서 전부 실패하는지 확인한다(하위 명령이 없어 종료 코드 2 또는 3).
+- [x] **Step 1:** 픽스처와 `e2e_entry.py`를 쓴다.
+- [x] **Step 2:** 매트릭스의 E2E 테스트 10개를 요구사항명세의 수용기준대로 쓴다.
+- [x] **Step 3:** 돌려서 전부 실패하는지 확인한다(하위 명령이 없어 종료 코드 2 또는 3).
 
 ### Task 8: 실제 도구 백엔드, `run_declarative`, CLI
 
@@ -317,12 +317,12 @@
 - **종료 코드:** `profile-mismatch`는 4, `cancelled`(시간 상한)는 5, 그 밖은 기존 `run()`의 규칙을 따른다.
 - 기존 `run()`과 `run_trigger()`는 고치지 않는다. 공통 준비 부분은 `run_trigger`와 같은 순서로 부르는 새 진입 함수를 만든다.
 
-- [ ] **Step 1:** Review Focus 5의 테스트를 `test_run_finalize.py`에 쓴다.
+- [x] **Step 1:** Review Focus 5의 테스트를 `test_run_finalize.py`에 쓴다. (실제 파일은 `tests/declarative/test_run_unit.py`다. `test_run_finalize.py`는 만들지 않았다.)
   - `test_session_cut_during_run_commits_nothing_half_done`: 대상 A가 통과한 뒤 대상 B의 `run`이 3초 걸리는 대역에서 세션 상한을 B의 `run` 도중에 맞춘다. 끝난 뒤 A는 커밋돼 있고, B는 커밋되지 않고 백로그에 있으며, 마감은 B의 `run`이 끝나거나 중단된 뒤에 시작됐다(호출 기록의 시각으로 확인).
-- [ ] **Step 2:** 실패 확인.
-- [ ] **Step 3:** 구현한다.
-- [ ] **Step 4:** `pytest -q tests/declarative`가 전부 통과한다.
-- [ ] **Step 5:** 요구사항명세 매트릭스의 상태를 실제 결과로 갱신한다.
+- [x] **Step 2:** 실패 확인.
+- [x] **Step 3:** 구현한다.
+- [x] **Step 4:** `pytest -q tests/declarative`가 전부 통과한다.
+- [x] **Step 5:** 요구사항명세 매트릭스의 상태를 실제 결과로 갱신한다. (Task 8에서는 하지 않았고 Task 9의 회귀 결과로 갱신했다.)
 
 ### Task 9: 문서, 회귀, 정리 확인
 
@@ -332,10 +332,10 @@
 - Modify: `README.md`(새 절 "선언형 실행 (`run-declarative`)"), `docs/superpowers/requirements/2026-12-20-declarative-guard-requirements.md`(매트릭스와 Coverage 줄)
 - Create: `docs/declarative/policy.md`(정책 파일 형식, 조건 이름, 도구 추가 방법)
 
-- [ ] **Step 1:** Global Constraints의 환경으로 전체를 돌린다: `pytest -q --ignore=tests/e2e`, `pytest -q tests/e2e`. Task 0의 기준과 비교해 새로 실패한 테스트가 0인지 확인하고 `docs/declarative/baseline-tests.md`에 결과를 덧붙인다.
-- [ ] **Step 2:** 테스트가 띄운 프로세스가 남지 않았는지 확인한다(`ps`에서 `scripted_agent.py`, `mcp_proxy.py`를 이 저장소 경로로 한정해 찾는다. 0건이어야 한다).
-- [ ] **Step 3:** README 절을 쓴다. 내용: 무엇이 다른가(순서를 누가 정하는가), 실행 명령, 정책 파일, 호스트 모드만 지원한다는 제한, 아직 실제 kiro에서 돌리지 않았다는 사실.
-- [ ] **Step 4:** 매트릭스가 대상 29개 모두 green이고 각 테스트 이름이 실제 통과한 테스트와 같은지 대조한다.
+- [x] **Step 1:** Global Constraints의 환경으로 전체를 돌린다: `pytest -q --ignore=tests/e2e`, `pytest -q tests/e2e`. Task 0의 기준과 비교해 새로 실패한 테스트가 0인지 확인하고 `docs/declarative/baseline-tests.md`에 결과를 덧붙인다.
+- [x] **Step 2:** 테스트가 띄운 프로세스가 남지 않았는지 확인한다(`ps`에서 `scripted_agent.py`, `mcp_proxy.py`를 이 저장소 경로로 한정해 찾는다. 0건이어야 한다).
+- [x] **Step 3:** README 절을 쓴다. 내용: 무엇이 다른가(순서를 누가 정하는가), 실행 명령, 정책 파일, 호스트 모드만 지원한다는 제한, 아직 실제 kiro에서 돌리지 않았다는 사실.
+- [x] **Step 4:** 매트릭스가 대상 29개 모두 green이고 각 테스트 이름이 실제 통과한 테스트와 같은지 대조한다.
 
 ## 완료 정의
 
@@ -348,3 +348,7 @@
 
 - 실제 kiro 실행(REQ-023, 설계 7절 3단계). 첫 실행에서 MCP 도구 호출의 알림 모양을 확인하고 `is_guard_call`을 맞춘다.
 - 에이전트 컨테이너 모드의 통로.
+
+## 실행 결과
+
+Task 0~9를 2026-12-20에 실행했다. 코드와 테스트는 커밋 `66cbd75`(가드 본체, 서버와 프록시, 세션 모드, 게이트 분리, 탐침), `8d5b2d5`(끝에서 끝 수용 테스트, 가드 호출 판정 강화), `85a2009`(`run-declarative` 명령과 실제 도구 백엔드, 에이전트 글 검사, 탐침 헤더 허용 목록)에 있고, Task 9의 문서 변경은 아직 커밋하지 않았다. 커밋 `85a2009`에서 `pytest -q --ignore=tests/e2e`는 3544 passed, 5 failed, 5 skipped, `pytest -q tests/e2e`는 67 passed, 1 failed, 8 skipped, 1 xfailed였고, 실패 6건은 분기 시점(`eba129f`)의 기준 실패 6건과 같아 새 실패는 0건이다(결정 D-18). `tests/declarative`는 358건이 모두 통과했고 요구사항 매트릭스는 29/29 green이다. 테스트가 띄운 프로세스와 임시 디렉터리는 남지 않았다. 계획과 다르게 된 것은 두 가지다. Review Focus 5의 테스트는 `test_run_finalize.py`가 아니라 `tests/declarative/test_run_unit.py`에 있고, Task 8 Step 5(매트릭스 갱신)는 Task 9에서 했다. 구현 중 정한 것은 `docs/declarative/decisions.md`의 D-11~D-30에, 결과 보고는 `docs/declarative/results.md`에 있다. 남은 일은 완료 정의의 마지막 항목인 규격 준수 리뷰와 코드 품질 리뷰의 지적 처리, 그리고 이 계획 밖의 실제 kiro 실행(REQ-023, 사용자 승인 뒤)이다.

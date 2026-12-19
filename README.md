@@ -164,6 +164,143 @@ agentic-bbtg run --repo <checkout> --trigger pr --event event.json \
 
 `validate-config`, `records`, `ledger`, `context` 하위 명령은 아직 껍데기다. 부르면 종료 코드 3으로 끝난다.
 
+## 선언형 실행 (`run-declarative`)
+
+`run-declarative`는 같은 일(REST 블랙박스 테스트 생성)을 다른 방식으로 하는 명령이다. 코드는 `declarative` 브랜치에 있다. 정책 파일에 목표, 제약, 쓸 수 있는 도구와 도구별 조건을 적어 두면, 에이전트가 도구를 어떤 순서로 쓸지 스스로 정한다. 에이전트의 모든 행동은 가드라는 코드를 거치고, 가드는 조건에 맞지 않는 호출을 거부한다. 준비(미러, 설정, 스냅샷, 빌드 환경)와 마감(작업 브랜치 커밋, 기록, 백로그, 비용)은 `run`과 같은 코드를 쓴다.
+
+`run`과 다른 점:
+
+| | `run` | `run-declarative` |
+|---|---|---|
+| 순서를 정하는 쪽 | 파이프라인 코드. 대상마다 "슬롯 값 묻기 → 렌더링 → 게이트"를 코드가 돈다 | 에이전트. 도구 결과를 읽고 다음 호출을 고른다 |
+| 에이전트가 하는 일 | 질문받은 JSON에 답한다 | 가드 도구를 호출하고, 스냅샷 안의 파일을 읽고 검색한다 |
+| 모델 호출 | 계획기와 대상마다 프롬프트를 따로 보낸다 | 실행 전체에 세션 하나, 프롬프트 한 건 |
+| 대상 목록 | 규칙 표가 정하고 계획기가 순서와 범위를 고른다 | 규칙 표가 정한다. 계획기는 부르지 않는다 |
+| 커밋되는 것 | 모든 게이트를 통과한 대상 | 같다. 에이전트가 무엇이라 보고하든 가드가 통과로 기록한 대상만 |
+
+가드가 코드로 강제하는 것:
+
+- 도구별 조건(`when`). 예: 현재 spec을 렌더링하고 검증한 뒤에만 `run`이 허용된다.
+- 상한: 대상당 `run` 횟수, 대상당 `probe-sut` 횟수, 실행당 도구 호출 수.
+- 모든 호출에 사유(`reason`)와 고르지 않은 대안(`alternatives`)이 있어야 한다.
+- 허용이든 거부든 모든 호출을 기록한다.
+- 에이전트가 쓴 글과 도구가 돌려주는 응답은 비밀값 검사를 거친다.
+- `finish`의 `status`(`success`, `partial`, `stopped`)는 대상들의 실제 상태와 맞을 때만 받는다.
+
+에이전트에게는 파일 쓰기, 명령 실행, 가져오기 도구가 없다. kiro 에이전트 프로필(`agentic-bbtg-guard`)이 kiro의 `read`, `grep`, `glob`과 가드 도구만 켠다. 테스트 코드는 가드의 `render`만 만든다.
+
+정책 파일을 쓰는 법은 [docs/declarative/policy.md](docs/declarative/policy.md)에, 구현하면서 정한 것들의 이유는 [docs/declarative/decisions.md](docs/declarative/decisions.md)에 있다.
+
+### 필요한 것
+
+`run`에 필요한 것('설치', '필요한 컨테이너')에 더해 다음이 필요하다.
+
+- 조직 정책이 호스트 모드여야 한다: `runtime.default: kiro`, `containers.allow_host_agent: true`, `containers.agent_image`는 비워 둔다. 하나라도 다르면 시작하지 않고 종료 코드 4로 끝난다.
+- `kiro-cli`가 이 컴퓨터에 설치돼 있어야 한다(`runtime.runners.kiro.command`). 호스트 모드에서는 kiro가 컨테이너 없이 이 컴퓨터에서 돈다.
+- 빌드 이미지(`containers.build_image`)에 `curl`이 있어야 한다. `probe-sut`가 빌드 컨테이너 안에서 `curl`로 SUT에 요청을 보낸다.
+- 시험 서비스(`containers.sut`, `sut.db`, `sut.wiremock`). `run`과 같이, 없으면 생성을 시작하지 않고 종료 코드 4로 끝난다.
+
+조직 정책에서 `run`의 예시와 달라지는 부분:
+
+```yaml
+runtime:
+  default: kiro
+  runners:
+    kiro:
+      command: ["kiro-cli", "acp"]
+containers:
+  allow_host_agent: true        # agent_image는 적지 않는다
+  build_image: registry.example.com/maven-jdk17-curl@sha256:<digest>
+  # proxy_image, sidecar_image, maven_hosts, sut 등은 run과 같다
+```
+
+### 명령
+
+```
+agentic-bbtg run-declarative --repo <checkout> --trigger pr --event event.json \
+  --org-policy org-policy.yaml --run-id pr-7-d1 [--policy <policy.yaml>] \
+  [--remote <url>] [--state-dir <dir>] [--dry-run | --create-pr]
+```
+
+인자는 `run`과 같고 `--policy`가 더 있다.
+
+- `--policy`: 정책 파일(YAML). 주지 않으면 패키지에 든 기본 정책(`src/agentic_bbtg/declarative/policy.yaml`)을 쓴다.
+- `--run-id`: 실행마다 새 id를 쓴다. 같은 id로 다시 돌리는 것은 지원하지 않는다(아래 '알려진 제한').
+- `--resume`: 받기만 하고 아무 일도 하지 않는다.
+
+끝나면 `run`과 같은 결과 JSON 한 줄을 표준 출력에 쓴다. `status`는 `done`, `stopped`, `environment` 가운데 하나다.
+
+종료 코드:
+
+| 코드 | 뜻 |
+|---|---|
+| 0 | 끝남. 다음도 모두 0이다: 에이전트가 `finish`를 `partial`이나 `stopped`로 부름, `finish` 없이 세션이 끝남, 가드 밖 도구가 돌아 세션의 결과를 모두 버림(위반) |
+| 2 | 인자, 이벤트, 설정, 정책 파일이 잘못됨. 에이전트를 시작하지 않는다 |
+| 4 | 환경 문제. 호스트 모드가 아님(컨테이너 모드는 지원하지 않는다), 에이전트 프로필 불일치(세션의 도구 목록이 기대와 다름, 프롬프트는 보내지 않는다), 실행기 실패, git·원장·기록 쓰기 실패, 비밀값 검사에서 막힌 쓰기 |
+| 5 | 세션 시간 상한에 닿아 세션을 취소했거나 예산 상한에 닿음. 그 전에 통과한 대상은 커밋된다 |
+
+### 설정 키
+
+`declarative` 절은 조직 정책에서만 바꿀 수 있다. 저장소의 `agentic-bbtg.yaml`, 환경 변수, 실행 인자로 준 값은 무시되고 설정 변경 기록에 `not-overridable`로 남는다.
+
+| 키 | 기본값 | 뜻 |
+|---|---|---|
+| `declarative.probes_per_target` | 5 | 한 대상에 보낼 수 있는 `probe-sut` 횟수 |
+| `declarative.tool_calls_per_run` | 80 | 한 실행의 가드 도구 호출 수. 거부된 호출도 센다 |
+| `declarative.session_timeout_sec` | 1500 | 에이전트 세션의 시간 상한(초). 실행의 남은 시간이나 예산 예약의 유효 시간이 더 짧으면 그 값을 쓴다 |
+| `declarative.probe_timeout_sec` | 10 | `probe-sut` 요청 한 번의 시간 상한(초) |
+
+대상당 `run` 상한은 기존 키 `limits.regenerate_loop`(기본 3)를 쓴다. 정책 파일의 `limits` 절은 이 값들을 낮추기만 할 수 있다.
+
+### 산출물
+
+- `runs/<run-id>/guard-calls.json`: 기록 ref(`agentic-bbtg/records`)에 쓴다. 가드 도구 호출 전체가 호출 순서대로 들어 있다. 호출마다 시각(`ts`), 도구(`tool`), 대상(`target`), 사유(`reason`), 대안(`alternatives`), 결과(`outcome`: `ok`, `fail`, `rejected`), 도구 응답 요약(`detail`), 거부 사유(`rejection`)가 있다. 스키마는 `src/agentic_bbtg/schemas/guard-calls.json`이다.
+- `runs/<run-id>/gates.json`, `cost.json`, 판단 기록, 백로그, 작업 브랜치 `agentic-bbtg/work/<run-id>`: `run`과 같다.
+- `<state-dir>/guard/acp-tool-updates.jsonl`: 진단용 파일이다. 상태 디렉터리에만 있고 ref에는 올라가지 않는다. 에이전트가 보낸 도구 호출 알림 가운데 읽기·검색이 아닌 것의 모양(종류 `kind`, 제목 `title`, 상태, 키 이름)을 처음 200건까지 한 줄씩 적는다. 도구 인자의 값은 적지 않는다. `<state-dir>`는 `--state-dir`로 준 곳이고, 주지 않으면 `$AGENTIC_BBTG_STATE_DIR/<run-id>`, 그것도 없으면 시스템 임시 디렉터리의 `agentic-bbtg-state/<run-id>`다.
+- `<state-dir>/guard/` 아래에는 가드의 상태 파일(`state.json`), 호출 기록 원본(`calls.jsonl`), 도구 정의(`tools.json`)도 있다. 이 디렉터리는 에이전트가 읽는 스냅샷 밖에 있다.
+
+백로그(`backlog.json`)에는 사유 세 개와 필드 하나가 더해졌다.
+
+| `reason` | 뜻 | 시도 횟수(`attempts`) |
+|---|---|---|
+| `guardrail` | 가드 밖 도구가 돌아 세션의 결과를 모두 버렸다. 모든 대상이 이 사유로 들어간다 | 오르지 않는다 |
+| `attempts-exhausted` | 대상이 `run` 상한을 다 쓰고도 통과하지 못했다 | 오른다(`failed`와 같다) |
+| `agent-deferred` | 에이전트가 `defer`를 불렀다 | 오르지 않는다 |
+
+`note`(선택, 500자까지)는 `agent-deferred` 항목에 에이전트가 적은 사유다. 비밀값 검사에 걸리면 넣지 않는다. 세션 시간 상한으로 끊긴 대상은 기존 사유 `cap`으로, 그 밖에 통과하지 못한 대상은 `failed`로 들어간다.
+
+### 탐침 규칙 (`probe-sut`)
+
+`probe-sut`는 에이전트가 SUT의 실제 응답을 확인하는 도구다. 읽기 요청만 보내도록 다음을 코드로 제한한다.
+
+- 메서드는 `GET`과 `HEAD`뿐이다.
+- `path`는 `/` 하나로 시작하는 경로와 쿼리다. URL이나 `//`로 시작하는 값은 거부한다. 요청은 항상 시험 네트워크의 SUT(`http://sut:<port>`)로 간다.
+- 쿼리에 `_method` 파라미터가 있으면 거부한다(대소문자, 퍼센트 인코딩 무관). 메서드를 바꿔 해석하는 프레임워크가 있기 때문이다.
+- 헤더는 다음 이름만 받는다(대소문자 무관, 이름마다 한 번): `accept`, `accept-language`, `accept-encoding`, `authorization`, `cookie`, `if-none-match`, `if-modified-since`, `user-agent`, `x-request-id`, `x-correlation-id`, `x-api-key`. 목록을 설정으로 넓힐 수 없다. SUT가 다른 헤더를 요구하면 코드(`src/agentic_bbtg/declarative/probe.py`의 `ALLOWED_HEADERS`)를 고쳐야 한다.
+- 응답 본문은 4000자까지 돌려준다. 응답에 비밀값 모양의 글이 있으면 본문을 돌려주지 않고 도구 실패로 답한다.
+- 요청은 빌드 컨테이너 안의 `curl`이 보낸다. 빌드 이미지에 `curl`이 없으면 모든 탐침이 실패한다.
+
+### 알려진 제한
+
+- **호스트 모드만 지원한다.** 에이전트 컨테이너 모드에서는 시작하지 않는다(종료 코드 4). 호스트 모드에서 에이전트의 도구 실행을 막는 것은 도구를 제한한 kiro 프로필과, 프롬프트를 보내기 전에 세션의 도구 목록을 기대값과 비교하는 확인뿐이다.
+- **실제 kiro로 돌린 적이 없다.** 지금까지의 실행은 모두 대본대로 움직이는 가짜 에이전트로 했다. 실제 kiro가 MCP 도구 호출을 알릴 때 쓰는 종류와 제목의 형식을 확인하지 못했다. 코드가 가정한 형식과 다르면 가드 도구 호출이 모두 위반으로 판정돼, 첫 실제 실행이 커밋 0건, 모든 대상 `guardrail` 백로그로 끝날 수 있다. 그때는 `<state-dir>/guard/acp-tool-updates.jsonl`에서 실제 형식을 확인하고 `src/agentic_bbtg/declarative/session.py`의 `is_guard_call`을 맞춘다.
+- **실제 `curl`과 빌드 컨테이너에서 `probe-sut`를 돌린 적이 없다.** 대역으로만 확인했다.
+- **같은 실행 id로 다시 돌릴 수 없다.** 가드 상태는 상태 디렉터리에 남지만 렌더링·검증 결과는 메모리에만 있어 서로 어긋난다. 이것을 막는 검사는 없으므로, 실행마다 새 `--run-id`를 쓴다.
+- **`guardrail`, `agent-deferred` 백로그 항목에는 재시도 상한이 없다.** 시도 횟수가 오르지 않아 야간 실행이 계속 다시 집는다.
+- **계획기를 부르지 않는다.** 대상은 규칙 표의 생성 대상 전부다. 규칙 표의 생성 외 행동(스위트 실행 등)은 건너뛰고 진행 기록에 `skipped`로 남긴다.
+- **크레딧은 세션이 끝나야 안다.** kiro는 사용량을 턴이 끝날 때만 알려 준다. 세션 도중에는 크레딧 초과를 막지 못하고, 도구 호출 수 상한과 세션 시간 상한으로 끊는다. 예산은 세션 전체를 프롬프트 한 건으로 예약한다.
+- **읽기·검색은 가드를 거치지 않는다.** 스냅샷 밖을 가리키면 세션이 위반으로 끝나지만, 읽기·검색에는 사유·대안 기록이 남지 않는다.
+- **횟수 상한은 정책의 `when`에 적혀 있을 때만 걸린다.** `--policy`로 준 정책이 `run`에서 `under_attempt_limit`을, `probe-sut`에서 `under_probe_limit`을 빼면 그 상한이 적용되지 않는다. 기본 정책에는 둘 다 있다([policy.md](docs/declarative/policy.md)의 "주의").
+- REST 대상만 다룬다. `run`의 '아직 연결 안 된 것'은 이 명령에도 그대로 해당한다.
+
+### 테스트
+
+```
+PYTHONPATH=src pytest -q tests/declarative
+```
+
+네트워크, docker, kiro 없이 돈다. `tests/declarative/test_at_guard.py`는 가드만 부르는 수용 테스트이고, `tests/declarative/test_at_e2e.py`는 `agentic-bbtg run-declarative`를 별도 프로세스로 실행하는 수용 테스트다(가짜 에이전트 `tests/declarative/scripted_agent.py`, 로컬 bare git 원격, docker 없는 빌드 대역).
+
 ## git과 gh 인증
 
 - git은 허용 목록에 있는 환경 변수(`PATH`, `HOME`, 로케일, `TZ`, `TMPDIR` 등)만 보고 돈다. `GIT_*` 변수나 토큰 변수는 넘어가지 않는다. 그래서 원격 인증은 `HOME`의 git 설정에 있는 credential helper로 하거나, 원격 주소에 토큰을 넣어서 한다. 오류 메시지에 나오는 주소의 사용자 정보는 지운다.

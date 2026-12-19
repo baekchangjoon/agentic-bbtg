@@ -175,7 +175,7 @@
 - 우선순위: Must
 - 설명: 작업 브랜치에 커밋되는 것은 "현재 spec의 최신 `run`이 게이트를 통과한 대상"의 파일뿐이다. 에이전트의 주장과 무관하다.
 - 수용기준:
-  - Given 가짜 에이전트가 대상 A는 통과시키고 대상 B는 `defer`한 뒤 `finish partial`, When 실행이 끝나면, Then 작업 브랜치에 A의 테스트 파일만 있고 종료 코드 0이다.
+  - Given 가짜 에이전트가 대상 A는 통과시키고 대상 B는 `defer`한 뒤 `finish partial`, When 실행이 끝나면, Then 작업 브랜치에 A의 테스트 파일만 있고 종료 코드 0이다. B는 백로그에 사유 `agent-deferred`로 있고, 에이전트가 적은 글은 `note`에 있다. (D-22)
   - Given 가짜 에이전트가 대상을 통과시킨 뒤 `edit-spec`만 하고 세션을 끝냄(`finish` 없음), When 실행이 끝나면, Then 그 대상은 커밋되지 않는다.
 - 검증 레벨: E2E scripted-agent
 
@@ -199,9 +199,9 @@
 ### REQ-022 — 상한 도달 뒤 멈춘다
 - 유형: Functional
 - 우선순위: Must
-- 설명: 대상이 `run` 상한을 다 쓰고도 통과하지 못하면 `stopped`(또는 다른 대상이 통과했으면 `partial`)로 끝나고, 그 대상은 백로그에 사유와 함께 남는다.
+- 설명: 대상이 `run` 상한을 다 쓰고도 통과하지 못하면 `stopped`(또는 다른 대상이 통과했으면 `partial`)로 끝나고, 그 대상은 백로그에 사유 `attempts-exhausted`로 남는다. (D-22로 변경: 백로그 사유는 고정 값이다. 선언형 실행이 더하는 값은 `guardrail`, `attempts-exhausted`, `agent-deferred` 세 개이고, 에이전트가 `defer`에 적은 글은 사유가 아니라 선택 필드 `note`에 500자까지 들어간다.)
 - 수용기준:
-  - Given `run`이 세 번 모두 실패하는 대상 하나와 그 대본, When `run-declarative`를 실행하면, Then 종료 코드 0, 커밋 0건, 백로그에 그 대상과 사유가 있다.
+  - Given `run`이 세 번 모두 실패하는 대상 하나와 그 대본, When `run-declarative`를 실행하면, Then 종료 코드 0, 커밋 0건, 백로그에 그 대상이 사유 `attempts-exhausted`로 있다. (D-22)
 - 검증 레벨: E2E scripted-agent
 
 ### REQ-023 — 실제 kiro에서 가드 밖 도구 호출이 없다
@@ -274,38 +274,48 @@
 
 | REQ-ID | 요구사항 | 수용 테스트 | Level | Status |
 |--------|----------|-------------|-------|--------|
-| REQ-001 | 정책 파일에 순서가 없다 | tests/declarative/test_at_guard.py::test_req001_policy_has_no_order | guard | 🔴 planned |
-| REQ-002 | 모르는 조건 이름 거부 | tests/declarative/test_at_e2e.py::test_req002_unknown_condition_stops_before_prompt | E2E | 🔴 planned |
-| REQ-003 | 조직 정책보다 엄격하게만 | tests/declarative/test_at_guard.py::test_req003_policy_only_tightens | guard | 🔴 planned |
-| REQ-004 | 도구 조건 거짓이면 거부 | tests/declarative/test_at_guard.py::test_req004_unmet_condition_rejected | guard | 🔴 planned |
-| REQ-005 | 상태에 따라 허용 도구가 다름 | tests/declarative/test_at_guard.py::test_req005_allowed_tools_follow_state | guard | 🔴 planned |
-| REQ-006 | 사유·대안 필수 | tests/declarative/test_at_guard.py::test_req006_reason_and_alternatives_required | guard | 🔴 planned |
-| REQ-007 | 대상당 run 상한 | tests/declarative/test_at_guard.py::test_req007_run_limit | guard | 🔴 planned |
-| REQ-008 | 대상당 probe 상한 | tests/declarative/test_at_guard.py::test_req008_probe_limit | guard | 🔴 planned |
-| REQ-009 | 실행당 도구 호출 상한 | tests/declarative/test_at_guard.py::test_req009_tool_call_limit | guard | 🔴 planned |
-| REQ-010 | 목록 밖 대상 거부 | tests/declarative/test_at_guard.py::test_req010_unknown_or_deferred_target_rejected | guard | 🔴 planned |
-| REQ-011 | probe-sut는 읽기 요청만 | tests/declarative/test_at_guard.py::test_req011_probe_is_read_only | guard | 🔴 planned |
-| REQ-012 | spec 스키마 검사 | tests/declarative/test_at_guard.py::test_req012_spec_schema_checked | guard | 🔴 planned |
-| REQ-013 | run 실패의 기대값 대 실제값 | tests/declarative/test_at_guard.py::test_req013_run_failure_reports_expected_vs_actual | guard | 🔴 planned |
-| REQ-014 | finish success 조건 | tests/declarative/test_at_guard.py::test_req014_finish_success_conditions | guard | 🔴 planned |
-| REQ-015 | finish partial·stopped 조건 | tests/declarative/test_at_guard.py::test_req015_finish_partial_and_stopped_conditions | guard | 🔴 planned |
-| REQ-016 | 종료 뒤 호출 거부 | tests/declarative/test_at_guard.py::test_req016_calls_after_finish_rejected | guard | 🔴 planned |
-| REQ-017 | 모든 호출 기록 | tests/declarative/test_at_guard.py::test_req017_every_call_recorded | guard | 🔴 planned |
-| REQ-018 | 동시 호출 직렬 처리 | tests/declarative/test_at_guard.py::test_req018_concurrent_calls_serialized | guard | 🔴 planned |
-| REQ-019 | 게이트 통과 대상만 커밋 | tests/declarative/test_at_e2e.py::test_req019_only_gated_targets_committed | E2E | 🔴 planned |
-| REQ-020 | 정상 경로 | tests/declarative/test_at_e2e.py::test_req020_happy_path | E2E | 🔴 planned |
-| REQ-021 | 실패 뒤 복구 | tests/declarative/test_at_e2e.py::test_req021_recover_after_failure | E2E | 🔴 planned |
-| REQ-022 | 상한 도달 뒤 멈춤 | tests/declarative/test_at_e2e.py::test_req022_stops_at_run_limit | E2E | 🔴 planned |
-| REQ-023 | 실제 kiro에서 가드 밖 호출 0 | tests/declarative/test_at_live.py::test_req023_live_kiro_petclinic | E2E live | 🔵 deferred (크레딧, 사용자 승인 뒤) |
-| REQ-024 | 프로필이 어긋나면 중단 | tests/declarative/test_at_e2e.py::test_req024_profile_fallback_stops | E2E | 🔴 planned |
-| REQ-025 | 가드 밖 도구 호출은 턴을 버림 | tests/declarative/test_at_e2e.py::test_req025_non_guard_tool_drops_turn | E2E | 🔴 planned |
-| REQ-026 | 세션이 끊겨도 마감 | tests/declarative/test_at_e2e.py::test_req026_finalizes_after_cut_session | E2E | 🔴 planned |
-| REQ-027 | 기존 run 명령 회귀 없음 | 기존 스위트 (`tests/`, `tests/e2e`) | 회귀 | 🔴 planned |
-| REQ-028 | 가드 상태는 스냅샷 밖 | tests/declarative/test_at_e2e.py::test_req028_guard_state_outside_snapshot | E2E | 🔴 planned |
-| REQ-029 | probe-sut 응답 비밀값 검사 | tests/declarative/test_at_guard.py::test_req029_probe_response_secret_scanned | guard | 🔴 planned |
-| REQ-030 | 컨테이너 모드 거부 | tests/declarative/test_at_e2e.py::test_req030_container_mode_refused | E2E | 🔴 planned |
+| REQ-001 | 정책 파일에 순서가 없다 | tests/declarative/test_at_guard.py::test_req001_policy_has_no_order | guard | 🟢 green |
+| REQ-002 | 모르는 조건 이름 거부 | tests/declarative/test_at_e2e.py::test_req002_unknown_condition_stops_before_prompt | E2E | 🟢 green |
+| REQ-003 | 조직 정책보다 엄격하게만 | tests/declarative/test_at_guard.py::test_req003_policy_only_tightens | guard | 🟢 green |
+| REQ-004 | 도구 조건 거짓이면 거부 | tests/declarative/test_at_guard.py::test_req004_unmet_condition_rejected | guard | 🟢 green |
+| REQ-005 | 상태에 따라 허용 도구가 다름 | tests/declarative/test_at_guard.py::test_req005_allowed_tools_follow_state | guard | 🟢 green |
+| REQ-006 | 사유·대안 필수 | tests/declarative/test_at_guard.py::test_req006_reason_and_alternatives_required | guard | 🟢 green |
+| REQ-007 | 대상당 run 상한 | tests/declarative/test_at_guard.py::test_req007_run_limit | guard | 🟢 green |
+| REQ-008 | 대상당 probe 상한 | tests/declarative/test_at_guard.py::test_req008_probe_limit | guard | 🟢 green |
+| REQ-009 | 실행당 도구 호출 상한 | tests/declarative/test_at_guard.py::test_req009_tool_call_limit | guard | 🟢 green |
+| REQ-010 | 목록 밖 대상 거부 | tests/declarative/test_at_guard.py::test_req010_unknown_or_deferred_target_rejected | guard | 🟢 green |
+| REQ-011 | probe-sut는 읽기 요청만 | tests/declarative/test_at_guard.py::test_req011_probe_is_read_only | guard | 🟢 green |
+| REQ-012 | spec 스키마 검사 | tests/declarative/test_at_guard.py::test_req012_spec_schema_checked | guard | 🟢 green |
+| REQ-013 | run 실패의 기대값 대 실제값 | tests/declarative/test_at_guard.py::test_req013_run_failure_reports_expected_vs_actual | guard | 🟢 green |
+| REQ-014 | finish success 조건 | tests/declarative/test_at_guard.py::test_req014_finish_success_conditions | guard | 🟢 green |
+| REQ-015 | finish partial·stopped 조건 | tests/declarative/test_at_guard.py::test_req015_finish_partial_and_stopped_conditions | guard | 🟢 green |
+| REQ-016 | 종료 뒤 호출 거부 | tests/declarative/test_at_guard.py::test_req016_calls_after_finish_rejected | guard | 🟢 green |
+| REQ-017 | 모든 호출 기록 | tests/declarative/test_at_guard.py::test_req017_every_call_recorded | guard | 🟢 green |
+| REQ-018 | 동시 호출 직렬 처리 | tests/declarative/test_at_guard.py::test_req018_concurrent_calls_serialized | guard | 🟢 green |
+| REQ-019 | 게이트 통과 대상만 커밋 | tests/declarative/test_at_e2e.py::test_req019_only_gated_targets_committed | E2E | 🟢 green |
+| REQ-020 | 정상 경로 | tests/declarative/test_at_e2e.py::test_req020_happy_path | E2E | 🟢 green |
+| REQ-021 | 실패 뒤 복구 | tests/declarative/test_at_e2e.py::test_req021_recover_after_failure | E2E | 🟢 green |
+| REQ-022 | 상한 도달 뒤 멈춤 | tests/declarative/test_at_e2e.py::test_req022_stops_at_run_limit | E2E | 🟢 green |
+| REQ-023 | 실제 kiro에서 가드 밖 호출 0 | tests/declarative/test_at_live.py::test_req023_live_kiro_petclinic (아직 작성하지 않음) | E2E live | 🔵 deferred (크레딧, 사용자 승인 뒤) |
+| REQ-024 | 프로필이 어긋나면 중단 | tests/declarative/test_at_e2e.py::test_req024_profile_fallback_stops | E2E | 🟢 green |
+| REQ-025 | 가드 밖 도구 호출은 턴을 버림 | tests/declarative/test_at_e2e.py::test_req025_non_guard_tool_drops_turn | E2E | 🟢 green |
+| REQ-026 | 세션이 끊겨도 마감 | tests/declarative/test_at_e2e.py::test_req026_finalizes_after_cut_session | E2E | 🟢 green |
+| REQ-027 | 기존 run 명령 회귀 없음 | 기존 스위트 (`tests/`, `tests/e2e`) | 회귀 | 🟢 green [^baseline] |
+| REQ-028 | 가드 상태는 스냅샷 밖 | tests/declarative/test_at_e2e.py::test_req028_guard_state_outside_snapshot | E2E | 🟢 green |
+| REQ-029 | probe-sut 응답 비밀값 검사 | tests/declarative/test_at_guard.py::test_req029_probe_response_secret_scanned | guard | 🟢 green |
+| REQ-030 | 컨테이너 모드 거부 | tests/declarative/test_at_e2e.py::test_req030_container_mode_refused | E2E | 🟢 green |
 
-Coverage: 0/29 green (0%) — target 100% (대상: Must 29개. 제외: REQ-023 Should 1건 deferred(🔵), 크레딧을 쓰므로 구현 완료 뒤 사용자 승인을 받아 실행)
+Coverage: 29/29 green (100%) — target 100% (대상: Must 29개. 제외: REQ-023 Should 1건 deferred(🔵), 크레딧을 쓰므로 구현 완료 뒤 사용자 승인을 받아 실행)
+
+상태의 근거(2026-12-20, 커밋 `85a2009`, macOS, Python 3.12.13):
+
+- 실행 환경은 `docs/declarative/baseline-tests.md`와 같다: `env -u SECRETARY_ROOT GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 PYTHONPATH=src .venv/bin/pytest …`.
+- `pytest -q --ignore=tests/e2e`: 3544 passed, 5 failed, 5 skipped, 28 deselected (1214초). `tests/declarative`의 358건은 이 묶음에 들어 있고 실패가 없다.
+- `pytest -q tests/e2e`: 67 passed, 1 failed, 8 skipped, 77 deselected, 1 xfailed (142초).
+- 수용 테스트 28개(`tests/declarative/test_at_guard.py` 18개, `tests/declarative/test_at_e2e.py` 10개)는 `pytest -v`로 따로 한 번 더 돌려 이름별로 통과를 확인했다(28 passed). 매트릭스의 테스트 이름 28개는 실제 테스트 이름과 모두 같다.
+- kiro-cli와 docker는 실행하지 않았다. `docker`, `semgrep`, `kiro`, `bbtg`, `maven` 표시가 붙은 테스트는 기본 설정대로 빠졌다(deselected).
+
+[^baseline]: REQ-027의 판정 기준은 결정 D-18이다: 분기 시점(`eba129f`)에 이 Mac에서 이미 실패하던 6건 말고 새 실패가 없으면 통과다. 이번 실행에서 실패한 6건은 그 6건과 같다. `tests/test_snapshot.py::test_bypass_attempt_is_blocked[more-agent-configs]`, `tests/test_acceptance.py::test_criterion_2_every_bypass_attempt_is_blocked`, `tests/test_kiro_adapter.py::test_cancel_then_kill_process_group`, `tests/test_snapshot.py::test_partial_clone_never_fetches`, `tests/test_snapshot.py::test_cat_file_errors_are_surfaced`, `tests/e2e/test_harness_selftest.py::test_invariants_pass_on_a_clean_run_and_catch_violations`. 원인은 모두 이 기기의 환경(대소문자를 구분하지 않는 파일 시스템, `/proc` 없음, git 오류 문구, 전역 git 훅)이고 `docs/declarative/baseline-tests.md`에 적혀 있다. 따라서 "분기 시점에 통과하던 테스트가 모두 통과한다"는 이 기기에서 확인했고, 이 6건이 Linux CI에서 통과하는지는 확인하지 않았다.
 
 ## 설계 문서와의 대응
 

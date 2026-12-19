@@ -104,3 +104,16 @@ docker 컨테이너는 띄우지 않았다.
 - 실패 6건은 모두 macOS, 이 기기의 git 버전, 전역 git 훅 때문이며 제품 코드의 결함으로 보이는 것은 없다. Linux CI에서는 결과가 다를 수 있다.
 - 6번은 하네스가 `GIT_CONFIG_GLOBAL`을 지우기 때문에 생긴다. 같은 하네스를 쓰는 새 테스트(`tests/declarative/` 포함)가 임시 저장소에서 브랜치를 체크아웃하고 `git add -A`를 하면 같은 파일이 섞여 들어갈 수 있다.
 - 전체 출력은 기준 worktree의 `.baseline-out/`(추적하지 않음)에 있다: `unit.txt`, `e2e.txt`, `rerun-unit.txt`, `rerun-e2e.txt`.
+
+## 구현 뒤 비교 (2026-12-20, 커밋 `85a2009`)
+
+선언형 변형을 구현한 뒤 같은 환경 변수와 같은 인터프리터로 본 체크아웃(`/Users/changjoonbaek/agentic-bbtg-declarative`)에서 두 묶음을 다시 돌렸다. 요약 옵션은 `-rf`만 썼다.
+
+| 묶음 | passed | failed | skipped | deselected | xfailed | 걸린 시간 | 기준 대비 |
+|---|---|---|---|---|---|---|---|
+| `--ignore=tests/e2e` | 3544 | 5 | 5 | 28 | 0 | 1214.13초 (20분 14초) | passed +360. `tests/declarative` 358건과 새 스키마 때문에 늘어난 기존 파라미터 테스트 2건 |
+| `tests/e2e` | 67 | 1 | 8 | 77 | 1 | 141.90초 (2분 22초) | passed +2. `test_harness_selftest.py::test_minimal_instances_are_valid`가 스키마마다 한 건이고 스키마가 2개 늘었다(20건 → 22건) |
+
+실패한 테스트는 6건이고 위 "실패한 테스트 (6건)" 표의 6건과 id가 모두 같다. 새로 실패한 테스트는 0건이다(결정 D-18의 기준 충족).
+
+끝난 뒤 `ps`에서 `scripted_agent`, `mcp_proxy`, `e2e_entry`, `fake_acp_agent`를 찾았고 0건이었다. `/tmp`, `/private/tmp`, `$TMPDIR` 바로 아래에 `abg-*`, `abt-*`, `agentic-bbtg-guard-*` 디렉터리도 0건이었다. 같은 시간에 다른 작업자(코드 리뷰)가 `tests/declarative`를 따로 돌리고 있었으므로 걸린 시간은 참고값이다.
