@@ -66,14 +66,17 @@ _NAME_CAP = 60    # characters of a tool or mode name kept in a reason
 _MAX_NAMES = 40   # names kept in a reason
 _MAX_DEPTH = 5
 
-# How a tool call may name the guard server next to a tool: "bbtg-guard/facts",
-# "@bbtg-guard/facts", "mcp:bbtg-guard/facts", "bbtg-guard___facts", ...
-_NAME_CHAR = r"[A-Za-z0-9_-]"
-_GUARD_REF = re.compile(
-    rf"(?<!{_NAME_CHAR})(?:mcp:)?{re.escape(kiro.GUARD_MCP_SERVER)}"
+# How a tool call's title may name the guard server and one tool, and nothing
+# else: "bbtg-guard/facts", "@bbtg-guard/facts", "mcp:bbtg-guard/facts",
+# "bbtg-guard___facts", ... The tool part is checked against the guard tools.
+_GUARD_TITLE = re.compile(
+    rf"(?:@|mcp:)?{re.escape(kiro.GUARD_MCP_SERVER)}"
     rf"(?:/|___|__|::|:|\.)([A-Za-z0-9][A-Za-z0-9_-]*)")
 _SERVER_KEYS = ("server", "serverName", "server_name", "mcpServer", "mcp_server")
 _TOOL_KEYS = ("tool", "toolName", "tool_name", "name")
+# ACP tool kinds that say the tool itself changes or reaches something. A guard
+# tool is an MCP tool; a call that shows one of these kinds is not taken for one.
+_DIRECT_EFFECT_KINDS = frozenset({"execute", "edit", "delete", "move", "fetch"})
 _MAX_TITLE = 500
 
 
@@ -98,32 +101,58 @@ class SessionResult:
 
 
 def is_guard_call(update: Mapping, guard_tools: Sequence[str]) -> bool:
-    """Whether a tool call (``title``, ``rawInput``, ``_meta`` as the session
-    updates showed them) is a call of one guard tool of the guard's MCP server.
+    """Whether a tool call (``kind``, ``title``, ``_meta`` as the session updates
+    showed them) is a call of one guard tool of the guard's MCP server.
 
-    How real kiro reports an MCP tool call is not measured yet (no prompt was
-    ever sent with the guard profile), so this one function holds the guess:
+    A call of any kind but read and search is allowed when this says yes, so
+    nothing the agent writes freely may decide it:
 
-    * the ``title`` names the server right before one tool
-      (``bbtg-guard/<tool>``, also with ``@`` or ``mcp:`` in front and ``___``,
-      ``__``, ``:``, ``::`` or ``.`` between), every such pair in the title names
-      a guard tool, or
-    * the update itself, its ``_meta`` or its ``rawInput`` holds the server name
-      under one of ``server``/``serverName``/``server_name``/``mcpServer``/
-      ``mcp_server`` and a guard tool under one of ``tool``/``toolName``/
-      ``tool_name``/``name``.
+    * ``rawInput`` (the tool's arguments, chosen by the agent) is never read,
+      at any depth, for the server or the tool.
+    * ``kind`` ``execute``, ``edit``, ``delete``, ``move`` or ``fetch``: never a
+      guard call, whatever the title or ``_meta`` say. No kind, ``other``,
+      ``think`` or a kind not known here leaves the answer to the two rules
+      below. (``read`` and ``search`` are judged before this is asked.)
+    * the whole ``title`` (without surrounding blanks) is one reference and
+      nothing else: an optional ``@`` or ``mcp:``, the server name, one of
+      ``/``, ``___``, ``__``, ``::``, ``:``, ``.``, and a name in
+      ``guard_tools``. A title with any other text around it does not count.
+    * or the update's own top-level fields, or its ``_meta`` object, hold a
+      server under ``server``/``serverName``/``server_name``/``mcpServer``/
+      ``mcp_server`` and a tool under ``tool``/``toolName``/``tool_name``/
+      ``name``; every such key present there must equal the guard server, or
+      be a name in ``guard_tools``. Objects nested deeper are not read.
 
-    A tool name alone, or the server name alone, is not enough; text inside
-    other ``rawInput`` values is never read."""
+    A tool name alone, or the server name alone, is not enough.
+
+    Not verified against real kiro (no prompt was ever sent with the guard
+    profile), so these are guesses that the first real session must confirm:
+
+    * the title kiro gives an MCP tool call. If it is not exactly one
+      reference (say ``Running @bbtg-guard/facts``), every guard call ends the
+      session as a violation: the rule fails closed, it does not let a call by.
+    * the ``kind`` kiro gives an MCP tool call (``other`` is assumed). If kiro
+      reports one of the five kinds above for a guard tool, the same happens.
+    * whether kiro puts the server and tool in ``_meta`` or in top-level
+      fields at all, and under which keys. The runner hands the judge only
+      ``title``, ``locations`` and ``rawInput`` of a call today
+      (``AcpRunner``), so this second source is not reached in a real session
+      until the runner keeps ``_meta`` too.
+    * whether the title is the runtime's own text. ACP lets the agent side
+      write it; the rule assumes kiro builds an MCP call's title from the
+      server and tool it really called."""
     if not isinstance(update, Mapping):
+        return False
+    kind = update.get("kind")
+    if isinstance(kind, str) and kind in _DIRECT_EFFECT_KINDS:
         return False
     names = {name for name in guard_tools if isinstance(name, str) and name}
     title = update.get("title")
     if isinstance(title, str) and len(title) <= _MAX_TITLE:
-        referred = _GUARD_REF.findall(title)
-        if referred and all(tool in names for tool in referred):
+        exact = _GUARD_TITLE.fullmatch(title.strip())
+        if exact is not None and exact.group(1) in names:
             return True
-    for holder in (update, update.get("_meta"), update.get("rawInput")):
+    for holder in (update, update.get("_meta")):  # never rawInput: the agent writes it
         if not isinstance(holder, Mapping):
             continue
         servers = [holder[key] for key in _SERVER_KEYS if key in holder]

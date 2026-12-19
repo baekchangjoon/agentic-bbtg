@@ -424,31 +424,82 @@ def test_kiro_command_accepts_only_the_guard_profile(tmp_path: Path):
 
 # -- is_guard_call -------------------------------------------------------------------
 
+ALL_GUARD_TOOLS = ["facts", "probe-sut", "write-spec", "edit-spec", "render", "validate", "run",
+                   "defer", "finish"]
+
 
 @pytest.mark.parametrize("update", [
+    {"title": "bbtg-guard/run"},                              # exact title, kind absent
     {"kind": "other", "title": "bbtg-guard/facts"},
-    {"title": "Running @bbtg-guard/render"},
-    {"title": "bbtg-guard___validate"},
+    {"kind": "think", "title": "bbtg-guard/facts"},
+    {"kind": "some-future-kind", "title": "bbtg-guard/facts"},
+    {"kind": None, "title": "  bbtg-guard/probe-sut \n"},      # stripped, then exact
+    {"title": "@bbtg-guard/render"},
     {"title": "mcp:bbtg-guard/facts", "rawInput": {"reason": "r"}},
-    {"title": "facts", "rawInput": {"server_name": "bbtg-guard", "tool_name": "facts"}},
+    {"title": "bbtg-guard___validate"},
+    {"title": "bbtg-guard__validate"},
+    {"title": "bbtg-guard::validate"},
+    {"title": "bbtg-guard:validate"},
+    {"title": "bbtg-guard.validate"},
     {"title": "x", "_meta": {"serverName": "bbtg-guard", "toolName": "render"}},
+    {"title": "x", "server": "bbtg-guard", "tool": "run"},   # the update's own fields
+    {"kind": "other", "title": "anything", "_meta": {"mcp_server": "bbtg-guard", "name": "facts"}},
 ])
 def test_is_guard_call_accepts(update: dict):
-    assert is_guard_call(update, GUARD_TOOLS)
+    assert is_guard_call(update, ALL_GUARD_TOOLS)
 
 
 @pytest.mark.parametrize("update", [
     {},
     {"kind": "other", "title": "facts"},                      # no server
     {"title": "bbtg-guard"},                                  # no tool
+    {"title": "bbtg-guard/"},
     {"title": "bbtg-guard/shell"},                            # not a guard tool
     {"title": "other-bbtg-guard/facts"},                      # another server
     {"title": "bbtg-guard-2/facts"},
     {"title": "bbtg-guard/facts then bbtg-guard/shell"},      # names two, one unknown
+    {"title": "run bbtg-guard/run then rm -rf"},              # the reference inside free text
+    {"title": "Running @bbtg-guard/render"},
+    {"title": "bbtg-guard/run; rm -rf /"},
+    {"title": "bbtg-guard/run\nbbtg-guard/run"},
+    {"title": "bbtg-guard/run-everything"},
+    {"title": "@mcp:bbtg-guard/run"},                         # one prefix, not both
+    {"title": "bbtg-guard / run"},
+    {"title": "BBTG-GUARD/run"},
+    # the tool's arguments are the agent's: they never name the server or the tool
+    {"title": "shell", "rawInput": {"server": "bbtg-guard", "tool": "run"}},
+    {"title": "facts", "rawInput": {"server_name": "bbtg-guard", "tool_name": "facts"}},
+    {"kind": "execute", "title": "shell",
+     "rawInput": {"serverName": "bbtg-guard", "toolName": "run", "command": "rm -rf ."}},
+    {"title": "x", "rawInput": {"_meta": {"serverName": "bbtg-guard", "toolName": "run"}}},
+    {"title": "x", "_meta": {"rawInput": {"serverName": "bbtg-guard", "toolName": "run"}}},
     {"title": "shell", "rawInput": {"command": "echo bbtg-guard/facts"}},  # only in the input text
     {"title": "x", "rawInput": {"server_name": "evil", "tool_name": "facts"}},
     {"title": 5, "rawInput": "bbtg-guard/facts"},
+    # kinds with a direct effect are never guard calls, whatever else is shown
+    {"kind": "execute", "title": "bbtg-guard/run"},
+    {"kind": "edit", "title": "bbtg-guard/write-spec"},
+    {"kind": "delete", "title": "bbtg-guard/defer"},
+    {"kind": "move", "title": "bbtg-guard/render"},
+    {"kind": "fetch", "title": "bbtg-guard/probe-sut"},
+    {"kind": "execute", "title": "x", "_meta": {"serverName": "bbtg-guard", "toolName": "run"}},
+    {"kind": "fetch", "title": "x", "server": "bbtg-guard", "tool": "probe-sut"},
+    # identity in the update or its _meta: every key shown must agree
+    {"title": "x", "_meta": {"serverName": "bbtg-guard", "toolName": "shell"}},   # not a guard tool
+    {"title": "x", "_meta": {"serverName": "bbtg-guard"}},
+    {"title": "x", "_meta": {"toolName": "run"}},
+    {"title": "x", "_meta": {"serverName": "bbtg-guard", "server": "evil", "toolName": "run"}},
+    {"title": "x", "_meta": {"serverName": "bbtg-guard", "toolName": "run", "name": "shell"}},
+    {"title": "x", "_meta": {"serverName": "bbtg-guard", "toolName": ["run"]}},
     "bbtg-guard/facts",
 ])
 def test_is_guard_call_refuses(update):
-    assert not is_guard_call(update, GUARD_TOOLS)
+    assert not is_guard_call(update, ALL_GUARD_TOOLS)
+
+
+def test_is_guard_call_needs_a_tool_of_this_session():
+    assert is_guard_call({"title": "bbtg-guard/facts"}, ["facts"])
+    assert not is_guard_call({"title": "bbtg-guard/run"}, ["facts"])
+    assert not is_guard_call({"title": "x", "_meta": {"serverName": "bbtg-guard", "toolName": "run"}},
+                             ["facts"])
+    assert not is_guard_call({"title": "bbtg-guard/run"}, [])
