@@ -43,7 +43,13 @@ Modes (one per process):
 * ``unasked-tools``: reports each tool call of ``--tools`` (a JSON list of
   objects with ``kind``, ``locations``, ``rawInput``; ``kind`` may be left out)
   as run without asking (``in_progress`` then ``completed``), as kiro-cli 2.37.1
-  does for its read and search tools, then answers.
+  does for its read and search tools, then answers. A tool may script its own
+  sequence: ``id`` (the tool call id; ``null`` sends none; the same id twice
+  reuses it) and ``steps``, a list of updates, the first sent as
+  ``tool_call`` with the tool's fields and the rest as ``tool_call_update``
+  (a step's own ``sessionUpdate`` or ``toolCallId`` wins; ``"status": null``
+  sends no status; ``{"permission": true}`` asks
+  ``session/request_permission`` for the tool as shown so far).
 
 ``--init-delay`` and ``--session-delay`` hold the answers to ``initialize`` and
 ``session/new`` for that many seconds. ``--metering-messages`` sends the turn's
@@ -136,6 +142,42 @@ def ask_permission(sid: str, call_id: str, kind: str, path: str | None,
     update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": call_id,
                  "status": "completed" if allowed else "failed"})
     return allowed
+
+
+def run_tool_steps(sid: str, i: int, tool: dict) -> None:
+    """Send one ``unasked-tools`` tool call as scripted (see the module notes)."""
+    tool = dict(tool)
+    steps = tool.pop("steps", None)
+    call_id = tool.pop("id", f"u{i}")
+    if steps is None:
+        steps = [{"status": "in_progress"}, {"status": "completed"}]
+    shown = {"title": f"tool {i}", **tool}
+    for j, step in enumerate(steps):
+        step = dict(step)
+        if step.pop("permission", False):
+            call = dict(shown)
+            if call_id is not None:
+                call["toolCallId"] = call_id
+            call_client("session/request_permission", {
+                "sessionId": sid, "toolCall": call,
+                "options": [{"optionId": "allow-once", "name": "Allow", "kind": "allow_once"},
+                            {"optionId": "reject-once", "name": "Reject",
+                             "kind": "reject_once"}]})
+            continue
+        msg = {"sessionUpdate": step.pop("sessionUpdate",
+                                         "tool_call" if j == 0 else "tool_call_update")}
+        cid = step.pop("toolCallId", call_id)
+        if cid is not None:
+            msg["toolCallId"] = cid
+        if j == 0:
+            msg.update(shown)
+        msg.update(step)
+        for key in ("kind", "locations", "rawInput"):
+            if key in step:
+                shown[key] = step[key]
+        if msg.get("status", "") is None:
+            del msg["status"]
+        update(sid, msg)
 
 
 def metering(sid: str, mid_turn: bool) -> None:
@@ -242,10 +284,7 @@ def handle_prompt(m: dict) -> None:
             if cancelled.is_set():
                 send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "cancelled"}})
                 return
-            update(sid, {"sessionUpdate": "tool_call", "toolCallId": f"u{i}",
-                         "title": f"tool {i}", "status": "in_progress", **tool})
-            update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": f"u{i}",
-                         "status": "completed"})
+            run_tool_steps(sid, i, tool)
             time.sleep(0.02)
         finish(m, sid, args.answer)
     elif mode == "execute-cmd":

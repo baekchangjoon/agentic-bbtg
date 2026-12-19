@@ -31,14 +31,23 @@ JSON; the orchestrator never relies on the runtime's own settings.
   run some tools without ``session/request_permission`` (kiro-cli 2.37.1 runs
   its ``read`` and ``search`` tools so). They cannot be refused (the container
   is the defence there), so they are judged from the session updates: a read
-  whose visible paths (``locations`` and path keys in ``rawInput``) lie outside
-  the snapshot, or which shows none; a search whose ``rawInput`` is not shown,
+  whose ``locations``/``rawInput`` fail the strict read shape of a permission
+  request (unknown key or mode, ``image_paths``, ``uri``, ``directory``...;
+  only a text ``summary`` is allowed beside it), whose paths lie outside the
+  snapshot, or which shows none; a search whose ``rawInput`` is not shown,
   holds a key other than :data:`SEARCH_KEYS`, whose ``path`` (the session's
   ``cwd`` when left out) or a ``locations`` path lies outside, or whose
-  ``include`` glob is absolute, starts at ``~`` or holds ``..``; and any other
-  kind (edit, execute, fetch, delete, move, think, other, unknown or no kind)
-  run without asking at all. Each is guardrail-block material and drops the
-  turn (fail closed).
+  ``include`` glob is rooted (``/``, ``~`` or a drive at its start or after
+  ``{ , ( | @ ! +``) or holds ``..``; and any other kind (edit, execute,
+  fetch, delete, move, think, other, unknown or no kind) run without asking at
+  all. A call counts as run without asking when no permission request settled
+  it, or when a later update shows another kind or input than its permission
+  request did. It is judged on every revision of its kind and input once any
+  update shows it ran (any status but ``pending``, ``failed`` included, or
+  output with no status), whole at a final status, and whole at the end of the
+  turn whatever status it reached; a reused call id is judged again. A tool
+  update with no usable ``toolCallId`` is recorded too. Each is
+  guardrail-block material and drops the turn (fail closed).
 * **Snapshot required.** Every prompt is judged against a snapshot: the
   runner's fixed ``policy`` or the request's ``snapshot_dir``. With neither,
   :meth:`AcpRunner.prompt` raises :class:`RunnerError` before it opens a
@@ -210,7 +219,18 @@ UNASKED_READ_KINDS = frozenset({"read", "search"})
 # rawInput keys of a search run without asking (kiro-cli 2.37.1 grep); any other
 # key drops the turn.
 SEARCH_KEYS = frozenset({"pattern", "path", "include", "output_mode", "max_total_lines"})
-_GLOB_ROOTED = re.compile(r"(?:^|[{,])\s*(?:[/~\\]|[A-Za-z]:)")
+# Top-level rawInput keys an unasked read may carry beside its operations, as
+# text only (the Q CLI / kiro fs_read ``summary``: a description, not a path).
+UNASKED_READ_TEXT_KEYS = frozenset({"summary"})
+# Tool call statuses that do not show the tool ran (ACP: ``pending`` waits for
+# input or permission; an update with no status keeps the call as it was).
+_NOT_RUN_STATUSES = (None, "pending")
+# Statuses after which nothing more is expected; a call is judged whole then.
+_RUNNING_STATUSES = (None, "pending", "in_progress")
+# A glob is rooted when /, ~, \ or a drive letter comes at its start or after a
+# brace, comma, extglob opener or alternation (``{``, ``,``, ``(``, ``|``, ``@``,
+# ``!``, ``+``): kiro may join an absolute ``include`` onto the search path.
+_GLOB_ROOTED = re.compile(r"(?:^|[{,(|@!+])\s*(?:[/~\\]|[A-Za-z]:)")
 _DRIVE = re.compile(r"[A-Za-z]:")
 _BAD_PATH_CHARS = ("\\", "%", "$", "*", "?", "[")
 
@@ -350,9 +370,11 @@ def _is_number(value: Any) -> bool:
     return value is None or (isinstance(value, int) and not isinstance(value, bool))
 
 
-def _read_shape(tool: Mapping) -> tuple[list[str], str | None]:
+def _read_shape(tool: Mapping, text_keys: frozenset = frozenset()
+                ) -> tuple[list[str], str | None]:
     """The paths of a read tool call, and the first thing in its ``locations``
-    or ``rawInput`` that is not a known read shape (``None`` if all is known)."""
+    or ``rawInput`` that is not a known read shape (``None`` if all is known).
+    ``text_keys`` are top-level ``rawInput`` keys also allowed, as text."""
     paths: list[str] = []
     locations = tool.get("locations")
     if locations is not None:
@@ -375,7 +397,7 @@ def _read_shape(tool: Mapping) -> tuple[list[str], str | None]:
     if raw is not None:
         if not isinstance(raw, Mapping):
             return paths, "rawInput is not an object"
-        problem = _check_input(raw, paths, top=True)
+        problem = _check_input(raw, paths, top=True, text_keys=text_keys)
         if problem is not None:
             return paths, problem
     if len(paths) > _MAX_PATHS:
@@ -383,7 +405,8 @@ def _read_shape(tool: Mapping) -> tuple[list[str], str | None]:
     return paths, None
 
 
-def _check_input(obj: Mapping, paths: list[str], top: bool) -> str | None:
+def _check_input(obj: Mapping, paths: list[str], top: bool,
+                 text_keys: frozenset = frozenset()) -> str | None:
     for key, value in obj.items():
         if not isinstance(key, str):
             return "a key that is not text"
@@ -400,6 +423,9 @@ def _check_input(obj: Mapping, paths: list[str], top: bool) -> str | None:
         elif key == "mode":
             if not isinstance(value, str) or value not in READ_MODES:
                 return f"read mode {str(value)[:50]!r} is not allowed"
+        elif top and key in text_keys:
+            if not isinstance(value, str):
+                return f"{key} is not text"
         elif key == "operations" and top:
             if not isinstance(value, list) or not value:
                 return "operations is not a list of reads"
@@ -497,8 +523,11 @@ def _glob_problem(glob: str) -> str | None:
     return None
 
 
-def _search_problem(info: Mapping, root: str, session_cwd: str | None) -> str | None:
+def _search_problem(info: Mapping, root: str, session_cwd: str | None,
+                    partial: bool = False) -> str | None:
     raw = info.get("rawInput")
+    if raw is None and partial:
+        return _search_locations_problem(info, root, session_cwd)
     if not isinstance(raw, Mapping):
         return "search input not shown"
     for key in raw:
@@ -529,6 +558,11 @@ def _search_problem(info: Mapping, root: str, session_cwd: str | None) -> str | 
             why = _glob_problem(glob)
             if why is not None:
                 return f"search include outside the snapshot: {glob[:_TEXT_CAP]} ({why})"
+    return _search_locations_problem(info, root, session_cwd)
+
+
+def _search_locations_problem(info: Mapping, root: str,
+                              session_cwd: str | None) -> str | None:
     paths, problem = _location_paths(info)
     if problem is not None:
         return problem
@@ -540,9 +574,16 @@ def _search_problem(info: Mapping, root: str, session_cwd: str | None) -> str | 
 
 
 def unasked_tool_problem(kind: Any, info: Mapping | None, root: str | None,
-                         session_cwd: str | None) -> str | None:
+                         session_cwd: str | None, partial: bool = False) -> str | None:
     """Why a tool call the runtime ran without asking must drop the turn
-    (``None``: it is a read or search inside ``root``). See the module notes."""
+    (``None``: it is a read or search inside ``root``). See the module notes.
+
+    A read gets the strict read shape of a permission request
+    (:func:`_read_shape`: known keys only, ``mode`` in :data:`READ_MODES`; plus
+    :data:`UNASKED_READ_TEXT_KEYS`) and every path must lie inside. ``partial``
+    judges one revision of a call still in flight: input not shown yet (a read
+    with no path, a search with no ``rawInput``) is not a problem then; what is
+    shown is judged in full."""
     info = info if isinstance(info, Mapping) else {}
     if kind not in UNASKED_READ_KINDS:
         name = kind[:100] if isinstance(kind, str) and kind else "unknown"
@@ -550,11 +591,13 @@ def unasked_tool_problem(kind: Any, info: Mapping | None, root: str | None,
     if root is None:
         return f"{kind} run without asking, and the prompt has no snapshot"
     if kind == "search":
-        why = _search_problem(info, root, session_cwd)
+        why = _search_problem(info, root, session_cwd, partial)
         return None if why is None else f"search run without asking: {why}"
-    paths = _visible_paths(info)
+    paths, problem = _read_shape(info, UNASKED_READ_TEXT_KEYS)
+    if problem is not None:
+        return f"read run without asking, input refused: {problem}"
     if not paths:
-        return "read run without asking, path not shown"
+        return None if partial else "read run without asking, path not shown"
     outside = [p for p in paths if _path_problem(p, root, session_cwd) is not None]
     if outside:
         return "read run without asking, outside the snapshot"
@@ -586,10 +629,12 @@ class _Turn:
     reads: set = field(default_factory=set)       # tool call ids counted as reads
     kinds: dict = field(default_factory=dict)     # tool call id -> kind
     tools: dict = field(default_factory=dict)     # tool call id -> locations/rawInput seen
-    unasked: set = field(default_factory=set)     # reads/searches run without asking
-    unasked_other: set = field(default_factory=set)  # other tools run without asking
-    unasked_checked: set = field(default_factory=set)
-    denied_ids: set = field(default_factory=set)
+    revisions: dict = field(default_factory=dict)  # tool call id -> [(kind, info), ...]
+    judged: dict = field(default_factory=dict)    # tool call id -> revisions judged so far
+    asked: dict = field(default_factory=dict)     # tool call id -> what a permission request showed
+    deviated: set = field(default_factory=set)    # asked ids whose later updates differ
+    ran: set = field(default_factory=set)         # unasked tool call ids seen running
+    blocked: set = field(default_factory=set)     # tool call ids already recorded
     denied: list[dict] = field(default_factory=list)
     denied_count: int = 0
     denials_over: bool = False
@@ -868,11 +913,7 @@ class AcpRunner:
         if not killed and not conn.eof and reason not in ("overflow", "block-error"):
             self._wait_metering(conn, turn)
         with self._cv:
-            for call_id in sorted(turn.unasked - turn.unasked_checked, key=str):
-                # an unasked read or search that never reported completion is
-                # judged all the same
-                turn.unasked_checked.add(call_id)
-                self._check_unasked(turn, call_id)
+            self._judge_unsettled(turn)
             if turn.denied_count > self.max_denied_records:
                 summary = {"kind": "refusals-not-recorded", "target": "",
                            "reason": f"{turn.denied_count - self.max_denied_records} more "
@@ -1222,6 +1263,9 @@ class AcpRunner:
         call_id = tool.get("toolCallId")
         call_key = call_id if isinstance(call_id, (str, int)) else None
         options = params.get("options") if isinstance(params.get("options"), list) else []
+        if turn is not None and call_key is not None:
+            with self._cv:
+                self._settle(turn, call_key, tool)
         if decision.verdict == ALLOW:
             with self._cv:
                 counted = call_key is not None and call_key in turn.reads
@@ -1238,10 +1282,6 @@ class AcpRunner:
                     return {"outcome": "selected", "optionId": option}
                 decision = Decision(REJECT, decision.kind, decision.target,
                                     "no allow-once option offered")
-        if turn is not None and call_key is not None:
-            with self._cv:
-                if len(turn.denied_ids) < MAX_TOOL_CALLS_PER_TURN:
-                    turn.denied_ids.add(call_key)
         self._block(decision.material, drop=drop)
         option = _option(options, ("reject_once", "reject_always"))
         if option is not None:
@@ -1294,54 +1334,125 @@ class AcpRunner:
                     turn.text.append(content["text"])
                     turn.text_bytes += size
         elif kind in ("tool_call", "tool_call_update"):
-            call_id = update.get("toolCallId")
-            if not isinstance(call_id, (str, int)):
-                return
-            if call_id not in turn.kinds and len(turn.kinds) >= MAX_TOOL_CALLS_PER_TURN:
-                if turn.overflow is None:
-                    turn.overflow = f"more than {MAX_TOOL_CALLS_PER_TURN} tool calls"
-                return
-            if isinstance(update.get("kind"), str):
-                turn.kinds[call_id] = update["kind"]
-            else:
-                turn.kinds.setdefault(call_id, None)
-            info = turn.tools.setdefault(call_id, {})
-            for key in ("locations", "rawInput", "title"):
-                if key in update:
-                    info[key] = update[key]
-            status = update.get("status")
-            kind_now = turn.kinds.get(call_id)
-            if status in ("in_progress", "completed") and call_id not in turn.reads \
-                    and call_id not in turn.denied_ids and call_id not in turn.unasked_other:
-                if kind_now in UNASKED_READ_KINDS:
-                    turn.reads.add(call_id)  # the runtime read or searched without asking
-                    turn.unasked.add(call_id)
-                    if turn.cap is not None and len(turn.reads) > turn.cap:
-                        turn.cap_hit = True
-                else:
-                    # anything else run without asking: nothing to wait for (fail closed)
-                    turn.unasked_other.add(call_id)
-                    self._check_unasked(turn, call_id)
-            if status == "completed" and call_id in turn.unasked and \
-                    call_id not in turn.unasked_checked:
-                turn.unasked_checked.add(call_id)
-                self._check_unasked(turn, call_id)
+            self._on_tool_update(turn, update)
 
-    def _check_unasked(self, turn: _Turn, call_id: Any) -> None:  # holds self._cv
+    def _settle(self, turn: _Turn, call_id: Any, tool: Mapping) -> None:  # holds self._cv
+        """A permission request settles a tool call: what it showed (over what
+        updates showed before) is the baseline later updates are compared with."""
+        if call_id not in turn.asked and len(turn.asked) >= MAX_TOOL_CALLS_PER_TURN:
+            return  # not settled: judged as run without asking (fail closed)
+        base = {"kind": turn.kinds.get(call_id), **(turn.tools.get(call_id) or {})}
+        for key in ("kind", "locations", "rawInput"):
+            if key in tool:
+                base[key] = tool[key]
+        base.pop("title", None)
+        turn.asked[call_id] = base
+        turn.deviated.discard(call_id)
+        turn.judged[call_id] = len(turn.revisions.get(call_id, ()))
+
+    def _on_tool_update(self, turn: _Turn, update: dict) -> None:  # holds self._cv
+        """Track a tool call. One the runtime runs without asking (no permission
+        request settled it, or an update shows other input than the request
+        did) is judged on every revision of its kind and input once it shows it
+        ran (any status but ``pending``, or output), and whole at a final status
+        and at the end of the turn."""
+        call_id = update.get("toolCallId")
+        if not isinstance(call_id, (str, int)) or isinstance(call_id, bool):
+            kind_name = update.get("kind") if isinstance(update.get("kind"), str) else ""
+            title = update.get("title") if isinstance(update.get("title"), str) else ""
+            self._block({"kind": kind_name[:100] or "unknown", "target": title[:_TEXT_CAP],
+                         "reason": "tool call update without a tool call id"},
+                        drop="the runtime reported a tool call it did not identify")
+            return
+        if call_id not in turn.kinds and len(turn.kinds) >= MAX_TOOL_CALLS_PER_TURN:
+            if turn.overflow is None:
+                turn.overflow = f"more than {MAX_TOOL_CALLS_PER_TURN} tool calls"
+            return
+        settled = call_id in turn.asked and call_id not in turn.deviated
+        if settled:
+            base = turn.asked[call_id]
+            if any(key in update and update[key] != base.get(key)
+                   for key in ("kind", "locations", "rawInput")):
+                # the call shows other input than the permission request did
+                turn.deviated.add(call_id)
+                turn.judged[call_id] = len(turn.revisions.get(call_id, ()))
+                settled = False
+        before_kind = turn.kinds.get(call_id)
+        if isinstance(update.get("kind"), str):
+            turn.kinds[call_id] = update["kind"]
+        else:
+            turn.kinds.setdefault(call_id, None)
+        kind_now = turn.kinds[call_id]
+        info = turn.tools.setdefault(call_id, {})
+        changed = kind_now != before_kind
+        for key in ("locations", "rawInput", "title"):
+            if key in update:
+                if key != "title" and (key not in info or info[key] != update[key]):
+                    changed = True
+                info[key] = update[key]
+        if changed:
+            revisions = turn.revisions.setdefault(call_id, [])
+            if len(revisions) < _MAX_PATHS:
+                revisions.append((kind_now, dict(info)))
+            else:  # too many rewrites to keep: judge the latest in place of one
+                revisions[-1] = (kind_now, dict(info))
+                turn.judged[call_id] = min(turn.judged.get(call_id, 0), len(revisions) - 1)
+        if settled:
+            return
+        status = update.get("status")
+        ran = status not in _NOT_RUN_STATUSES or bool(update.get("content")) or \
+            update.get("rawOutput") is not None
+        if ran and call_id not in turn.ran:
+            turn.ran.add(call_id)
+            if kind_now in UNASKED_READ_KINDS and call_id not in turn.reads:
+                turn.reads.add(call_id)  # the runtime read or searched without asking
+                if turn.cap is not None and len(turn.reads) > turn.cap:
+                    turn.cap_hit = True
+        if call_id in turn.ran:
+            self._judge_revisions(turn, call_id)
+            if status not in _RUNNING_STATUSES:
+                self._judge(turn, call_id, kind_now, info, partial=False)
+
+    def _judge_unsettled(self, turn: _Turn) -> None:  # holds self._cv
+        """End of the turn: every tool call no permission request settled is
+        judged whole, whatever status it reached (fail closed)."""
+        for call_id in list(turn.kinds):
+            if call_id in turn.asked and call_id not in turn.deviated:
+                continue
+            self._judge_revisions(turn, call_id)
+            self._judge(turn, call_id, turn.kinds.get(call_id),
+                        turn.tools.get(call_id) or {}, partial=False)
+
+    def _judge_revisions(self, turn: _Turn, call_id: Any) -> None:  # holds self._cv
+        revisions = turn.revisions.get(call_id, ())
+        for kind, info in revisions[turn.judged.get(call_id, 0):]:
+            self._judge(turn, call_id, kind, info, partial=True)
+        turn.judged[call_id] = len(revisions)
+
+    def _judge(self, turn: _Turn, call_id: Any, kind: Any, info: Mapping,
+               partial: bool) -> None:  # holds self._cv
         """A tool the runtime ran without asking cannot be refused; unless it is
-        a read or search inside the snapshot, record it and drop the turn."""
-        kind = turn.kinds.get(call_id)
-        info = turn.tools.get(call_id) or {}
-        why = unasked_tool_problem(kind, info, turn.policy.root, turn.session_cwd)
+        a read or search inside the snapshot, record it (once per call) and drop
+        the turn."""
+        if call_id in turn.blocked:
+            return
+        why = unasked_tool_problem(kind, info, turn.policy.root, turn.session_cwd,
+                                   partial=partial)
         if why is None:
             return
+        turn.blocked.add(call_id)
         kind_name = kind[:100] if isinstance(kind, str) and kind else "unknown"
         if kind == "read":
             root = turn.policy.root
             shown = [p for p in _visible_paths(info)
                      if root is None or _path_problem(p, root, turn.session_cwd) is not None]
-            drop = ("the runtime read outside the snapshot" if shown
-                    else "the runtime read a file it did not name")
+            if shown:
+                drop = "the runtime read outside the snapshot"
+            elif "input refused" in why:
+                drop = "the runtime read with input that is not a plain read"
+                shown = [json.dumps(info.get("rawInput"), default=str)]
+            else:
+                drop = "the runtime read a file it did not name"
         elif kind == "search":
             shown = _visible_paths(info)
             raw = info.get("rawInput")

@@ -1088,11 +1088,13 @@ def test_unasked_tool_case(case, snap, tmp_path):
     other.mkdir(exist_ok=True)
     session_cwd = str(other) if case.get("session_cwd") == "other" else str(snap)
     root = PermissionPolicy(snap).root
-    problems = [unasked_tool_problem(t.get("kind"), t, root, session_cwd) for t in tools]
-    if case["expect"] == "kept":
-        assert problems == [None] * len(tools), problems
-    else:
-        assert any(p is not None for p in problems), problems
+    scripted = any("steps" in t or "id" in t for t in tools)
+    if not scripted:  # a scripted sequence is judged only through the runner
+        problems = [unasked_tool_problem(t.get("kind"), t, root, session_cwd) for t in tools]
+        if case["expect"] == "kept":
+            assert problems == [None] * len(tools), problems
+        else:
+            assert any(p is not None for p in problems), problems
     if case.get("session_cwd") == "other":
         return
     workdir = tmp_path / "proc"
@@ -1153,6 +1155,67 @@ def test_unasked_edit_or_execute_drops_the_turn(workdir, snap, kind):
     assert turn.dropped and turn.text == ""
     assert len(blocks.items) == 1 and blocks.items[0]["kind"] == kind
     assert turn.read_requests == 0
+
+
+def _run_tools(workdir, snap, tools, **limits):
+    blocks = Blocks()
+    runner = make(workdir, "unasked-tools", "--tools", json.dumps(tools), on_block=blocks)
+    try:
+        runner.start()
+        turn = runner.prompt(req(snap, **limits))
+    finally:
+        runner.close()
+    return turn, blocks
+
+
+def test_tool_update_without_call_id_is_recorded(workdir, snap):
+    tools = [{"id": None, "kind": "execute", "title": "Run id",
+              "rawInput": {"command": "id"}, "steps": [{"status": "completed"}]}]
+    turn, blocks = _run_tools(workdir, snap, tools)
+    assert turn.dropped and turn.text == ""
+    assert len(blocks.items) == 1 and blocks.items[0]["kind"] == "execute"
+    assert "id" in blocks.items[0]["reason"]
+
+
+def test_unasked_read_with_image_paths_records_the_input(workdir, snap):
+    a = str(snap / "a.txt")
+    tools = [{"kind": "read", "locations": [{"path": a}],
+              "rawInput": {"operations": [{"mode": "Line", "path": a},
+                                          {"mode": "Image", "image_paths": ["/etc/shadow"]}]}}]
+    turn, blocks = _run_tools(workdir, snap, tools)
+    assert turn.dropped and len(blocks.items) == 1
+    assert blocks.items[0]["kind"] == "read" and "Image" in blocks.items[0]["reason"]
+
+
+def test_failed_unasked_read_outside_is_counted_and_recorded(workdir, snap):
+    tools = [{"kind": "read", "locations": [{"path": "/etc/passwd"}],
+              "steps": [{"status": "pending"}, {"status": "failed"}]}]
+    turn, blocks = _run_tools(workdir, snap, tools)
+    assert turn.dropped and turn.read_requests == 1
+    assert len(blocks.items) == 1 and "/etc/passwd" in blocks.items[0]["target"]
+
+
+def test_rewritten_call_is_recorded_once(workdir, snap):
+    tools = [{"kind": "search", "rawInput": {"pattern": "x", "path": "/etc"},
+              "steps": [{"status": "in_progress"},
+                        {"status": "in_progress", "rawInput": {"pattern": "y", "path": "/"}},
+                        {"status": "completed"}]}]
+    turn, blocks = _run_tools(workdir, snap, tools)
+    assert turn.dropped and len(blocks.items) == 1 and "/etc" in blocks.items[0]["target"]
+
+
+@pytest.mark.parametrize("statuses", [["in_progress", "completed"],
+                                      ["pending", "in_progress", "completed"]])
+def test_kiro_like_read_and_search_inside_are_kept(workdir, snap, statuses):
+    a = str(snap / "a.txt")
+    steps = [{"status": s} for s in statuses]
+    tools = [{"kind": "read", "locations": [{"path": a}],
+              "rawInput": {"operations": [{"mode": "Line", "path": a}]}, "steps": steps},
+             {"kind": "search", "steps": steps,
+              "rawInput": {"pattern": "a", "path": str(snap), "include": "**/*.txt",
+                           "output_mode": "content", "max_total_lines": 50}}]
+    turn, blocks = _run_tools(workdir, snap, tools)
+    assert turn.dropped is None and blocks.items == [] and turn.read_requests == 2
 
 
 def test_kiro_runner_docstring_notes_unasked_read_and_search():
