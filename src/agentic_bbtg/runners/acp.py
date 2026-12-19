@@ -688,6 +688,7 @@ class _Turn:
     last_metering: float = 0.0
     dropped: str | None = None                    # why the answer must not be used
     judge: ToolJudge | None = None                # a session's own judge of unasked tools
+    observer: Callable[[dict], None] | None = None  # sees every tool call update (diagnostics)
 
 
 class _SetupStopped(Exception):
@@ -908,7 +909,8 @@ class AcpRunner:
 
     def session(self, snapshot_dir: str | os.PathLike, text: str, *, timeout_sec: float,
                 judge: ToolJudge | None = None,
-                before_prompt: Callable[[SessionSetup], bool] | None = None
+                before_prompt: Callable[[SessionSetup], bool] | None = None,
+                on_tool_update: Callable[[dict], None] | None = None
                 ) -> RunnerTurn:
         """One session with one prompt, for a caller that drives the agent
         through its own tools (run-declarative). It differs from :meth:`prompt`
@@ -917,7 +919,10 @@ class AcpRunner:
         without asking in place of :func:`unasked_tool_problem`, and
         ``before_prompt`` runs after ``session/new`` and before the prompt: when
         it returns false nothing is sent and a cancelled turn of zero cost comes
-        back. ``timeout_sec`` counts from the start of setup. Connection,
+        back. ``on_tool_update`` (when given) is shown every ``tool_call`` and
+        ``tool_call_update`` notification as it arrived, before it is judged; it
+        decides nothing, must not block, and what it raises is ignored.
+        ``timeout_sec`` counts from the start of setup. Connection,
         permission requests, cancel, kill, metering and output limits are those
         of :meth:`prompt`, and so are the exceptions."""
         if self._closed:
@@ -951,7 +956,8 @@ class AcpRunner:
                 return RunnerTurn(text="", usage=_NOTHING_SENT, cancelled=True)
         except _SetupStopped as stop:
             return self._not_sent(stop.why, timeout)
-        return self._send_turn(conn, _Turn(sid, policy, None, session_cwd, judge=judge),
+        return self._send_turn(conn, _Turn(sid, policy, None, session_cwd, judge=judge,
+                                           observer=on_tool_update),
                                text, started, timeout)
 
     def _send_turn(self, conn: _Conn, turn: _Turn, text: str, started: float,
@@ -1483,6 +1489,11 @@ class AcpRunner:
                     turn.text.append(content["text"])
                     turn.text_bytes += size
         elif kind in ("tool_call", "tool_call_update"):
+            if turn.observer is not None:
+                try:
+                    turn.observer(update)
+                except Exception:  # noqa: BLE001 - diagnostics never decide a turn
+                    pass
             self._on_tool_update(turn, update)
 
     def _settle(self, turn: _Turn, call_id: Any, tool: Mapping) -> None:  # holds self._cv

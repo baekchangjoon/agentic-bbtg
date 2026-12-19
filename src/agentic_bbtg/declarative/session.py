@@ -330,6 +330,7 @@ def run_session(*, command: Sequence[str], profile: Mapping[str, Any],
                 on_block: Callable[[dict], None] | None,
                 on_metering: Callable[[float], None] | None = None,
                 env: Mapping[str, str] | None = None,
+                on_tool_update: Callable[[dict], None] | None = None,
                 cancel_grace_sec: float = acp.DEFAULT_CANCEL_GRACE_SEC,
                 mcp_ready_wait_sec: float = DEFAULT_MCP_READY_WAIT_SEC,
                 tools_settle_sec: float = DEFAULT_TOOLS_SETTLE_SEC,
@@ -343,7 +344,9 @@ def run_session(*, command: Sequence[str], profile: Mapping[str, Any],
     what :func:`~agentic_bbtg.runners.kiro.guard_profile` built for
     ``guard_tools`` and the proxy command. ``on_block`` gets every violation as
     guardrail-block material; ``on_metering`` gets the session's credits once,
-    at its end, when the agent reported them. See the module notes.
+    at its end, when the agent reported them. ``on_tool_update`` is shown every
+    tool call notification as the agent sent it (diagnostics only; it decides
+    nothing). See the module notes.
 
     :class:`ValueError` (nothing started) when the command, the profile and
     ``guard_tools`` do not agree."""
@@ -386,7 +389,8 @@ def run_session(*, command: Sequence[str], profile: Mapping[str, Any],
         try:
             turn = runner.session(snapshot_dir, prompt,
                                   timeout_sec=timeout_sec - (time.monotonic() - started),
-                                  judge=judge, before_prompt=check_profile)
+                                  judge=judge, before_prompt=check_profile,
+                                  on_tool_update=on_tool_update)
         except RunnerTimeout as exc:
             timed_out = exc
         failed = False

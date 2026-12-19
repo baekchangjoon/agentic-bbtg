@@ -323,16 +323,178 @@ def test_spec_error_text_with_secret(tmp_path):
 
 
 class BrokenScanner:
+    """Raises on whatever holds one of ``on`` (on everything when empty)."""
+
+    def __init__(self, *on: str) -> None:
+        self.on = on
+
     def __call__(self, text: str) -> str | None:
-        raise RuntimeError("scanner blew up")
+        if not self.on or any(word in text for word in self.on):
+            raise RuntimeError("scanner blew up")
+        return None
 
 
 def test_scanner_that_raises_counts_as_a_hit(tmp_path):
-    guard = make_guard(tmp_path, scanner=BrokenScanner())
-    ready_to_run(guard)
+    guard = make_guard(tmp_path, scanner=BrokenScanner("gates"))  # raises on the backend's answers
+    assert guard.call("write-spec", {**WHY, "target": VETS, "spec": SPEC}).outcome == "ok"
+    assert guard.call("render", {**WHY, "target": VETS}).outcome == "ok"
+    reply = guard.call("validate", {**WHY, "target": VETS})
+    assert reply.outcome == "ok" and reply.detail == WITHHELD
     reply = guard.call("run", {**WHY, "target": VETS})
     assert reply.outcome == "ok" and reply.detail == WITHHELD
     assert guard.passed_targets() == [VETS]  # the state did not drift from the reply
+
+
+def test_scanner_that_raises_on_the_call_text_rejects_the_call(tmp_path):
+    backend = FakeBackend(TARGETS)
+    guard = make_guard(tmp_path, backend, scanner=BrokenScanner())
+    reply = guard.call("write-spec", {**WHY, "target": VETS, "spec": SPEC})
+    assert reply.outcome == "rejected"
+    assert reply.detail == {"error": "call rejected: secret-like content in reason, alternatives, spec"}
+    assert backend.calls == [("facts", None)]
+    record = read_log(tmp_path)[-1]
+    assert (record["target"], record["reason"], record["alternatives"]) == (VETS, None, None)
+
+
+# ------------------------------------------- secret-like text written by the agent
+
+def rejected_for(field: str) -> dict:
+    return {"error": f"call rejected: secret-like content in {field}"}
+
+
+def assert_rejected_untouched(tmp_path: Path, backend: FakeBackend, reply, field: str, calls: int) -> dict:
+    """The call was refused for ``field`` before the backend or the state saw
+    it; returns its log record."""
+    assert reply.outcome == "rejected"
+    assert reply.detail == rejected_for(field)
+    assert_marker_nowhere(tmp_path, reply)
+    assert backend.calls == [("facts", None)]  # only the guard's own read of the target list
+    state = read_state(tmp_path)
+    assert state["tool_calls"] == calls  # the call is counted, nothing else moved
+    assert state["finished"] is None
+    assert all(target == {"spec_version": 0, "rendered_version": 0, "validated_version": 0, "runs": 0,
+                          "probes": 0, "last_run": None, "deferred": False, "spec": None}
+               for target in state["targets"].values())
+    record = read_log(tmp_path)[-1]
+    assert (record["outcome"], record["detail"], record["rejection"]) == (
+        "rejected", None, rejected_for(field)["error"])
+    return record
+
+
+def test_reason_with_secret_is_rejected_before_the_backend(tmp_path):
+    backend = FakeBackend(TARGETS)
+    guard = make_guard(tmp_path, backend, scanner=scan)
+    reply = guard.call("probe-sut", {"target": VETS, "method": "GET", "path": "/stats/vets",
+                                     "reason": f"the snapshot says {MARKER}",
+                                     "alternatives": WHY["alternatives"]})
+    record = assert_rejected_untouched(tmp_path, backend, reply, "reason", 1)
+    assert (record["tool"], record["target"]) == ("probe-sut", VETS)
+    assert record["reason"] is None
+    assert record["alternatives"] == WHY["alternatives"]  # the other fields as usual
+
+
+def test_alternatives_with_secret_is_rejected_before_the_backend(tmp_path):
+    backend = FakeBackend(TARGETS)
+    guard = make_guard(tmp_path, backend, scanner=scan)
+    reply = guard.call("facts", {"reason": WHY["reason"], "alternatives": f"could send {MARKER}"})
+    record = assert_rejected_untouched(tmp_path, backend, reply, "alternatives", 1)
+    assert record["reason"] == WHY["reason"]
+    assert record["alternatives"] is None
+
+    reply = guard.call("facts", {"reason": MARKER, "alternatives": f"or {MARKER}"})
+    assert reply.detail == rejected_for("reason, alternatives")
+    record = assert_rejected_untouched(tmp_path, backend, reply, "reason, alternatives", 2)
+    assert record["reason"] is None and record["alternatives"] is None
+
+
+def test_spec_with_secret_is_rejected_and_never_stored(tmp_path):
+    backend = FakeBackend(TARGETS)
+    guard = make_guard(tmp_path, backend, scanner=scan)
+    as_value = {"cases": [{"name": "happyPath_code200", "expected_status": 200,
+                           "headers": [{"name": "X-Api-Key", "value": MARKER}]}]}
+    as_key = {"cases": [{"name": "happyPath_code200", "expected_status": 200, MARKER: 1}]}
+    quoted = {"cases": [{"name": 'a"' + MARKER, "expected_status": 200}]}
+    for calls, (tool, spec) in enumerate([("write-spec", as_value), ("edit-spec", as_value),
+                                          ("write-spec", as_key), ("edit-spec", quoted)], 1):
+        reply = guard.call(tool, {**WHY, "target": VETS, "spec": spec})
+        record = assert_rejected_untouched(tmp_path, backend, reply, "spec", calls)
+        # reason and alternatives are kept; the spec is never a field of the log
+        assert (record["tool"], record["reason"], record["alternatives"]) == (
+            tool, WHY["reason"], WHY["alternatives"])
+        assert set(record) == {"ts", "tool", "target", "reason", "alternatives", "outcome", "detail",
+                               "rejection"}
+
+    # A spec that was stored stays when a later edit is refused.
+    assert guard.call("write-spec", {**WHY, "target": VETS, "spec": SPEC}).outcome == "ok"
+    reply = guard.call("edit-spec", {**WHY, "target": VETS, "spec": as_value})
+    assert reply.outcome == "rejected" and reply.detail == rejected_for("spec")
+    assert_marker_nowhere(tmp_path, reply)
+    target_state = read_state(tmp_path)["targets"][VETS]
+    assert (target_state["spec"], target_state["spec_version"]) == (SPEC, 1)
+    assert backend.count("check_spec") == 1
+
+
+def test_no_log_line_holds_a_spec(tmp_path):
+    guard = make_guard(tmp_path)
+    spec = {"cases": [{"name": "onlyInTheSpec_code200", "expected_status": 200}]}
+    assert guard.call("write-spec", {**WHY, "target": VETS, "spec": spec}).outcome == "ok"
+    assert guard.call("edit-spec", {**WHY, "target": VETS, "spec": spec}).outcome == "ok"
+    assert "onlyInTheSpec_code200" not in (tmp_path / "guard-calls.jsonl").read_text(encoding="utf-8")
+    assert read_state(tmp_path)["targets"][VETS]["spec"] == spec  # the state file is where it lives
+
+
+def test_defer_with_secret_in_reason_does_not_reach_the_backlog(tmp_path):
+    backend = FakeBackend(TARGETS)
+    guard = make_guard(tmp_path, backend, scanner=scan)
+    reply = guard.call("defer", {"target": VETS, "reason": f"needs the token {MARKER}",
+                                 "alternatives": WHY["alternatives"]})
+    assert_rejected_untouched(tmp_path, backend, reply, "reason", 1)
+    assert backend.deferred == [] and backend.count("defer") == 0
+    assert "defer" in guard.allowed_tools(VETS)  # still open
+
+    assert guard.call("defer", {**WHY, "target": VETS}).outcome == "ok"
+    assert backend.deferred == [(VETS, WHY["reason"])]
+
+
+def test_unknown_target_text_is_not_recorded(tmp_path):
+    backend = FakeBackend(TARGETS)
+    guard = make_guard(tmp_path, backend, scanner=scan)
+    for calls, unknown in enumerate([f"GET /stats/{MARKER}", "GET /stats/unknown"], 1):
+        reply = guard.call("render", {**WHY, "target": unknown})
+        assert reply.outcome == "rejected" and reply.unmet == ("target_selected",)
+        assert_marker_nowhere(tmp_path, reply)
+        assert unknown not in (tmp_path / "guard-calls.jsonl").read_text(encoding="utf-8")
+        assert unknown not in (tmp_path / "guard-state.json").read_text(encoding="utf-8")
+        record = read_log(tmp_path)[-1]
+        assert record["target"] is None and record["reason"] == WHY["reason"]
+        assert set(read_state(tmp_path)["targets"]) == set(TARGETS)
+    assert backend.calls == [("facts", None)]
+
+
+def test_secret_in_other_agent_text_is_not_recorded(tmp_path):
+    """Tool name, argument names: text of the agent that a rejection could quote."""
+    backend = FakeBackend(TARGETS)
+    guard = make_guard(tmp_path, backend, scanner=scan)
+    calls = [
+        (MARKER, dict(WHY)),                                       # tool name
+        ("facts", {**WHY, MARKER: "x"}),                           # unknown argument name
+        ("facts", {"reason": {"x": MARKER}, "alternatives": "none"}),  # reason that is no text
+        ("write-spec", {**WHY, "target": 7, "spec": {"k": MARKER}}),   # refused for its shape first
+        ("facts", [MARKER]),                                       # arguments that are no object
+    ]
+    for tool, args in calls:
+        reply = guard.call(tool, args)
+        assert reply.outcome == "rejected" and reply.detail["error"]
+        assert_marker_nowhere(tmp_path, reply)
+    assert backend.calls == [("facts", None)]
+
+    # After finish the call is refused for that, and its reason is still not recorded.
+    done = make_guard(tmp_path / "done", FakeBackend([]), scanner=scan)
+    assert done.call("finish", {**WHY, "status": "success"}).outcome == "ok"
+    reply = done.call("facts", {"reason": MARKER, "alternatives": "none"})
+    assert reply.outcome == "rejected" and "finished" in reply.detail["error"]
+    assert_marker_nowhere(tmp_path / "done", reply)
+    assert read_log(tmp_path / "done")[-1]["reason"] is None
 
 
 # -------------------------------------------------- no token-shaped literals

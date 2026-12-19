@@ -15,6 +15,8 @@ EXIT_NOT_IMPLEMENTED = 3
 
 SUBCOMMANDS = {
     "run": "run the pipeline for one trigger",
+    "run-declarative": "run one trigger with a policy and a guard: the agent chooses its "
+                       "own tool calls (host mode only)",
     "validate-config": "validate the merged configuration",
     "records": "inspect decision records",
     "ledger": "inspect the budget ledger",
@@ -34,38 +36,56 @@ RUN_EPILOG = ("exit codes: 0 done; 1 a release run whose suite still has failing
               "environment, runner setup, pull request); 5 stopped by a cap.")
 
 
+DECLARATIVE_EPILOG = ("exit codes: 0 done (also when the agent session was thrown away or "
+                      "ended without finish); 2 bad arguments or policy; 4 environment problem "
+                      "(container mode, agent profile mismatch, runner, git, ledger, records); "
+                      "5 stopped by the session's time limit or a cap.")
+
+
 def _run(args: argparse.Namespace) -> int:
-    """``run``: one trigger end to end (see RUN_EPILOG for the exit codes)."""
+    """``run`` and ``run-declarative``: one trigger end to end (see RUN_EPILOG and
+    DECLARATIVE_EPILOG for the exit codes)."""
     import json
     from pathlib import Path
 
     from agentic_bbtg import pipeline
 
+    declarative = args.command == "run-declarative"
     missing = [f"--{n.replace('_', '-')}" for n in ("repo", "trigger", "event", "org_policy",
                                                      "run_id")
                if getattr(args, n) is None]
     if missing:
-        print(f"{PROG} run: missing {', '.join(missing)}", file=sys.stderr)
+        print(f"{PROG} {args.command}: missing {', '.join(missing)}", file=sys.stderr)
         return EXIT_USAGE
     try:
         event = json.loads(Path(args.event).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        print(f"{PROG} run: --event: {exc}", file=sys.stderr)
+        print(f"{PROG} {args.command}: --event: {exc}", file=sys.stderr)
         return EXIT_USAGE
     if not Path(args.org_policy).is_file():
-        print(f"{PROG} run: --org-policy: no such file", file=sys.stderr)
+        print(f"{PROG} {args.command}: --org-policy: no such file", file=sys.stderr)
         return EXIT_USAGE
-    services = pipeline.Services(create_pr=bool(args.create_pr))
+    if declarative and args.policy is not None and not Path(args.policy).is_file():
+        print(f"{PROG} {args.command}: --policy: no such file", file=sys.stderr)
+        return EXIT_USAGE
+    services = pipeline.Services(create_pr=bool(args.create_pr))  # looked up at call time
     try:
-        result = pipeline.run_trigger(
-            repo=args.repo, remote=args.remote, trigger=args.trigger, event=event,
-            org_policy=args.org_policy, run_id=args.run_id, state_dir=args.state_dir,
-            services=services, resume=args.resume)
+        if declarative:
+            from agentic_bbtg.declarative.run import run_declarative_trigger
+            result = run_declarative_trigger(
+                repo=args.repo, remote=args.remote, trigger=args.trigger, event=event,
+                org_policy=args.org_policy, run_id=args.run_id, state_dir=args.state_dir,
+                services=services, policy_path=args.policy)
+        else:
+            result = pipeline.run_trigger(
+                repo=args.repo, remote=args.remote, trigger=args.trigger, event=event,
+                org_policy=args.org_policy, run_id=args.run_id, state_dir=args.state_dir,
+                services=services, resume=args.resume)
     except pipeline.UsageError as exc:
-        print(f"{PROG} run: {exc}", file=sys.stderr)
+        print(f"{PROG} {args.command}: {exc}", file=sys.stderr)
         return EXIT_USAGE
     except Exception as exc:  # before the run started: workspace, lock, git
-        print(f"{PROG} run: environment problem: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(f"{PROG} {args.command}: environment problem: {type(exc).__name__}: {exc}", file=sys.stderr)
         return pipeline.EXIT_ENVIRONMENT
     print(json.dumps({"run_id": result.run_id, "exit": result.exit_code,
                       "status": result.status, "head": result.head,
@@ -102,10 +122,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
     for name, help_text in SUBCOMMANDS.items():
-        cmd = sub.add_parser(name, help=help_text, description=help_text,
-                             epilog=RUN_EPILOG if name == "run" else None)
-        if name == "run":
+        epilog = {"run": RUN_EPILOG, "run-declarative": DECLARATIVE_EPILOG}.get(name)
+        cmd = sub.add_parser(name, help=help_text, description=help_text, epilog=epilog)
+        if name in ("run", "run-declarative"):
             _add_run_arguments(cmd)
+            if name == "run-declarative":
+                cmd.add_argument("--policy", help="the policy file (YAML): goal, constraints, "
+                                                  "preferences, tools and their conditions "
+                                                  "(default: the packaged policy)")
             cmd.set_defaults(handler=_run)
         else:
             cmd.set_defaults(handler=_not_implemented)

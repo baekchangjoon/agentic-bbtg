@@ -4,9 +4,16 @@
 status, headers and the first :data:`MAX_BODY_CHARS` characters of the body.
 
 The request is built here from checked parts (method ``GET`` or ``HEAD``, a
-path that starts with one ``/``, header names and values without line breaks)
-and handed over as an argument list; nothing goes through a shell. Bad parts
-raise ``ValueError`` before any command runs.
+path that starts with one ``/``, header names from :data:`ALLOWED_HEADERS`,
+values without line breaks) and handed over as an argument list; nothing goes
+through a shell. Bad parts raise ``ValueError`` before any command runs.
+
+A header or query parameter must not turn the read into something else: many
+frameworks take the method from ``X-HTTP-Method-Override`` and the like or
+from a ``_method`` parameter, and ``Host``, ``Content-Length`` or
+``Transfer-Encoding`` change where a request goes or where it ends. So only
+the listed header names are sent, each once, and a query with a ``_method``
+parameter is refused.
 
 The build runner keeps only the last 4000 characters of a command's output, so
 a long body would push the status line out. curl therefore writes the response
@@ -27,6 +34,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
+from urllib.parse import unquote_plus
 
 MAX_BODY_CHARS = 4000
 MAX_READ_BYTES = 256 * 1024
@@ -34,6 +42,11 @@ MAX_FILE_BYTES = 1024 * 1024
 RUNNER_MARGIN_SEC = 10.0
 METHODS = ("GET", "HEAD")
 CURL_FILESIZE_EXCEEDED = 63
+# The only header names a probe may send, compared without regard to case.
+ALLOWED_HEADERS = ("accept", "accept-language", "accept-encoding", "authorization", "cookie",
+                   "if-none-match", "if-modified-since", "user-agent", "x-request-id",
+                   "x-correlation-id", "x-api-key")
+METHOD_OVERRIDE_PARAMETER = "_method"
 
 _BASE_URL = re.compile(r"http://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?:[0-9]{1,5}")
 _PATH = re.compile(r"/(?!/)[\x21-\x5b\x5d-\x7e]*")  # printable ASCII, no space or backslash
@@ -42,6 +55,7 @@ _HEADER_VALUE = re.compile(r"[^\x00-\x08\x0a-\x1f\x7f]*")
 _STATUS_LINE = re.compile(rb"HTTP/[0-9](?:\.[0-9])? ([0-9]{3})(?: [^\r\n]*)?")
 _BLANK_LINE = re.compile(rb"\r?\n\r?\n")
 _LINE_END = re.compile(rb"\r?\n")
+_QUERY_SEPARATOR = re.compile(r"[&;]")
 _READ_FLAGS = (os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
                | getattr(os, "O_NONBLOCK", 0))
 
@@ -68,16 +82,34 @@ def check_request(method: Any, path: Any, headers: Any, timeout: Any) -> None:
     if not isinstance(path, str) or not _PATH.fullmatch(path):
         raise ValueError("probe path must start with a single '/' and hold only printable "
                          f"ASCII without spaces or backslashes: {str(path)[:80]!r}")
+    if _overrides_method(path):
+        raise ValueError(f"probe path must not have a {METHOD_OVERRIDE_PARAMETER} query parameter")
     if not isinstance(headers, Mapping):
         raise ValueError("probe headers must be a mapping of names to values")
+    seen: set[str] = set()
     for name, value in headers.items():
         if not isinstance(name, str) or not _HEADER_NAME.fullmatch(name):
             raise ValueError(f"bad probe header name: {str(name)[:80]!r}")
+        lowered = name.lower()
+        if lowered not in ALLOWED_HEADERS:
+            raise ValueError(f"probe header {name[:80]} is not allowed; "
+                             f"allowed: {', '.join(ALLOWED_HEADERS)}")
+        if lowered in seen:
+            raise ValueError(f"probe header {name[:80]} is given more than once")
+        seen.add(lowered)
         if not isinstance(value, str) or not _HEADER_VALUE.fullmatch(value):
             raise ValueError(f"bad value for probe header {name}")
     if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
             or not math.isfinite(timeout) or timeout <= 0):
         raise ValueError(f"probe timeout must be a positive number of seconds: {timeout!r}")
+
+
+def _overrides_method(path: str) -> bool:
+    """Whether the query of ``path`` has a parameter named ``_method``, in any
+    case, written out or percent-encoded."""
+    query = path.partition("#")[0].partition("?")[2]
+    return any(unquote_plus(part.partition("=")[0]).strip().lower() == METHOD_OVERRIDE_PARAMETER
+               for part in _QUERY_SEPARATOR.split(query))
 
 
 def curl_argv(base_url: str, method: str, path: str, headers: Mapping[str, str],

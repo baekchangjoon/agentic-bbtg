@@ -1,10 +1,11 @@
 """The guard: every action of the agent comes through :meth:`Guard.call`.
 
 A call is checked in a fixed order and rejected at the first check it fails:
-run finished, tool name, argument shape, reason and alternatives, tool-call
-limit (``finish`` is exempt), target, ``finish`` status rule, the tool's
-``when`` conditions. Only then does the backend run. Allowed or not, the call
-is counted, the state file is rewritten and one line goes to the call log.
+run finished, tool name, argument shape, reason and alternatives, secret-like
+text in what the agent wrote, tool-call limit (``finish`` is exempt), target,
+``finish`` status rule, the tool's ``when`` conditions. Only then does the
+backend run. Allowed or not, the call is counted, the state file is rewritten
+and one line goes to the call log.
 
 ``call`` never raises: a rejection is a reply with outcome ``rejected``, a
 tool that failed or a backend that raised is a reply with outcome ``fail``.
@@ -16,6 +17,15 @@ is replaced by :data:`WITHHELD`; for ``run`` and ``validate`` the case names
 and status numbers of ``failures`` are kept. The outcome stays the backend's,
 so reply, log and state agree; only ``facts`` and ``probe-sut``, which change
 no state by succeeding, turn into ``fail``.
+
+What the agent writes is scanned as well, before it can be kept anywhere:
+``reason``, ``alternatives`` and the spec of ``write-spec`` / ``edit-spec``. On
+a hit the call is rejected with the name of the field (never its text) and
+nothing but the call counter changes. The log line is filtered on its own, for
+every call: a ``reason`` or ``alternatives`` the scanner objects to is stored
+as ``null``, ``target`` is stored only when it names a known target, and a
+tool name or rejection text the scanner objects to is replaced. A spec is
+never part of a log line.
 """
 from __future__ import annotations
 
@@ -41,6 +51,9 @@ MAX_SPEC_BYTES = 256 * 1024
 MAX_BODY_CHARS = 4000
 WITHHELD = {"error": "response withheld: secret-like content"}
 _WHY = ("reason", "alternatives")
+# Agent-written arguments that are scanned before the call is let through.
+_SCANNED = (*_WHY, "spec")
+SECRET_REJECTION = "call rejected: secret-like content"
 # On a scanner hit these tools answer ``fail``: nothing useful is left of the
 # answer and their success changes no state. Every other tool keeps its outcome.
 _FAIL_WHEN_WITHHELD = frozenset({"facts", "probe-sut"})
@@ -109,6 +122,10 @@ class Guard:
                     reply, logged = self._handle(tool, args)
                 except _Rejection as refused:
                     rejection = refused.message
+                    # A rejection may quote the agent (an argument name, say). The
+                    # one for secret-like text holds fixed field names only.
+                    if not rejection.startswith(SECRET_REJECTION) and self._secret_like(rejection):
+                        rejection = SECRET_REJECTION
                     reply, logged = GuardReply("rejected", {"error": rejection}, refused.unmet), None
                 except Exception as error:  # noqa: BLE001 - a guard bug must not take the session down
                     reply = GuardReply("fail", {"error": f"guard error: {self._error_text(error)}"})
@@ -240,6 +257,9 @@ class Guard:
         for name in _WHY:
             if not isinstance(args.get(name), str) or not args[name].strip():
                 raise _Rejection("reason and alternatives are required and must not be blank")
+        hits = [name for name in _SCANNED if name in args and self._secret_like(args[name])]
+        if hits:
+            raise _Rejection(f"{SECRET_REJECTION} in {', '.join(hits)}")
         return args
 
     def _check_state(self, tool: ToolSpec, target: str | None, status: str | None, call_number: int) -> None:
@@ -357,13 +377,18 @@ class Guard:
 
     def _append_log(self, started: float, tool, args, outcome: str, detail: dict | None,
                     rejection: str | None) -> None:
+        """One line for the call. Of the agent's own text only this is kept:
+        the tool name, a ``target`` that is a known target, and ``reason`` and
+        ``alternatives`` when the scanner lets the whole of each by."""
         given = args if isinstance(args, dict) else {}
+        name = tool if isinstance(tool, str) else type(tool).__name__
+        target = given.get("target")
         record = {
             "ts": datetime.fromtimestamp(started, timezone.utc).isoformat(timespec="milliseconds"),
-            "tool": (tool if isinstance(tool, str) else type(tool).__name__)[:100] or "?",
-            "target": _text(given.get("target")),
-            "reason": _text(given.get("reason")),
-            "alternatives": _text(given.get("alternatives")),
+            "tool": "?" if not name or (name not in self._tools and self._secret_like(name)) else name[:100],
+            "target": target if isinstance(target, str) and target in self._targets else None,
+            "reason": self._loggable(given.get("reason")),
+            "alternatives": self._loggable(given.get("alternatives")),
             "outcome": outcome,
             "detail": detail,
             "rejection": rejection,
@@ -374,6 +399,13 @@ class Guard:
             os.write(handle, line)
         finally:
             os.close(handle)
+
+    def _loggable(self, value) -> str | None:
+        """``value`` cut to the log's length; None when it is no text or the
+        scanner objects to it (to the whole of it, before it is cut short)."""
+        if not isinstance(value, str) or self._secret_like(value):
+            return None
+        return value[:MAX_TEXT_CHARS]
 
     def _error_text(self, error: Exception) -> str:
         """Class name and a short message; the message is dropped when the
@@ -446,10 +478,6 @@ def _strings(value, depth: int = 0):
 
 def _reply(result) -> GuardReply:
     return GuardReply("ok" if result.ok else "fail", _json_object(result.detail))
-
-
-def _text(value) -> str | None:
-    return value[:MAX_TEXT_CHARS] if isinstance(value, str) else None
 
 
 def _names(names: list[str]) -> str:

@@ -251,6 +251,12 @@ class DeclarativeOutcome:
         return {b["target"]: b["reason"] for b in self.backlog
                 if b.get("last_run") == self.run_id}
 
+    def backlog_notes(self) -> dict[str, str]:
+        """target -> note (the agent's own reason for a deferred target), of this
+        run's backlog entries that have one."""
+        return {b["target"]: b["note"] for b in self.backlog
+                if b.get("last_run") == self.run_id and "note" in b}
+
     @property
     def cost(self) -> dict | None:
         """``runs/<run-id>/cost.json``: what the run spent and its caps."""

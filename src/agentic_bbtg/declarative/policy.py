@@ -16,6 +16,7 @@ import yaml
 
 from .. import schemas
 from .conditions import CONDITIONS
+from .probe import ALLOWED_HEADERS
 
 MAX_TEXT_CHARS = 4000  # reason, alternatives
 PROBE_METHODS = ("GET", "HEAD")
@@ -25,6 +26,12 @@ _TEXT = {"type": "string", "pattern": "\\S", "maxLength": MAX_TEXT_CHARS}
 _TARGET = {"type": "string", "minLength": 1, "maxLength": 512,
            "description": "A target name from facts, exactly as given there."}
 _SPEC = {"type": "object", "description": "The whole spec (slot values) of the target."}
+# The allowed probe header names as one pattern that ignores case without a
+# regex flag, so any JSON Schema validator reads it the same way. The check in
+# ``probe.check_request`` is the one that decides.
+_PROBE_HEADER_NAME = "^(?:" + "|".join(
+    "".join(f"[{char.upper()}{char}]" if char.isalpha() else char for char in name)
+    for name in ALLOWED_HEADERS) + ")(?![\\s\\S])"  # not "$": Python lets that precede a final newline
 
 # Tool name -> (properties, names of the optional ones). Every tool also takes
 # ``reason`` and ``alternatives``; nothing else is accepted.
@@ -34,9 +41,13 @@ TOOL_ARGUMENTS: dict[str, tuple[dict[str, dict], frozenset[str]]] = {
         "target": _TARGET,
         "method": {"enum": list(PROBE_METHODS)},
         "path": {"type": "string", "pattern": "^/([^/]|$)", "maxLength": 2048,
-                 "description": "Path and query on the SUT, starting with one '/'. Not a URL."},
+                 "description": "Path and query on the SUT, starting with one '/'. Not a URL. "
+                                "A query parameter named _method is refused."},
         "headers": {"type": "object", "maxProperties": 20,
-                    "additionalProperties": {"type": "string", "maxLength": 1024}},
+                    "propertyNames": {"pattern": _PROBE_HEADER_NAME},
+                    "additionalProperties": {"type": "string", "maxLength": 1024},
+                    "description": "Request headers. Only these names are accepted, in any case, "
+                                   f"each once: {', '.join(ALLOWED_HEADERS)}."},
     }, frozenset({"headers"})),
     "write-spec": ({"target": _TARGET, "spec": _SPEC}, frozenset()),
     "edit-spec": ({"target": _TARGET, "spec": _SPEC}, frozenset()),

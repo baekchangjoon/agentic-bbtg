@@ -130,7 +130,8 @@ def test_req019_only_gated_targets_committed(declarative_run):
     assert len(out.commits) == 1
     reasons = out.backlog_reasons()
     assert set(reasons) == {TARGET_B}, out.backlog
-    assert why_deferred in reasons[TARGET_B]
+    assert reasons[TARGET_B] == "agent-deferred"          # D-22: an enum value, no free text
+    assert why_deferred in out.backlog_notes()[TARGET_B]
 
     # 2) A passes, then its spec is edited and the session just ends: the passed
     #    run is no longer the run of the current spec.

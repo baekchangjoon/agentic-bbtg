@@ -16,8 +16,14 @@
         "pattern": "^[a-z][a-z0-9-]*$"
       },
       "reason": {
-        "description": "budget | cap | failed (spec line 239); instruction-scope = a first-adoption target left out because an accepted instruction set the run's scope (row 83). planner-scope = a target of an optional action (generate, augment, restore) the planner's limit left out of this run; like instruction-scope it does not raise attempts and the nightly run continues it.",
-        "enum": ["budget", "cap", "failed", "instruction-scope", "planner-scope"]
+        "description": "budget | cap | failed (spec line 239); instruction-scope = a first-adoption target left out because an accepted instruction set the run's scope (row 83). planner-scope = a target of an optional action (generate, augment, restore) the planner's limit left out of this run; like instruction-scope it does not raise attempts and the nightly run continues it. run-declarative only (decision D-22): guardrail = the agent session ran a tool outside the guard and everything of the session was thrown away; attempts-exhausted = the target used up its runs without passing (raises attempts, like failed); agent-deferred = the agent called defer (its reason is in note). guardrail and agent-deferred do not raise attempts.",
+        "enum": ["budget", "cap", "failed", "instruction-scope", "planner-scope",
+                 "guardrail", "attempts-exhausted", "agent-deferred"]
+      },
+      "note": {
+        "description": "Optional, run-declarative only: the agent's own reason for deferring the target (reason agent-deferred), cut to 500 characters and left out when it holds secret-like content.",
+        "type": "string",
+        "maxLength": 500
       },
       "score": {
         "description": "Hotspot compositeRank; null when unranked.",

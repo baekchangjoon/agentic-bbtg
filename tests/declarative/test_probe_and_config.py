@@ -142,13 +142,13 @@ def test_probe_does_not_follow_a_symlink_at_the_output_name(tmp_path):
 def test_probe_runs_one_curl_built_from_parts(tmp_path):
     runner = FakeCurl(tmp_path, b"HTTP/1.1 200 OK\r\n\r\n")
     _probe(runner, tmp_path, path="/stats/owners/{ownerId}/pets?x=[1]&y=a%20b",
-           headers={"Accept": "application/json", "X-Empty": ""}, timeout=7)
+           headers={"Accept": "application/json", "X-Request-Id": ""}, timeout=7)
     ((argv, timeout),) = runner.calls
     name = argv[argv.index("-o") + 1]
     assert "/" not in name and name.startswith(".probe-")
     assert argv == ["curl", "-sS", "-i", "--globoff", "--noproxy", "*", "--max-time", "7",
                     "--max-filesize", str(probe_mod.MAX_FILE_BYTES), "-o", name, "-X", "GET",
-                    "-H", "Accept: application/json", "-H", "X-Empty;",
+                    "-H", "Accept: application/json", "-H", "X-Request-Id;",
                     "http://sut:8080/stats/owners/{ownerId}/pets?x=[1]&y=a%20b"]
     assert timeout > 7
     assert list(tmp_path.iterdir()) == []  # the capture file is removed
@@ -168,9 +168,11 @@ def test_head_uses_curls_head_mode(tmp_path):
     {"path": ""}, {"path": "owners"}, {"path": "//evil.example/x"}, {"path": "http://evil/x"},
     {"path": "/a b"}, {"path": "/a\tb"}, {"path": "/a\r\nHost: evil"}, {"path": "/a\x00"},
     {"path": "/a\u00a0b"}, {"path": "/a\\b"}, {"path": None}, {"path": "/\x7f"},
-    {"headers": {"X-A": "1\r\nX-B: 2"}}, {"headers": {"X-A": "1\n"}}, {"headers": {"X\r\nB": "1"}},
+    {"headers": {"Accept": "1\r\nX-B: 2"}}, {"headers": {"Accept": "1\n"}},
+    {"headers": {"Accept\r\nB": "1"}}, {"headers": {"Accept ": "1"}}, {"headers": {" Accept": "1"}},
     {"headers": {"X A": "1"}}, {"headers": {"": "1"}}, {"headers": {"@file": "1"}},
-    {"headers": {"X-A": 1}}, {"headers": {"X-A": "a\x00b"}}, {"headers": ["X-A: 1"]},
+    {"headers": {"Accept": 1}}, {"headers": {"Accept": "a\x00b"}}, {"headers": ["Accept: 1"]},
+    {"headers": {"Accept:": "1"}}, {"headers": {7: "1"}},
     {"timeout": 0}, {"timeout": -1}, {"timeout": float("inf")}, {"timeout": float("nan")},
     {"timeout": "10"}, {"timeout": True},
 ])
@@ -179,6 +181,88 @@ def test_bad_parts_raise_value_error_before_any_command(tmp_path, kw):
     with pytest.raises(ValueError):
         _probe(runner, tmp_path, **kw)
     assert runner.calls == [] and list(tmp_path.iterdir()) == []
+
+
+DENIED_HEADERS = ["X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override", "Host",
+                  "Content-Length", "Transfer-Encoding", "Content-Type", "X-Foo",
+                  "x-http-method-override", "HOST", "Connection", "Forwarded", "X-Forwarded-For"]
+
+
+@pytest.mark.parametrize("name", DENIED_HEADERS)
+def test_header_outside_the_allowlist_is_refused_before_any_command(tmp_path, name):
+    runner = FakeCurl(tmp_path, b"HTTP/1.1 200 OK\r\n\r\n")
+    with pytest.raises(ValueError, match=name):  # the message names the header
+        _probe(runner, tmp_path, headers={"Accept": "*/*", name: "DELETE"})
+    with pytest.raises(ValueError, match=name):
+        probe_mod.check_request("GET", "/owners", {name: "1"}, 10)
+    assert runner.calls == [] and list(tmp_path.iterdir()) == []
+
+
+def test_allowed_headers_pass_in_any_case(tmp_path):
+    assert probe_mod.ALLOWED_HEADERS == (
+        "accept", "accept-language", "accept-encoding", "authorization", "cookie", "if-none-match",
+        "if-modified-since", "user-agent", "x-request-id", "x-correlation-id", "x-api-key")
+    mixed = {"ACCEPT": "application/json", "Accept-Language": "ko", "accept-encoding": "gzip",
+             "AuthoriZation": "Bearer x", "cOOKIE": "a=1", "If-None-Match": '"v1"',
+             "IF-MODIFIED-SINCE": "Sat, 19 Dec 2026 00:00:00 GMT", "User-Agent": "probe",
+             "X-Request-ID": "r1", "x-Correlation-Id": "c1", "X-API-Key": "k"}
+    assert sorted(name.lower() for name in mixed) == sorted(probe_mod.ALLOWED_HEADERS)
+    runner = FakeCurl(tmp_path, b"HTTP/1.1 200 OK\r\n\r\n")
+    assert _probe(runner, tmp_path, headers=mixed).status == 200
+    argv = runner.calls[0][0]
+    sent = [argv[index + 1] for index, part in enumerate(argv) if part == "-H"]
+    assert sent == [f"{name}: {value}" for name, value in mixed.items()]  # as written, in order
+
+
+@pytest.mark.parametrize("headers", [
+    {"Accept": "a", "accept": "b"}, {"X-Api-Key": "1", "x-api-key": "2", "Cookie": "c"},
+    {"COOKIE": "a=1", "Cookie": "b=2"},
+])
+def test_header_names_differing_only_by_case_are_refused(tmp_path, headers):
+    runner = FakeCurl(tmp_path, b"HTTP/1.1 200 OK\r\n\r\n")
+    with pytest.raises(ValueError, match="more than once"):
+        _probe(runner, tmp_path, headers=headers)
+    assert runner.calls == []
+
+
+@pytest.mark.parametrize("path", [
+    "/owners?_method=DELETE", "/owners?a=1&_METHOD=put", "/owners?%5Fmethod=delete",
+    "/owners?%5fMethod=delete", "/owners?_method", "/owners?a=1;_method=DELETE",
+    "/owners?_%6Dethod=PUT", "/owners?a=1&&_method=PATCH#top", "/owners?x=?&_method=DELETE",
+])
+def test_method_override_in_the_query_is_refused(tmp_path, path):
+    runner = FakeCurl(tmp_path, b"HTTP/1.1 200 OK\r\n\r\n")
+    with pytest.raises(ValueError, match="_method"):
+        _probe(runner, tmp_path, path=path)
+    assert runner.calls == [] and list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("path", [
+    "/owners?lastName=Davis&page=2", "/owners?method=DELETE", "/owners?x=_method",
+    "/owners/_method", "/owners?my_method=1", "/owners?a=%5Fmethod", "/owners#_method=DELETE",
+    "/owners?bad=%zz&c=%", "/owners?",
+])
+def test_ordinary_query_passes(tmp_path, path):
+    runner = FakeCurl(tmp_path, b"HTTP/1.1 200 OK\r\n\r\n")
+    assert _probe(runner, tmp_path, path=path).status == 200
+    assert runner.calls[0][0][-1] == BASE + path
+
+
+def test_probe_tool_schema_carries_the_header_allowlist():
+    from jsonschema import Draft202012Validator
+
+    from agentic_bbtg.declarative.policy import TOOL_ARGUMENTS
+
+    schema = TOOL_ARGUMENTS["probe-sut"][0]["headers"]
+    for name in probe_mod.ALLOWED_HEADERS:
+        assert name in schema["description"]
+    validator = Draft202012Validator(schema)
+    for name in (*probe_mod.ALLOWED_HEADERS, "ACCEPT", "X-Api-Key", "If-None-Match"):
+        assert validator.is_valid({name: "x"}), name
+    for name in (*DENIED_HEADERS, "Accept ", "xAccept", "Accept\n", "accept-languagex", ""):
+        assert not validator.is_valid({name: "x"}), name
+    assert schema["maxProperties"] == 20
+    assert schema["additionalProperties"] == {"type": "string", "maxLength": 1024}
 
 
 @pytest.mark.parametrize("base", ["http://sut", "https://sut:8080", "http://sut:8080/",

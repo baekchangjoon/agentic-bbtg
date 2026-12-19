@@ -150,6 +150,10 @@ WORK_PREFIX = "agentic-bbtg/work/"
 TRIGGERS = ("pr", "schedule", "release_tag", "manual")
 RUN_KINDS = frozenset({"run-all", "run-selected", "run-existing-sandbox", "fault-suite"})
 GENERATION_KINDS = frozenset({"generate"})
+# Backlog reasons that count as a try of the target (backlog.json ``attempts``,
+# against limits.backlog_max_attempts): the gates failed it, or (run-declarative)
+# it used up its runs without passing.
+BACKLOG_ATTEMPT_REASONS = frozenset({"failed", "attempts-exhausted"})
 # Kinds whose decision the records keep as their own kind (spec 'kind' list).
 RECORD_KINDS = frozenset({"generate", "augment", "quarantine", "regenerate", "delete",
                           "bug-report", "confirm-request"})
@@ -1407,10 +1411,12 @@ class _Run:
                         "score": float(score) if isinstance(score, (int, float)) else None,
                         "first_seen": old["first_seen"] if old else now,
                         "attempts": (old["attempts"] if old else 0)
-                        + (1 if a["reason"] == "failed" else 0),
+                        + (1 if a["reason"] in BACKLOG_ATTEMPT_REASONS else 0),
                         "last_run": self.run_id}
                 if a.get("origin"):
                     item["origin"] = a["origin"]
+                if a.get("note"):  # run-declarative: why the agent deferred the target
+                    item["note"] = str(a["note"])[:500]
                 items[key] = item
             doc = list(items.values())
             schemas.validate("backlog", doc)
