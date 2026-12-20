@@ -60,3 +60,20 @@ def test_req021_no_secret_values_in_traces(workdir):
     store.write_run({"request": "use s3cr3t-value", "stop_reason": "completed"})
     assert "s3cr3t-value" not in (workdir / ".bbtg/decisions/run1.jsonl").read_text()
     assert "s3cr3t-value" not in (workdir / ".bbtg/runs/run1.json").read_text()
+
+
+def test_req021_secret_with_json_special_characters_is_redacted(workdir):
+    secret = 'p"a\\ss\nword-값'
+    store = RecordStore(workdir, "run1", secrets=[secret])
+    store.append_tool_call(
+        AgentRef("main", None, 0), "notify", {"body": f"token {secret}", secret: "as key"}, {"ok": True}
+    )
+    store.write_run({"request": f"use {secret}", "nested": [{"deep": secret}]})
+    row = store.read_all()[-1]
+    assert row["args"]["body"] == "token ***" and "***" in row["args"]
+    run = json.loads((workdir / ".bbtg/runs/run1.json").read_text())
+    assert run["request"] == "use ***" and run["nested"][0]["deep"] == "***"
+    for path in (workdir / ".bbtg").rglob("*.json*"):
+        text = path.read_text()
+        assert secret not in text and json.dumps(secret)[1:-1] not in text
+        assert json.dumps(secret, ensure_ascii=False)[1:-1] not in text

@@ -297,9 +297,9 @@
 | REQ-004 | 모듈이 서로를 참조하지 않음 | tests/harness/test_modules.py::test_req004_modules_independent_and_declarative | static | 🔴 planned |
 | REQ-005 | inline 위임 | tests/harness/test_delegate.py::test_req005_inline_returns_module_body | integration | 🔴 planned |
 | REQ-006 | session 위임 | tests/harness/test_delegate.py::test_req006_session_starts_new_session | integration | 🔴 planned |
-| REQ-007 | 작업 폴더 밖 거부 | tests/harness/test_files.py::test_req007_outside_workdir_rejected | integration | 🔴 planned |
-| REQ-008 | 기본은 컨테이너 안 실행 | tests/harness/test_command.py::test_req008_runs_in_container_host_denied | integration | 🔴 planned |
-| REQ-009 | 호스트 명령은 정책으로 켬 | tests/harness/test_command.py::test_req009_host_allowed_when_enabled | integration | 🔴 planned |
+| REQ-007 | 작업 폴더 밖 거부 | tests/harness/test_files.py::test_req007_outside_workdir_rejected | integration | 🟢 green |
+| REQ-008 | 기본은 컨테이너 안 실행 | tests/harness/test_command.py::test_req008_runs_in_container_host_denied | integration | 🟢 green |
+| REQ-009 | 호스트 명령은 정책으로 켬 | tests/harness/test_command.py::test_req009_host_allowed_when_enabled | integration | 🟢 green |
 | REQ-010 | 켬이면 허가 | tests/harness/test_actions.py::test_req010_execute_permits_without_notification | integration | 🔴 planned |
 | REQ-011 | 끔이면 알림으로 바꿈 | tests/harness/test_actions.py::test_req011_notify_only_sends_and_denies | integration | 🔴 planned |
 | REQ-012 | 설정된 통로로 알림 | tests/harness/test_notify.py::test_req012_github_comment_and_pluggable_channel | integration | 🔴 planned |
@@ -329,7 +329,7 @@
 | REQ-036 | kiro, agy, openai 어댑터 | — | — | 🔵 out-of-scope |
 | REQ-037 | PR 이벤트 진입점 | — | — | 🔵 out-of-scope |
 
-Coverage: 5/34 green (14%) — target 100% (대상: Must 33 + 미연기 Should 1) — Won't: 3 (REQ-035, REQ-036, REQ-037)
+Coverage: 8/34 green (23%) — target 100% (대상: Must 33 + 미연기 Should 1) — Won't: 3 (REQ-035, REQ-036, REQ-037)
 
 ## 설계 문서와의 대응
 

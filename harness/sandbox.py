@@ -1,0 +1,96 @@
+"""The isolated container an agent's commands run in. One container per run."""
+from __future__ import annotations
+
+import subprocess
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+OUTPUT_LIMIT = 20000
+LABEL = "bbtg-run"
+
+# Runs the command with its output sent to a file, so that a process the command leaves
+# running in the background cannot hold the exec open. Prints the tail of that file and a
+# trailer with the exit code and the full output size.
+_WRAPPER = (
+    'timeout -k 5 "$1" bash -lc "$2" >"$3" 2>&1 </dev/null; code=$?; '
+    'size=$(stat -c %s "$3"); tail -c "$4" "$3"; rm -f "$3"; '
+    'printf "\\n__BBTG_TRAILER__ %s %s" "$code" "$size"'
+)
+
+
+@dataclass
+class CommandResult:
+    exit_code: int | None
+    output: str
+    timed_out: bool
+    truncated: bool
+
+
+def _docker(*args: str, timeout: float | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout,
+                          errors="replace")
+
+
+class Sandbox:
+    def __init__(self, run_id: str, workdir: Path, image: str):
+        self.run_id = run_id
+        self.workdir = Path(workdir).resolve()
+        self.image = image
+        self.name = f"bbtg-{run_id}"
+
+    def _running(self) -> bool:
+        out = _docker("inspect", "-f", "{{.State.Running}}", self.name)
+        return out.returncode == 0 and out.stdout.strip() == "true"
+
+    def ensure(self) -> None:
+        if self._running():
+            return
+        started = _docker(
+            "run", "-d", "--name", self.name, "--label", f"{LABEL}={self.run_id}",
+            "-v", f"{self.workdir}:/work", "-w", "/work", self.image, "sleep", "infinity",
+        )
+        # Another session of the same run may have started it between the check and here.
+        if started.returncode != 0 and not self._running():
+            raise RuntimeError(f"could not start container: {started.stderr.strip()}")
+
+    def exec(self, command: str, timeout_s: int = 600) -> CommandResult:
+        self.ensure()
+        out_file = f"/tmp/.bbtg-out-{uuid.uuid4().hex[:8]}"
+        try:
+            done = _docker(
+                "exec", "-w", "/work", self.name, "bash", "-c", _WRAPPER, "_",
+                str(timeout_s), command, out_file, str(OUTPUT_LIMIT),
+                timeout=timeout_s + 30,
+            )
+        except subprocess.TimeoutExpired:
+            return CommandResult(None, "", True, False)
+        body, _, trailer = done.stdout.rpartition("\n__BBTG_TRAILER__ ")
+        if not trailer.strip():
+            return CommandResult(done.returncode, (done.stdout + done.stderr)[-OUTPUT_LIMIT:], False, False)
+        code_text, size_text = trailer.split()
+        code, size = int(code_text), int(size_text)
+        return CommandResult(code, body, code in (124, 137), size > OUTPUT_LIMIT)
+
+    def remove(self) -> None:
+        Sandbox.remove_for_run(self.run_id)
+
+    @staticmethod
+    def remove_for_run(run_id: str) -> None:
+        """Removes only the containers labelled with this run."""
+        listed = _docker("ps", "-aq", "--filter", f"label={LABEL}={run_id}")
+        ids = listed.stdout.split()
+        if ids:
+            _docker("rm", "-f", *ids)
+
+
+def run_on_host(command: str, cwd: Path, timeout_s: int = 600) -> CommandResult:
+    try:
+        done = subprocess.run(["bash", "-lc", command], cwd=str(cwd), capture_output=True,
+                              text=True, timeout=timeout_s, errors="replace")
+    except subprocess.TimeoutExpired as expired:
+        partial = (expired.stdout or b"")
+        text = partial.decode(errors="replace") if isinstance(partial, bytes) else partial
+        return CommandResult(None, text[-OUTPUT_LIMIT:], True, len(text) > OUTPUT_LIMIT)
+    text = done.stdout + done.stderr
+    return CommandResult(done.returncode, text[-OUTPUT_LIMIT:], False, len(text) > OUTPUT_LIMIT)

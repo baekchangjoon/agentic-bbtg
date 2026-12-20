@@ -74,7 +74,7 @@ def project_root(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def make_ctx(workdir: Path, project_root: Path):
+def make_ctx(workdir: Path, project_root: Path, request):
     from harness.context import RunContext
 
     def factory(**overrides):
@@ -88,6 +88,7 @@ def make_ctx(workdir: Path, project_root: Path):
             trigger={"kind": "manual", "base": None, "head": None, "pr": None, "repo": None},
         )
         values.update(overrides)
+        request.node._bbtg_run_ids.append(values["run_id"])
         return RunContext(**values)
 
     return factory
@@ -137,3 +138,25 @@ def executor_with_policy(make_ctx, project_root):
 @pytest.fixture
 def executor(executor_with_policy):
     return executor_with_policy()
+
+
+def docker_ps(label: str) -> list[str]:
+    out = subprocess.run(
+        ["docker", "ps", "-a", "--filter", f"label={label}", "--format", "{{.Names}}"],
+        capture_output=True, text=True, check=True,
+    ).stdout.split()
+    return out
+
+
+@pytest.fixture(autouse=True)
+def _remove_test_containers(request):
+    """Removes only the containers this test's runs started (label bbtg-run=<run_id>)."""
+    created: list[str] = []
+    request.node._bbtg_run_ids = created
+    yield
+    if request.node.get_closest_marker("docker"):
+        from harness.sandbox import Sandbox
+
+        for run_id in created:
+            Sandbox.remove_for_run(run_id)
+            assert docker_ps(f"bbtg-run={run_id}") == []

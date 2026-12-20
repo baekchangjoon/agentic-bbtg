@@ -36,3 +36,10 @@ def test_run_record_written_when_session_raises(make_ctx, fake_runtime):
     record = run(ctx, fake_runtime([boom]))
     assert record["stop_reason"] == "error" and "adapter exploded" in record["error"]
     assert (ctx.workdir / ".bbtg/runs" / f"{ctx.run_id}.json").exists()
+
+
+def test_returned_record_has_secrets_masked(make_ctx, fake_runtime, project_root, monkeypatch):
+    monkeypatch.setenv("FAKE_TOKEN", "s3cr3t-value")
+    write_policy(project_root, secrets={"env_names": ["FAKE_TOKEN"]})
+    record = run(make_ctx(request="토큰은 s3cr3t-value"), fake_runtime([lambda t, m: "응답 s3cr3t-value"]))
+    assert record["final_text"] == "응답 ***" and record["request"] == "토큰은 ***"

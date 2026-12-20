@@ -1,0 +1,51 @@
+import pytest
+
+from harness.entry import run
+from tests.harness.conftest import docker_ps
+
+
+@pytest.mark.docker
+def test_req008_runs_in_container_host_denied(executor):
+    (executor.ctx.workdir / "marker.txt").write_text("from-host")
+    out = executor.call(
+        "run_command",
+        {"command": "pwd && cat marker.txt && (test ! -S /var/run/docker.sock && echo nosock)"},
+    )
+    assert out["ok"] and out["exit_code"] == 0
+    assert "/work" in out["output"] and "from-host" in out["output"] and "nosock" in out["output"]
+    denied = executor.call("run_command", {"command": "pwd", "where": "host"})
+    assert denied["ok"] is False and "host" in denied["error"]
+
+
+@pytest.mark.docker
+def test_req008_container_persists_between_calls(executor):
+    executor.call("run_command", {"command": "nohup sleep 300 >/dev/null 2>&1 & echo started"})
+    out = executor.call("run_command", {"command": "pgrep -f 'sleep 300' >/dev/null && echo alive"})
+    assert "alive" in out["output"]
+    assert executor.call("run_command", {"command": "exit 7"})["exit_code"] == 7
+
+
+def test_req009_host_allowed_when_enabled(executor_with_policy):
+    executor = executor_with_policy(host_commands=True)
+    out = executor.call("run_command", {"command": "pwd", "where": "host"})
+    assert out["ok"] and str(executor.ctx.workdir.resolve()) in out["output"]
+
+
+@pytest.mark.docker
+def test_long_output_truncated_and_timeout_reported(executor):
+    out = executor.call("run_command", {"command": "yes x | head -c 200000"})
+    assert out["truncated"] is True and len(out["output"]) <= 20000
+    out = executor.call("run_command", {"command": "sleep 30", "timeout_s": 1})
+    assert out["timed_out"] is True
+
+
+@pytest.mark.docker
+def test_container_removed_on_error_and_interrupt(make_ctx, fake_runtime):
+    def interrupted(tools, message):
+        assert tools.call("run_command", {"command": "true"})["ok"]
+        raise KeyboardInterrupt
+
+    ctx = make_ctx()
+    record = run(ctx, fake_runtime([interrupted]))
+    assert record["stop_reason"] == "interrupted"
+    assert docker_ps(f"bbtg-run={ctx.run_id}") == []

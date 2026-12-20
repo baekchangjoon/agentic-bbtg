@@ -6,6 +6,7 @@ from harness.modules import list_modules
 from harness.policy import load_policy
 from harness.records import RecordStore, now_iso
 from harness.runtime.base import Runtime, SessionSpec
+from harness.sandbox import Sandbox
 
 
 def run(ctx: RunContext, runtime: Runtime) -> dict:
@@ -23,6 +24,8 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
         stop_reason = "interrupted"
     except Exception as failure:
         stop_reason, error = "error", f"{type(failure).__name__}: {failure}"
+    finally:
+        Sandbox.remove_for_run(ctx.run_id)
     record = {
         "request": ctx.request,
         "trigger": ctx.trigger,
@@ -34,5 +37,4 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
         "final_text": final_text,
         "error": error,
     }
-    records.write_run(record)
-    return record
+    return records.write_run(record)

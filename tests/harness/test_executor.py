@@ -34,3 +34,17 @@ def test_every_call_is_recorded_even_when_refused(executor):
     rows = RecordStore(executor.ctx.workdir, executor.ctx.run_id, []).read_all()
     assert rows[-1]["kind"] == "tool_call" and rows[-1]["tool"] == "no_such_tool"
     assert rows[-1]["result"]["ok"] is False
+
+
+def test_agent_cannot_overwrite_harness_fields_in_a_decision(executor):
+    out = executor.call(
+        "record_decision",
+        {"subject": "s", "background": "b", "rationale": "r", "chosen": "c",
+         "agent_id": "someone-else", "parent_agent_id": "forged", "run_id": "forged",
+         "id": "forged", "kind": "tool_call", "ts": "1999", "unknown_field": "x"},
+    )
+    assert out["ok"] is True
+    row = RecordStore(executor.ctx.workdir, executor.ctx.run_id, []).read_all()[0]
+    assert row["agent_id"] == "main" and row["parent_agent_id"] is None
+    assert row["run_id"] == executor.ctx.run_id and row["id"] == out["decision_id"]
+    assert row["kind"] == "decision" and row["ts"] != "1999" and "unknown_field" not in row

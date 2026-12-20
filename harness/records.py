@@ -24,14 +24,26 @@ class RecordStore:
         self.decisions_path = self.base / "decisions" / f"{run_id}.jsonl"
         self.run_path = self.base / "runs" / f"{run_id}.json"
 
-    def _redact(self, text: str) -> str:
-        for secret in self.secrets:
-            text = text.replace(secret, MASK)
-        return text
+    def _redact(self, value):
+        """Masks secrets in every string of a value, keys included, before it is serialised.
+
+        Masking the serialised text instead would miss secrets whose characters JSON escapes.
+        """
+        if isinstance(value, str):
+            for secret in self.secrets:
+                value = value.replace(secret, MASK)
+            return value
+        if isinstance(value, dict):
+            return {self._redact(key): self._redact(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [self._redact(item) for item in value]
+        return value
 
     def _append(self, kind: str, agent: AgentRef, fields: dict) -> str:
         record_id = uuid.uuid4().hex[:12]
+        # Harness-owned fields come last so that nothing a caller passes can replace them.
         row = {
+            **fields,
             "id": record_id,
             "kind": kind,
             "run_id": self.run_id,
@@ -39,10 +51,9 @@ class RecordStore:
             "agent_id": agent.agent_id,
             "parent_agent_id": agent.parent_agent_id,
             "depth": agent.depth,
-            **fields,
         }
         self.decisions_path.parent.mkdir(parents=True, exist_ok=True)
-        line = self._redact(json.dumps(row, ensure_ascii=False))
+        line = json.dumps(self._redact(row), ensure_ascii=False)
         with self.decisions_path.open("a", encoding="utf-8") as handle:
             handle.write(line + "\n")
         return record_id
@@ -59,11 +70,13 @@ class RecordStore:
     def append_session(self, agent: AgentRef, role_hint: str | None, usage: dict | None) -> str:
         return self._append("session", agent, {"role_hint": role_hint, "usage": usage})
 
-    def write_run(self, record: dict) -> None:
+    def write_run(self, record: dict) -> dict:
+        """Writes the run record and returns it as written (secrets masked)."""
         self.run_path.parent.mkdir(parents=True, exist_ok=True)
-        data = {"run_id": self.run_id, **record}
+        data = self._redact({**record, "run_id": self.run_id})
         text = json.dumps(data, ensure_ascii=False, indent=2)
-        self.run_path.write_text(self._redact(text) + "\n", encoding="utf-8")
+        self.run_path.write_text(text + "\n", encoding="utf-8")
+        return data
 
     def read_all(self) -> list[dict]:
         if not self.decisions_path.exists():
