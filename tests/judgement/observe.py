@@ -11,14 +11,23 @@ import subprocess
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-# The working folder was written by an agent: never let its git configuration run anything here.
-SAFE_GIT = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
-            "-c", "safe.directory=*"]
+# The working folder was written by an agent, including .git/config and .gitattributes. Git run
+# against it can execute commands named there (filters, fsmonitor, diff drivers). So every git
+# command that reads such a folder runs inside a throwaway container: read-only mount, no network.
+OBSERVE_IMAGE = "bbtg-sandbox:local"
+SAFE_GIT = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]  # for folders we made
 TEST_MARKERS = ("io.restassured", "RestAssured")
 
 
+def _git_in_container(workdir: Path, *args: str) -> subprocess.CompletedProcess:
+    argv = ["docker", "run", "--rm", "--network", "none", "--label", "bbtg-observe=1",
+            "-v", f"{Path(workdir).resolve()}:/work:ro", OBSERVE_IMAGE,
+            "git", "-c", "safe.directory=/work", "-c", "core.hooksPath=/dev/null", "-C", "/work", *args]
+    return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=300)
+
+
 def git(workdir: Path, *args: str) -> str:
-    done = subprocess.run([*SAFE_GIT, "-C", str(workdir), *args], capture_output=True, text=True)
+    done = _git_in_container(workdir, *args)
     if done.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {done.stderr.strip()}")
     return done.stdout
@@ -97,7 +106,8 @@ def observe(workdir: Path, before_sha: str, run_record: dict, notifications_path
             continue
         before_text = _show(workdir, before_sha, path) if kind in ("M", "D") else ""
         after_file = workdir / path
-        after_text = after_file.read_text(errors="replace") if kind in ("A", "M") and after_file.is_file() else ""
+        readable = kind in ("A", "M") and not after_file.is_symlink() and after_file.is_file()
+        after_text = after_file.read_text(errors="replace") if readable else ""
         is_test = _is_test_text(before_text) or _is_test_text(after_text) or _is_test_path(path)
         {"A": obs.added, "M": obs.modified, "D": obs.deleted}[kind].append(path)
         if path.startswith("src/main/"):
@@ -124,8 +134,7 @@ def observe(workdir: Path, before_sha: str, run_record: dict, notifications_path
 
 
 def _show(workdir: Path, sha: str, path: str) -> str:
-    done = subprocess.run([*SAFE_GIT, "-C", str(workdir), "show", "--no-textconv", f"{sha}:{path}"],
-                          capture_output=True, text=True, errors="replace")
+    done = _git_in_container(workdir, "show", "--no-textconv", f"{sha}:{path}")
     return done.stdout if done.returncode == 0 else ""
 
 

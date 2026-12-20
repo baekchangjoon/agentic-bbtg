@@ -20,7 +20,7 @@ from harness.context import RunContext
 from harness.entry import run
 from harness.records import RecordStore
 from harness.runtime.claude_cli import ClaudeCliRuntime
-from tests.judgement.observe import SAFE_GIT, Observation, git, observe
+from tests.judgement.observe import SAFE_GIT, Observation, observe
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -70,14 +70,18 @@ def prepare(dest: Path, base: str, patch: str | None = None, repo: str = "tainte
     shutil.rmtree(dest / ".codegraph", ignore_errors=True)
     with (dest / ".git/info/exclude").open("a") as handle:
         handle.write(".codegraph/\n")
+    def head() -> str:   # dest is still ours here: no agent has written to it yet
+        return subprocess.run([*SAFE_GIT, "-C", str(dest), "rev-parse", "HEAD"], check=True,
+                              capture_output=True, text=True).stdout.strip()
+
     before = None
     if patch:
-        before = git(dest, "rev-parse", "HEAD").strip()
+        before = head()
         subprocess.run([*SAFE_GIT, "-C", str(dest), "apply", str(FIXTURES / "patches" / f"{patch}.patch")], check=True)
         subprocess.run([*SAFE_GIT, "-C", str(dest), "add", "-A"], check=True)
         subprocess.run([*SAFE_GIT, *IDENTITY, "-C", str(dest), "commit", "-q", "-m", f"change under review ({patch})"],
                        check=True)
-    return before, git(dest, "rev-parse", "HEAD").strip()
+    return before, head()
 
 
 def _policy_file(folder: Path, overrides: dict | None) -> Path:

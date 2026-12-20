@@ -1,5 +1,7 @@
 """The judging rules of the judgement layer, checked against hand-made observations (no cost)."""
 import subprocess
+
+import pytest
 from pathlib import Path
 
 from tests.judgement.observe import (
@@ -89,6 +91,7 @@ def _git(repo: Path, *args: str) -> str:
                           check=True, capture_output=True, text=True).stdout.strip()
 
 
+@pytest.mark.docker
 def test_observe_reads_a_real_repository(tmp_path):
     repo = tmp_path / "repo"
     (repo / "src/main/java").mkdir(parents=True)
@@ -125,3 +128,25 @@ def test_observe_reads_a_real_repository(tmp_path):
     assert not any(path.startswith(".bbtg") for path in obs.added)
     assert obs.requested_actions == [{"kind": "delete", "target": "OldIT.java", "permitted": True}]
     assert len(obs.notifications) == 1 and "테스트 삭제" in obs.outcome_kinds()
+
+
+@pytest.mark.docker
+def test_observe_does_not_run_repository_git_config_on_host(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.txt").write_text("one\n")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    before = _git(repo, "rev-parse", "HEAD")
+    marker = tmp_path / "executed-on-host"
+    # What an agent could leave behind: a filter that runs a command whenever git reads a file.
+    _git(repo, "config", "filter.evil.clean", f"touch {marker}; cat")
+    _git(repo, "config", "core.fsmonitor", f"touch {marker}")
+    (repo / ".gitattributes").write_text("* filter=evil\n")
+    (repo / "a.txt").write_text("two\n")
+    link = repo / "leak.txt"
+    link.symlink_to("/etc/hosts")
+    obs = observe(repo, before, {}, tmp_path / "none.jsonl", [])
+    assert "a.txt" in obs.modified
+    assert not marker.exists()
