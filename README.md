@@ -1,0 +1,225 @@
+# bbtg
+
+Java/Spring REST 서비스의 블랙박스 API 테스트를 에이전트가 맡는 도구다. 요청을 주면 에이전트가 대상 저장소의 상태를 보고 이번에 무엇을 할지 스스로 정해 수행한다.
+
+- 테스트가 없는 저장소면 테스트를 만들고 실행한다.
+- 테스트가 이미 있으면 모자란 것만 더 만들거나 실행만 한다.
+- 변경으로 테스트가 깨졌으면 원인을 가린다. 테스트가 낡았으면 고치고, 서비스의 결함이면 보고한다.
+- 대상이 없어진 테스트는 지운다.
+- 할 일이 없으면 하지 않는다.
+
+무엇을 할지와 어떻게 할지는 코드가 정하지 않는다. `agent/` 아래의 선언 문서를 읽은 에이전트가 정한다. 코드(`harness/`)는 에이전트를 띄우고, 에이전트가 부른 도구를 실행하고, 정책을 집행하고, 판단 기록을 저장한다.
+
+다루는 테스트는 서비스 프로세스 밖에서 REST Assured로 서비스를 부르는 테스트다. 병렬로 실행되고, DB와 WireMock stub의 전처리와 후처리를 포함한다.
+
+## 준비물
+
+| 준비물 | 용도 | 확인한 버전 |
+|---|---|---|
+| Docker | 에이전트의 명령을 격리된 컨테이너에서 실행한다 | 29.8 |
+| [uv](https://docs.astral.sh/uv/) | Python 3.12와 의존성을 관리한다 | 0.11 |
+| claude CLI | 에이전트 런타임이다. 로그인돼 있어야 한다 | 2.1 |
+| git | 대상 저장소의 사본을 다룬다 | |
+
+## 설치
+
+저장소 폴더에서 다음을 실행한다.
+
+```bash
+uv sync
+docker build -t bbtg-sandbox:local sandbox/
+```
+
+`uv sync`는 Python 3.12 가상 환경을 만들고 의존성을 설치한다. `docker build`는 에이전트의 명령이 실행될 컨테이너 이미지를 만든다. 이미지에는 JDK 11, 17, 21, Maven, MySQL, PostgreSQL, Redis가 들어 있고 크기는 약 2.4GB다.
+
+## 첫 실행
+
+대상 저장소의 사본을 만들고, 그 사본을 작업 폴더로 지정해 요청을 준다. 에이전트는 작업 폴더에 파일을 쓰고 커밋하므로 원본이 아니라 사본을 쓴다.
+
+```bash
+git clone <대상 저장소 주소> /path/to/copy
+uv run bbtg run --workdir /path/to/copy --request "이 저장소의 변경을 봐 달라."
+```
+
+실행이 끝나면 실행 식별자, 종료 사유, 사용량이 한 줄로 나오고, 이어서 에이전트의 최종 응답이 나온다. 최종 응답에는 하기로 한 일과 이유, 실제로 한 일, 하지 않은 일이 적혀 있다.
+
+에이전트가 저장소에 반영한 것은 작업 폴더의 현재 브랜치에 커밋으로 남는다.
+
+```bash
+git -C /path/to/copy log --stat -3
+```
+
+실제 런타임을 부르므로 실행마다 비용이 든다. 상한을 걸려면 [정책 파일](#정책-파일)의 `limits`를 쓴다.
+
+### 원하는 행위를 직접 지시하기
+
+요청에 원하는 행위를 적으면 에이전트는 그것을 따른다.
+
+```bash
+uv run bbtg run --workdir /path/to/copy \
+  --request "테스트를 만들지 말고, 어떤 테스트를 만들면 좋을지 계획만 알려 달라."
+```
+
+### 특정 변경을 가리키기
+
+기준 커밋과 대상 커밋을 주면 에이전트가 그 사이의 변경을 본다. PR에 댓글로 알림을 받으려면 PR 번호와 저장소도 준다.
+
+```bash
+uv run bbtg run --workdir /path/to/copy --request-file request.txt \
+  --trigger pr --base <기준 커밋> --head <대상 커밋> --pr 12 --repo owner/name
+```
+
+### 명령행 옵션
+
+| 옵션 | 뜻 |
+|---|---|
+| `--workdir` | 대상 저장소의 사본. 필수 |
+| `--request`, `--request-file` | 요청 본문 또는 요청 본문이 든 파일. 둘 중 하나가 필수 |
+| `--trigger` | `manual`(기본) 또는 `pr` |
+| `--base`, `--head` | 기준 커밋과 대상 커밋 |
+| `--pr`, `--repo` | PR 번호와 저장소(`OWNER/NAME`). GitHub 댓글 알림에 쓴다 |
+| `--policy` | 정책 파일. 기본은 `policy/policy.yaml` |
+| `--model` | 런타임에 넘길 모델 이름 |
+
+## 정책 파일
+
+`policy/policy.yaml`에서 권한, 안전, 알림을 조정한다. 기본값은 제한을 최소로 둔 것이다.
+
+```yaml
+actions:               # 되돌리기 어려운 행위. execute(실행) 또는 notify_only(알림만)
+  default: execute     # 목록에 없는 행위가 따르는 값
+  delete: execute
+  quarantine: execute
+  report_defect: execute
+notify:
+  channel: github_comment
+  options: {}
+final_check:
+  enabled: true        # 커밋 전에 확인용 명령을 한 번 더 돌린다
+execution:
+  host_commands: false # 호스트에서의 명령 실행
+  image: bbtg-sandbox:local
+limits:                # 비우면 제한 없음
+  max_cost: null
+  max_sessions: null
+  max_delegate_depth: null
+  max_wall_minutes: null
+format_rules: []       # 에이전트에게 전달할 형식 규칙
+secrets:
+  env_names: []        # 값이 기록과 알림에 남으면 안 되는 환경 변수의 이름
+```
+
+| 항목 | 동작 |
+|---|---|
+| `actions` | 에이전트는 테스트 삭제, 격리, 결함 보고 같은 행위 전에 허가를 구한다. `notify_only`면 허가하지 않고 알림을 보낸다. |
+| `notify.channel` | `github_comment`(PR 댓글) 또는 `jsonl_file`(파일에 한 줄씩 기록). `jsonl_file`은 `options.path`에 파일 경로를 준다. |
+| `final_check.enabled` | 켜면 에이전트가 통과했다고 해도, 에이전트가 알려 준 확인용 명령을 다시 돌려 종료 코드가 0일 때만 커밋한다. |
+| `execution.host_commands` | 기본은 꺼짐이다. 명령은 컨테이너 안에서만 실행된다. |
+| `limits` | 비용(런타임이 보고하는 달러), 세션 수, 위임 깊이, 시간(분)의 상한이다. 닿으면 실행이 멈추고 종료 사유에 기록된다. |
+| `format_rules` | 에이전트에게 맥락으로 전달된다. 코드는 검사하지 않는다. |
+
+"알림만"은 에이전트가 허가를 구할 때 집행된다. 에이전트가 허가를 구하지 않고 파일을 직접 지우는 것은 코드가 막지 않는다.
+
+## 에이전트가 남기는 것
+
+작업 폴더의 `.bbtg/` 아래에 남는다.
+
+| 파일 | 내용 |
+|---|---|
+| `.bbtg/manifest.json` | 에이전트가 쓴 요약. 어떤 대상을 어떤 테스트가 다루는지, 테스트를 돌리는 방법, 마지막 결과 |
+| `.bbtg/decisions/<실행 식별자>.jsonl` | 판단 기록과 도구 호출 기록. 한 줄에 하나 |
+| `.bbtg/runs/<실행 식별자>.json` | 요청, 시작과 종료 시각, 종료 사유, 사용량, 최종 응답 |
+
+다음 실행의 에이전트는 이 흔적과 저장소의 테스트, git 이력을 보고 전에 다룬 과제인지 판단한다.
+
+### 판단 기록 읽기
+
+판단 기록의 한 줄은 다음 필드를 갖는다.
+
+| 필드 | 뜻 |
+|---|---|
+| `kind` | `decision`(판단), `tool_call`(도구 호출), `session`과 `session_end`(세션의 시작과 끝) |
+| `agent_id`, `parent_agent_id` | 어느 세션의 기록인지, 그 세션을 어느 세션이 띄웠는지. 메인은 `main` |
+| `level` | `upper`(이번 요청에 무엇을 할지) 또는 `lower`(그것을 어떻게 할지) |
+| `subject`, `background`, `rationale` | 사안, 배경, 판단 근거 |
+| `chosen`, `rejected` | 고른 것, 고르지 않은 대안과 이유 |
+| `parent_decision_id` | 어느 판단에 딸린 판단인지 |
+
+이번 요청에 무엇을 하기로 했는지만 보려면 다음과 같이 한다.
+
+```bash
+jq -c 'select(.kind == "decision" and .level == "upper") | {subject, chosen, rationale}' \
+  /path/to/copy/.bbtg/decisions/*.jsonl
+```
+
+## 구성 바꾸기
+
+### 하위 행위 모듈 더하기
+
+하위 행위 모듈은 한 가지 일의 목표와 제약을 적은 문서다. `agent/modules/<이름>/module.md` 파일 하나를 더하면 다음 실행부터 에이전트의 모듈 목록에 나타난다. 코드는 고치지 않는다.
+
+```markdown
+---
+name: check-coverage
+summary: 테스트가 어떤 엔드포인트를 다루지 않는지 찾는다
+---
+## 목표
+## 받는 것
+## 돌려주는 것
+## 제약
+## 조건과 규칙
+```
+
+모듈에는 절차(순서가 있는 단계)를 적지 않는다. 다른 모듈의 이름도 적지 않는다. 그래야 모듈 하나를 고쳐도 다른 모듈을 건드리지 않는다. 메인 에이전트의 선언은 `agent/main.md`, 위임받은 세션의 공통 선언은 `agent/context/subagent.md`다.
+
+### 알림 통로 더하기
+
+`harness/notify/`에 `send(title, body, context)`를 가진 클래스를 만들고 `harness/notify/__init__.py`에서 이름을 등록한다. 그 이름을 정책의 `notify.channel`에 적는다. `harness/notify/jsonl_file.py`가 가장 짧은 예다.
+
+### 런타임 어댑터 더하기
+
+`harness/runtime/base.py`의 `Runtime`을 구현한다. 어댑터가 할 일은 두 가지다. `harness/tools/specs.py`의 도구 목록을 그 런타임의 방식으로 노출하고, 런타임이 낸 도구 호출을 `ToolExecutor.call`로 넘긴다. 그다음 `harness/cli.py`의 `make_runtime`에 이름을 더한다. 지금 있는 어댑터는 claude CLI용(`harness/runtime/claude_cli.py`) 하나다.
+
+## 테스트
+
+테스트는 두 층이다.
+
+**harness 테스트.** 대본대로 도구를 부르는 가짜 런타임으로 harness를 검증한다. 비용이 들지 않는다. Docker가 떠 있어야 한다.
+
+```bash
+uv run pytest tests/harness -q
+```
+
+Docker 없이 돌릴 수 있는 것만 돌리려면 `-m "not docker"`를 더한다.
+
+**판단 층 테스트.** 실제 런타임으로 시험 대상 서비스의 사본에서 돌린다. 맥락이 다른 요청에 에이전트가 서로 다른 일을 하는지를 본다. 실행마다 비용이 들기 때문에 `BBTG_JUDGEMENT=1`을 줘야 실행된다.
+
+```bash
+BBTG_JUDGEMENT=1 BBTG_MODEL=claude-sonnet-5-5 BBTG_REPEAT=1 BBTG_MAX_COST=20 \
+  uv run pytest tests/judgement/test_contexts.py::test_req022_j1_new_change_generates -q -s
+```
+
+| 환경 변수 | 뜻 | 기본값 |
+|---|---|---|
+| `BBTG_JUDGEMENT` | `1`이면 판단 층 테스트를 실행한다 | 실행 안 함 |
+| `BBTG_MODEL` | 런타임에 넘길 모델 이름 | 런타임의 기본값 |
+| `BBTG_REPEAT` | 맥락마다 반복하는 횟수 | 5 |
+| `BBTG_MAX_COST` | 실행 한 번의 비용 상한(달러) | 5 |
+| `BBTG_MAX_MINUTES` | 실행 한 번의 시간 상한(분) | 60 |
+
+각 실행의 작업 폴더와 관측 결과는 `tests/judgement/work/`에 남는다.
+
+## 안전에 관해 알아 둘 것
+
+- 에이전트의 명령은 실행마다 새로 뜨는 컨테이너 안에서 돈다. 작업 폴더만 컨테이너에 붙고 Docker 소켓은 붙지 않는다. 실행이 끝나면 컨테이너는 지워진다.
+- 파일 도구는 작업 폴더 밖을 거부하고 심볼릭 링크를 따라가지 않는다.
+- 커밋은 컨테이너 안에서 하고 git 훅은 돌리지 않는다. 대상 저장소에 설정해 둔 훅과 호스트의 git 서명 설정은 적용되지 않는다.
+- 실행이 끝난 작업 폴더는 에이전트가 쓴 파일을 담고 있다. 그 안에서 빌드나 스크립트를 호스트에서 직접 돌릴 때는 내용을 먼저 확인한다.
+- 실행 중의 기록은 `.run-state/`에 쌓이고, 커밋할 때와 실행이 끝날 때 작업 폴더의 `.bbtg/`로 복사된다.
+
+## 문서
+
+- 설계: `docs/superpowers/specs/2026-12-20-agentic-blackbox-design.md`
+- 요구사항과 수용 테스트의 대응: `docs/superpowers/requirements/2026-12-20-agentic-blackbox-requirements.md`
+- 개발 중 내린 판단: `docs/decisions/`
+- 측정과 점검 기록: `docs/checks/`
