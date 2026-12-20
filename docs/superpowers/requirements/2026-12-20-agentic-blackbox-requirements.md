@@ -291,9 +291,9 @@
 
 | REQ-ID | 요구사항 | 수용 테스트 | Level | Status |
 |--------|----------|-------------|-------|--------|
-| REQ-001 | 진입점이 요청을 해석하지 않고 넘김 | tests/harness/test_entry.py::test_req001_request_passed_verbatim | integration | 🔴 planned |
-| REQ-002 | 테스트 정의와 형식 규칙 전달 | tests/harness/test_entry.py::test_req002_context_has_definition_and_format_rules | integration | 🔴 planned |
-| REQ-003 | 모듈 추가에 코드 수정 없음 | tests/harness/test_modules.py::test_req003_new_module_listed | integration | 🔴 planned |
+| REQ-001 | 진입점이 요청을 해석하지 않고 넘김 | tests/harness/test_entry.py::test_req001_request_passed_verbatim | integration | 🟢 green |
+| REQ-002 | 테스트 정의와 형식 규칙 전달 | tests/harness/test_entry.py::test_req002_context_has_definition_and_format_rules | integration | 🟢 green |
+| REQ-003 | 모듈 추가에 코드 수정 없음 | tests/harness/test_modules.py::test_req003_new_module_listed | integration | 🟢 green |
 | REQ-004 | 모듈이 서로를 참조하지 않음 | tests/harness/test_modules.py::test_req004_modules_independent_and_declarative | static | 🔴 planned |
 | REQ-005 | inline 위임 | tests/harness/test_delegate.py::test_req005_inline_returns_module_body | integration | 🔴 planned |
 | REQ-006 | session 위임 | tests/harness/test_delegate.py::test_req006_session_starts_new_session | integration | 🔴 planned |
@@ -307,11 +307,11 @@
 | REQ-014 | 최종 확인 통과 시 커밋 | tests/harness/test_commit.py::test_req014_passed_check_commits_with_traces | integration | 🔴 planned |
 | REQ-015 | 최종 확인 끄기 | tests/harness/test_commit.py::test_req015_disabled_check_commits_directly | integration | 🔴 planned |
 | REQ-016 | 상한에 닿으면 멈춤 | tests/harness/test_limits.py::test_req016_limit_stops_run_with_reason | integration | 🔴 planned |
-| REQ-017 | 판단 기록 저장 | tests/harness/test_records.py::test_req017_decision_record_fields | integration | 🔴 planned |
+| REQ-017 | 판단 기록 저장 | tests/harness/test_records.py::test_req017_decision_record_fields | integration | 🟢 green |
 | REQ-018 | 판단의 나무 복원 | tests/harness/test_records.py::test_req018_tree_reconstructible | integration | 🔴 planned |
-| REQ-019 | 실행 기록 | tests/harness/test_records.py::test_req019_run_record | integration | 🔴 planned |
-| REQ-020 | 런타임 교체 | tests/harness/test_runtime.py::test_req020_runtime_swap_changes_nothing_else | integration | 🔴 planned |
-| REQ-021 | 비밀값이 기록에 없음 | tests/harness/test_records.py::test_req021_no_secret_values_in_traces | integration | 🔴 planned |
+| REQ-019 | 실행 기록 | tests/harness/test_records.py::test_req019_run_record | integration | 🟢 green |
+| REQ-020 | 런타임 교체 | tests/harness/test_runtime.py::test_req020_runtime_swap_changes_nothing_else | integration | 🟡 red |
+| REQ-021 | 비밀값이 기록에 없음 | tests/harness/test_records.py::test_req021_no_secret_values_in_traces | integration | 🟡 red |
 | REQ-022 | J1 새 변경 → 생성과 실행 | tests/judgement/test_contexts.py::test_req022_j1_new_change_generates | E2E | 🔴 planned |
 | REQ-023 | J2 재요청 → 새로 생성 안 함 | tests/judgement/test_contexts.py::test_req023_j2_rerequest_no_generation | E2E | 🔴 planned |
 | REQ-024 | J3 대상 추가 → 그 테스트만 추가 | tests/judgement/test_contexts.py::test_req024_j3_added_target_only | E2E | 🔴 planned |
@@ -329,7 +329,7 @@
 | REQ-036 | kiro, agy, openai 어댑터 | — | — | 🔵 out-of-scope |
 | REQ-037 | PR 이벤트 진입점 | — | — | 🔵 out-of-scope |
 
-Coverage: 0/34 green (0%) — target 100% (대상: Must 33 + 미연기 Should 1) — Won't: 3 (REQ-035, REQ-036, REQ-037)
+Coverage: 5/34 green (14%) — target 100% (대상: Must 33 + 미연기 Should 1) — Won't: 3 (REQ-035, REQ-036, REQ-037)
 
 ## 설계 문서와의 대응
 

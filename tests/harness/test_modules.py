@@ -1,0 +1,19 @@
+from harness.entry import run
+from harness.modules import get_module, list_modules
+from tests.harness.conftest import add_module
+
+
+def test_req003_new_module_listed(make_ctx, fake_runtime, project_root):
+    add_module(project_root, "brand-new", "새 모듈의 요약")
+    runtime = fake_runtime([lambda tools, message: "done"])
+    run(make_ctx(), runtime)
+    assert "brand-new" in runtime.messages[0] and "새 모듈의 요약" in runtime.messages[0]
+
+
+def test_module_body_excludes_front_matter(project_root):
+    add_module(project_root, "m1", "요약", body="## 목표\n값을 구한다\n")
+    module = get_module(project_root, "m1")
+    assert module.name == "m1" and module.summary == "요약"
+    assert module.body.strip() == "## 목표\n값을 구한다" and "summary:" not in module.body
+    assert get_module(project_root, "missing") is None
+    assert [m.name for m in list_modules(project_root)] == ["m1", "sample-module"]

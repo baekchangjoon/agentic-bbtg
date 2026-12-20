@@ -1,0 +1,40 @@
+"""Lists lower-action modules. A module is one folder with one module.md."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+
+@dataclass(frozen=True)
+class ModuleInfo:
+    name: str
+    summary: str
+    body: str
+
+
+def _parse(path: Path) -> ModuleInfo | None:
+    text = path.read_text(encoding="utf-8")
+    if not text.startswith("---"):
+        return None
+    parts = text.split("---", 2)
+    if len(parts) < 3:
+        return None
+    meta = yaml.safe_load(parts[1]) or {}
+    if not meta.get("name"):
+        return None
+    return ModuleInfo(str(meta["name"]), str(meta.get("summary", "")), parts[2].lstrip("\n"))
+
+
+def list_modules(project_root: Path) -> list[ModuleInfo]:
+    folder = Path(project_root) / "agent" / "modules"
+    found = [_parse(path) for path in sorted(folder.glob("*/module.md"))]
+    return [module for module in found if module is not None]
+
+
+def get_module(project_root: Path, name: str) -> ModuleInfo | None:
+    for module in list_modules(project_root):
+        if module.name == name:
+            return module
+    return None

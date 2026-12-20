@@ -91,3 +91,49 @@ def make_ctx(workdir: Path, project_root: Path):
         return RunContext(**values)
 
     return factory
+
+
+class SpyNotifier:
+    def __init__(self, ok: bool = True):
+        self.sent = []
+        self.ok = ok
+
+    def send(self, title, body, context):
+        from types import SimpleNamespace
+
+        from harness.notify.base import NotifyResult
+
+        self.sent.append(SimpleNamespace(title=title, body=body, context=context))
+        return NotifyResult(self.ok, "sent" if self.ok else "transport failed")
+
+
+@pytest.fixture
+def fake_runtime():
+    from harness.runtime.fake import FakeRuntime
+
+    def factory(scripts, **kwargs):
+        return FakeRuntime(scripts, **kwargs)
+
+    return factory
+
+
+@pytest.fixture
+def executor_with_policy(make_ctx, project_root):
+    """Builds a main-agent ToolExecutor after applying policy overrides."""
+    from harness.context import AgentRef
+    from harness.runtime.fake import FakeRuntime
+    from harness.tools.executor import build_executor
+
+    def factory(notifier=None, runtime=None, **overrides):
+        if overrides:
+            write_policy(project_root, **overrides)
+        ctx = make_ctx()
+        runtime = runtime or FakeRuntime([], notifier=notifier)
+        return build_executor(ctx, AgentRef("main", None, 0), runtime, notifier)
+
+    return factory
+
+
+@pytest.fixture
+def executor(executor_with_policy):
+    return executor_with_policy()

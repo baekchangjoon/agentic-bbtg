@@ -1,0 +1,136 @@
+"""Names, descriptions and argument shapes of the tools an agent may call.
+
+These are the same for every runtime.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str
+    description: str
+    input_schema: dict
+
+
+def _schema(properties: dict, required: list[str]) -> dict:
+    return {"type": "object", "properties": properties, "required": required}
+
+
+STRING = {"type": "string"}
+
+TOOL_SPECS: list[ToolSpec] = [
+    ToolSpec(
+        "read_file",
+        "작업 폴더 안의 파일을 읽는다. path는 작업 폴더 기준 상대 경로다.",
+        _schema({"path": STRING}, ["path"]),
+    ),
+    ToolSpec(
+        "write_file",
+        "작업 폴더 안에 파일을 쓴다(있으면 덮어쓴다). 필요한 폴더는 만들어진다.",
+        _schema({"path": STRING, "content": STRING}, ["path", "content"]),
+    ),
+    ToolSpec(
+        "list_files",
+        "작업 폴더 안의 파일 목록을 본다. pattern은 선택이며 glob 형식이다(예: **/*.java).",
+        _schema({"path": STRING, "pattern": STRING}, ["path"]),
+    ),
+    ToolSpec(
+        "run_command",
+        "셸 명령을 실행한다. 기본은 작업 폴더가 /work에 붙은 격리된 컨테이너 안이다. "
+        "where를 host로 주면 호스트에서 실행을 요청하며, 정책이 허용할 때만 된다. "
+        "컨테이너는 이 실행 동안 유지되므로 띄워 둔 프로세스는 다음 호출에서도 살아 있다.",
+        _schema(
+            {
+                "command": STRING,
+                "timeout_s": {"type": "integer"},
+                "where": {"type": "string", "enum": ["container", "host"]},
+            },
+            ["command"],
+        ),
+    ),
+    ToolSpec(
+        "delegate",
+        "하위 행위를 맡긴다. mode가 inline이면 모듈의 선언을 돌려받아 지금 세션에서 직접 수행한다. "
+        "mode가 session이면 별도 세션을 띄워 맡기고 그 결과를 돌려받는다. "
+        "module은 모듈 이름이고, task는 맡길 과제의 설명이다. session에서는 module 없이 task만 줄 수도 있다. "
+        "별도 세션은 지금 세션의 맥락을 모르므로 필요한 것은 task에 적는다.",
+        _schema(
+            {
+                "mode": {"type": "string", "enum": ["inline", "session"]},
+                "module": STRING,
+                "task": STRING,
+            },
+            ["mode"],
+        ),
+    ),
+    ToolSpec(
+        "record_decision",
+        "판단을 기록한다. subject는 사안, background는 배경, rationale은 판단 근거, chosen은 고른 것, "
+        "rejected는 고르지 않은 대안과 그 이유의 목록이다. level은 upper(이번 요청에 무엇을 할지) 또는 "
+        "lower(그것을 어떻게 할지)다. agent_role은 main 또는 맡은 모듈의 이름이다. "
+        "parent_decision_id는 이 판단이 어느 판단의 하위 작업인지다.",
+        _schema(
+            {
+                "subject": STRING,
+                "background": STRING,
+                "rationale": STRING,
+                "chosen": STRING,
+                "rejected": {
+                    "type": "array",
+                    "items": _schema({"option": STRING, "reason": STRING}, ["option"]),
+                },
+                "level": {"type": "string", "enum": ["upper", "lower"]},
+                "agent_role": STRING,
+                "parent_decision_id": STRING,
+            },
+            ["subject", "background", "rationale", "chosen"],
+        ),
+    ),
+    ToolSpec(
+        "request_action",
+        "되돌리기 어려운 행위를 하기 전에 부른다. kind는 행위의 종류(예: delete, quarantine, report_defect), "
+        "target은 대상, reason은 이유다. permitted가 true로 돌아오면 그 행위를 해도 된다. "
+        "false면 정책이 알림만 하도록 정한 것이므로 그 행위를 하지 않는다.",
+        _schema({"kind": STRING, "target": STRING, "reason": STRING}, ["kind", "target", "reason"]),
+    ),
+    ToolSpec(
+        "notify",
+        "설정된 통로로 사람에게 알림을 보낸다.",
+        _schema({"title": STRING, "body": STRING}, ["title", "body"]),
+    ),
+    ToolSpec(
+        "request_commit",
+        "작업 폴더의 변경을 커밋해 달라고 요청한다. verify_command는 변경이 올바른지 확인하는 셸 명령이다. "
+        "정책이 커밋 전 최종 확인을 켜 두었으면 이 명령을 한 번 더 실행해 종료 코드가 0일 때만 커밋한다.",
+        _schema({"verify_command": STRING, "message": STRING}, ["verify_command", "message"]),
+    ),
+]
+
+SPEC_BY_NAME = {spec.name: spec for spec in TOOL_SPECS}
+
+_TYPES = {"string": str, "integer": int, "array": list, "object": dict, "boolean": bool}
+
+
+def validate_args(name: str, args: object) -> str | None:
+    """Returns a description of what is wrong with args, or None."""
+    spec = SPEC_BY_NAME.get(name)
+    if spec is None:
+        return f"unknown tool: {name}. available: {', '.join(SPEC_BY_NAME)}"
+    if not isinstance(args, dict):
+        return "arguments must be an object"
+    properties = spec.input_schema["properties"]
+    missing = [key for key in spec.input_schema["required"] if args.get(key) in (None, "")]
+    if missing:
+        return "missing required arguments: " + ", ".join(missing)
+    for key, value in args.items():
+        if key not in properties or value is None:
+            continue
+        expected = properties[key]
+        python_type = _TYPES[expected["type"]]
+        if not isinstance(value, python_type) or (python_type is int and isinstance(value, bool)):
+            return f"argument {key} must be of type {expected['type']}"
+        if "enum" in expected and value not in expected["enum"]:
+            return f"argument {key} must be one of {expected['enum']}"
+    return None

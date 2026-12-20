@@ -42,3 +42,49 @@ class RunContext:
         for key in ("workdir", "project_root", "policy_path"):
             data[key] = Path(data[key])
         return cls(**data)
+
+
+MAIN_AGENT = AgentRef("main", None, 0)
+
+
+def build_system_prompt(ctx: RunContext, policy, extra: str = "") -> str:
+    """The main agent's declaration, the test definition and any format rules."""
+    agent_dir = ctx.project_root / "agent"
+    parts = [
+        (agent_dir / "main.md").read_text(encoding="utf-8"),
+        (agent_dir / "context" / "test-definition.md").read_text(encoding="utf-8"),
+    ]
+    if policy.format_rules:
+        rules = "\n".join(f"- {rule}" for rule in policy.format_rules)
+        parts.append("# 형식 규칙 (정책이 정한 것)\n\n" + rules)
+    if extra:
+        parts.append(extra)
+    return "\n\n".join(part.strip() for part in parts) + "\n"
+
+
+def build_first_message(ctx: RunContext, policy, modules: list) -> str:
+    """Hands over the request as written, plus where things are. It interprets nothing."""
+    trigger = ctx.trigger or {}
+    trigger_lines = [f"- {key}: {value}" for key, value in trigger.items() if value is not None]
+    module_lines = [f"- {module.name}: {module.summary}" for module in modules]
+    return "\n".join(
+        [
+            "# 요청",
+            "<<<REQUEST",
+            ctx.request,
+            "REQUEST>>>",
+            "",
+            "# 트리거",
+            *(trigger_lines or ["- (정보 없음)"]),
+            "",
+            "# 작업 폴더",
+            f"- 호스트 경로: {ctx.workdir}",
+            "- 파일 도구의 경로는 이 폴더 기준 상대 경로다. 컨테이너 안에서는 /work 다.",
+            "",
+            "# 정책 요약",
+            policy.summary(),
+            "",
+            "# 하위 행위 모듈",
+            *(module_lines or ["- (없음)"]),
+        ]
+    )
