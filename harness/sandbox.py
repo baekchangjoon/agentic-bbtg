@@ -14,8 +14,8 @@ LABEL = "bbtg-run"
 # trailer with the exit code and the full output size.
 _WRAPPER = (
     'timeout -k 5 "$1" bash -lc "$2" >"$3" 2>&1 </dev/null; code=$?; '
-    'size=$(stat -c %s "$3"); tail -c "$4" "$3"; rm -f "$3"; '
-    'printf "\\n__BBTG_TRAILER__ %s %s" "$code" "$size"'
+    'size=$(stat -c %s "$3" 2>/dev/null); tail -c "$4" "$3" 2>/dev/null; rm -f "$3"; '
+    'printf "\\n__BBTG_TRAILER__ %s %s" "$code" "${size:-0}"'
 )
 
 
@@ -57,7 +57,9 @@ class Sandbox:
 
     def exec(self, command: str, timeout_s: int = 600) -> CommandResult:
         self.ensure()
-        out_file = f"/tmp/.bbtg-out-{uuid.uuid4().hex[:8]}"
+        # Not under /tmp: commands clean that up. If the file is removed anyway, the exit code
+        # still comes back, with the output missing.
+        out_file = f"/run/.bbtg-out-{uuid.uuid4().hex[:8]}"
         try:
             done = _docker(
                 "exec", "-w", "/work", self.name, "bash", "-c", _WRAPPER, "_",
@@ -69,8 +71,9 @@ class Sandbox:
         body, _, trailer = done.stdout.rpartition("\n__BBTG_TRAILER__ ")
         if not trailer.strip():
             return CommandResult(done.returncode, (done.stdout + done.stderr)[-OUTPUT_LIMIT:], False, False)
-        code_text, size_text = trailer.split()
-        code, size = int(code_text), int(size_text)
+        fields = trailer.split()
+        code = int(fields[0])
+        size = int(fields[1]) if len(fields) > 1 and fields[1].isdigit() else 0
         return CommandResult(code, body, code in (124, 137), size > OUTPUT_LIMIT)
 
     def remove(self) -> None:

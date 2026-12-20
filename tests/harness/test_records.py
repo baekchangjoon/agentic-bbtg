@@ -99,3 +99,28 @@ def test_req021_no_secret_values_in_traces_end_to_end(make_ctx, fake_runtime, pr
     for path in files:
         assert "s3cr3t-value" not in path.read_text()
     assert "s3cr3t-value" not in (project_root / "policy/policy.yaml").read_text()
+
+
+def test_secret_is_masked_before_long_values_are_cut(make_ctx, fake_runtime, project_root, monkeypatch):
+    from harness.context import MAIN_AGENT
+    from harness.tools.executor import build_executor
+    from tests.harness.conftest import write_policy
+
+    write_policy(project_root, secrets={"env_names": ["BBTG_TEST_TOKEN"]})
+    monkeypatch.setenv("BBTG_TEST_TOKEN", "s3cr3t-value-0123456789")
+    ctx = make_ctx()
+    tools = build_executor(ctx, MAIN_AGENT, fake_runtime([]))
+    straddling = "a" * 1990 + "s3cr3t-value-0123456789" + "b" * 100   # the cut at 2000 falls inside the secret
+    tools.call("write_file", {"path": "x.txt", "content": straddling})
+    text = tools.records.decisions_path.read_text()
+    assert "s3cr3t-val" not in text
+
+
+def test_a_broken_line_does_not_stop_the_run(workdir):
+    store = RecordStore(workdir / "state", "run1", secrets=[])
+    store.append_session(AgentRef("main", None, 0), "main", None)
+    with store.decisions_path.open("a") as handle:
+        handle.write('{"kind": "tool_call", "tool": "run_co')     # a process died while writing
+    store.append_session_end(AgentRef("main", None, 0), None, "completed")
+    rows = store.read_all()
+    assert [row["kind"] for row in rows] == ["session", "session_end"]

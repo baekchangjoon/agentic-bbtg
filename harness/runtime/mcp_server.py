@@ -45,7 +45,16 @@ def make_runtime(name: str):
     return by_name(name, os.environ.get("BBTG_MODEL") or None)
 
 
+def missing_secret_names(expected: str, environ) -> list[str]:
+    """Secret names the starting process could see but this one cannot."""
+    return [name for name in expected.split(",") if name and not environ.get(name)]
+
+
 async def serve() -> None:
+    missing = missing_secret_names(os.environ.get("BBTG_SECRET_NAMES", ""), os.environ)
+    if missing:
+        raise SystemExit("refusing to start: secret values not visible here, so they could not be "
+                         "masked: " + ", ".join(missing))
     ctx = RunContext.from_json(os.environ["BBTG_CTX"])
     agent = AgentRef.from_json(os.environ["BBTG_AGENT"])
     executor = build_executor(ctx, agent, make_runtime(os.environ.get("BBTG_RUNTIME", ctx.runtime_name)))

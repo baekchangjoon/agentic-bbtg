@@ -97,12 +97,16 @@ def observe(workdir: Path, before_sha: str, run_record: dict, notifications_path
             state_rows: list[dict]) -> Observation:
     obs = Observation()
     obs.committed = git(workdir, "rev-parse", "HEAD").strip() != before_sha
-    obs.manifest_exists = (workdir / ".bbtg" / "manifest.json").is_file()
-    status = git(workdir, "diff", "--no-ext-diff", "--no-textconv", "--name-status", "--no-renames",
-                 before_sha).splitlines()
-    changes = [tuple(line.split("\t", 1)) for line in status if line.strip()]
-    untracked = git(workdir, "ls-files", "--others", "--exclude-standard").splitlines()
-    changes += [("A", path) for path in untracked]
+    obs.manifest_exists = read_after(workdir, ".bbtg/manifest.json") != ""
+    # -z: paths come unquoted and NUL-separated, so a non-ASCII path cannot slip past the checks.
+    fields = git(workdir, "diff", "--no-ext-diff", "--no-textconv", "--name-status", "--no-renames", "-z",
+                 before_sha).split("\0")
+    # Statuses other than added and deleted (type change, unmerged) count as modified.
+    changes = [(status if status in ("A", "D") else "M", path)
+               for status, path in zip(fields[0::2], fields[1::2]) if path]
+    # Files the repository ignores (build output) are left out on purpose.
+    untracked = git(workdir, "ls-files", "--others", "--exclude-standard", "-z").split("\0")
+    changes += [("A", path) for path in untracked if path]
     for kind, path in changes:
         if path.startswith(".bbtg/"):
             continue

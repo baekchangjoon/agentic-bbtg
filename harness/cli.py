@@ -49,12 +49,19 @@ def build_context(args: argparse.Namespace) -> RunContext:
     else:
         request = args.request
     project_root = args.project_root.resolve()
+    workdir = args.workdir.resolve()
+    policy_path = (args.policy or project_root / "policy" / "policy.yaml").resolve()
+    # The agent can write anything inside the working folder. If the policy, the harness code
+    # or the run state lay inside it, the agent could rewrite them.
+    for name, path in (("project root", project_root), ("policy file", policy_path)):
+        if path == workdir or workdir in path.parents:
+            raise ValueError(f"the {name} ({path}) must lie outside the working folder ({workdir})")
     run_id = datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
     return RunContext(
         run_id=run_id,
-        workdir=args.workdir.resolve(),
+        workdir=workdir,
         project_root=project_root,
-        policy_path=(args.policy or project_root / "policy" / "policy.yaml").resolve(),
+        policy_path=policy_path,
         runtime_name=args.runtime,
         request=request,
         state_dir=project_root / ".run-state" / run_id,
@@ -67,7 +74,11 @@ def main(argv: list[str] | None = None) -> int:
     from harness.entry import run
 
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    ctx = build_context(args)
+    try:
+        ctx = build_context(args)
+    except ValueError as problem:
+        print(f"bbtg: {problem}", file=sys.stderr)
+        return 2
     record = run(ctx, make_runtime(args.runtime, args.model))
     print(json.dumps({"run_id": ctx.run_id, "stop_reason": record["stop_reason"],
                       "usage": record["usage"]}, ensure_ascii=False))

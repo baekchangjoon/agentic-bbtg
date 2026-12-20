@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
-from harness.limits import total_usage
+from harness.limits import total_usage, remaining_wall_seconds
 from harness.policy import load_policy
 from harness.records import RecordStore
 from harness.runtime.base import SessionResult, SessionSpec, Usage
@@ -29,8 +29,9 @@ Runner = Callable[[list[str], dict, Path, str], tuple[int, str]]
 LONG_TIMEOUT_MS = str(6 * 60 * 60 * 1000)
 
 
-def _run(argv: list[str], env: dict, cwd: Path, stdin: str) -> tuple[int, str]:
-    done = subprocess.run(argv, input=stdin, capture_output=True, text=True, env=env, cwd=str(cwd))
+def _run(argv: list[str], env: dict, cwd: Path, stdin: str, timeout: float | None = None) -> tuple[int, str]:
+    done = subprocess.run(argv, input=stdin, capture_output=True, text=True, env=env, cwd=str(cwd),
+                          timeout=timeout)
     return done.returncode, done.stdout if done.stdout.strip() else done.stderr
 
 
@@ -57,6 +58,10 @@ class ClaudeCliSession:
             "BBTG_RUNTIME": self.runtime.name,
             "BBTG_MODEL": self.runtime.model or "",
             "PYTHONPATH": str(CODE_ROOT),
+            # Names only, never values: the server refuses to start if it cannot see one of
+            # these, because it could then not mask that secret in records and notifications.
+            "BBTG_SECRET_NAMES": ",".join(
+                name for name in load_policy(self.spec.ctx.policy_path).secret_env_names if os.environ.get(name)),
         }
         server = {"command": sys.executable, "args": ["-m", "harness.runtime.mcp_server"], "env": env}
         return {"mcpServers": {SERVER_NAME: server}}
@@ -97,7 +102,12 @@ class ClaudeCliSession:
             config_path = scratch / "mcp.json"
             config_path.write_text(json.dumps(self._mcp_config(), ensure_ascii=False), encoding="utf-8")
             env = {**os.environ, "MCP_TOOL_TIMEOUT": LONG_TIMEOUT_MS, "MCP_TIMEOUT": "60000"}
-            code, output = self.runtime.runner(self._argv(config_path), env, scratch, message)
+            ctx = self.spec.ctx
+            left = remaining_wall_seconds(load_policy(ctx.policy_path), RecordStore(ctx.state_dir, ctx.run_id, []))
+            extra = {} if left is None else {"timeout": max(1.0, left)}
+            code, output = self.runtime.runner(self._argv(config_path), env, scratch, message, **extra)
+        except subprocess.TimeoutExpired:
+            return SessionResult("", "limit:max_wall_minutes", Usage())
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
         return _parse(code, output)

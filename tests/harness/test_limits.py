@@ -25,7 +25,9 @@ def test_req016_limit_stops_run_with_reason(make_ctx, fake_runtime, project_root
     assert record["stop_reason"] == "limit:max_sessions"
     stored = json.loads((ctx.workdir / ".bbtg/runs" / f"{ctx.run_id}.json").read_text())
     assert stored["stop_reason"] == "limit:max_sessions"
-    assert not list((ctx.workdir / ".bbtg").rglob("*.stop"))
+    from harness.limits import stop_path
+
+    assert not stop_path(ctx.state_dir).exists()   # the marker is cleared once the run has ended
 
 
 def test_req016_no_limits_no_stop(make_ctx, fake_runtime):
@@ -79,3 +81,35 @@ def test_req016_wall_time_limit(make_ctx, fake_runtime, project_root):
 
     record = run(make_ctx(), fake_runtime([main]))
     assert seen["call"]["stopped"] is True and record["stop_reason"] == "limit:max_wall_minutes"
+
+
+def test_wall_limit_caps_command_timeouts(make_ctx, fake_runtime, project_root):
+    """A single long command must not outlive the wall-clock limit."""
+    from harness.context import MAIN_AGENT
+    from harness.limits import remaining_wall_seconds
+    from harness.policy import load_policy
+    from harness.records import RecordStore
+    from harness.tools.executor import build_executor
+
+    write_policy(project_root, limits={"max_wall_minutes": 1})
+    ctx = make_ctx()
+    records = RecordStore(ctx.state_dir, ctx.run_id, [])
+    assert remaining_wall_seconds(load_policy(ctx.policy_path), records) is not None
+    records.append_session(MAIN_AGENT, "main", None)
+    left = remaining_wall_seconds(load_policy(ctx.policy_path), records)
+    assert 50 <= left <= 60
+    tools = build_executor(ctx, MAIN_AGENT, fake_runtime([]))
+    asked = []
+    tools.sandbox.exec = lambda command, timeout_s: asked.append(timeout_s) or type(
+        "Done", (), {"exit_code": 0, "output": "", "timed_out": False, "truncated": False})()
+    tools.call("run_command", {"command": "true", "timeout_s": 1000000})
+    assert asked and asked[0] <= 60
+
+
+def test_no_wall_limit_leaves_timeouts_alone(make_ctx, project_root):
+    from harness.limits import remaining_wall_seconds
+    from harness.policy import load_policy
+    from harness.records import RecordStore
+
+    ctx = make_ctx()
+    assert remaining_wall_seconds(load_policy(ctx.policy_path), RecordStore(ctx.state_dir, ctx.run_id, [])) is None

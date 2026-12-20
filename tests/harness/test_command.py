@@ -73,3 +73,9 @@ def test_req033_container_removed_after_error_and_after_limit_stop(make_ctx, fak
     ctx = make_ctx()
     assert run(ctx, fake_runtime([limited]))["stop_reason"] == "limit:max_sessions"
     assert docker_ps(f"bbtg-run={ctx.run_id}") == []
+
+
+@pytest.mark.docker
+def test_command_that_empties_tmp_still_returns_its_result(executor):
+    out = executor.call("run_command", {"command": "echo before; rm -rf /tmp/* /tmp/.[!.]* ; exit 3"})
+    assert out["ok"] is True and out["exit_code"] == 3

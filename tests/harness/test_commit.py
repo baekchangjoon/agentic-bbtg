@@ -129,3 +129,22 @@ def test_commit_carries_the_run_record_so_far(make_ctx, fake_runtime):
     assert committed["started_at"] and committed["ended_at"] is None
     final = json.loads((ctx.workdir / path).read_text())
     assert final["stop_reason"] == "completed" and final["ended_at"]
+
+
+@pytest.mark.docker
+def test_traces_are_committed_even_when_the_repository_ignores_them(executor):
+    workdir = executor.ctx.workdir
+    executor.call("record_decision", DECISION)
+    (workdir / ".gitignore").write_text(".bbtg/\n")
+    out = executor.call("request_commit", {"verify_command": "true", "message": "m"})
+    assert out["committed"] is True
+    assert f".bbtg/decisions/{executor.ctx.run_id}.jsonl" in committed_files(workdir, out["commit"])
+
+
+@pytest.mark.docker
+def test_commit_is_refused_when_staging_fails(executor):
+    workdir = executor.ctx.workdir
+    (workdir / "a.txt").write_text("x")
+    (workdir / ".git/index.lock").write_text("")
+    out = executor.call("request_commit", {"verify_command": "true", "message": "m"})
+    assert out["committed"] is False and "git add" in out["error"]

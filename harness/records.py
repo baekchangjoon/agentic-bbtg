@@ -5,7 +5,9 @@ They are copied into <workdir>/.bbtg/ when the run commits and when it ends.
 """
 from __future__ import annotations
 
+import fcntl
 import json
+import os
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -61,8 +63,15 @@ class RecordStore:
         }
         self.decisions_path.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(self._redact(row), ensure_ascii=False)
-        with self.decisions_path.open("a", encoding="utf-8") as handle:
-            handle.write(line + "\n")
+        # Sessions of one run are separate processes appending to the same file.
+        with self.decisions_path.open("ab+") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            size = handle.seek(0, os.SEEK_END)
+            if size > 0:
+                handle.seek(size - 1)
+                if handle.read(1) != b"\n":   # a writer died mid-line: do not glue onto its remains
+                    handle.write(b"\n")
+            handle.write((line + "\n").encode("utf-8"))
         return record_id
 
     def append_decision(self, agent: AgentRef, fields: dict) -> str:
@@ -105,4 +114,12 @@ class RecordStore:
         if not self.decisions_path.exists():
             return []
         lines = self.decisions_path.read_text(encoding="utf-8").splitlines()
-        return [json.loads(line) for line in lines if line.strip()]
+        rows = []
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError:   # left by a process that died while writing
+                continue
+        return rows

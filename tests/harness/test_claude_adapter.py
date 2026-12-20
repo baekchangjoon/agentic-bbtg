@@ -128,3 +128,41 @@ def test_mcp_server_call_goes_through_executor(make_ctx):
     rows = RecordStore(ctx.state_dir, ctx.run_id, []).read_all()
     assert [row["chosen"] for row in rows if row["kind"] == "decision"] == ["via-mcp"]
     assert rows[0]["agent_id"] == "main"
+
+
+def test_session_is_cut_at_the_wall_limit(make_ctx, project_root):
+    import subprocess
+
+    from harness.context import MAIN_AGENT
+    from harness.records import RecordStore
+    from tests.harness.conftest import write_policy
+
+    write_policy(project_root, limits={"max_wall_minutes": 2})
+    ctx = make_ctx()
+    RecordStore(ctx.state_dir, ctx.run_id, []).append_session(MAIN_AGENT, "main", None)
+    seen = {}
+
+    def runner(argv, env, cwd, stdin, timeout=None):
+        seen["timeout"] = timeout
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    result = ClaudeCliRuntime(runner=runner).start_session(make_spec(ctx)).send("hello")
+    assert 100 <= seen["timeout"] <= 120
+    assert result.stop_reason == "limit:max_wall_minutes"
+
+
+def test_mcp_server_is_told_which_secret_names_it_must_see(make_ctx, project_root, monkeypatch):
+    from harness.runtime.mcp_server import missing_secret_names
+    from tests.harness.conftest import write_policy
+
+    write_policy(project_root, secrets={"env_names": ["BBTG_TEST_TOKEN", "BBTG_UNSET_TOKEN"]})
+    monkeypatch.setenv("BBTG_TEST_TOKEN", "v4lue-of-the-token")
+    monkeypatch.delenv("BBTG_UNSET_TOKEN", raising=False)
+    ctx = make_ctx()
+    session = ClaudeCliRuntime().start_session(make_spec(ctx))
+    env = session._mcp_config()["mcpServers"]["bbtg"]["env"]
+    assert env["BBTG_SECRET_NAMES"] == "BBTG_TEST_TOKEN"
+    assert "v4lue-of-the-token" not in str(env)
+    assert missing_secret_names("BBTG_TEST_TOKEN", {"BBTG_TEST_TOKEN": "x"}) == []
+    assert missing_secret_names("BBTG_TEST_TOKEN,OTHER", {"OTHER": "y"}) == ["BBTG_TEST_TOKEN"]
+    assert missing_secret_names("", {}) == []

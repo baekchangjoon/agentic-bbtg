@@ -96,8 +96,8 @@ def write_text(root: Path, path: str, text: str) -> None:
         fd = _regular_only(_open_component(parts[-1], flags, folder), parts[-1])
     finally:
         os.close(folder)
-    os.ftruncate(fd, 0)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:   # owns fd from here, also on error
+        handle.truncate(0)
         handle.write(text)
 
 

@@ -37,6 +37,18 @@ def total_usage(rows: list[dict]) -> dict:
     return total
 
 
+def remaining_wall_seconds(policy: Policy, records: RecordStore) -> float | None:
+    """Seconds left before the wall-clock limit, or None when there is no such limit."""
+    limit = policy.limits.max_wall_minutes
+    if limit is None:
+        return None
+    rows = records.read_all()
+    if not rows:
+        return limit * 60
+    started = datetime.fromisoformat(rows[0]["ts"])
+    return limit * 60 - (datetime.now(timezone.utc) - started).total_seconds()
+
+
 def check_limits(policy: Policy, records: RecordStore, new_session_depth: int | None = None) -> str | None:
     """Returns the stop reason of a limit that is reached, or None.
 
@@ -44,11 +56,9 @@ def check_limits(policy: Policy, records: RecordStore, new_session_depth: int | 
     """
     limits = policy.limits
     rows = records.read_all()
-    if limits.max_wall_minutes is not None and rows:
-        started = datetime.fromisoformat(rows[0]["ts"])
-        elapsed_minutes = (datetime.now(timezone.utc) - started).total_seconds() / 60
-        if elapsed_minutes >= limits.max_wall_minutes:
-            return "limit:max_wall_minutes"
+    left = remaining_wall_seconds(policy, records) if rows else None
+    if left is not None and left <= 0:
+        return "limit:max_wall_minutes"
     if limits.max_cost is not None and total_usage(rows)["cost_usd"] >= limits.max_cost:
         return "limit:max_cost"
     if new_session_depth is not None:

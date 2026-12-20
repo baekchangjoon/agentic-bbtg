@@ -195,3 +195,21 @@ def test_service_source_change_fails_every_context():
     assert not check_j6_plan_only(plan)[0]
     assert not check_j6_add_more(more)[0]
     assert not check_notify_only(kept)[0]
+
+
+@pytest.mark.docker
+def test_observe_handles_non_ascii_paths_and_type_changes(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "src/main/java").mkdir(parents=True)
+    (repo / "src/main/java/한글.java").write_text("class A {}\n")
+    (repo / "plain.txt").write_text("x\n")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    before = _git(repo, "rev-parse", "HEAD")
+    (repo / "src/main/java/한글.java").write_text("class A { int x; }\n")
+    (repo / "plain.txt").unlink()
+    (repo / "plain.txt").symlink_to("/etc/hosts")          # git reports this as a type change
+    obs = observe(repo, before, {}, tmp_path / "none.jsonl", [])
+    assert obs.service_changed == ["src/main/java/한글.java"]
+    assert "plain.txt" in obs.modified

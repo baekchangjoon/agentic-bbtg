@@ -4,13 +4,15 @@ Nothing here chooses an action or an order of actions.
 """
 from __future__ import annotations
 
+import os
 import shlex
+import stat
 import uuid
 from pathlib import Path
 
 from harness import safe_fs
 from harness.context import AgentRef, RunContext, build_sub_prompt
-from harness.limits import check_limits, read_stop, write_stop
+from harness.limits import check_limits, read_stop, write_stop, remaining_wall_seconds
 from harness.modules import get_module, list_modules
 from harness.notify.base import get_notifier
 from harness.policy import Policy, load_policy
@@ -49,7 +51,9 @@ class ToolExecutor:
         except Exception as error:  # a tool failure is a result for the agent, not a crash
             result = {"ok": False, "error": f"{type(error).__name__}: {error}"}
         logged_args = args if isinstance(args, dict) else {"_raw": repr(args)}
-        self.records.append_tool_call(self.agent, str(name), _brief(logged_args), _brief(result))
+        # Mask first, cut second: a cut that falls inside a secret would leave its head in the record.
+        redact = self.records.redact
+        self.records.append_tool_call(self.agent, str(name), _brief(redact(logged_args)), _brief(redact(result)))
         return result
 
     def _dispatch(self, name: str, args: dict) -> dict:
@@ -112,6 +116,12 @@ class ToolExecutor:
         done = self.sandbox.exec(command, 120)
         return done.exit_code, done.output
 
+    def _has_traces_folder(self) -> bool:
+        try:
+            return stat.S_ISDIR(os.lstat(Path(self.ctx.workdir) / ".bbtg").st_mode)
+        except OSError:
+            return False
+
     def _tool_request_commit(self, args: dict) -> dict:
         code, output = self._git("rev-parse", "--is-inside-work-tree")
         if code != 0:
@@ -126,7 +136,12 @@ class ToolExecutor:
         if not self.records.publish(self.ctx.workdir):
             return {"ok": False, "error": "could not place the run records under .bbtg/ "
                                           "(is .bbtg a symbolic link?)"}
-        self._git("add", "-A")
+        code, output = self._git("add", "-A")
+        if code == 0 and self._has_traces_folder():   # the traces go in even when .bbtg is ignored
+            code, output = self._git("add", "-f", "--", ".bbtg")
+        if code != 0:
+            return {"ok": True, "committed": False, "verified": verified,
+                    "error": f"git add failed: {output.strip()[-500:]}"}
         code, output = self._git("commit", "-m", args["message"])
         if code != 0:
             return {"ok": True, "committed": False, "verified": verified,
@@ -204,11 +219,16 @@ class ToolExecutor:
             if not self.policy.host_commands:
                 return {"ok": False, "error": "running commands on the host is not allowed by "
                                               "policy (execution.host_commands is false)"}
-            done = run_on_host(command, self.ctx.workdir, timeout_s)
+            done = run_on_host(command, self.ctx.workdir, self._within_wall_limit(timeout_s))
         else:
-            done = self.sandbox.exec(command, timeout_s)
+            done = self.sandbox.exec(command, self._within_wall_limit(timeout_s))
         return {"ok": True, "exit_code": done.exit_code, "output": done.output,
                 "timed_out": done.timed_out, "truncated": done.truncated}
+
+    def _within_wall_limit(self, timeout_s: int) -> int:
+        """A single command may not run past the wall-clock limit of the run."""
+        left = remaining_wall_seconds(self.policy, self.records)
+        return timeout_s if left is None else max(1, min(timeout_s, int(left)))
 
     def _tool_run_command(self, args: dict) -> dict:
         return self._run(args["command"], args.get("timeout_s") or 600, args.get("where") or "container")
