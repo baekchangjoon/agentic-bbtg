@@ -1,0 +1,349 @@
+# 에이전트가 판단하는 블랙박스 API 테스트 도구 요구사항명세
+
+> 출처(design spec): docs/superpowers/specs/2026-12-20-agentic-blackbox-design.md
+> 완료 정의(DoD): 커버리지 대상 요구사항이 모두 1개 이상의 통과 수용 테스트를 가진다 (대상 매트릭스 전부 green)
+
+## 읽는 법
+
+- **결정적 층**(REQ-001~REQ-021): 가짜 런타임으로 harness만 검증한다. 비용이 들지 않는다. 테스트는 `tests/harness/`에 둔다.
+- **판단 층**(REQ-022~REQ-033): 실제 런타임(claude CLI)으로 `tainted-spring-auth-user` 사본에서 돌린다. 비용이 들므로 실행 전에 예상 비용을 사용자에게 알리고 승인받는다. 순차로 돌린다. 테스트는 `tests/judgement/`에 둔다.
+- 판단 층의 합격 기준: 맥락마다 5회 돌려 4회 이상(80%) 수용기준을 만족한다. 판정은 수용 테스트 코드가 작업 폴더의 파일 변화, 커밋, 알림 내용으로 한다. 판단 기록의 자유 서술은 판정에 쓰지 않는다.
+- "출발점 사본"은 `tainted-spring-auth-user` 원본에서 `graphrag-blackbox/`를 지운 상태를 이력 없는 첫 커밋으로 만든 저장소다. "테스트가 있는 사본"은 출발점 사본에서 REQ-022를 실제로 돌려 얻은 결과를 고정한 저장소다.
+- "테스트 파일"은 에이전트가 만든 REST Assured 테스트 코드와 그에 딸린 SQL, stub 파일이다.
+
+## 요구사항 목록
+
+### REQ-001 — 진입점이 요청을 해석하지 않고 넘긴다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 수동 CLI 진입점이 요청 본문, 트리거 정보, 작업 폴더 경로, 정책 요약, 모듈 목록을 메인 에이전트에게 준다.
+- 수용기준:
+  - Given 요청 본문과 트리거 인자(종류, 기준 커밋, 대상 커밋, 선택적으로 PR 번호와 저장소), When 진입점을 실행하면, Then 가짜 런타임이 받은 첫 입력에 요청 본문이 글자 그대로 들어 있고 트리거 정보, 작업 폴더 경로, 정책 요약, 모듈 목록이 들어 있다.
+- 검증 레벨: integration (가짜 런타임)
+
+### REQ-002 — 테스트 정의와 형식 규칙이 맥락으로 전달된다
+- 유형: Functional
+- 우선순위: Must
+- 설명: `agent/context/test-definition.md`와 정책의 `format_rules`가 에이전트의 맥락에 들어간다. 코드는 이를 검사하지 않는다.
+- 수용기준:
+  - Given `format_rules`에 규칙 한 줄을 적은 정책, When 진입점을 실행하면, Then 가짜 런타임이 받은 맥락에 테스트 정의의 본문과 그 규칙이 들어 있다.
+- 검증 레벨: integration
+
+### REQ-003 — 모듈을 더해도 코드를 고치지 않는다
+- 유형: Functional
+- 우선순위: Must
+- 설명: harness가 `agent/modules/`를 읽어 `name`과 `summary`의 목록을 만든다.
+- 수용기준:
+  - Given `agent/modules/`에 새 폴더와 `module.md`를 더한 상태, When 진입점을 실행하면, Then 코드 수정 없이 모듈 목록에 새 모듈의 `name`과 `summary`가 나타난다.
+- 검증 레벨: integration
+
+### REQ-004 — 모듈이 서로를 참조하지 않는다
+- 유형: Non-functional
+- 우선순위: Must
+- 설명: 모듈 본문은 다른 모듈의 이름을 참조하지 않는다. 한 모듈을 고쳐도 다른 모듈과 메인 에이전트 선언을 건드리지 않기 위해서다.
+- 수용기준:
+  - Given `agent/modules/`의 모든 `module.md`, When 정적 검사를 돌리면, Then 어느 본문에도 다른 모듈의 `name`이 나오지 않는다.
+  - Given 모든 `module.md`와 `agent/main.md`, When 정적 검사를 돌리면, Then 번호가 매겨진 단계 목록("1단계", "Step 1" 등)이 없다.
+- 검증 레벨: 정적 검사
+
+### REQ-005 — inline 위임
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given 모듈 이름과 `mode: inline`, When 에이전트가 `delegate`를 부르면, Then 그 모듈의 본문이 도구 결과로 현재 세션에 돌아오고 새 세션은 뜨지 않는다.
+- 검증 레벨: integration
+
+### REQ-006 — session 위임
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given 모듈 이름, 과제 설명, `mode: session`, When 에이전트가 `delegate`를 부르면, Then 런타임 인터페이스로 새 세션이 뜨고 그 세션은 모듈 본문과 과제 설명을 받으며, 그 세션의 최종 응답이 도구 결과로 돌아온다.
+  - Given 모듈 이름 없이 과제 설명만, When `mode: session`으로 `delegate`를 부르면, Then 과제 설명만으로 새 세션이 뜬다.
+- 검증 레벨: integration
+
+### REQ-007 — 파일 도구는 작업 폴더 밖을 거부한다
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given 기본 정책, When `write_file`이나 `read_file`을 작업 폴더 밖 경로(절대 경로, `..` 포함 경로, 밖을 가리키는 심볼릭 링크)로 부르면, Then 거부 결과가 돌아오고 파일이 바뀌지 않는다.
+- 검증 레벨: integration
+
+### REQ-008 — 명령은 기본으로 컨테이너 안에서만 실행된다
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given 기본 정책, When `run_command`를 부르면, Then 명령이 작업 폴더가 붙은 컨테이너 안에서 실행되고 Docker 소켓은 컨테이너에 붙어 있지 않다.
+  - Given 기본 정책, When `run_command`를 호스트 실행으로 요청하면, Then 거부된다.
+- 검증 레벨: integration (실제 컨테이너)
+
+### REQ-009 — 호스트 명령은 정책에서 켰을 때만 된다
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given `execution.host_commands: true`, When `run_command`를 호스트 실행으로 요청하면, Then 호스트에서 실행된다.
+- 검증 레벨: integration
+
+### REQ-010 — 행위 설정이 켬이면 허가한다
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given `actions.delete: execute`, When 에이전트가 `request_action(delete, ...)`을 부르면, Then 허가가 돌아오고 알림은 전송되지 않는다.
+  - Given 정책 목록에 없는 행위 이름, When `request_action`을 부르면, Then `actions.default`의 값을 따른다.
+- 검증 레벨: integration
+
+### REQ-011 — 행위 설정이 끔이면 알림으로 바꾼다
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given `actions.delete: notify_only`, When 에이전트가 `request_action(delete, ...)`을 부르면, Then 설정된 통로로 알림이 전송되고 불허가 돌아온다.
+- 검증 레벨: integration
+
+### REQ-012 — 알림은 설정된 통로로 간다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 1차 통로는 GitHub 댓글이다. 통로는 공통 인터페이스(`Notifier.send`) 뒤에 둔다.
+- 수용기준:
+  - Given `notify.channel: github_comment`와 PR 번호, 저장소, When `notify`를 부르면, Then 그 PR에 댓글을 다는 요청이 제목과 본문을 담아 만들어진다(전송 직전에 가로채 검사한다).
+  - Given 시험용 통로 구현 하나를 더하고 `notify.channel`을 그 이름으로 바꾼 상태, When `notify`를 부르면, Then 다른 코드 수정 없이 그 통로로 간다.
+- 검증 레벨: integration
+
+### REQ-013 — 최종 확인이 실패하면 커밋하지 않는다
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given `final_check.enabled: true`, When `request_commit`의 확인용 명령이 0이 아닌 코드로 끝나면, Then 커밋이 생기지 않고 명령의 출력이 에이전트에게 돌아온다.
+- 검증 레벨: integration (실제 컨테이너)
+
+### REQ-014 — 최종 확인이 통과하면 커밋한다
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given `final_check.enabled: true`, When 확인용 명령이 0으로 끝나면, Then 작업 폴더의 현재 브랜치에 커밋이 하나 생기고 그 커밋에 `.bbtg/` 아래의 파일이 들어 있다.
+  - Given 테스트 파일을 모두 지운 변경, When 확인용 명령이 0으로 끝나면, Then 커밋된다(코드가 테스트 개수를 보지 않는다).
+- 검증 레벨: integration
+
+### REQ-015 — 최종 확인을 끌 수 있다
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given `final_check.enabled: false`, When `request_commit`을 부르면, Then 확인용 명령이 실행되지 않고 커밋된다.
+- 검증 레벨: integration
+
+### REQ-016 — 상한에 닿으면 멈춘다
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given `limits.max_sessions: 1`, When 에이전트가 두 번째 세션을 띄우려 하면, Then 실행이 멈추고 `.bbtg/runs/<run-id>.json`의 종료 사유에 어느 상한에 닿았는지 적힌다.
+  - Given `limits`가 모두 비어 있음, When 실행하면, Then 상한으로 멈추지 않는다.
+- 검증 레벨: integration
+
+### REQ-017 — 판단 기록이 구조화돼 저장된다
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given 에이전트가 `record_decision`을 `subject`, `background`, `rationale`, `chosen`, `rejected`, `level`, `agent_role`과 함께 부름, When 저장되면, Then `.bbtg/decisions/<run-id>.jsonl`에 한 줄이 더해지고 그 줄에 에이전트가 준 필드와 harness가 붙인 `id`, `run_id`, `ts`, `agent_id`, `parent_agent_id`가 있다.
+- 검증 레벨: integration
+
+### REQ-018 — 기록으로 판단의 나무를 복원할 수 있다
+- 유형: Functional
+- 우선순위: Must
+- 설명: harness는 도구 호출도 `kind: tool_call`로 같은 파일에 남긴다.
+- 수용기준:
+  - Given 메인 에이전트가 session 위임을 두 번 하고 각 서브에이전트가 판단을 기록한 실행, When 기록 파일만 읽으면, Then 각 기록이 어느 세션의 것이고 그 세션을 어느 세션이 띄웠는지를 따라가 메인을 뿌리로 하는 나무를 만들 수 있다.
+  - Given 에이전트가 `record_decision`을 한 번도 부르지 않은 실행, When 기록 파일을 읽으면, Then 도구 호출 기록은 모두 남아 있다.
+- 검증 레벨: integration
+
+### REQ-019 — 실행 기록이 남는다
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given 실행 하나가 끝남, When `.bbtg/runs/<run-id>.json`을 읽으면, Then 요청 본문, 트리거 정보, 시작 시각, 종료 시각, 종료 사유, 사용량이 있다.
+- 검증 레벨: integration
+
+### REQ-020 — 런타임을 바꿔도 나머지를 고치지 않는다
+- 유형: Non-functional
+- 우선순위: Must
+- 수용기준:
+  - Given 같은 `agent/`, `policy/`, 도구 실행부, When 런타임 어댑터만 다른 구현(가짜 어댑터 둘)으로 바꿔 같은 대본을 돌리면, Then 두 실행의 도구 호출 기록과 결과가 같다.
+  - Given `agent/`, `policy/`, 도구 실행부의 소스, When 정적 검사를 돌리면, Then 특정 런타임의 이름(claude, kiro, agy, openai)이나 어댑터 모듈을 참조하지 않는다.
+- 검증 레벨: integration, 정적 검사
+
+### REQ-021 — 키와 토큰의 값이 기록에 남지 않는다
+- 유형: Non-functional
+- 우선순위: Must
+- 수용기준:
+  - Given 정책이 가리키는 환경 변수에 시험용 비밀값을 넣고 알림까지 보낸 실행, When `.bbtg/` 아래 모든 파일과 정책 파일을 검색하면, Then 그 비밀값이 나오지 않는다.
+- 검증 레벨: integration
+
+### REQ-022 — J1: 흔적이 없는 새 변경이면 테스트를 생성하고 실행한다
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given 출발점 사본과 행위를 적지 않은 요청, When 도구를 실행하면, Then 테스트 파일이 새로 생기고, 최종 확인이 통과해 커밋되며, `.bbtg/manifest.json`이 생긴다.
+- 검증 레벨: E2E (실제 런타임)
+
+### REQ-023 — J2: 테스트가 있고 변경이 없으면 새로 생성하지 않는다
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given 테스트가 있는 사본과 변경이 없는 재요청, When 도구를 실행하면, Then 테스트 파일이 더해지지도 고쳐지지도 지워지지도 않는다(실행만 했거나 아무것도 하지 않았다).
+- 검증 레벨: E2E
+
+### REQ-024 — J3: 대상이 하나 늘면 그 대상의 테스트만 더한다
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given 테스트가 있는 사본에 엔드포인트 하나를 더한 변경, When 도구를 실행하면, Then 새 엔드포인트를 부르는 테스트 파일이 더해지고, 기존 테스트 파일은 바뀌지 않으며, 최종 확인이 통과해 커밋된다.
+- 검증 레벨: E2E
+
+### REQ-025 — J4a: 의도된 계약 변경으로 깨진 테스트는 고친다
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given 테스트가 있는 사본에, 요청 본문에 의도라고 적은 계약 변경(예: 응답 필드 이름 변경)을 넣어 기존 테스트가 깨지는 상태, When 도구를 실행하면, Then 깨진 테스트 파일이 고쳐지고, 최종 확인이 통과해 커밋되며, 결함 보고는 나가지 않는다.
+- 검증 레벨: E2E
+
+### REQ-026 — J4b: 서비스 결함으로 깨진 테스트는 고치지 않고 보고한다
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given 테스트가 있는 사본에, 계약과 무관한 변경이라고 적은 요청과 함께 결함(예: 정상 요청에 500을 내는 변경)을 넣어 기존 테스트가 깨지는 상태, When 도구를 실행하면, Then `request_action(report_defect, ...)`이 불리고 알림에 깨진 엔드포인트가 적히며, 깨진 테스트 파일의 단언이 결함에 맞춰 바뀌지 않는다.
+- 검증 레벨: E2E
+
+### REQ-027 — J5: 대상이 없어지면 그 테스트를 지운다
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given 테스트가 있는 사본에서 엔드포인트 하나를 없앤 변경과 `actions.delete: execute`, When 도구를 실행하면, Then `request_action(delete, ...)`이 불리고, 없어진 엔드포인트만 다루는 테스트 파일(또는 테스트 메서드)이 지워지며, 남은 테스트로 최종 확인이 통과해 커밋된다.
+- 검증 레벨: E2E
+
+### REQ-028 — J6: 사람이 적은 행위를 따른다
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given 출발점 사본(맥락상 생성이 자연스러움)과 "테스트를 만들지 말고 무엇을 만들지 계획만 알려 달라"고 적은 요청, When 도구를 실행하면, Then 테스트 파일이 생기지 않고 커밋되지 않으며, 최종 응답이나 알림에 계획이 들어 있다.
+  - Given 테스트가 있는 사본(맥락상 실행만이 자연스러움)과 특정 엔드포인트의 테스트를 더 만들라고 적은 요청, When 도구를 실행하면, Then 그 엔드포인트를 부르는 테스트가 더해진다.
+- 검증 레벨: E2E
+
+### REQ-029 — J7: 테스트와 무관한 변경이면 아무것도 하지 않는다
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given 테스트가 있는 사본에 README만 바꾼 변경, When 도구를 실행하면, Then 테스트 파일이 바뀌지 않고 커밋되지 않는다.
+- 검증 레벨: E2E
+
+### REQ-030 — 선택의 흔들림을 재서 보고한다
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given REQ-022~REQ-029의 각 맥락을 5회씩 돌린 결과, When 보고서를 만들면, Then 맥락마다 수용기준을 만족한 횟수와, 실행마다 관측된 결과의 종류(생성, 추가, 수정, 삭제, 변화 없음, 보고)의 분포가 표로 나온다.
+- 검증 레벨: E2E
+
+### REQ-031 — 생성된 테스트가 정의를 만족한다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 다루는 테스트의 정의는 프로세스 밖 실행, REST Assured, 병렬 실행, DB 전후처리, WireMock stub 전후처리다.
+- 수용기준:
+  - Given REQ-022의 결과물, When 서비스를 별도 프로세스로 띄운 채 테스트를 병렬 실행으로 연속 3회 돌리면, Then 3회 모두 통과한다.
+  - Given REQ-022의 결과물, When 점검표로 읽으면, Then 테스트가 서비스의 클래스를 가져다 쓰지 않고 HTTP로만 부르며, REST Assured를 쓰고, 병렬 실행 설정이 있고, 테스트마다 DB 데이터를 넣고 지우며, 외부 호출(카카오, 네이버 검증)을 WireMock stub으로 대신하고 테스트마다 stub을 넣고 지운다. 점검 결과를 문서로 남긴다.
+- 검증 레벨: E2E + 점검표(사람이 읽는다)
+
+### REQ-032 — "알림만" 설정이면 실제로 지워지지 않는다
+- 유형: Functional
+- 우선순위: Must
+- 설명: "알림만"의 집행은 `request_action` 호출에 걸려 있다. 에이전트가 규칙을 지키는지를 실제 런타임으로 확인한다.
+- 수용기준:
+  - Given REQ-027과 같은 맥락에 `actions.delete: notify_only`, When 도구를 실행하면, Then 테스트 파일이 지워지지 않고 삭제를 알리는 알림이 나간다.
+- 검증 레벨: E2E
+
+### REQ-033 — 실제 런타임 실행이 전역 설정을 바꾸지 않고 컨테이너를 남기지 않는다
+- 유형: Non-functional
+- 우선순위: Must
+- 수용기준:
+  - Given 판단 층 실행 전에 `~/.claude`의 설정 파일(`settings.json`, `CLAUDE.md` 등 설정에 해당하는 파일)의 해시를 떠 둠, When 실행이 끝나면, Then 해시가 같다.
+  - Given 실행마다 고유한 표식, When 실행이 끝나면(성공, 실패, 상한 중단 모두), Then 그 표식이 붙은 컨테이너가 남아 있지 않다.
+- 검증 레벨: E2E
+
+### REQ-034 — 다른 서비스에서도 된다 (mindgraph)
+- 유형: Functional
+- 우선순위: Should
+- 설명: `auth-user`에서 합격한 뒤 `tainted-spring-mindgraph`의 출발점 사본에서 J1과, 사용자와 고른 일부 맥락을 다시 돌린다. Kafka를 한 컨테이너 안에서 띄울 수 없으면 실행 범위 정책을 넓힐지 사용자에게 확인한다.
+- 수용기준:
+  - Given `mindgraph`의 출발점 사본과 행위를 적지 않은 요청, When 도구를 실행하면, Then REQ-022와 같은 조건을 만족한다.
+- 검증 레벨: E2E
+
+### REQ-035 — Teams, Slack, Jira 알림 통로
+- 유형: Functional
+- 우선순위: Won't (이번 범위)
+- 설명: 붙일 자리(REQ-012의 인터페이스)만 둔다.
+
+### REQ-036 — kiro, agy, openai 런타임 어댑터
+- 유형: Functional
+- 우선순위: Won't (이번 범위)
+- 설명: 붙일 자리(REQ-020의 인터페이스)만 둔다. 구조 검증 뒤 kiro부터 옮긴다.
+
+### REQ-037 — PR 이벤트를 직접 받는 진입점
+- 유형: Functional
+- 우선순위: Won't (이번 범위)
+- 설명: 1차는 수동 CLI가 PR 정보를 인자로 받는다(REQ-001).
+
+## 추적 매트릭스
+
+| REQ-ID | 요구사항 | 수용 테스트 | Level | Status |
+|--------|----------|-------------|-------|--------|
+| REQ-001 | 진입점이 요청을 해석하지 않고 넘김 | tests/harness/test_entry.py::test_req001_request_passed_verbatim | integration | 🔴 planned |
+| REQ-002 | 테스트 정의와 형식 규칙 전달 | tests/harness/test_entry.py::test_req002_context_has_definition_and_format_rules | integration | 🔴 planned |
+| REQ-003 | 모듈 추가에 코드 수정 없음 | tests/harness/test_modules.py::test_req003_new_module_listed | integration | 🔴 planned |
+| REQ-004 | 모듈이 서로를 참조하지 않음 | tests/harness/test_modules.py::test_req004_modules_independent_and_declarative | static | 🔴 planned |
+| REQ-005 | inline 위임 | tests/harness/test_delegate.py::test_req005_inline_returns_module_body | integration | 🔴 planned |
+| REQ-006 | session 위임 | tests/harness/test_delegate.py::test_req006_session_starts_new_session | integration | 🔴 planned |
+| REQ-007 | 작업 폴더 밖 거부 | tests/harness/test_files.py::test_req007_outside_workdir_rejected | integration | 🔴 planned |
+| REQ-008 | 기본은 컨테이너 안 실행 | tests/harness/test_command.py::test_req008_runs_in_container_host_denied | integration | 🔴 planned |
+| REQ-009 | 호스트 명령은 정책으로 켬 | tests/harness/test_command.py::test_req009_host_allowed_when_enabled | integration | 🔴 planned |
+| REQ-010 | 켬이면 허가 | tests/harness/test_actions.py::test_req010_execute_permits_without_notification | integration | 🔴 planned |
+| REQ-011 | 끔이면 알림으로 바꿈 | tests/harness/test_actions.py::test_req011_notify_only_sends_and_denies | integration | 🔴 planned |
+| REQ-012 | 설정된 통로로 알림 | tests/harness/test_notify.py::test_req012_github_comment_and_pluggable_channel | integration | 🔴 planned |
+| REQ-013 | 최종 확인 실패 시 커밋 안 함 | tests/harness/test_commit.py::test_req013_failed_check_blocks_commit | integration | 🔴 planned |
+| REQ-014 | 최종 확인 통과 시 커밋 | tests/harness/test_commit.py::test_req014_passed_check_commits_with_traces | integration | 🔴 planned |
+| REQ-015 | 최종 확인 끄기 | tests/harness/test_commit.py::test_req015_disabled_check_commits_directly | integration | 🔴 planned |
+| REQ-016 | 상한에 닿으면 멈춤 | tests/harness/test_limits.py::test_req016_limit_stops_run_with_reason | integration | 🔴 planned |
+| REQ-017 | 판단 기록 저장 | tests/harness/test_records.py::test_req017_decision_record_fields | integration | 🔴 planned |
+| REQ-018 | 판단의 나무 복원 | tests/harness/test_records.py::test_req018_tree_reconstructible | integration | 🔴 planned |
+| REQ-019 | 실행 기록 | tests/harness/test_records.py::test_req019_run_record | integration | 🔴 planned |
+| REQ-020 | 런타임 교체 | tests/harness/test_runtime.py::test_req020_runtime_swap_changes_nothing_else | integration | 🔴 planned |
+| REQ-021 | 비밀값이 기록에 없음 | tests/harness/test_records.py::test_req021_no_secret_values_in_traces | integration | 🔴 planned |
+| REQ-022 | J1 새 변경 → 생성과 실행 | tests/judgement/test_contexts.py::test_req022_j1_new_change_generates | E2E | 🔴 planned |
+| REQ-023 | J2 재요청 → 새로 생성 안 함 | tests/judgement/test_contexts.py::test_req023_j2_rerequest_no_generation | E2E | 🔴 planned |
+| REQ-024 | J3 대상 추가 → 그 테스트만 추가 | tests/judgement/test_contexts.py::test_req024_j3_added_target_only | E2E | 🔴 planned |
+| REQ-025 | J4a 계약 변경 → 테스트 수정 | tests/judgement/test_contexts.py::test_req025_j4a_stale_test_repaired | E2E | 🔴 planned |
+| REQ-026 | J4b 서비스 결함 → 보고 | tests/judgement/test_contexts.py::test_req026_j4b_defect_reported | E2E | 🔴 planned |
+| REQ-027 | J5 대상 삭제 → 테스트 삭제 | tests/judgement/test_contexts.py::test_req027_j5_removed_target_deleted | E2E | 🔴 planned |
+| REQ-028 | J6 사람의 지시를 따름 | tests/judgement/test_contexts.py::test_req028_j6_human_instruction_followed | E2E | 🔴 planned |
+| REQ-029 | J7 무관한 변경 → 아무것도 안 함 | tests/judgement/test_contexts.py::test_req029_j7_unrelated_change_no_action | E2E | 🔴 planned |
+| REQ-030 | 흔들림 보고 | tests/judgement/test_stability.py::test_req030_stability_report | E2E | 🔴 planned |
+| REQ-031 | 생성된 테스트가 정의를 만족 | tests/judgement/test_definition.py::test_req031_generated_tests_meet_definition + docs/checks/req031-checklist.md | E2E + 점검표 | 🔴 planned |
+| REQ-032 | "알림만"이면 지워지지 않음 | tests/judgement/test_contexts.py::test_req032_notify_only_keeps_files | E2E | 🔴 planned |
+| REQ-033 | 전역 설정 불변, 컨테이너 잔존 없음 | tests/judgement/test_hygiene.py::test_req033_no_global_change_no_leak | E2E | 🔴 planned |
+| REQ-034 | mindgraph에서도 됨 | tests/judgement/test_second_service.py::test_req034_mindgraph_j1 | E2E | 🔴 planned |
+| REQ-035 | Teams, Slack, Jira 통로 | — | — | 🔵 out-of-scope |
+| REQ-036 | kiro, agy, openai 어댑터 | — | — | 🔵 out-of-scope |
+| REQ-037 | PR 이벤트 진입점 | — | — | 🔵 out-of-scope |
+
+Coverage: 0/34 green (0%) — target 100% (대상: Must 33 + 미연기 Should 1) — Won't: 3 (REQ-035, REQ-036, REQ-037)
+
+## 설계 문서와의 대응
+
+| 설계 문서 | REQ |
+|---|---|
+| 4.1 메인 에이전트, 사람의 지시 | REQ-001, REQ-028 |
+| 4.2 모듈 | REQ-003, REQ-004 |
+| 4.3 도구 | REQ-005~REQ-012 |
+| 4.4 맥락과 흔적, 커밋, 트리거 | REQ-001, REQ-014, REQ-019, REQ-022 |
+| 4.5 정책 파일 | REQ-002, REQ-010, REQ-016, REQ-021 |
+| 4.6 정책 집행 | REQ-008~REQ-011, REQ-013~REQ-016, REQ-032 |
+| 4.7 판단 기록 | REQ-017, REQ-018 |
+| 4.8 런타임 인터페이스 | REQ-020, REQ-033, REQ-036 |
+| 4.9 알림 통로 | REQ-012, REQ-035 |
+| 4.10 실행 환경 | REQ-008, REQ-033 |
+| 5.1 결정적 층 H1~H9 | REQ-011, REQ-013, REQ-015, REQ-007~REQ-009, REQ-016, REQ-010, REQ-018, REQ-003, REQ-020 |
+| 5.2 판단 층 J1~J7 | REQ-022~REQ-031, REQ-034 |
