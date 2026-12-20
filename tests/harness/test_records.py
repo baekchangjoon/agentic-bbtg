@@ -77,3 +77,25 @@ def test_req021_secret_with_json_special_characters_is_redacted(workdir):
         text = path.read_text()
         assert secret not in text and json.dumps(secret)[1:-1] not in text
         assert json.dumps(secret, ensure_ascii=False)[1:-1] not in text
+
+
+def test_req021_no_secret_values_in_traces_end_to_end(make_ctx, fake_runtime, project_root, monkeypatch):
+    from harness.entry import run
+    from tests.harness.conftest import SpyNotifier, write_policy
+
+    monkeypatch.setenv("FAKE_TOKEN", "s3cr3t-value")
+    write_policy(project_root, secrets={"env_names": ["FAKE_TOKEN"]},
+                 actions={"default": "notify_only"})
+
+    def main(tools, message):
+        tools.call("notify", {"title": "x", "body": "token s3cr3t-value"})
+        tools.call("request_action", {"kind": "delete", "target": "s3cr3t-value", "reason": "r"})
+        return "final s3cr3t-value"
+
+    ctx = make_ctx()
+    run(ctx, fake_runtime([main], notifier=SpyNotifier()))
+    files = [path for path in (ctx.workdir / ".bbtg").rglob("*") if path.is_file()]
+    assert len(files) == 2
+    for path in files:
+        assert "s3cr3t-value" not in path.read_text()
+    assert "s3cr3t-value" not in (project_root / "policy/policy.yaml").read_text()

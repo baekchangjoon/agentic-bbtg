@@ -300,9 +300,9 @@
 | REQ-007 | 작업 폴더 밖 거부 | tests/harness/test_files.py::test_req007_outside_workdir_rejected | integration | 🟢 green |
 | REQ-008 | 기본은 컨테이너 안 실행 | tests/harness/test_command.py::test_req008_runs_in_container_host_denied | integration | 🟢 green |
 | REQ-009 | 호스트 명령은 정책으로 켬 | tests/harness/test_command.py::test_req009_host_allowed_when_enabled | integration | 🟢 green |
-| REQ-010 | 켬이면 허가 | tests/harness/test_actions.py::test_req010_execute_permits_without_notification | integration | 🔴 planned |
-| REQ-011 | 끔이면 알림으로 바꿈 | tests/harness/test_actions.py::test_req011_notify_only_sends_and_denies | integration | 🔴 planned |
-| REQ-012 | 설정된 통로로 알림 | tests/harness/test_notify.py::test_req012_github_comment_and_pluggable_channel | integration | 🔴 planned |
+| REQ-010 | 켬이면 허가 | tests/harness/test_actions.py::test_req010_execute_permits_without_notification | integration | 🟢 green |
+| REQ-011 | 끔이면 알림으로 바꿈 | tests/harness/test_actions.py::test_req011_notify_only_sends_and_denies | integration | 🟢 green |
+| REQ-012 | 설정된 통로로 알림 | tests/harness/test_notify.py::test_req012_github_comment_and_pluggable_channel | integration | 🟢 green |
 | REQ-013 | 최종 확인 실패 시 커밋 안 함 | tests/harness/test_commit.py::test_req013_failed_check_blocks_commit | integration | 🔴 planned |
 | REQ-014 | 최종 확인 통과 시 커밋 | tests/harness/test_commit.py::test_req014_passed_check_commits_with_traces | integration | 🔴 planned |
 | REQ-015 | 최종 확인 끄기 | tests/harness/test_commit.py::test_req015_disabled_check_commits_directly | integration | 🔴 planned |
@@ -311,7 +311,7 @@
 | REQ-018 | 판단의 나무 복원 | tests/harness/test_records.py::test_req018_tree_reconstructible | integration | 🟢 green |
 | REQ-019 | 실행 기록 | tests/harness/test_records.py::test_req019_run_record | integration | 🟢 green |
 | REQ-020 | 런타임 교체 | tests/harness/test_runtime.py::test_req020_runtime_swap_changes_nothing_else | integration | 🟡 red |
-| REQ-021 | 비밀값이 기록에 없음 | tests/harness/test_records.py::test_req021_no_secret_values_in_traces | integration | 🟡 red |
+| REQ-021 | 비밀값이 기록에 없음 | tests/harness/test_records.py::test_req021_no_secret_values_in_traces | integration | 🟢 green |
 | REQ-022 | J1 새 변경 → 생성과 실행 | tests/judgement/test_contexts.py::test_req022_j1_new_change_generates | E2E | 🔴 planned |
 | REQ-023 | J2 재요청 → 새로 생성 안 함 | tests/judgement/test_contexts.py::test_req023_j2_rerequest_no_generation | E2E | 🔴 planned |
 | REQ-024 | J3 대상 추가 → 그 테스트만 추가 | tests/judgement/test_contexts.py::test_req024_j3_added_target_only | E2E | 🔴 planned |
@@ -329,7 +329,7 @@
 | REQ-036 | kiro, agy, openai 어댑터 | — | — | 🔵 out-of-scope |
 | REQ-037 | PR 이벤트 진입점 | — | — | 🔵 out-of-scope |
 
-Coverage: 12/34 green (35%) — target 100% (대상: Must 33 + 미연기 Should 1) — Won't: 3 (REQ-035, REQ-036, REQ-037)
+Coverage: 16/34 green (47%) — target 100% (대상: Must 33 + 미연기 Should 1) — Won't: 3 (REQ-035, REQ-036, REQ-037)
 
 ## 설계 문서와의 대응
 

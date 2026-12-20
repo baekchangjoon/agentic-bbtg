@@ -10,6 +10,7 @@ from pathlib import Path
 from harness.context import AgentRef, RunContext, build_sub_prompt
 from harness.limits import check_limits, read_stop, write_stop
 from harness.modules import get_module, list_modules
+from harness.notify.base import get_notifier
 from harness.policy import Policy, load_policy
 from harness.records import RecordStore
 from harness.runtime.base import SessionSpec
@@ -88,6 +89,28 @@ class ToolExecutor:
         self.records.append_session_end(child, result.usage.to_dict(), result.stop_reason)
         return {"ok": True, "mode": "session", "agent_id": child.agent_id,
                 "final_text": result.final_text, "stop_reason": result.stop_reason}
+
+    # --- irreversible actions and notifications ----------------------------------
+
+    def _notify(self, title: str, body: str) -> tuple[bool, str]:
+        try:
+            notifier = self.notifier or get_notifier(self.policy)
+            result = notifier.send(title, body, {**(self.ctx.trigger or {}), "run_id": self.ctx.run_id})
+            return result.ok, result.detail
+        except Exception as failure:  # a failed notification must not change what is permitted
+            return False, f"{type(failure).__name__}: {failure}"
+
+    def _tool_request_action(self, args: dict) -> dict:
+        if self.policy.action_mode(args["kind"]) == "execute":
+            return {"ok": True, "permitted": True}
+        title = f"[알림만] {args['kind']} 행위를 실행하지 않고 알립니다"
+        body = f"- 행위: {args['kind']}\n- 대상: {args['target']}\n- 이유: {args['reason']}"
+        notified, detail = self._notify(title, body)
+        return {"ok": True, "permitted": False, "notified": notified, "detail": detail}
+
+    def _tool_notify(self, args: dict) -> dict:
+        ok, detail = self._notify(args["title"], args["body"])
+        return {"ok": ok, "detail": detail}
 
     # --- records -----------------------------------------------------------------
 
