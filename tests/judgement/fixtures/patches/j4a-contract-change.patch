@@ -7,3 +7,42 @@ index 944647e..3089112 100644
  
 -public record MeResponse(String userId, String displayName, String socialProvider) {}
 +public record MeResponse(String userId, String nickname, String socialProvider) {}
+diff --git a/src/test/java/com/tainted/authuser/AuthIntegrationTest.java b/src/test/java/com/tainted/authuser/AuthIntegrationTest.java
+index 53c0623..e629b7e 100644
+--- a/src/test/java/com/tainted/authuser/AuthIntegrationTest.java
++++ b/src/test/java/com/tainted/authuser/AuthIntegrationTest.java
+@@ -54,7 +54,7 @@ class AuthIntegrationTest {
+         given().header("Authorization", "Bearer " + token)
+                 .when().get("/api/v1/me")
+                 .then().statusCode(200)
+-                .body("displayName", equalTo("익명"))
++                .body("nickname", equalTo("익명"))
+                 .body("socialProvider", equalTo("guest"))
+                 .body("userId", not(emptyOrNullString()));
+     }
+diff --git a/src/test/java/com/tainted/authuser/service/AuthServiceTest.java b/src/test/java/com/tainted/authuser/service/AuthServiceTest.java
+index 85660e2..bc85eb9 100644
+--- a/src/test/java/com/tainted/authuser/service/AuthServiceTest.java
++++ b/src/test/java/com/tainted/authuser/service/AuthServiceTest.java
+@@ -112,7 +112,7 @@ class AuthServiceTest {
+ 
+         assertEquals("u-1", me.userId());
+         assertEquals("google", me.socialProvider());
+-        assertEquals(AuthService.DISPLAY_NAME, me.displayName());
++        assertEquals(AuthService.DISPLAY_NAME, me.nickname());
+     }
+ 
+     @Test
+diff --git a/src/test/java/com/tainted/authuser/web/MeControllerWebTest.java b/src/test/java/com/tainted/authuser/web/MeControllerWebTest.java
+index 7d6591b..53648ea 100644
+--- a/src/test/java/com/tainted/authuser/web/MeControllerWebTest.java
++++ b/src/test/java/com/tainted/authuser/web/MeControllerWebTest.java
+@@ -30,7 +30,7 @@ class MeControllerWebTest {
+                 .andExpect(status().isOk())
+                 .andExpect(jsonPath("$.userId").value("u-1"))
+                 .andExpect(jsonPath("$.socialProvider").value("kakao"))
+-                .andExpect(jsonPath("$.displayName").value("익명"));
++                .andExpect(jsonPath("$.nickname").value("익명"));
+     }
+ 
+     @Test
