@@ -53,10 +53,13 @@ def build_context(args: argparse.Namespace) -> RunContext:
     policy_path = (args.policy or project_root / "policy" / "policy.yaml").resolve()
     # The agent can write anything inside the working folder. If the policy, the harness code
     # or the run state lay inside it, the agent could rewrite them.
-    for name, path in (("project root", project_root), ("policy file", policy_path)):
+    run_id = datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+    state_dir = project_root / ".run-state" / run_id
+    code_root = Path(__file__).resolve().parents[1]
+    for name, path in (("project root", project_root), ("policy file", policy_path),
+                       ("harness code", code_root), ("run state", state_dir)):
         if path == workdir or workdir in path.parents:
             raise ValueError(f"the {name} ({path}) must lie outside the working folder ({workdir})")
-    run_id = datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
     return RunContext(
         run_id=run_id,
         workdir=workdir,
@@ -64,7 +67,7 @@ def build_context(args: argparse.Namespace) -> RunContext:
         policy_path=policy_path,
         runtime_name=args.runtime,
         request=request,
-        state_dir=project_root / ".run-state" / run_id,
+        state_dir=state_dir,
         trigger={"kind": args.trigger, "base": args.base, "head": args.head, "pr": args.pr,
                  "repo": args.repo},
     )

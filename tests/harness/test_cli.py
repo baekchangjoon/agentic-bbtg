@@ -47,3 +47,13 @@ def test_cli_allows_a_workdir_below_the_project(project_root):
     ctx = build_context(parse_args(["run", "--workdir", str(inside), "--project-root", str(project_root),
                                     "--request", "x"]))
     assert ctx.workdir == inside.resolve()
+
+
+def test_cli_refuses_a_workdir_that_holds_the_harness_code(project_root):
+    """--project-root may point elsewhere; the code the harness runs from must still lie outside."""
+    import harness
+
+    code_root = __import__("pathlib").Path(harness.__file__).resolve().parents[1]
+    with pytest.raises(ValueError, match="harness code"):
+        build_context(parse_args(["run", "--workdir", str(code_root), "--project-root", str(project_root),
+                                  "--request", "x"]))
