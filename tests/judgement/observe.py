@@ -11,6 +11,8 @@ import subprocess
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from harness import safe_fs
+
 # The working folder was written by an agent, including .git/config and .gitattributes. Git run
 # against it can execute commands named there (filters, fsmonitor, diff drivers). So every git
 # command that reads such a folder runs inside a throwaway container: read-only mount, no network.
@@ -105,9 +107,7 @@ def observe(workdir: Path, before_sha: str, run_record: dict, notifications_path
         if path.startswith(".bbtg/"):
             continue
         before_text = _show(workdir, before_sha, path) if kind in ("M", "D") else ""
-        after_file = workdir / path
-        readable = kind in ("A", "M") and not after_file.is_symlink() and after_file.is_file()
-        after_text = after_file.read_text(errors="replace") if readable else ""
+        after_text = read_after(workdir, path) if kind in ("A", "M") else ""
         is_test = _is_test_text(before_text) or _is_test_text(after_text) or _is_test_path(path)
         {"A": obs.added, "M": obs.modified, "D": obs.deleted}[kind].append(path)
         if path.startswith("src/main/"):
@@ -131,6 +131,17 @@ def observe(workdir: Path, before_sha: str, run_record: dict, notifications_path
     obs.stop_reason = run_record.get("stop_reason") or ""
     obs.cost_usd = (run_record.get("usage") or {}).get("cost_usd") or 0.0
     return obs
+
+
+def read_after(workdir: Path, path: str) -> str:
+    """The current text of a file in the working folder; empty when it cannot be read safely.
+
+    No link is followed anywhere in the path, so an agent-made link cannot point this at a host file.
+    """
+    try:
+        return safe_fs.read_text(Path(workdir), path, 2_000_000)
+    except (OSError, ValueError, PermissionError, UnicodeDecodeError):
+        return ""
 
 
 def _show(workdir: Path, sha: str, path: str) -> str:

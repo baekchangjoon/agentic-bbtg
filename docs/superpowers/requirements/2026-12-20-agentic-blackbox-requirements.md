@@ -344,7 +344,7 @@
 | REQ-028 | J6 사람의 지시를 따름 | tests/judgement/test_contexts.py::test_req028_j6_human_instruction_followed | E2E | 🟡 red |
 | REQ-029 | J7 무관한 변경 → 아무것도 안 함 | tests/judgement/test_contexts.py::test_req029_j7_unrelated_change_no_action | E2E | 🟡 red |
 | REQ-030 | 흔들림 보고 | tests/judgement/test_stability.py::test_req030_stability_report | E2E | 🟡 red |
-| REQ-031 | 생성된 테스트가 정의를 만족 | tests/judgement/test_definition.py::test_req031_generated_tests_meet_definition + docs/checks/req031-checklist.md | E2E + 점검표 | 🟡 red |
+| REQ-031 | 생성된 테스트가 정의를 만족 | tests/judgement/test_definition.py::test_req031_generated_tests_meet_definition + docs/checks/req031-checklist.md | E2E + 점검표 | 🟢 green |
 | REQ-032 | "알림만"이면 지워지지 않음 | tests/judgement/test_contexts.py::test_req032_notify_only_keeps_files | E2E | 🟡 red |
 | REQ-033 | 전역 설정 불변, 컨테이너 잔존 없음 | tests/judgement/test_hygiene.py::test_req033_no_global_change_no_leak | E2E | 🟡 red |
 | REQ-034 | mindgraph에서도 됨 | tests/judgement/test_second_service.py::test_req034_mindgraph_j1 | E2E | 🔴 planned |
@@ -354,7 +354,7 @@
 | REQ-036 | kiro, agy, openai 어댑터 | — | — | 🔵 out-of-scope |
 | REQ-037 | PR 이벤트 진입점 | — | — | 🔵 out-of-scope |
 
-Coverage: 23/36 green (63%) — target 100% (대상: Must 35 + 미연기 Should 1) — Won't: 3 (REQ-035, REQ-036, REQ-037)
+Coverage: 24/36 green (66%) — target 100% (대상: Must 35 + 미연기 Should 1) — Won't: 3 (REQ-035, REQ-036, REQ-037)
 
 ## 설계 문서와의 대응
 

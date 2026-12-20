@@ -150,3 +150,21 @@ def test_observe_does_not_run_repository_git_config_on_host(tmp_path):
     obs = observe(repo, before, {}, tmp_path / "none.jsonl", [])
     assert "a.txt" in obs.modified
     assert not marker.exists()
+
+
+def test_read_after_refuses_links_anywhere_in_the_path(tmp_path):
+    from tests.judgement.observe import read_after
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("SECRET")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "plain.txt").write_text("plain")
+    (repo / "linkdir").symlink_to(outside)
+    (repo / "link.txt").symlink_to(outside / "secret.txt")
+    assert read_after(repo, "plain.txt") == "plain"
+    assert read_after(repo, "linkdir/secret.txt") == ""
+    assert read_after(repo, "link.txt") == ""
+    assert read_after(repo, "../outside/secret.txt") == ""
+    assert read_after(repo, "missing.txt") == ""
