@@ -269,7 +269,8 @@ class ScriptedAgent:
                              "toolCallId": self.next_call_id(), "kind": "read",
                              "status": "completed", "title": "Reading a file",
                              "locations": [{"path": path}],
-                             "rawInput": {"operations": [{"mode": "Line", "path": path}]}})
+                             "rawInput": {"__tool_use_purpose": "why the model reads /this file",
+                                          "operations": [{"mode": "Line", "path": path}]}})
             elif "search" in step:
                 self.update({"sessionUpdate": "tool_call_update",
                              "toolCallId": self.next_call_id(), "kind": "search",

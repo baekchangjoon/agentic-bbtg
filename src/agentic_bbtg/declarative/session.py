@@ -199,6 +199,24 @@ def _extra_value_problem(value: Any, root: str, session_cwd: str | None,
     return "a value that is not JSON"
 
 
+# kiro-cli 2.37.1 was measured (run decl-live-3) to add this key to the input of
+# its own read tool: free text saying why the model reads. The tool does not act
+# on it, so it is not judged as a path; it must be text of a bounded length.
+PURPOSE_KEY = "__tool_use_purpose"
+_MAX_PURPOSE = 4000
+
+
+def _without_purpose(info: Mapping) -> Mapping:
+    """``info`` with the runtime's purpose note taken out of ``rawInput``."""
+    raw = info.get("rawInput")
+    if not isinstance(raw, Mapping) or PURPOSE_KEY not in raw:
+        return info
+    note = raw[PURPOSE_KEY]
+    if not isinstance(note, str) or len(note) > _MAX_PURPOSE:
+        return info   # left in: the runner's check refuses the unknown key
+    return {**info, "rawInput": {k: v for k, v in raw.items() if k != PURPOSE_KEY}}
+
+
 def _search_problem(info: Mapping, root: str | None, session_cwd: str | None,
                     partial: bool) -> str | None:
     """A search run without asking, judged for a session.
@@ -209,6 +227,7 @@ def _search_problem(info: Mapping, root: str | None, session_cwd: str | None,
     runner's check of the known keys and of ``locations``, and lets an unknown
     key pass when its value cannot reach outside the snapshot: a number, a
     boolean, text that is not a path, or a path or glob that stays inside."""
+    info = _without_purpose(info)
     raw = info.get("rawInput")
     if root is not None and isinstance(raw, Mapping) and all(isinstance(k, str) for k in raw):
         known = {key: value for key, value in raw.items() if key in acp.SEARCH_KEYS}
@@ -235,7 +254,8 @@ class _Judge:
     def __call__(self, call_id: Any, kind: Any, info: Mapping, root: str | None,
                  session_cwd: str | None, partial: bool) -> str | None:
         if kind == "read":
-            return acp.unasked_tool_problem(kind, info, root, session_cwd, partial=partial)
+            return acp.unasked_tool_problem(kind, _without_purpose(info), root, session_cwd,
+                                            partial=partial)
         if kind == "search":
             return _search_problem(info, root, session_cwd, partial)
         if is_guard_call({**info, "kind": kind}, self.guard_tools):

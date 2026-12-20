@@ -509,3 +509,25 @@ def test_is_guard_call_needs_a_tool_of_this_session():
     assert not is_guard_call({"title": "x", "_meta": {"serverName": "bbtg-guard", "toolName": "run"}},
                              ["facts"])
     assert not is_guard_call({"title": "bbtg-guard/run"}, [])
+
+
+def test_purpose_note_of_the_runtime_is_not_judged_as_a_path(tmp_path):
+    """Measured with kiro-cli 2.37.1 (run decl-live-3): its read tool input carries
+    ``__tool_use_purpose``, free text the tool does not act on."""
+    from agentic_bbtg.declarative import session as session_module
+    root = tmp_path / "snap"
+    root.mkdir()
+    (root / "a.txt").write_text("x")
+    judge = session_module._Judge(ALL_GUARD_TOOLS)
+
+    def read(raw):
+        return judge("c1", "read", {"title": "Reading a.txt:1", "rawInput": raw},
+                     str(root.resolve()), str(root.resolve()), False)
+
+    inside = [{"mode": "Line", "path": str(root.resolve() / "a.txt")}]
+    assert read({"__tool_use_purpose": "see what /etc/passwd would say", "operations": inside}) is None
+    assert read({"__tool_use_purpose": 5, "operations": inside}) is not None          # not text
+    assert read({"__tool_use_purpose": "x" * 5000, "operations": inside}) is not None  # too long
+    assert read({"__other_note": "x", "operations": inside}) is not None               # any other key
+    outside = [{"mode": "Line", "path": "/etc/passwd"}]
+    assert read({"__tool_use_purpose": "fine", "operations": outside}) is not None     # the path still counts
