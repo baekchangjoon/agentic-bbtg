@@ -487,3 +487,28 @@ def test_req039_finish_then_time_limit_ends_normally(declarative_run):
     assert len(out.commits) == 1
     assert out.decisions("cap-reached") == []
     assert out.backlog_reasons() == {TARGET_B: "agent-deferred"}, out.backlog
+
+
+def test_req040_finish_at_the_tool_call_limit_with_an_open_target(declarative_run):
+    """REQ-040: 도구 호출 상한에 닿으면 열린 대상이 있어도 finish를 받는다."""
+    script = {"steps": [
+        call("facts"),
+        *through_run(TARGET_A, "creates_pet", 200),            # five calls: the limit
+        call("write-spec", TARGET_B, spec=spec(TARGET_B, "updates_owner", 200)),
+        call("finish", status="stopped"),                      # a target passed: not stopped
+        call("finish", status="partial"),                      # B is still open
+    ]}
+    out = declarative_run(script,
+                          org_policy_overrides={"declarative": {"tool_calls_per_run": 5}})
+
+    assert out.exit_code == 0, out.summary()
+    assert out.call_sequence() == scripted_calls(script)
+    over = out.replies("write-spec", TARGET_B)[0]
+    assert over["outcome"] == "rejected"
+    assert over["detail"]["error"] == ("tool call limit reached (5 per run); "
+                                       "only finish with status partial is accepted")
+    assert [r["outcome"] for r in out.replies("finish")] == ["rejected", "ok"]
+    assert out.committed_test(TARGET_A) is not None, out.committed_files
+    assert len(out.commits) == 1
+    assert out.backlog_reasons() == {TARGET_B: "cap"}, out.backlog
+    assert len(out.decisions("cap-reached")) == 1

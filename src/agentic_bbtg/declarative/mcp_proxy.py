@@ -15,6 +15,11 @@ per call, as ``{"tool": name, "args": arguments}``, and the guard's reply line
 comes back as the text of the result; ``isError`` is true unless the guard's
 outcome is ``ok``. When the guard cannot be reached, or goes away before it
 has replied, the call is answered with a tool error instead of hanging.
+
+The proxy ends when its stdin closes: the client is gone, and the reply to a
+call that is still waiting for the guard would have nowhere to go. Calls run
+on daemon threads, so they do not keep the process alive; the guard finishes
+or refuses them on its own side.
 """
 import argparse
 import json
@@ -38,6 +43,7 @@ METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 
 _stdout_lock = threading.Lock()
+_stdout_closed = False  # set, under the lock, when stdin has closed
 
 
 def note(text):
@@ -52,6 +58,8 @@ def note(text):
 def send_message(message):
     line = json.dumps(message).encode("utf-8") + b"\n"
     with _stdout_lock:
+        if _stdout_closed:
+            return  # the client is gone and the process is ending
         try:
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
@@ -168,6 +176,7 @@ def handle_message(message, tools, socket_path, reply_timeout):
         threading.Thread(
             target=call_tool,
             args=(request_id, socket_path, tool_name, arguments, reply_timeout),
+            daemon=True,  # must not outlive stdin: see the module notes
         ).start()
     else:
         send_error(request_id, METHOD_NOT_FOUND, "Method not found")
@@ -207,6 +216,11 @@ def main(argv=None):
         note("cannot use the tools file: %s" % error)
         return 2
     serve(tools, options.socket, options.timeout)
+    # stdin closed. No call thread may be in the middle of a write to stdout
+    # while the interpreter shuts down, and none may start one after this.
+    global _stdout_closed
+    with _stdout_lock:
+        _stdout_closed = True
     return 0
 
 

@@ -63,6 +63,7 @@ class Backend(FakeBackend):
         self.passed = {}                    # target -> time its passing run ended
         self.run_ended = {}
         self.cleaned = False
+        self.trees = []                     # what leftover_trees() reports
 
     def render(self, target, spec):
         self.passed.pop(target, None)
@@ -93,6 +94,9 @@ class Backend(FakeBackend):
 
     def cleanup(self):
         self.cleaned = True
+
+    def leftover_trees(self):
+        return list(self.trees)
 
 
 class Budget:
@@ -238,7 +242,8 @@ def drive(tmp_path, script, *, backend=None, run=None, pol=None, targets=(A, B))
     if outcome is None:
         return run, backend, None, False
     timed_out = finish_session(run, outcome, guard, backend, list(targets),
-                               pol.limits.runs_per_target, state_path, log_path)
+                               pol.limits.runs_per_target, state_path, log_path,
+                               tool_call_limit=pol.limits.tool_calls_per_run)
     return run, backend, outcome, timed_out
 
 
@@ -374,26 +379,62 @@ def test_req039_decide_accepted_finish_then_time_limit_is_a_normal_end():
     assert decide(cut, [A], [], None, 3).timed_out
 
 
-def test_decide_cancelled_session_may_report_one_call_the_guard_never_got():
-    """D-35: a call announced when the session was cut may not have reached the guard."""
+def test_decide_cancelled_session_gets_no_allowance_for_unmatched_reports():
+    """D-44 (supersedes D-35): one report the guard never got is a violation,
+    whatever the session's status."""
     def cut(reported, received):
         return SessionOutcome(ended("cancelled", reason="session passed 12s", seconds=12.3,
                                     tool_calls=reported), received=received, timeout_sec=12.0)
 
-    one_over = decide(cut(6, 5), [A, B], [A], state_of(), 3)
-    assert one_over.violation is None and one_over.commit == [A] and one_over.timed_out
-    assert cut(6, 5).unmatched_reports == 0
+    assert not hasattr(run_mod, "CANCELLED_REPORT_TOLERANCE")
+    for reported in (6, 7):
+        over = decide(cut(reported, 5), [A, B], [A], state_of(), 3)
+        assert over.commit == [] and over.backlog == {A: "guardrail", B: "guardrail"}
+        assert over.violation.startswith("unmatched guard call reports")
+        assert str(reported) in over.violation and "5" in over.violation
+        assert not over.timed_out
+        assert cut(reported, 5).unmatched_reports == reported - 5
 
-    two_over = decide(cut(7, 5), [A, B], [A], state_of(), 3)
-    assert two_over.commit == [] and two_over.backlog == {A: "guardrail", B: "guardrail"}
-    assert two_over.violation.startswith("unmatched guard call reports")
-    assert "7" in two_over.violation and "5" in two_over.violation
-    assert cut(7, 5).unmatched_reports == 2
+    even = decide(cut(5, 5), [A, B], [A], state_of(), 3)
+    assert even.violation is None and even.commit == [A] and even.timed_out
 
-    # a session that ended by itself has no such gap: one over is a violation
     strict = SessionOutcome(ended(tool_calls=6), received=5)
     assert strict.unmatched_reports == 1
     assert decide(strict, [A, B], [A], state_of(), 3).violation is not None
+
+
+def test_req040_decide_finish_at_the_tool_call_limit_gives_cap_to_open_targets():
+    """D-39: the guard accepted a finish only because the tool-call limit was
+    reached; what it left open was cut by the limit, not tried and failed."""
+    state = state_of(**{A: {"runs": 1}, B: {"runs": 1}, "C": {"deferred": True}, "D": {"runs": 3},
+                        "E": {}})
+    state.finished, state.finished_at_limit = "partial", True
+    decision = decide(SessionOutcome(ended(tool_calls=9), received=9), [A, B, "C", "D", "E"], [A],
+                      state, 3)
+    assert decision.commit == [A]
+    assert decision.backlog == {B: "cap", "C": "agent-deferred", "D": "attempts-exhausted",
+                                "E": "cap"}
+    assert decision.call_limit and not decision.timed_out
+    assert decision.violation is None and decision.environment is None
+    assert "cap" not in pipeline.BACKLOG_ATTEMPT_REASONS
+
+    # the same finish within the limit: an open target cannot be there, and is `failed` if it is
+    state.finished_at_limit = False
+    decision = decide(SessionOutcome(ended(tool_calls=9), received=9), [A, B], [A], state, 3)
+    assert decision.backlog == {B: "failed"} and not decision.call_limit
+
+    # nothing left open: no cap to speak of
+    state.finished_at_limit = True
+    decision = decide(SessionOutcome(ended(tool_calls=9), received=9), [A, "C"], [A], state, 3)
+    assert decision.backlog == {"C": "agent-deferred"} and not decision.call_limit
+
+
+def test_decide_a_guard_problem_commits_nothing():
+    outcome = SessionOutcome(ended(tool_calls=2), received=2)
+    decision = decide(outcome, [A, B], [A], state_of(**{B: {"deferred": True}}), 3,
+                      problem="the guard could not record a call; nothing is committed")
+    assert decision.commit == [] and decision.backlog == {A: "failed", B: "failed"}
+    assert "could not record" in decision.environment and not decision.timed_out
 
 
 @pytest.mark.parametrize("timed_out, cap_stopped, environment, expected", [
@@ -556,8 +597,7 @@ def test_call_that_outlives_the_wait_commits_nothing(tmp_path, monkeypatch):
     threads = []
     real_server = run_mod.GuardServer
     monkeypatch.setattr(run_mod, "GuardServer",
-                        lambda guard, on_call=None: real_server(guard, on_call=on_call,
-                                                                close_timeout=0.1))
+                        lambda guard, **kw: real_server(guard, close_timeout=0.1, **kw))
 
     def script(path, kw):
         through_run(path, A)
@@ -656,11 +696,250 @@ def test_session_cut_without_finish_records_the_cap(tmp_path):
     assert len(run.records("cap-reached")) == 1
 
 
-def test_cancelled_session_with_one_unreceived_report_keeps_what_passed(tmp_path):
+def test_cancelled_session_with_one_unreceived_report_is_thrown_away(tmp_path):
+    """D-44 (supersedes D-35): no allowance for a session the time limit cut."""
     def script(path, kw):
         assert [r["outcome"] for r in through_run(path, A)] == ["ok"] * 4
         return ended("cancelled", reason=f"session passed {kw['timeout_sec']:g}s",
                      seconds=kw["timeout_sec"] + 0.5, tool_calls=5, credits=None)
+
+    run, backend, outcome, timed_out = drive(tmp_path, script)
+    assert outcome.received == 4 and outcome.unmatched_reports == 1
+    assert run.commits() == [] and backend.passed_head(A) == HEAD
+    assert run.reasons() == {A: "guardrail", B: "guardrail"}
+    [record] = run.records("guardrail-block")
+    assert "unmatched guard call reports" in record
+    assert not timed_out and run.records("cap-reached") == []
+
+
+def test_req040_finish_at_the_tool_call_limit_backlogs_open_targets_as_cap(tmp_path):
+    """REQ-040: A passed, B is open, the tool-call limit is reached."""
+    replies = {}
+
+    def script(path, kw):
+        assert call(path, "facts")["outcome"] == "ok"
+        assert [r["outcome"] for r in through_run(path, A)] == ["ok"] * 4      # five calls: the limit
+        replies["write"] = call(path, "write-spec", B, spec={"cases": []})
+        replies["stopped"] = call(path, "finish", status="stopped")
+        replies["partial"] = call(path, "finish", status="partial")
+        return ended(tool_calls=8)
+
+    run, backend, outcome, timed_out = drive(tmp_path, script, pol=policy(tool_calls_per_run=5))
+    said = "tool call limit reached (5 per run); only finish with status partial is accepted"
+    assert replies["write"]["outcome"] == "rejected" and replies["write"]["detail"]["error"] == said
+    assert replies["stopped"]["outcome"] == "rejected"
+    assert replies["partial"]["outcome"] == "ok"
+    assert run.commits() == [A]
+    assert run.reasons() == {B: "cap"}
+    [record] = run.records("cap-reached")
+    assert record.startswith("tool-calls cap (session)") and "5" in record
+    assert run.environment_problems == [] and not timed_out
+    assert exit_status(timed_out, False, False) == ("done", pipeline.EXIT_OK)
+
+
+def test_req040_finish_stopped_at_the_tool_call_limit_with_nothing_passed(tmp_path):
+    def script(path, kw):
+        for _ in range(3):
+            assert call(path, "facts")["outcome"] == "ok"
+        assert call(path, "finish", status="stopped")["outcome"] == "ok"
+        return ended(tool_calls=4)
+
+    run, backend, outcome, timed_out = drive(tmp_path, script, pol=policy(tool_calls_per_run=3))
+    assert run.commits() == [] and run.reasons() == {A: "cap", B: "cap"}
+    assert len(run.records("cap-reached")) == 1 and not timed_out
+
+
+class StuckBackend(Backend):
+    """``run`` of the targets in ``stuck`` does not return until ``release`` is set."""
+
+    def __init__(self, targets, stuck):
+        super().__init__(targets)
+        self.stuck, self.release, self.entered = set(stuck), threading.Event(), threading.Event()
+
+    def run(self, target):
+        if target in self.stuck:
+            self.entered.set()
+            self.release.wait(60)
+        return super().run(target)
+
+
+def _short_close(monkeypatch, seconds=0.1):
+    real_server = run_mod.GuardServer
+    monkeypatch.setattr(run_mod, "GuardServer",
+                        lambda guard, **kw: real_server(guard, close_timeout=seconds, **kw))
+
+
+def _stuck_script(backend, threads):
+    def script(path, kw):
+        assert [r["outcome"] for r in through_run(path, A)] == ["ok"] * 4
+        for tool, extra in (("write-spec", {"spec": {"cases": []}}), ("render", {}),
+                            ("validate", {})):
+            assert call(path, tool, B, **extra)["outcome"] == "ok"
+        thread = threading.Thread(target=lambda: _quiet(call, path, "run", B), daemon=True)
+        thread.start()
+        threads.append(thread)
+        assert backend.entered.wait(10)
+        return ended(tool_calls=8)
+    return script
+
+
+def test_finishing_does_not_wait_for_a_call_that_never_ends(tmp_path, monkeypatch):
+    """D-40: the server did not drain; finishing must not wait for the guard's
+    lock, which the stuck call holds."""
+    backend = StuckBackend((A, B), stuck={B})
+    threads = []
+    _short_close(monkeypatch)
+    done = {}
+
+    def finishing():
+        done["result"] = drive(tmp_path, _stuck_script(backend, threads), backend=backend)
+
+    worker = threading.Thread(target=finishing, daemon=True)
+    started = time.monotonic()
+    worker.start()
+    worker.join(15)
+    took = time.monotonic() - started
+    try:
+        assert not worker.is_alive(), "finishing waited for the stuck call"
+        assert took < 5 + 10                       # the script's own waits are within this
+        run, backend, outcome, timed_out = done["result"]
+        assert not outcome.drained and not timed_out
+        assert run.commits() == [] and backend.passed_head(A) == HEAD
+        assert run.reasons() == {A: "failed", B: "failed"}
+        assert any("still running" in p for p in run.environment_problems)
+        assert "guard-calls" in run.written
+    finally:
+        backend.release.set()
+        for thread in threads:
+            thread.join(10)
+
+
+def test_finishing_with_a_busy_guard_gives_up_instead_of_waiting(tmp_path, monkeypatch):
+    """The server said it drained, the guard's lock is taken all the same: no
+    commit, an environment problem, and no wait beyond GUARD_LOCK_WAIT_SEC."""
+    backend = StuckBackend((A, B), stuck={A})
+    pol = policy()
+    guard_dir = tmp_path / "state" / "guard"
+    state_path, log_path = guard_dir / "state.json", guard_dir / "calls.jsonl"
+    guard = Guard(pol, backend, state_path=state_path, log_path=log_path)
+    for tool, extra in (("write-spec", {"spec": {"cases": []}}), ("render", {}), ("validate", {})):
+        assert guard.call(tool, {**WHY, "target": A, **extra}).outcome == "ok"
+    stuck = threading.Thread(target=guard.call, args=("run", {**WHY, "target": A}), daemon=True)
+    stuck.start()
+    assert backend.entered.wait(10)
+    monkeypatch.setattr(run_mod, "GUARD_LOCK_WAIT_SEC", 0.1)
+    run = Run(tmp_path)
+    try:
+        started = time.monotonic()
+        timed_out = finish_session(run, SessionOutcome(ended(tool_calls=3), received=4), guard,
+                                   backend, [A, B], 3, state_path, log_path)
+        assert time.monotonic() - started < 5
+        assert run.commits() == [] and run.reasons() == {A: "failed", B: "failed"}
+        assert any("still running" in p for p in run.environment_problems) and not timed_out
+    finally:
+        backend.release.set()
+        stuck.join(10)
+
+
+def test_trees_of_a_call_still_running_are_left_and_named(tmp_path, monkeypatch):
+    """``_generate`` does not remove build trees under a call that outlived the wait."""
+    backend = StuckBackend((A, B), stuck={B})
+    backend.trees = ["/build/root/abt-run-1-B"]
+    threads = []
+    _short_close(monkeypatch)
+    run = _generate_run(tmp_path, monkeypatch, backend)
+
+    def session_runner(**kw):
+        return _stuck_script(backend, threads)(socket_of(kw["profile"]), kw)
+
+    try:
+        timed_out = run_mod._generate(run, policy(), None, {A: ("POST", "/owners/{id}/pets"),
+                                                            B: ("PUT", "/owners/{id}")},
+                                      tmp_path / "state", session_runner)
+        assert not timed_out and not backend.cleaned
+        assert any("/build/root/abt-run-1-B" in p and "left" in p for p in run.environment_problems)
+        assert run.commits() == []
+    finally:
+        backend.release.set()
+        for thread in threads:
+            thread.join(10)
+
+
+def _generate_run(tmp_path, monkeypatch, backend):
+    """A run double that ``_generate`` can be called with."""
+    monkeypatch.setattr(run_mod, "PipelineBackend", lambda **kw: backend)
+    monkeypatch.setattr(run_mod, "load_template", lambda kind: object())
+    run = Run(tmp_path)
+    run.no_agent = lambda: False
+    run.generation_problem = lambda allowed: None
+    run.get_build = lambda: object()
+    run.base_coverage = lambda build: None
+    run.rest_target = lambda method, path: None
+    run.generation = SimpleNamespace(allow_hosts=(), sut_url="http://sut:8080")
+    run.ws = SimpleNamespace(mirror=tmp_path)
+    return run
+
+
+@pytest.mark.parametrize("failing", ["state", "log"])
+def test_req042_guard_that_cannot_record_a_call_commits_nothing(tmp_path, monkeypatch, failing):
+    """REQ-042 (D-41): A passed, then a call cannot be recorded."""
+    from agentic_bbtg.declarative import guard as guard_module
+    replies = {}
+
+    def no_space(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    def script(path, kw):
+        assert [r["outcome"] for r in through_run(path, A)] == ["ok"] * 4
+        with monkeypatch.context() as patch:
+            if failing == "state":
+                patch.setattr(guard_module, "save_state", no_space)
+            else:
+                patch.setattr(guard_module.Guard, "_append_log", no_space)
+            replies["lost"] = call(path, "write-spec", B, spec={"cases": []})
+        replies["later"] = call(path, "finish", status="partial")
+        return ended(tool_calls=6)
+
+    run, backend, outcome, timed_out = drive(tmp_path, script)
+    assert replies["lost"] == {"outcome": "fail", "unmet": [],
+                               "detail": {"error": "guard could not record the call"}}
+    assert replies["later"] == {"outcome": "rejected", "unmet": [],
+                                "detail": {"error": "guard is broken: could not record a call"}}
+    assert outcome.drained and backend.passed_head(A) == HEAD      # there was something to commit
+    assert run.commits() == []
+    assert run.reasons() == {A: "failed", B: "failed"}
+    assert any("could not record a call" in p for p in run.environment_problems)
+    assert "guard-calls" in run.written
+    assert exit_status(timed_out, False, bool(run.environment_problems))[1] == 4
+
+
+def test_unreadable_guard_state_at_finishing_is_an_environment_problem(tmp_path):
+    def script(path, kw):
+        assert [r["outcome"] for r in through_run(path, A)] == ["ok"] * 4
+        assert call(path, "defer", B, reason="no contract for it")["outcome"] == "ok"
+        (tmp_path / "state" / "guard" / "state.json").write_text("{not json", "utf-8")
+        return ended(tool_calls=5)
+
+    run, backend, outcome, timed_out = drive(tmp_path, script)
+    assert run.commits() == []
+    assert run.reasons() == {A: "failed", B: "failed"}
+    assert any("guard state could not be read" in p for p in run.environment_problems)
+    assert "guard-calls" in run.written and not timed_out
+
+
+def test_received_is_the_servers_own_count_not_a_hook(tmp_path, monkeypatch):
+    """A hook that fails must not make calls look unmatched (D-42)."""
+    real_server = run_mod.GuardServer
+
+    def broken(tool):
+        raise RuntimeError("the hook is broken")
+
+    monkeypatch.setattr(run_mod, "GuardServer",
+                        lambda guard, **kw: real_server(guard, on_call=broken))
+
+    def script(path, kw):
+        assert [r["outcome"] for r in through_run(path, A)] == ["ok"] * 4
+        return ended(tool_calls=4)
 
     run, backend, outcome, timed_out = drive(tmp_path, script)
     assert outcome.received == 4 and outcome.unmatched_reports == 0
@@ -871,16 +1150,7 @@ def test_tool_update_log_keeps_key_names_and_no_input_values(tmp_path):
 def test_cleanup_runs_when_the_session_part_raises(tmp_path, monkeypatch):
     """``_generate`` removes the backend's trees whatever happens in between."""
     backend = Backend((A,))
-    monkeypatch.setattr(run_mod, "PipelineBackend", lambda **kw: backend)
-    monkeypatch.setattr(run_mod, "load_template", lambda kind: object())
-    run = Run(tmp_path)
-    run.no_agent = lambda: False
-    run.generation_problem = lambda allowed: None
-    run.get_build = lambda: object()
-    run.base_coverage = lambda build: None
-    run.rest_target = lambda method, path: None
-    run.generation = SimpleNamespace(allow_hosts=(), sut_url="http://sut:8080")
-    run.ws = SimpleNamespace(mirror=tmp_path)
+    run = _generate_run(tmp_path, monkeypatch, backend)
 
     def boom(**kw):
         raise RuntimeError("a bug in the session")

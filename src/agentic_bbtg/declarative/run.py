@@ -28,40 +28,57 @@ before it starts and settled when it ends. The session's time limit is
 ``declarative.session_timeout_sec``, the run's remaining time or the
 reservation's lease, whichever is shortest.
 
-**Finishing**, however the session ended: the guard server stops accepting;
-calls in flight are waited for; the guard's state is read; only targets the
-guard reports as passed are committed (:meth:`Guard.passed_targets`), and none
-at all after a violation (D-05), a runner failure or a call that was still
-running when the wait ended (D-21); a target whose passing run ended only after
-the session had (a call the agent never saw the end of) is not committed either;
-every other target goes to the backlog; the
-guard's call log becomes ``runs/<run-id>/guard-calls.json``; then gates, caps,
-backlog, pull request, cost and secret records as ``run`` writes them.
+**Finishing**, however the session ended: the guard server stops accepting and
+shuts the guard, so a call that was waiting for its turn is refused and only
+the one inside a tool is waited for (D-40); the guard's state is read; only
+targets the guard reports as passed are committed
+(:meth:`Guard.passed_targets`), and none at all after a violation (D-05), a
+runner failure, a call that was still running when the wait ended (D-21), a
+guard that could not record a call (D-41) or a guard state that cannot be read;
+a target whose passing run ended only after the session had (a call the agent
+never saw the end of) is not committed either; every other target goes to the
+backlog; the guard's call log becomes ``runs/<run-id>/guard-calls.json``; then
+gates, caps, backlog, pull request, cost and secret records as ``run`` writes
+them.
+
+**A call that outlived the wait** (D-21, D-40) holds the guard's lock and may
+hold it for good. Finishing then asks the guard nothing: nothing is committed,
+every target is ``failed``, and the backend's trees are left where they are (a
+running call may be using them), named in an environment problem.
 
 **Violation.** The session reports a tool outside the guard and the snapshot
 (``SessionResult.status == "violation"``), or the agent reported more guard
 calls than the guard server received: something claimed to be a guard call and
-never reached the guard. A session that was cancelled may be one report ahead
-(the call announced when it was cut need not have reached the guard, D-35).
+never reached the guard. This holds for every session status; a session the
+time limit cut gets no allowance (D-44, which supersedes D-35). The count of
+received calls is the guard server's own (D-42).
 
 **Finish, then the time limit** (D-34): when the guard accepted a ``finish`` and
 the session then ran into its time limit instead of ending, the run ended with
 that ``finish``: no cap record, no ``cap`` backlog reason, exit 0.
 
+**Finish at the tool-call limit** (D-39): once the limit is reached the guard
+accepts ``finish`` with targets still open. Those targets were cut by the
+limit: backlog reason ``cap`` (no attempt is counted), one ``cap-reached``
+record. The run ended with a ``finish``: exit 0.
+
 **Backlog reasons** (D-22): ``guardrail`` (violation), ``agent-deferred`` (the
 agent called ``defer``; its reason goes to ``note``), ``attempts-exhausted``
-(the runs of the target are used up), ``cap`` (the session's time limit cut
-it), ``failed`` (anything else).
+(the runs of the target are used up), ``cap`` (the session's time limit or the
+tool-call limit cut it), ``failed`` (anything else, environment problems
+included).
 
 **Exit codes**: 0 done (also after a violation, a session that ended without
 ``finish``, ``finish`` with ``partial`` or ``stopped``); 2 bad arguments or
 policy; 4 environment problem (profile mismatch, container mode, guard state of
-an earlier run with this id, runner failure, a refused write); 5 the session's
-time limit (without an accepted ``finish``) or a cap.
+an earlier run with this id, runner failure, a refused write, a guard call that
+outlived the wait, a guard that could not record a call, a guard state that
+cannot be read); 5 the session's time limit (without an accepted ``finish``) or
+a budget cap.
 
 **Cleanup** on every path: the guard server and its socket directory, the
-backend's trees in the build root, and (the run's exit stack) the snapshot and
-the build environment. The agent process, its MCP proxy and its profile
+backend's trees in the build root (unless a call is still running, see above),
+and (the run's exit stack) the snapshot and the build environment. The agent process, its MCP proxy and its profile
 directory are :func:`~agentic_bbtg.declarative.session.run_session`'s.
 """
 from __future__ import annotations
@@ -79,7 +96,7 @@ from typing import Any, Callable, Mapping, Sequence
 from agentic_bbtg import pipeline
 from agentic_bbtg.budget import CapReached
 from agentic_bbtg.config.load import ConfigError, LoadedConfig, load_config
-from agentic_bbtg.declarative.guard import Guard
+from agentic_bbtg.declarative.guard import Guard, GuardBusy
 from agentic_bbtg.declarative.pipeline_backend import PipelineBackend
 from agentic_bbtg.declarative.policy import (Limits, Policy, PolicyError, effective_conditions,
                                              load_policy)
@@ -110,9 +127,11 @@ TOOLS_FILE = "tools.json"
 TOOL_UPDATES_FILE = "acp-tool-updates.jsonl"
 MAX_TOOL_UPDATES = 200
 MAX_NOTE_CHARS = 500
-# Guard calls a cancelled session may have reported without the guard server
-# receiving them: the one that was announced when the session was cut (D-35).
-CANCELLED_REPORT_TOLERANCE = 1
+# How long finishing waits for the guard's lock after the server said that no
+# call is in flight. Nothing should hold it then; if something does, nothing
+# is committed rather than waiting for it.
+GUARD_LOCK_WAIT_SEC = 5.0
+STILL_RUNNING = "a guard call was still running when the session was closed; nothing is committed"
 KIND = "generate"
 
 REASON_GUARDRAIL = "guardrail"
@@ -166,9 +185,9 @@ class SessionOutcome:
 
     ``result`` is None when the runner failed (``error`` says how) or when no
     session was started. ``drained`` is false when a guard call was still
-    running at the end of the wait. ``received`` counts the calls the guard
-    server passed to the guard; ``blocks`` the violations reported while the
-    session ran. ``ended_at`` is when the session returned: a run that
+    running at the end of the wait. ``received`` is the guard server's own
+    count of the calls it passed to the guard; ``blocks`` the violations
+    reported while the session ran. ``ended_at`` is when the session returned: a run that
     passed later belongs to a call the agent never saw the end of."""
 
     result: SessionResult | None
@@ -181,15 +200,11 @@ class SessionOutcome:
 
     @property
     def unmatched_reports(self) -> int:
-        """Guard calls the agent reported beyond those the server received; 0
-        when that is no more than a cut session explains. A session that ended
-        by itself must not be ahead at all; a cancelled one may be ahead by
-        :data:`CANCELLED_REPORT_TOLERANCE` (D-35)."""
+        """Guard calls the agent reported beyond those the server received.
+        Whatever the session's status, more than 0 is a violation (D-44)."""
         if self.result is None:
             return 0
-        excess = self.result.tool_calls - self.received
-        allowed = CANCELLED_REPORT_TOLERANCE if self.result.status == "cancelled" else 0
-        return excess if excess > allowed else 0
+        return max(0, self.result.tool_calls - self.received)
 
     @property
     def timed_out(self) -> bool:
@@ -206,17 +221,24 @@ class Decision:
     violation: str | None = None       # why everything of the session is thrown away
     environment: str | None = None     # why the run ends as an environment problem
     timed_out: bool = False
+    call_limit: bool = False           # a finish at the tool-call limit left targets open
 
 
 def decide(outcome: SessionOutcome, targets: Sequence[str], passed: Sequence[str],
-           state: GuardState | None, runs_per_target: int) -> Decision:
+           state: GuardState | None, runs_per_target: int, *,
+           problem: str | None = None) -> Decision:
     """Which targets are committed and why each other one goes to the backlog.
 
     ``passed`` is :meth:`Guard.passed_targets` (deferred targets are not in it,
-    D-12); ``state`` is the guard's state read after the server drained (None
-    when it cannot be read). A session the time limit cut after the guard had
-    accepted a ``finish`` is not ``timed_out``: the run ended with the finish
-    (D-34)."""
+    D-12); ``state`` is the guard's state read from its file (None when it
+    cannot be read). ``problem``: why the guard's word cannot be taken (it could
+    not record a call, its state file cannot be read, its lock is held); an
+    environment problem like a call that outlived the wait: nothing is
+    committed, every target is ``failed``.
+
+    A session the time limit cut after the guard had accepted a ``finish`` is
+    not ``timed_out``: the run ended with the finish (D-34). A target left open
+    by a ``finish`` that was accepted at the tool-call limit is ``cap`` (D-39)."""
     decision = Decision()
     result = outcome.result
     if outcome.error is not None or result is None:
@@ -230,8 +252,9 @@ def decide(outcome: SessionOutcome, targets: Sequence[str], passed: Sequence[str
                               f"guard call(s), the guard server received {outcome.received}")
     if decision.violation is None and not outcome.drained:
         # D-21: a call that outlived the wait may still be changing its target
-        decision.environment = decision.environment or \
-            "a guard call was still running when the session was closed; nothing is committed"
+        decision.environment = decision.environment or STILL_RUNNING
+    if decision.violation is None and problem is not None:
+        decision.environment = decision.environment or problem
     finished = state is not None and bool(state.finished)
     decision.timed_out = decision.violation is None and decision.environment is None \
         and outcome.timed_out and not finished
@@ -243,6 +266,7 @@ def decide(outcome: SessionOutcome, targets: Sequence[str], passed: Sequence[str
         decision.backlog = {target: REASON_FAILED for target in targets}
         return decision
     states = state.targets if state is not None else {}
+    at_limit = state is not None and bool(state.finished) and state.finished_at_limit
     for target in targets:
         if target in passed:
             decision.commit.append(target)
@@ -252,6 +276,9 @@ def decide(outcome: SessionOutcome, targets: Sequence[str], passed: Sequence[str
             decision.backlog[target] = REASON_DEFERRED
         elif target_state is not None and target_state.runs >= runs_per_target:
             decision.backlog[target] = REASON_EXHAUSTED
+        elif at_limit:
+            decision.backlog[target] = REASON_CAP
+            decision.call_limit = True
         elif decision.timed_out:
             decision.backlog[target] = REASON_CAP
         else:
@@ -509,6 +536,7 @@ def _generate(r, policy: Policy, allowed, targets: Mapping[str, tuple[str, str]]
         remove_tree=pipeline._rmtree_writable)
     guard_dir = state_dir / GUARD_DIR
     state_path, log_path = guard_dir / STATE_FILE, guard_dir / CALL_LOG_FILE
+    outcome: SessionOutcome | None = None
     try:
         guard = Guard(policy, backend, state_path=state_path, log_path=log_path,
                       scanner=r.scanner.find)
@@ -518,9 +546,25 @@ def _generate(r, policy: Policy, allowed, targets: Mapping[str, tuple[str, str]]
                 r.defer(KIND, target, REASON_CAP)
             return False
         return finish_session(r, outcome, guard, backend, names, policy.limits.runs_per_target,
-                              state_path, log_path)
+                              state_path, log_path,
+                              tool_call_limit=policy.limits.tool_calls_per_run)
     finally:
+        _release(r, backend, outcome)
+
+
+def _release(r, backend: PipelineBackend, outcome: SessionOutcome | None) -> None:
+    """Remove the backend's trees from the build root, unless a guard call
+    outlived the wait: that call may be building in them, so they are left and
+    named in an environment problem (the build environment is the run's to
+    remove)."""
+    if outcome is None or outcome.drained:
         backend.cleanup()
+        return
+    left = backend.leftover_trees()
+    if left:
+        r.environment_problems.append(
+            "build trees left in place, a guard call that was still running may be using "
+            "them: " + ", ".join(left))
 
 
 def _session(r, policy: Policy, guard: Guard, guard_dir: Path, target_count: int,
@@ -542,11 +586,7 @@ def _session(r, policy: Policy, guard: Guard, guard_dir: Path, target_count: int
               "only (containers.allow_host_agent)")
 
     lock = threading.Lock()
-    counts = {"received": 0, "blocks": 0}
-
-    def on_call(tool: str) -> None:
-        with lock:
-            counts["received"] += 1
+    counts = {"blocks": 0}
 
     def on_block(material: dict) -> None:
         with lock:
@@ -555,7 +595,7 @@ def _session(r, policy: Policy, guard: Guard, guard_dir: Path, target_count: int
 
     result: SessionResult | None = None
     error: str | None = None
-    server = GuardServer(guard, on_call=on_call)
+    server = GuardServer(guard)
     drained = True
     ended_at = float("inf")
     try:
@@ -572,10 +612,14 @@ def _session(r, policy: Policy, guard: Guard, guard_dir: Path, target_count: int
             error = secrets.redact_urls(f"{type(exc).__name__}: {exc}")[:500]
         ended_at = time.monotonic()
     finally:
-        server.stop_accepting()
-        drained = server.close()   # waits for calls in flight, removes the socket directory
-        _settle(r, result)
-    return SessionOutcome(result, error, drained, counts["received"], counts["blocks"], timeout,
+        try:
+            server.stop_accepting()   # also shuts the guard: queued calls are refused (D-40)
+            drained = server.close()  # waits for the call in flight, removes the socket directory
+        finally:
+            _settle(r, result)
+    # The server's own count, taken before any hook: nothing outside the server
+    # can make a received call look unreceived (D-42).
+    return SessionOutcome(result, error, drained, server.received, counts["blocks"], timeout,
                           ended_at)
 
 
@@ -606,20 +650,35 @@ def _settle(r, result: SessionResult | None) -> None:
 
 def finish_session(r, outcome: SessionOutcome, guard: Guard, backend: PipelineBackend,
                    targets: Sequence[str], runs_per_target: int, state_path: Path,
-                   log_path: Path) -> bool:
+                   log_path: Path, *, tool_call_limit: int | None = None) -> bool:
     """Everything after the guard server has closed (module notes, "Finishing").
-    True when the session's time limit ended it."""
+    True when the session's time limit ended it.
+
+    Never waits for a guard call: when the server did not drain, the guard is
+    not asked at all (the running call holds its lock); when it did, the guard
+    is asked with a time limit (:data:`GUARD_LOCK_WAIT_SEC`). The state is read
+    from its file, which needs no lock (it is replaced in one step)."""
+    problem: str | None = None
     try:
-        state = load_state(state_path)
+        state: GuardState | None = load_state(state_path)
     except StateError:
         state = None
+        problem = "guard state could not be read when the session was closed; nothing is committed"
+    names: list[str] = []
+    if guard.broken is not None:
+        problem = f"the guard {guard.broken}; nothing is committed"
+    elif outcome.drained and problem is None:
+        try:
+            names = guard.passed_targets(timeout=GUARD_LOCK_WAIT_SEC)
+        except GuardBusy:
+            problem = STILL_RUNNING
     # Passed for the guard, with a commit to take, and not from a call that was
     # still running when the session ended (Review Focus 5: such a target is not
     # committed; it goes to the backlog like any target that did not pass).
-    passed = [t for t in guard.passed_targets()
+    passed = [t for t in names
               if backend.passed_head(t) is not None
               and (backend.passed_time(t) or 0.0) <= outcome.ended_at]
-    decision = decide(outcome, targets, passed, state, runs_per_target)
+    decision = decide(outcome, targets, passed, state, runs_per_target, problem=problem)
     result = outcome.result
     r.progress("declarative-session", "", "done", _session_summary(outcome, decision))
 
@@ -648,6 +707,23 @@ def finish_session(r, outcome: SessionOutcome, guard: Guard, backend: PipelineBa
             outcome="The session was cancelled; what had passed its gates is kept, the rest "
                     "is backlog.",
             rejected="Letting the session go on: its cost is only known when it ends.")
+
+    if decision.call_limit:
+        limit = "the limit" if tool_call_limit is None else f"the limit of {tool_call_limit}"
+        calls = state.tool_calls if state is not None else 0
+        left = [t for t, reason in decision.backlog.items() if reason == REASON_CAP]
+        r.record(
+            "cap-reached", f"tool-calls cap (session): {limit} guard tool calls was reached "
+                           f"with {len(left)} target(s) still open",
+            background="A run-declarative session may make a limited number of guard tool "
+                       "calls (declarative.tool_calls_per_run, or the policy's lower limit). "
+                       "Once it is reached the guard accepts only finish.",
+            context=f"Run {r.run_id}, {r.trigger}; {calls} guard tool call(s) made.",
+            evidence=f"The guard accepted finish with status {state.finished} at the limit.",
+            outcome="What had passed its gates is kept; the targets still open are backlog "
+                    "(reason cap, no attempt counted).",
+            rejected="Counting the open targets as failed: they were cut by the limit, not "
+                     "tried and found too hard.")
 
     # Every target that is not committed is queued first, so nothing is lost if a
     # commit fails; the passed ones are queued by the salvage path in that case.

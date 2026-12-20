@@ -117,3 +117,17 @@ docker 컨테이너는 띄우지 않았다.
 실패한 테스트는 6건이고 위 "실패한 테스트 (6건)" 표의 6건과 id가 모두 같다. 새로 실패한 테스트는 0건이다(결정 D-18의 기준 충족).
 
 끝난 뒤 `ps`에서 `scripted_agent`, `mcp_proxy`, `e2e_entry`, `fake_acp_agent`를 찾았고 0건이었다. `/tmp`, `/private/tmp`, `$TMPDIR` 바로 아래에 `abg-*`, `abt-*`, `agentic-bbtg-guard-*` 디렉터리도 0건이었다. 같은 시간에 다른 작업자(코드 리뷰)가 `tests/declarative`를 따로 돌리고 있었으므로 걸린 시간은 참고값이다.
+
+### 다시 잰 값 (2026-12-20, 작업 트리, `a1018d4` + 미커밋 수정)
+
+코드 품질 리뷰의 지적을 반영한 뒤(결정 D-39~D-46) 같은 환경 변수와 같은 인터프리터로 본 체크아웃에서 두 묶음을 다시 돌렸다. 요약 옵션은 `-rf`를 썼다.
+
+| 묶음 | passed | failed | skipped | deselected | xfailed | 걸린 시간 | 기준 대비 |
+|---|---|---|---|---|---|---|---|
+| `--ignore=tests/e2e` | 3611 | 5 | 5 | 28 | 0 | 1253.10초 (20분 53초) | passed +427. `tests/declarative` 425건과 새 스키마 때문에 늘어난 기존 파라미터 테스트 2건 |
+| `tests/e2e` | 67 | 1 | 8 | 77 | 1 | 125.97초 (2분 6초) | passed +2. 커밋 `85a2009` 때와 같다 |
+
+실패한 테스트는 6건이고 위 "실패한 테스트 (6건)" 표의 6건과 id가 모두 같다. 새로 실패한 테스트는 0건이다(결정 D-18의 기준 충족).
+
+끝난 뒤 `ps`에서 `scripted_agent`, `mcp_proxy`, `e2e_entry`, `fake_acp_agent`를 찾았고 0건이었다. `/tmp`, `/private/tmp`, `$TMPDIR` 바로 아래에 `abg-*`, `abt-*`, `agentic-bbtg-guard-*` 디렉터리도 0건이었다.
+

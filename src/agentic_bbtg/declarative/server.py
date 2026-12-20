@@ -11,6 +11,12 @@ The server decides nothing about the call itself. It refuses what is not a
 request at all (not JSON, no ``tool``, no ``args``, larger than
 :data:`MAX_REQUEST_BYTES`) and everything that arrives once the session is
 over; the rest goes to :meth:`Guard.call`, which handles one call at a time.
+
+When the session ends (:meth:`GuardServer.stop_accepting`) the guard is shut as
+well (:meth:`Guard.shut`): a call that had arrived and was waiting for its turn
+behind a running one is answered ``session is over`` and never reaches a tool
+(decision D-40). Only the call that was already inside a tool ends normally, so
+:meth:`GuardServer.close` waits for one call at most.
 """
 from __future__ import annotations
 
@@ -25,7 +31,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from .guard import Guard
+from .guard import SESSION_OVER, Guard
 from .policy import Policy
 
 SOCKET_NAME = "g.sock"
@@ -34,7 +40,6 @@ SOCKET_DIR_PREFIX = "abg-"
 MAX_SOCKET_PATH_BYTES = 100
 MAX_REQUEST_BYTES = 1024 * 1024
 DEFAULT_CLOSE_TIMEOUT_SECONDS = 600.0
-SESSION_OVER = "session is over"
 
 _DRAIN_LIMIT_BYTES = 64 * 1024 * 1024  # how much of an oversized request is read and thrown away
 _ACCEPT_POLL_SECONDS = 0.2
@@ -43,10 +48,13 @@ _ACCEPT_POLL_SECONDS = 0.2
 class GuardServer:
     """Serves ``guard`` on a unix socket from :meth:`start` until :meth:`close`.
 
+    ``received`` is the number of calls passed to the guard so far. The server
+    counts them itself, before anything else is done with a call, so the count
+    does not depend on ``on_call``.
+
     ``on_call(tool_name)`` runs for every call that is passed to the guard,
-    just before the guard; what it raises is counted in ``hook_failures`` and
-    otherwise ignored. Usable as a context manager: entering starts the
-    server, leaving closes it.
+    just before the guard; what it raises is ignored. Usable as a context
+    manager: entering starts the server, leaving closes it.
     """
 
     def __init__(self, guard: Guard, *, on_call: Callable[[str], None] | None = None,
@@ -59,7 +67,7 @@ class GuardServer:
         self._on_call = on_call
         self._close_timeout = close_timeout
         self._request_timeout = request_timeout
-        self.hook_failures = 0
+        self._received = 0
         self._socket_path: Path | None = None
         self._listener: socket.socket | None = None
         self._accept_thread: threading.Thread | None = None
@@ -71,6 +79,8 @@ class GuardServer:
         self._lifecycle = threading.Lock()  # start and close, one at a time
         self._started = False
         self._closed = False
+        self._waited = False      # the wait for calls in flight has ended
+        self._torn_down = False   # listener, connections and directory are gone
         self._drained = True
 
     # ---------------------------------------------------------- lifecycle
@@ -108,42 +118,72 @@ class GuardServer:
             self._accept_thread.start()
             return path
 
+    @property
+    def received(self) -> int:
+        """Calls passed to the guard so far (a request that was refused as not
+        being a call, or that arrived after the session, is not one)."""
+        with self._idle:
+            return self._received
+
     def stop_accepting(self) -> None:
         """From now on a new call is answered ``rejected`` (``session is over``)
-        without reaching the guard. Calls already in flight finish normally."""
+        without reaching the guard, and the guard is shut: a call that waits
+        for its turn is answered the same way. The call that is inside a tool
+        right now finishes normally."""
         with self._idle:
             self._accepting = False
+        self._guard.shut()
 
     def close(self, timeout: float | None = None) -> bool:
         """Stop accepting, wait for the calls in flight (at most ``timeout``
         seconds; the constructor's ``close_timeout`` when ``None``), then
         remove the socket and its directory. Returns ``False`` when a call was
-        still in flight at the end of the wait. Safe to call again.
+        still in flight at the end of the wait, or when the wait was
+        interrupted. Safe to call again.
+
+        The socket and its directory are removed even when the wait is
+        interrupted (a second Ctrl-C, say); the interrupt is raised after
+        that. If the removal itself was interrupted, the next ``close()``
+        finishes it.
 
         Must not be called from ``on_call`` or from inside a tool: it would
         wait for the very call it is part of."""
         with self._lifecycle:
-            if self._closed:
-                return self._drained
             self._closed = True
             if not self._started:
                 return True
+            if self._torn_down:
+                return self._drained
             self.stop_accepting()
-            wait = self._close_timeout if timeout is None else timeout
-            with self._idle:
-                self._drained = self._idle.wait_for(lambda: self._in_flight == 0, timeout=max(0.0, wait))
-                open_connections = list(self._connections)
-            self._stopped.set()
-            self._listener.close()
-            if self._accept_thread is not threading.current_thread():
-                self._accept_thread.join(timeout=5)
-            for connection in open_connections:  # idle ones, and calls that outlived the wait
-                try:
-                    connection.shutdown(socket.SHUT_RDWR)  # its own thread closes it
-                except OSError:
-                    pass
-            shutil.rmtree(self._socket_path.parent, ignore_errors=True)
+            try:
+                if not self._waited:
+                    self._drained = False   # until the wait says otherwise
+                    wait = self._close_timeout if timeout is None else timeout
+                    with self._idle:
+                        self._drained = self._idle.wait_for(lambda: self._in_flight == 0,
+                                                            timeout=max(0.0, wait))
+                    self._waited = True
+            finally:
+                self._tear_down()
             return self._drained
+
+    def _tear_down(self) -> None:
+        """Listener, accept thread, open connections, socket directory. Every
+        step can be done again."""
+        self._waited = True   # never wait a second time
+        self._stopped.set()
+        self._listener.close()
+        if self._accept_thread is not threading.current_thread():
+            self._accept_thread.join(timeout=5)
+        with self._idle:
+            open_connections = list(self._connections)
+        for connection in open_connections:  # idle ones, and calls that outlived the wait
+            try:
+                connection.shutdown(socket.SHUT_RDWR)  # its own thread closes it
+            except OSError:
+                pass
+        shutil.rmtree(self._socket_path.parent, ignore_errors=True)
+        self._torn_down = True
 
     def __enter__(self) -> "GuardServer":
         if not self._started:
@@ -180,6 +220,7 @@ class GuardServer:
                 with self._idle:
                     if self._accepting:
                         self._in_flight += 1
+                        self._received += 1
                         counted = True
                     else:
                         problem = SESSION_OVER
@@ -200,9 +241,8 @@ class GuardServer:
         if self._on_call is not None:
             try:
                 self._on_call(tool)
-            except Exception:  # noqa: BLE001 - a broken counter must not block the call
-                with self._idle:
-                    self.hook_failures += 1
+            except Exception:  # noqa: BLE001 - a broken hook must not block the call
+                pass
         try:
             reply = self._guard.call(tool, args)
             return _line({"outcome": reply.outcome, "detail": reply.detail, "unmet": list(reply.unmet)})

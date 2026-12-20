@@ -111,6 +111,7 @@ from agentic_bbtg.generate import render as render_mod
 from agentic_bbtg.generate.render import (GeneratedFile, RenderError, Template, WriteError,
                                           generated_marker, output_places, write_generated)
 from agentic_bbtg.guardrails import containers as containers_mod
+from agentic_bbtg.guardrails import secrets as secret_scan
 from agentic_bbtg.guardrails import static_check
 from agentic_bbtg.guardrails.paths import DEFAULT_ALLOWED_GLOBS, PathCheckError, check_changed_paths
 from agentic_bbtg.ledger import LedgerUnavailable
@@ -132,6 +133,8 @@ MAX_REPORT_BYTES = 16 * 1024 * 1024
 MAX_OUTPUT_CHARS = 4000
 MAX_FAILURE_MESSAGE_CHARS = 1000  # of one failed case, in the green gate's detail
 MAX_FAILURES = 50
+# In place of a failed case's message (or name) the run's secret scanner objects to.
+WITHHELD_MESSAGE = "[withheld: secret-like content]"
 _FULL_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _TEST_ID = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*#[A-Za-z_$][A-Za-z0-9_$]*")
 _IDENT = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
@@ -467,7 +470,16 @@ def surefire_failures(xml_text: str | bytes) -> list[CaseFailure]:
     :data:`MAX_FAILURE_MESSAGE_CHARS`. A report that cannot be read (not
     well-formed, or with entity declarations) gives an empty list: this is
     feedback for the next attempt, the verdict stays :func:`parse_surefire`'s.
+
+    A message can quote what the SUT answered, and it ends up in gates.json on
+    the records ref, where every write is scanned for secrets and refused on a
+    hit. So each message (whole, before it is cut) and each case name passes
+    the run's scanner here (:func:`agentic_bbtg.guardrails.secrets.current`);
+    one it objects to is replaced by :data:`WITHHELD_MESSAGE`. The case and the
+    two status numbers stay. Outside a run no scanner is active and nothing is
+    replaced.
     """
+    scanner = secret_scan.current()
     try:
         if isinstance(xml_text, str):
             root = _parse_xml(xml_text.encode("utf-8"), "surefire report", GateError, "utf-8")
@@ -483,12 +495,30 @@ def surefire_failures(xml_text: str | bytes) -> list[CaseFailure]:
         attribute, text = found.get("message") or "", (found.text or "").strip()
         message = attribute or text
         status = _STATUS_MISMATCH.search(attribute) or _STATUS_MISMATCH.search(text)
-        if len(message) > MAX_FAILURE_MESSAGE_CHARS:
+        if _secret_like(scanner, message):
+            message = WITHHELD_MESSAGE
+        elif len(message) > MAX_FAILURE_MESSAGE_CHARS:
             message = message[:MAX_FAILURE_MESSAGE_CHARS] + "…"
-        failures.append(CaseFailure(case.get("name") or "", message,
+        name = case.get("name") or ""
+        if _secret_like(scanner, name):
+            name = WITHHELD_MESSAGE
+        failures.append(CaseFailure(name, message,
                                     int(status.group(1)) if status else None,
                                     int(status.group(2)) if status else None))
     return failures
+
+
+def _secret_like(scanner: secret_scan.Scanner | None, text: str) -> bool:
+    """Whether ``scanner`` objects to ``text`` as it is or as JSON writes it
+    (the form a records write is scanned in). No scanner: never. A scanner
+    that raises counts as a hit."""
+    if scanner is None or not text:
+        return False
+    try:
+        return any(scanner.find(form) is not None
+                   for form in (text, json.dumps(text), json.dumps(text, ensure_ascii=False)))
+    except Exception:  # noqa: BLE001 - when in doubt, withhold
+        return True
 
 
 def green_run(runner: BuildRunner, commands: BuildCommands, root: Path | str, tree: str,

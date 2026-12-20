@@ -218,6 +218,12 @@ class PipelineBackend:
                                      self._ctx.static_engine).document()
         return document["settings"], document["targets"]
 
+    def leftover_trees(self) -> list[str]:
+        """The paths of the trees this backend still has in the build root.
+        Takes no lock and removes nothing: for when a call may still be running."""
+        root = Path(self._ctx.root)
+        return [str(root / tree) for work in list(self._work.values()) for tree in list(work.trees)]
+
     def cleanup(self) -> None:
         """Remove every tree this backend left in the build root."""
         for work in self._work.values():

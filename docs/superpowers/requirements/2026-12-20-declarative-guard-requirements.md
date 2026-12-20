@@ -84,7 +84,7 @@
 ### REQ-009 — 실행당 도구 호출 상한
 - 유형: Functional
 - 우선순위: Must
-- 설명: 실행 전체의 가드 도구 호출 수가 상한에 닿으면 `finish` 말고는 모두 거부한다.
+- 설명: 실행 전체의 가드 도구 호출 수가 상한에 닿으면 `finish` 말고는 모두 거부한다. (D-39로 변경: 상한에 닿은 뒤에는 열린 대상이 있어도 `finish`를 받는다. 그 규칙은 REQ-040이다. 거부 메시지는 지금 받는 `finish` 상태를 적는다. 상한을 넘은 뒤의 거부는 처음 20건까지만 호출 기록에 한 줄씩 남고, 21번째 줄에 "이후는 기록하지 않는다"는 문구가 붙으며, 그 뒤의 거부는 세기만 하고 기록하지 않는다. REQ-008의 "거부된 호출도 한 줄"은 이 범위 밖에서 그대로다.)
 - 수용기준:
   - Given 도구 호출 수가 상한에 닿음, When `facts`를 호출하면, Then 거부된다.
   - Given 같은 상태, When 조건에 맞는 `finish`를 호출하면, Then 허용된다.
@@ -139,7 +139,7 @@
 ### REQ-015 — `finish partial`·`stopped` 조건
 - 유형: Functional
 - 우선순위: Must
-- 설명: `partial`은 통과한 대상이 하나 이상이고 나머지가 `defer` 됐거나 `run` 상한을 다 썼을 때만, `stopped`는 통과한 대상이 없고 모든 대상이 `defer` 됐거나 상한을 다 썼을 때만 허용한다.
+- 설명: `partial`은 통과한 대상이 하나 이상이고 나머지가 `defer` 됐거나 `run` 상한을 다 썼을 때만, `stopped`는 통과한 대상이 없고 모든 대상이 `defer` 됐거나 상한을 다 썼을 때만 허용한다. (D-39로 변경: 이 규칙은 도구 호출 수가 상한에 닿기 전까지다. 상한에 닿은 뒤에는 "나머지가 `defer` 됐거나 상한을 다 썼을 때"라는 조건이 빠진다. REQ-040.)
 - 수용기준:
   - Given 통과하지 못한 대상에 `run` 횟수가 남아 있고 `defer`도 안 됨, When `finish --status partial` 또는 `stopped`를 호출하면, Then 거부된다.
   - Given 대상 하나 통과, 다른 하나 `defer`, When `finish --status partial`을 호출하면, Then 허용된다.
@@ -225,7 +225,7 @@
 ### REQ-025 — 가드 밖 도구 호출은 턴을 버린다
 - 유형: Functional
 - 우선순위: Must
-- 설명: 에이전트가 가드 도구와 스냅샷 안 읽기·검색 말고 다른 도구(실행, 편집, 가져오기, 알 수 없는 종류)를 돌리면 세션을 취소하고, 그 세션에서 나온 것은 아무것도 커밋하지 않으며, `guardrail-block` 기록을 남긴다. 가드 도구 호출은 이 규칙에 걸리지 않는다. 에이전트가 보고한 가드 호출 수가 가드 서버가 실제로 받은 수보다 많은 것도 같은 위반이다(D-23: 가드 호출이라고 알렸지만 가드에 닿지 않은 호출이 있다는 뜻이다). 시간 상한으로 취소된 세션은 1건까지 허용한다(D-35: 알린 직후 끊겨 가드에 닿지 못한 호출이 1건 있을 수 있다). 이 두 문장은 `tests/declarative/test_run_unit.py::test_decide_more_reported_guard_calls_than_received_is_a_violation`과 `::test_decide_cancelled_session_may_report_one_call_the_guard_never_got`이 확인한다.
+- 설명: 에이전트가 가드 도구와 스냅샷 안 읽기·검색 말고 다른 도구(실행, 편집, 가져오기, 알 수 없는 종류)를 돌리면 세션을 취소하고, 그 세션에서 나온 것은 아무것도 커밋하지 않으며, `guardrail-block` 기록을 남긴다. 가드 도구 호출은 이 규칙에 걸리지 않는다. 에이전트가 보고한 가드 호출 수가 가드 서버가 실제로 받은 수보다 많은 것도 같은 위반이다(D-23: 가드 호출이라고 알렸지만 가드에 닿지 않은 호출이 있다는 뜻이다). 시간 상한으로 취소된 세션에도 같은 규칙을 적용하고 1건도 허용하지 않는다(D-44로 변경: D-35의 "취소된 세션은 1건까지 허용"을 없앴다. 세션 상태만으로는 그 1건이 끊겨서 닿지 못한 호출인지 가드 호출로 가장한 호출인지 가릴 수 없다). 받은 수는 가드 서버가 직접 센다(D-42). 이 문장들은 `tests/declarative/test_run_unit.py::test_decide_more_reported_guard_calls_than_received_is_a_violation`, `::test_decide_cancelled_session_gets_no_allowance_for_unmatched_reports`, `::test_cancelled_session_with_one_unreceived_report_is_thrown_away`, `::test_received_is_the_servers_own_count_not_a_hook`이 확인한다.
 - 수용기준:
   - Given 가드 도구 `facts`를 부르는 가짜 에이전트, When 턴이 끝나면, Then 턴은 버려지지 않는다.
   - Given 종류 `execute`의 도구를 돌리는 가짜 에이전트, When 턴이 끝나면, Then `guardrail-block` 기록이 남고, 커밋은 0건이고, 모든 대상이 사유 `guardrail`로 백로그에 있고, 종료 코드는 0이다.
@@ -363,6 +363,37 @@
   - Given 같은 상황에서 `finish`가 없었던 경우, When 마감이 판정하면, Then 시간 초과이고 통과하지 못한 대상의 사유는 `cap`이다.
 - 검증 레벨: E2E scripted-agent, 단위(`run.py`의 `decide`, `exit_status`)
 
+### REQ-040 — 도구 호출 상한에 닿으면 열린 대상이 있어도 `finish`를 받는다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 도구 호출 수가 상한에 닿은 뒤(상한 다음 번째 호출부터)에는, 통과하지 못했고 `defer`되지 않았고 `run` 횟수가 남은 대상이 있어도 `finish`를 받는다(D-39). 통과한 대상이 하나 이상이면 `partial`, 없으면 `stopped`만 받고, `success`는 모든 대상이 통과했을 때만 받는다. 열린 채 남은 대상은 백로그에 사유 `cap`으로 들어가고(시도 횟수는 오르지 않는다) `cap-reached` 기록 한 건이 남는다. 종료 코드는 0이다.
+- 수용기준:
+  - Given 상한 3, 대상 둘이 모두 열려 있고 호출 3건을 씀, When `defer`를 호출하면, Then 거부되고 메시지는 `tool call limit reached (3 per run); only finish with status stopped is accepted`다.
+  - Given 같은 상태, When `finish`를 `success`나 `partial`로 호출하면, Then 거부되고 메시지에 받는 상태(`stopped`)가 있다. When `finish stopped`를 호출하면, Then 허용되고 상태 파일의 `finished_at_limit`이 참이다.
+  - Given 대상 하나가 통과했고 다른 하나가 열린 채 상한에 닿음, When `finish stopped`를 호출하면, Then 거부된다. When `finish partial`을 호출하면, Then 허용된다.
+  - Given 상한에 닿기 전(상한 번째 호출)이고 열린 대상이 있음, When `finish stopped`를 호출하면, Then 전과 같이 거부된다.
+  - Given 대상 A 통과, B 열림, 상한에서 `finish partial`이 받아들여진 세션, When 마감하면, Then A가 커밋되고, B의 백로그 사유는 `cap`이고, `tool-calls cap (session)`으로 시작하는 `cap-reached` 기록이 한 건이고, 환경 문제는 없다.
+- 검증 레벨: E2E scripted-agent(상한 5로 `run-declarative`를 실행해 거부 메시지, 커밋, 백로그 사유 `cap`, `cap-reached` 기록을 본다), guard black-box, 단위(`run.py`의 `decide`와 마감)
+
+### REQ-041 — 세션이 끝날 때 줄 서 있던 호출은 실행하지 않는다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 가드 서버가 접수를 멈출 때 가드도 닫는다(D-40). 그 시점에 이미 도착해 앞선 호출이 끝나기를 기다리던 호출은 도구를 실행하지 않고 `{"outcome":"rejected","detail":{"error":"session is over"}}`로 답하며, 호출 수에 넣지 않고 호출 기록에도 남기지 않는다. 이미 도구 안에 있던 호출 하나만 끝까지 간다.
+- 수용기준:
+  - Given 1초 걸리는 호출 하나가 도구 안에 있고 두 건이 그 뒤에서 기다림, When 서버가 접수를 멈추고 닫으면, Then 첫 호출은 `ok`로 끝나고, 두 건은 `session is over`로 거부되고, 백엔드는 호출을 한 번만 받았고, 호출 기록은 한 줄이고, `close()`는 1.8초 안에 참을 돌려준다.
+  - Given 닫힌 가드, When 직접 호출하면, Then `session is over`로 거부되고 상태 파일의 호출 수와 호출 기록은 바뀌지 않는다.
+- 검증 레벨: guard black-box, 가드 서버(유닉스 소켓으로 실제 요청을 보낸다)
+
+### REQ-042 — 호출을 기록하지 못한 가드는 아무것도 커밋하지 않는다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 도구를 실행한 뒤 호출 기록이나 상태 파일을 쓰지 못하면(D-41) 그 호출은 `fail`과 `guard could not record the call`로 답하고, 그 뒤의 모든 호출은 `guard is broken: could not record a call`로 거부한다. 가드는 통과한 대상을 하나도 보고하지 않는다. 마감은 커밋을 하지 않고, 모든 대상을 백로그에 사유 `failed`로 넣고, 환경 문제로 끝낸다(종료 코드 4). 호출 기록은 상태보다 먼저 쓴다.
+- 수용기준:
+  - Given 검증까지 마친 대상, When 통과하는 `run`의 상태 저장이 `OSError`로 실패하면, Then 응답은 `fail`이고, `passed_targets()`는 비어 있고, 이어진 `facts`·`finish success`·`run`은 모두 고장 문구로 거부되고 백엔드에 닿지 않으며, 호출 기록의 마지막 줄은 그 `run`이다.
+  - Given 같은 상황에서 호출 기록 쓰기가 실패, When 같은 호출을 하면, Then 결과가 같고 상태 파일에는 그 `run`이 없다.
+  - Given 대상 A가 통과한 뒤 다음 호출을 기록하지 못한 세션, When 마감하면, Then 커밋은 0건이고, A와 B의 백로그 사유는 `failed`이고, 환경 문제에 `could not record a call`이 있고, 그때까지의 호출 기록 산출물은 쓰인다.
+- 검증 레벨: guard black-box, 단위(`run.py`의 마감)
+
 ## 추적 매트릭스
 
 | REQ-ID | 요구사항 | 수용 테스트 | Level | Status |
@@ -406,8 +437,11 @@
 | REQ-037 | 다시 렌더링·검증하면 검증과 통과가 없어짐 | tests/declarative/test_guard_inputs.py::test_req037_render_again_invalidates_validation_and_pass, ::test_req037_failed_validate_invalidates_validation_and_pass, ::test_req037_validate_again_needs_a_new_run, ::test_req037_failed_render_leaves_nothing_rendered_validated_or_passed, ::test_req037_render_or_validate_that_raises_leaves_no_pass, tests/declarative/test_pipeline_backend.py::test_req037_guard_and_backend_agree_on_what_passed | guard | 🟢 green |
 | REQ-038 | 가드 상태가 남은 실행 id 거부 | tests/declarative/test_run_unit.py::test_req038_rerun_with_existing_guard_state_is_refused, ::test_req038_cli_refuses_resume_for_run_declarative | 단위 | 🟢 green |
 | REQ-039 | finish 뒤 시간 상한은 정상 종료 | tests/declarative/test_at_e2e.py::test_req039_finish_then_time_limit_ends_normally, tests/declarative/test_run_unit.py::test_req039_decide_accepted_finish_then_time_limit_is_a_normal_end, ::test_req039_finish_accepted_then_session_cut_records_no_cap | E2E, 단위 | 🟢 green |
+| REQ-040 | 도구 호출 상한에서의 finish | tests/declarative/test_at_e2e.py::test_req040_finish_at_the_tool_call_limit_with_an_open_target, tests/declarative/test_guard_inputs.py::test_req040_finish_stopped_is_accepted_at_the_tool_call_limit_with_open_targets, ::test_req040_finish_partial_is_accepted_at_the_tool_call_limit_when_a_target_passed, ::test_req040_success_at_the_tool_call_limit_keeps_its_rule, ::test_req040_under_the_limit_open_targets_still_block_partial_and_stopped, tests/declarative/test_run_unit.py::test_req040_decide_finish_at_the_tool_call_limit_gives_cap_to_open_targets, ::test_req040_finish_at_the_tool_call_limit_backlogs_open_targets_as_cap, ::test_req040_finish_stopped_at_the_tool_call_limit_with_nothing_passed | E2E, guard, 단위 | 🟢 green |
+| REQ-041 | 세션이 끝날 때 줄 서 있던 호출은 실행하지 않음 | tests/declarative/test_proxy.py::test_req041_calls_queued_when_the_session_ends_are_not_executed, tests/declarative/test_guard_inputs.py::test_req041_call_after_shut_is_rejected_unrecorded_and_uncounted | guard, 가드 서버 | 🟢 green |
+| REQ-042 | 호출을 기록하지 못한 가드는 커밋 0건 | tests/declarative/test_guard_inputs.py::test_req042_state_save_failure_after_a_passing_run_reports_no_pass, ::test_req042_log_append_failure_after_a_passing_run_reports_no_pass, tests/declarative/test_run_unit.py::test_req042_guard_that_cannot_record_a_call_commits_nothing | guard, 단위 | 🟢 green |
 
-Coverage: 38/38 green (100%) — target 100% (대상: Must 38개 = REQ-001~030 가운데 Must 29개 + 리뷰 뒤에 더한 REQ-031~039 9개. 제외: REQ-023 Should 1건 deferred(🔵), 크레딧을 쓰므로 구현 완료 뒤 사용자 승인을 받아 실행)
+Coverage: 41/41 green (100%) — target 100% (대상: Must 41개 = REQ-001~030 가운데 Must 29개 + 리뷰 뒤에 더한 REQ-031~039 9개 + 코드 품질 리뷰 뒤에 더한 REQ-040~042 3개. 제외: REQ-023 Should 1건 deferred(🔵), 크레딧을 쓰므로 구현 완료 뒤 사용자 승인을 받아 실행)
 
 상태의 근거(2026-12-20, 커밋 `85a2009`, macOS, Python 3.12.13):
 
@@ -423,6 +457,13 @@ Coverage: 38/38 green (100%) — target 100% (대상: Must 38개 = REQ-001~030 �
 - `pytest -q tests/test_schemas.py tests/test_cli.py tests/test_pipeline.py tests/test_config.py tests/test_progress.py`: 412 passed, 1 skipped (328초).
 - REQ-031~039의 매트릭스에 적은 테스트는 모두 위 실행에 들어 있고 통과했다. 전체 스위트(`--ignore=tests/e2e`, `tests/e2e`)는 이번에 다시 돌리지 않았으므로 REQ-027의 상태는 커밋 `85a2009`에서 잰 것이다.
 - 실행 뒤 `scripted_agent`, `mcp_proxy`, `e2e_entry` 프로세스와 `abg-*`, `abt-*` 임시 디렉터리는 0건이었다.
+
+코드 품질 리뷰 지적 반영 뒤의 근거(2026-12-20, 작업 트리, `a1018d4` + 미커밋 수정, 같은 환경):
+
+- `pytest -q tests/declarative`: 425 passed (221초). 이 가운데 `test_at_guard.py` 18개와 `test_at_e2e.py` 13개(REQ-040의 새 테스트 1개 포함)가 수용 테스트다. `test_at_e2e.py`는 한 번 더 따로 돌려 13 passed를 확인했다.
+- `pytest -q --ignore=tests/e2e`: 3611 passed, 5 failed, 5 skipped, 28 deselected (1253초). `pytest -q tests/e2e`: 67 passed, 1 failed, 8 skipped, 77 deselected, 1 xfailed (126초). 실패한 6건은 분기 시점의 6건과 같으므로 REQ-027은 이 작업 트리에서도 충족한다.
+- REQ-040~042의 매트릭스에 적은 테스트 13개는 모두 위 실행에 들어 있고 통과했다. REQ-025의 설명에 적은 테스트 이름 4개도 실제 이름과 같다.
+- 실행 뒤 `scripted_agent`, `mcp_proxy`, `e2e_entry`, `fake_acp_agent` 프로세스와 `abg-*`, `abt-*`, `agentic-bbtg-guard-*` 임시 디렉터리는 0건이었다.
 
 [^baseline]: REQ-027의 판정 기준은 결정 D-18이다: 분기 시점(`eba129f`)에 이 Mac에서 이미 실패하던 6건 말고 새 실패가 없으면 통과다. 이번 실행에서 실패한 6건은 그 6건과 같다. `tests/test_snapshot.py::test_bypass_attempt_is_blocked[more-agent-configs]`, `tests/test_acceptance.py::test_criterion_2_every_bypass_attempt_is_blocked`, `tests/test_kiro_adapter.py::test_cancel_then_kill_process_group`, `tests/test_snapshot.py::test_partial_clone_never_fetches`, `tests/test_snapshot.py::test_cat_file_errors_are_surfaced`, `tests/e2e/test_harness_selftest.py::test_invariants_pass_on_a_clean_run_and_catch_violations`. 원인은 모두 이 기기의 환경(대소문자를 구분하지 않는 파일 시스템, `/proc` 없음, git 오류 문구, 전역 git 훅)이고 `docs/declarative/baseline-tests.md`에 적혀 있다. 따라서 "분기 시점에 통과하던 테스트가 모두 통과한다"는 이 기기에서 확인했고, 이 6건이 Linux CI에서 통과하는지는 확인하지 않았다.
 

@@ -237,3 +237,69 @@ def test_make_gate_context_refuses_what_run_gates_refuses(repo, base, tmp_path):
     with pytest.raises(gates.GateError, match="build root"):
         gates.make_gate_context(tmp_path / "absent", tg._cfg(), tg.FakeRunner(work), repo=repo,
                                 base=base, coverage_reader=tg.FakeCoverage(), base_coverage=None)
+
+
+# ------------------------------------------------------------------ failure messages and the secret scan (D-45)
+
+def _fake_secret() -> str:
+    return "FAKE-SECRET-" + "0" * 24   # assembled at run time (D-25)
+
+
+class _LeakyMessageRunner(tg.FakeRunner):
+    """Fails two cases: one message quotes a credential the SUT answered with,
+    the other is RestAssured's plain status message."""
+
+    def run(self, command, timeout):
+        res = super().run(command, timeout)
+        if "test-compile" not in command:
+            report = self.root / self._tree(command) / "target" / "surefire-reports" / f"TEST-{tg.FQCN}.xml"
+            leaked = ("1 expectation failed.&#10;Expected status code &lt;200&gt; but was &lt;401&gt;."
+                      f"&#10;Response body: token={_fake_secret()}")
+            report.write_text(_suite(
+                _case(tg.CASES[0], f'<failure message="{leaked}" type="java.lang.AssertionError"/>'),
+                _case(tg.CASES[1], f'<failure message="{STATUS_MESSAGE}" type="java.lang.AssertionError"/>')))
+        return res
+
+
+def test_gates_json_is_written_when_a_failure_message_quotes_a_secret(repo, base, tpl, tmp_path, bare_remote):
+    """The existing ``run`` path: the green gate's detail goes into gates.json,
+    and every write to the records ref is scanned. A failure message that
+    quotes a secret must not make that write be refused."""
+    from agentic_bbtg.gitstore import RefStore
+    from agentic_bbtg.guardrails import secrets as secret_scan
+    from agentic_bbtg.progress import RunArtifacts
+
+    scanner = secret_scan.Scanner((("SUT_TOKEN", _fake_secret()),))
+    work = _work(tmp_path)
+    ctx = _ctx(repo, base, work, _LeakyMessageRunner(work, outcomes=(False,)))
+    target = tg._gate_target(tpl, base)
+    with secret_scan.active(scanner):
+        result = gates.check_attempt(target, target.files, 1, ctx)
+        outcome = gates.TargetOutcome(target, [result], max_attempts=3, passed=False,
+                                      abandoned=True, reason=result.reason)
+        document = gates.GatesResult("run-1", [outcome], ctx.green_runs, 3,
+                                     ctx.static_engine).document()
+        artifacts = RunArtifacts(RefStore(str(bare_remote), "agentic-bbtg/records", tmp_path / "w"),
+                                 "run-1", buffer_dir=tmp_path / "buf")
+        artifacts.write_json("gates", document)     # SecretRefused before the fix
+        written = artifacts.read_json("gates")
+
+    assert scanner.hits == []
+    green = result.failed_gate()
+    assert green.name == "green" and green.reason == "failing"
+    assert green.detail["failures"] == [
+        {"case": tg.CASES[0], "message": gates.WITHHELD_MESSAGE, "expected_status": 200,
+         "actual_status": 401},
+        {"case": tg.CASES[1], "expected_status": 400, "actual_status": 404,
+         "message": "1 expectation failed.\nExpected status code <400> but was <404>."}]
+    assert _fake_secret() not in str(written)
+    [stored] = [g for g in written["targets"][0]["gates"] if g["name"] == "green"]
+    assert stored["detail"]["failures"] == green.detail["failures"]
+
+
+def test_failure_messages_are_kept_when_no_scanner_is_active(repo, base, tpl, tmp_path):
+    work = _work(tmp_path)
+    ctx = _ctx(repo, base, work, _LeakyMessageRunner(work, outcomes=(False,)))
+    target = tg._gate_target(tpl, base)
+    green = gates.check_attempt(target, target.files, 1, ctx).failed_gate()
+    assert _fake_secret() in green.detail["failures"][0]["message"]

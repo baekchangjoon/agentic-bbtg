@@ -749,6 +749,116 @@ def test_an_idle_connection_does_not_block_close(rig):
     assert not socket_path.parent.exists()
 
 
+def test_req041_calls_queued_when_the_session_ends_are_not_executed(tmp_path, start_server):
+    """REQ-041 (D-40): one call is inside the backend, two wait behind it; the
+    session ends. The first ends normally, the two never reach the backend."""
+    rig = Rig(tmp_path, backend=FakeBackend(TARGETS, delay=1.0))
+    server = start_server(rig)
+    replies: list[dict] = []
+    lock = threading.Lock()
+
+    def client() -> None:
+        reply = ask(server.socket_path, request_line("facts", dict(WHY)))
+        with lock:
+            replies.append(reply)
+
+    first = threading.Thread(target=client)
+    first.start()
+    wait_until(lambda: rig.backend.count("facts") == 2)  # 1 at guard start-up, 1 inside the backend now
+    queued = [threading.Thread(target=client) for _ in range(2)]
+    for thread in queued:
+        thread.start()
+    wait_until(lambda: len(rig.hook_calls) == 3)         # all three were passed on to the guard
+    assert server.received == 3
+
+    server.stop_accepting()
+    started = time.monotonic()
+    drained = server.close(timeout=10)
+    waited = time.monotonic() - started
+    for thread in (first, *queued):
+        thread.join(timeout=10)
+
+    assert drained is True and waited < 1.8              # not three runs of one second each
+    over = {"outcome": "rejected", "detail": {"error": "session is over"}, "unmet": []}
+    assert sorted(reply["outcome"] for reply in replies) == ["ok", "rejected", "rejected"]
+    assert [reply for reply in replies if reply["outcome"] == "rejected"] == [over, over]
+    assert rig.backend.count("facts") == 2               # the backend saw exactly one call
+    assert len(rig.log()) == 1                           # D-21: not recorded
+    assert json.loads(rig.state_path.read_text("utf-8"))["tool_calls"] == 1   # and not counted
+
+
+def test_received_counts_calls_whatever_the_hook_does(rig):
+    def broken_hook(tool_name: str) -> None:
+        raise RuntimeError("counter is broken")
+
+    server = GuardServer(rig.guard, on_call=broken_hook)
+    assert server.received == 0
+    with server:
+        for _ in range(3):
+            assert ask(server.socket_path, request_line("facts", dict(WHY)))["outcome"] == "ok"
+        assert ask(server.socket_path, b"not json\n")["outcome"] == "rejected"   # never a call
+    assert server.received == 3
+    assert not hasattr(server, "hook_failures")
+
+
+def test_close_interrupted_during_the_wait_still_removes_the_socket_directory(rig, monkeypatch):
+    server = GuardServer(rig.guard)
+    socket_path = server.start()
+    real_wait = server._idle.wait_for
+    interrupts = [KeyboardInterrupt()]
+
+    def wait_for(predicate, timeout=None):
+        if interrupts:
+            raise interrupts.pop()
+        return real_wait(predicate, timeout)
+
+    monkeypatch.setattr(server._idle, "wait_for", wait_for)
+    with pytest.raises(KeyboardInterrupt):
+        server.close()
+    assert not socket_path.parent.exists()
+    with pytest.raises((ConnectionRefusedError, FileNotFoundError)):
+        ask(socket_path, request_line("facts", dict(WHY)))
+    # the wait never ended: nobody knows the calls were done
+    assert server.close() is False
+
+
+def test_close_again_finishes_cleanup_that_was_interrupted(rig, monkeypatch):
+    from agentic_bbtg.declarative import server as server_module
+    server = GuardServer(rig.guard)
+    socket_path = server.start()
+    real_rmtree = shutil.rmtree
+    interrupts = [KeyboardInterrupt()]
+
+    def rmtree(path, *args, **kwargs):
+        if interrupts:
+            raise interrupts.pop()
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(server_module.shutil, "rmtree", rmtree)
+    with pytest.raises(KeyboardInterrupt):
+        server.close()
+    assert socket_path.parent.exists()
+    assert server.close() is True
+    assert not socket_path.parent.exists()
+    assert server.close() is True
+
+
+def test_proxy_exits_when_stdin_closes_with_a_call_in_flight(tmp_path, start_server, start_proxy):
+    """The client is gone: a reply would have nowhere to go, so the proxy does
+    not stay for the call it is waiting on."""
+    rig = Rig(tmp_path, backend=FakeBackend(TARGETS, delay=3.0))
+    server = start_server(rig)
+    proxy = start_proxy(server.socket_path, rig.tools_file)
+    proxy.handshake()
+    proxy.send("tools/call", {"name": "facts", "arguments": dict(WHY)})
+    wait_until(lambda: rig.backend.count("facts") == 2)
+
+    started = time.monotonic()
+    proxy.process.stdin.close()
+    assert proxy.process.wait(timeout=2) == 0
+    assert time.monotonic() - started < 2
+
+
 # ------------------------------------------------------------------ helpers
 
 def test_proxy_command_and_tools_file(tmp_path, rig):

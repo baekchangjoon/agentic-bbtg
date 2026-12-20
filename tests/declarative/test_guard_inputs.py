@@ -741,3 +741,223 @@ def test_req036_example_policy_of_the_guide_loads(tmp_path):
     policy = load_policy(path, LIMITS)
     assert policy.limits.runs_per_target == 2 and policy.limits.tool_calls_per_run == 40
     assert "probe-sut" not in {tool.name for tool in policy.tools}
+
+
+# ------------------------------------------------------------------ the tool-call limit (D-39)
+
+def limited_guard(tmp_path: Path, backend: FakeBackend | None = None, tool_calls: int = 3) -> Guard:
+    limits = Limits(runs_per_target=3, probes_per_target=5, tool_calls_per_run=tool_calls)
+    return Guard(load_policy(None, limits), backend or FakeBackend(TARGETS),
+                 state_path=tmp_path / "guard-state.json", log_path=tmp_path / "guard-calls.jsonl")
+
+
+def use_up_calls(guard: Guard, so_far: int, limit: int) -> None:
+    for _ in range(limit - so_far):
+        assert guard.call("facts", dict(WHY)).outcome == "ok"
+
+
+def test_req040_finish_stopped_is_accepted_at_the_tool_call_limit_with_open_targets(tmp_path):
+    """REQ-040: nothing passed, both targets open, the limit is reached."""
+    backend = FakeBackend(TARGETS)
+    guard = limited_guard(tmp_path, backend)
+    use_up_calls(guard, 0, 3)
+    calls_before = list(backend.calls)
+
+    refused = guard.call("defer", {**WHY, "target": VETS})
+    assert refused.outcome == "rejected"
+    assert refused.detail["error"] == ("tool call limit reached (3 per run); "
+                                       "only finish with status stopped is accepted")
+    for status in ("success", "partial"):
+        reply = guard.call("finish", {**WHY, "status": status})
+        assert reply.outcome == "rejected", status
+        assert "only finish with status stopped is accepted" in reply.detail["error"], status
+    assert backend.calls == calls_before
+
+    reply = guard.call("finish", {**WHY, "status": "stopped"})
+    assert reply.outcome == "ok" and reply.detail == {"status": "stopped", "passed": []}
+    state = read_state(tmp_path)
+    assert state["finished"] == "stopped" and state["finished_at_limit"] is True
+    assert guard.call("facts", dict(WHY)).outcome == "rejected"
+
+
+def test_req040_finish_partial_is_accepted_at_the_tool_call_limit_when_a_target_passed(tmp_path):
+    guard = limited_guard(tmp_path, tool_calls=6)
+    passed_once(guard)                       # four calls: VETS passed, PETS is open
+    use_up_calls(guard, 4, 6)
+
+    refused = guard.call("facts", dict(WHY))
+    assert refused.detail["error"] == ("tool call limit reached (6 per run); "
+                                       "only finish with status partial is accepted")
+    assert guard.call("finish", {**WHY, "status": "stopped"}).outcome == "rejected"
+    assert guard.call("finish", {**WHY, "status": "success"}).outcome == "rejected"
+    reply = guard.call("finish", {**WHY, "status": "partial"})
+    assert reply.outcome == "ok" and reply.detail["passed"] == [VETS]
+    assert read_state(tmp_path)["finished_at_limit"] is True
+    assert guard.passed_targets() == [VETS]
+
+
+def test_req040_success_at_the_tool_call_limit_keeps_its_rule(tmp_path):
+    guard = limited_guard(tmp_path, tool_calls=8)
+    passed_once(guard, VETS)
+    ready_to_run(guard, PETS)
+    assert guard.call("run", {**WHY, "target": PETS}).outcome == "ok"   # eight calls: everything passed
+    refused = guard.call("facts", dict(WHY))
+    assert refused.detail["error"] == ("tool call limit reached (8 per run); "
+                                       "only finish with status success or partial is accepted")
+    assert guard.call("finish", {**WHY, "status": "success"}).outcome == "ok"
+
+
+def test_req040_under_the_limit_open_targets_still_block_partial_and_stopped(tmp_path):
+    guard = limited_guard(tmp_path, tool_calls=3)
+    use_up_calls(guard, 0, 2)
+    reply = guard.call("finish", {**WHY, "status": "stopped"})   # call 3: the limit is not passed yet
+    assert reply.outcome == "rejected" and "still open" in reply.detail["error"]
+    assert read_state(tmp_path)["finished"] is None
+    assert guard.call("finish", {**WHY, "status": "stopped"}).outcome == "ok"   # call 4
+    assert read_state(tmp_path)["finished_at_limit"] is True
+
+
+def test_finish_within_the_limit_is_not_marked_as_at_the_limit(tmp_path):
+    guard = make_guard(tmp_path)
+    for target in TARGETS:
+        assert guard.call("defer", {**WHY, "target": target}).outcome == "ok"
+    assert guard.call("finish", {**WHY, "status": "stopped"}).outcome == "ok"
+    assert read_state(tmp_path)["finished_at_limit"] is False
+
+
+def test_rejections_over_the_tool_call_limit_stop_being_logged_after_twenty(tmp_path):
+    from agentic_bbtg.declarative import guard as guard_module
+    backend = FakeBackend(TARGETS)
+    guard = limited_guard(tmp_path, backend)
+    use_up_calls(guard, 0, 3)
+    calls_before = list(backend.calls)
+    kept = guard_module.MAX_LOGGED_OVER_LIMIT
+    assert kept == 20
+    for _ in range(kept + 15):
+        assert guard.call("facts", dict(WHY)).outcome == "rejected"
+
+    log = read_log(tmp_path)
+    assert len(log) == 3 + kept + 1
+    assert all(line["rejection"].startswith("tool call limit reached") for line in log[3:])
+    assert all(guard_module.NOT_RECORDED_NOTE not in line["rejection"] for line in log[3:-1])
+    assert log[-1]["rejection"].endswith(guard_module.NOT_RECORDED_NOTE)
+    assert read_state(tmp_path)["tool_calls"] == 3 + kept + 15      # still counted
+    assert backend.calls == calls_before
+
+    # an accepted finish is always on record, and what follows it is not
+    assert guard.call("finish", {**WHY, "status": "stopped"}).outcome == "ok"
+    assert guard.call("facts", dict(WHY)).outcome == "rejected"
+    log = read_log(tmp_path)
+    assert len(log) == 3 + kept + 2 and (log[-1]["tool"], log[-1]["outcome"]) == ("finish", "ok")
+
+
+# ------------------------------------------------------------------ the session is over (D-40)
+
+def test_req041_call_after_shut_is_rejected_unrecorded_and_uncounted(tmp_path):
+    backend = FakeBackend(TARGETS)
+    guard = make_guard(tmp_path, backend)
+    assert guard.call("facts", dict(WHY)).outcome == "ok"
+    calls_before = list(backend.calls)
+    guard.shut()
+    reply = guard.call("facts", dict(WHY))
+    assert (reply.outcome, reply.detail, reply.unmet) == ("rejected", {"error": "session is over"}, ())
+    assert backend.calls == calls_before
+    assert len(read_log(tmp_path)) == 1 and read_state(tmp_path)["tool_calls"] == 1
+
+
+def test_passed_targets_with_a_timeout_does_not_wait_for_a_call_in_flight(tmp_path):
+    import threading
+    import time
+
+    import pytest
+
+    from agentic_bbtg.declarative.guard import GuardBusy
+
+    release, entered = threading.Event(), threading.Event()
+
+    class Stuck(FakeBackend):
+        def render(self, target, spec):
+            entered.set()
+            release.wait(30)
+            return super().render(target, spec)
+
+    guard = make_guard(tmp_path, Stuck(TARGETS))
+    assert guard.call("write-spec", {**WHY, "target": VETS, "spec": SPEC}).outcome == "ok"
+    thread = threading.Thread(target=guard.call, args=("render", {**WHY, "target": VETS}))
+    thread.start()
+    try:
+        assert entered.wait(10)
+        started = time.monotonic()
+        with pytest.raises(GuardBusy):
+            guard.passed_targets(timeout=0.1)
+        assert time.monotonic() - started < 2
+    finally:
+        release.set()
+        thread.join(10)
+    assert guard.passed_targets(timeout=0.1) == []
+
+
+# ------------------------------------------------------------------ a call that cannot be recorded (D-41)
+
+BROKEN = "guard is broken: could not record a call"
+
+
+def assert_broken(tmp_path: Path, guard: Guard, backend: FakeBackend, reply) -> None:
+    assert reply.outcome == "fail" and reply.detail == {"error": "guard could not record the call"}
+    assert guard.broken == "could not record a call"
+    assert guard.passed_targets() == []
+    calls_before = list(backend.calls)
+    state_before = (tmp_path / "guard-state.json").read_bytes()
+    log_before = (tmp_path / "guard-calls.jsonl").read_bytes()
+    for tool, args in (("facts", dict(WHY)), ("finish", {**WHY, "status": "success"}),
+                       ("run", {**WHY, "target": VETS})):
+        later = guard.call(tool, args)
+        assert later.outcome == "rejected" and later.detail == {"error": BROKEN}, tool
+    assert backend.calls == calls_before
+    assert (tmp_path / "guard-state.json").read_bytes() == state_before
+    assert (tmp_path / "guard-calls.jsonl").read_bytes() == log_before
+
+
+def test_req042_state_save_failure_after_a_passing_run_reports_no_pass(tmp_path, monkeypatch):
+    from agentic_bbtg.declarative import guard as guard_module
+    backend = FakeBackend(TARGETS)
+    guard = make_guard(tmp_path, backend)
+    ready_to_run(guard)
+    assert guard.broken is None
+
+    def no_space(path, state):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(guard_module, "save_state", no_space)
+    reply = guard.call("run", {**WHY, "target": VETS})
+    monkeypatch.undo()
+    assert backend.count("run", VETS) == 1
+    assert_broken(tmp_path, guard, backend, reply)
+    # the evidence was written before the state: the run is in the call log
+    assert [line["tool"] for line in read_log(tmp_path)][-1] == "run"
+    assert read_state(tmp_path)["targets"][VETS]["last_run"] is None
+
+
+def test_req042_log_append_failure_after_a_passing_run_reports_no_pass(tmp_path, monkeypatch):
+    backend = FakeBackend(TARGETS)
+    guard = make_guard(tmp_path, backend)
+    ready_to_run(guard)
+
+    def no_log(*args, **kwargs):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(guard, "_append_log", no_log)
+    reply = guard.call("run", {**WHY, "target": VETS})
+    monkeypatch.undo()
+    assert backend.count("run", VETS) == 1
+    assert_broken(tmp_path, guard, backend, reply)
+    # no evidence, so no state either: on disk the run never happened
+    assert [line["tool"] for line in read_log(tmp_path)][-1] == "validate"
+    assert read_state(tmp_path)["targets"][VETS]["runs"] == 0
+
+
+def test_allowed_tools_is_empty_once_the_guard_is_broken_or_shut(tmp_path):
+    guard = make_guard(tmp_path)
+    assert "facts" in guard.allowed_tools(None)
+    guard.shut()
+    assert guard.allowed_tools(None) == frozenset()

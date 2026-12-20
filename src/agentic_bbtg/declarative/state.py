@@ -40,6 +40,9 @@ class TargetState:
 class GuardState:
     tool_calls: int = 0
     finished: str | None = None  # the accepted finish status
+    # The finish was accepted after the tool-call limit was reached: targets it
+    # left open were cut by the limit (decision D-39).
+    finished_at_limit: bool = False
     targets: dict[str, TargetState] = field(default_factory=dict)
 
 
@@ -54,7 +57,8 @@ def load_state(path: Path) -> GuardState:
         known = {item.name for item in fields(TargetState)}
         targets = {name: TargetState(**{key: value for key, value in saved.items() if key in known})
                    for name, saved in data["targets"].items()}
-        return GuardState(tool_calls=int(data["tool_calls"]), finished=data["finished"], targets=targets)
+        return GuardState(tool_calls=int(data["tool_calls"]), finished=data["finished"],
+                          finished_at_limit=data.get("finished_at_limit") is True, targets=targets)
     except (ValueError, KeyError, TypeError, AttributeError) as error:
         raise StateError(f"{path}: not a guard state file: {error}") from error
 

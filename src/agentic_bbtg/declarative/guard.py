@@ -12,6 +12,27 @@ file is rewritten and one line goes to the call log.
 tool that failed or a backend that raised is a reply with outcome ``fail``.
 One lock is held for the whole call, so calls are handled one at a time.
 
+**The tool-call limit** (decision D-39). Once ``tool_calls_per_run`` calls have
+been made, only ``finish`` is accepted, and it is accepted whatever targets are
+still open: ``partial`` when at least one target passed, ``stopped`` when none
+did (``success`` keeps its rule: every target passed). The rejection of any
+other call names the statuses that would be accepted. The state then says
+``finished_at_limit``. Of the rejections after the limit the first
+:data:`MAX_LOGGED_OVER_LIMIT` have a log line each and the next one has a line
+that ends with :data:`NOT_RECORDED_NOTE`; later ones are rejected and counted
+but have no log line. An accepted ``finish`` always has its line.
+
+**The session is over** (D-40). After :meth:`Guard.shut` a call that was
+waiting for the lock is rejected (:data:`SESSION_OVER`) without reaching the
+backend; it is neither counted nor logged. The call that was already running
+ends normally.
+
+**A call that cannot be recorded** (D-41). The log line is written first, the
+state after it. When either write fails the guard is *broken*: that call
+answers ``fail`` (:data:`NOT_RECORDED`), every later call is rejected
+(:data:`BROKEN_REJECTION`) without being counted or logged, and
+:meth:`Guard.passed_targets` is empty, so nothing of the run is committed.
+
 The state is the one truth about what is rendered, validated and passed.
 ``render`` and ``validate`` clear what came after them before the backend is
 called: a ``render`` (ok, failed or raised) leaves nothing validated and no
@@ -54,10 +75,17 @@ from jsonschema import Draft202012Validator
 from .backend import SpecError, ToolBackend
 from .conditions import unmet
 from .policy import FINISH_STATUSES, MAX_TEXT_CHARS, Policy, ToolSpec, effective_conditions
+from .probe import MAX_BODY_CHARS
 from .state import GuardState, TargetState, load_state, save_state
 
 MAX_SPEC_BYTES = 256 * 1024
-MAX_BODY_CHARS = 4000
+# Rejections after the tool-call limit that still get a line in the call log.
+MAX_LOGGED_OVER_LIMIT = 20
+NOT_RECORDED_NOTE = "; further calls over the tool call limit are not recorded"
+SESSION_OVER = "session is over"
+BROKEN_REASON = "could not record a call"
+BROKEN_REJECTION = f"guard is broken: {BROKEN_REASON}"
+NOT_RECORDED = "guard could not record the call"
 WITHHELD = {"error": "response withheld: secret-like content"}
 _WHY = ("reason", "alternatives")
 # Agent-written arguments that are scanned before the call is let through.
@@ -78,6 +106,10 @@ class GuardReply:
     outcome: Literal["ok", "fail", "rejected"]
     detail: dict = field(default_factory=dict)
     unmet: tuple[str, ...] = ()
+
+
+class GuardBusy(Exception):
+    """The guard's lock was not free within the time given: a call is running."""
 
 
 class _Rejection(Exception):
@@ -103,6 +135,8 @@ class Guard:
         self._scanner = scanner
         self._clock = clock
         self._lock = threading.Lock()
+        self._shut = threading.Event()
+        self._broken: str | None = None
         self._tools = {tool.name: tool for tool in policy.tools}
         self._validators = {definition["name"]: _shape_validator(definition["inputSchema"])
                             for definition in policy.tool_definitions()}
@@ -123,33 +157,60 @@ class Guard:
 
     def call(self, tool: str, args: dict) -> GuardReply:
         with self._lock:
+            # Checked with the lock held: a call that waited behind a running
+            # one sees what happened while it waited.
+            if self._shut.is_set():
+                return GuardReply("rejected", {"error": SESSION_OVER})
+            if self._broken is not None:
+                return GuardReply("rejected", {"error": BROKEN_REJECTION})
             started = self._clock()
             self._state.tool_calls += 1
             rejection = None
             try:
-                try:
-                    reply, logged = self._handle(tool, args)
-                except _Rejection as refused:
-                    rejection = refused.message
-                    # A rejection may quote the agent (an argument name, say). The
-                    # one for secret-like text holds fixed field names only.
-                    if not rejection.startswith(SECRET_REJECTION) and self._secret_like(rejection):
-                        rejection = SECRET_REJECTION
-                    reply, logged = GuardReply("rejected", {"error": rejection}, refused.unmet), None
-                except Exception as error:  # noqa: BLE001 - a guard bug must not take the session down
-                    reply = GuardReply("fail", {"error": f"guard error: {self._error_text(error)}"})
-                    logged = reply.detail
+                reply, logged = self._handle(tool, args)
+            except _Rejection as refused:
+                rejection = refused.message
+                # A rejection may quote the agent (an argument name, say). The
+                # one for secret-like text holds fixed field names only.
+                if not rejection.startswith(SECRET_REJECTION) and self._secret_like(rejection):
+                    rejection = SECRET_REJECTION
+                reply, logged = GuardReply("rejected", {"error": rejection}, refused.unmet), None
+            except Exception as error:  # noqa: BLE001 - a guard bug must not take the session down
+                reply = GuardReply("fail", {"error": f"guard error: {self._error_text(error)}"})
+                logged = reply.detail
+            try:
+                # The log line (the evidence) first, the state after it: the
+                # state never says more than the log shows.
+                self._record(started, tool, args, reply.outcome, logged, rejection)
                 save_state(self._state_path, self._state)
-                self._append_log(started, tool, args, reply.outcome, logged, rejection)
-            except Exception as error:  # noqa: BLE001 - state or log could not be written
-                return GuardReply("fail", {"error": f"guard could not record the call: {type(error).__name__}"})
+            except Exception:  # noqa: BLE001 - memory and disk no longer agree
+                self._broken = BROKEN_REASON
+                return GuardReply("fail", {"error": NOT_RECORDED})
             return reply
+
+    def shut(self) -> None:
+        """The session is over: from now on every call is rejected
+        (:data:`SESSION_OVER`) before it is counted, logged or passed to the
+        backend. A call that is inside the backend right now ends normally;
+        calls waiting behind it are rejected when their turn comes."""
+        self._shut.set()
+
+    @property
+    def broken(self) -> str | None:
+        """Why the guard stopped working (a call could not be recorded), or
+        None. Read without the lock."""
+        return self._broken
 
     def allowed_tools(self, target: str | None) -> frozenset[str]:
         """The tools a well-formed call could use right now, for ``target``
         (``None``: tools that take no target). ``finish`` is in the set when
-        some status would be accepted."""
+        some status would be accepted. Empty once the guard is shut or broken.
+
+        No production code calls this: it is here for the acceptance test of
+        REQ-005 and for the tests that compare two guards on the same state."""
         with self._lock:
+            if self._shut.is_set() or self._broken is not None:
+                return frozenset()
             allowed = set()
             for tool in self._policy.tools:
                 statuses = FINISH_STATUSES if tool.name == "finish" else (None,)
@@ -162,11 +223,19 @@ class Guard:
                     break
             return frozenset(allowed)
 
-    def passed_targets(self) -> list[str]:
+    def passed_targets(self, timeout: float | None = None) -> list[str]:
         """Targets whose latest run passed on their current, validated spec and
-        that were not deferred. Only these may be committed."""
-        with self._lock:
-            return self._passed()
+        that were not deferred. Only these may be committed. Empty when the
+        guard is broken.
+
+        Waits for a call in flight; with ``timeout`` (seconds) it waits no
+        longer than that and raises :class:`GuardBusy`."""
+        if not self._lock.acquire(timeout=-1 if timeout is None else max(0.0, timeout)):
+            raise GuardBusy("a guard call is still running")
+        try:
+            return [] if self._broken is not None else self._passed()
+        finally:
+            self._lock.release()
 
     # ------------------------------------------------------------- checks
 
@@ -276,9 +345,9 @@ class Guard:
         ``call_number`` is the position of the call in the run, starting at 1."""
         if self._state.finished:
             raise _Rejection("the run has finished")
-        if tool.name != "finish" and call_number > self._limits.tool_calls_per_run:
-            raise _Rejection(f"tool call limit reached ({self._limits.tool_calls_per_run} per run); "
-                             "only finish is accepted")
+        at_limit = call_number > self._limits.tool_calls_per_run
+        if at_limit and tool.name != "finish":
+            raise _Rejection(self._limit_message())
         state = self._state.targets.get(target) if target in self._targets else None
         if tool.takes_target:
             if state is None:
@@ -288,13 +357,18 @@ class Guard:
                 raise _Rejection("unmet conditions: target_selected (the target was deferred)",
                                  ("target_selected",))
         if tool.name == "finish":
-            self._check_finish(status)
+            problem = self._finish_problem(status, at_limit)
+            if problem is not None:
+                raise _Rejection(f"{problem}; {self._limit_message()}" if at_limit else problem)
         # the tool's own conditions whatever the policy lists, then the policy's
         failed = unmet(effective_conditions(tool), state, self._limits)
         if failed:
             raise _Rejection("unmet conditions: " + ", ".join(failed), failed)
 
-    def _check_finish(self, status: str | None) -> None:
+    def _finish_problem(self, status: str | None, at_limit: bool) -> str | None:
+        """Why ``finish`` with ``status`` is not accepted now, or None.
+        ``at_limit``: the tool-call limit is reached, so open targets no longer
+        stand in the way of ``partial`` and ``stopped`` (D-39)."""
         states = {name: self._state.targets[name] for name in self._targets}
         passed = [name for name, state in states.items() if state.passed]
         still_open = [name for name, state in states.items()
@@ -302,16 +376,24 @@ class Guard:
         if status == "success":
             missing = [name for name in states if name not in passed]
             if missing:
-                raise _Rejection("success needs every target to have passed run on its current spec; "
-                                 f"not passed: {_names(missing)}")
-            return
-        if still_open:
-            raise _Rejection(f"{status} needs every target that has not passed to be deferred or out of "
-                             f"runs; still open: {_names(still_open)}")
+                return ("success needs every target to have passed run on its current spec; "
+                        f"not passed: {_names(missing)}")
+            return None
+        if still_open and not at_limit:
+            return (f"{status} needs every target that has not passed to be deferred or out of "
+                    f"runs; still open: {_names(still_open)}")
         if status == "partial" and not passed:
-            raise _Rejection("partial needs at least one passed target")
+            return "partial needs at least one passed target"
         if status == "stopped" and passed:
-            raise _Rejection(f"stopped needs no passed target; passed: {_names(passed)}")
+            return f"stopped needs no passed target; passed: {_names(passed)}"
+        return None
+
+    def _limit_message(self) -> str:
+        """What every call but an acceptable ``finish`` is told once the limit
+        is reached: exactly the statuses that would be accepted now."""
+        accepted = [status for status in FINISH_STATUSES if self._finish_problem(status, True) is None]
+        return (f"tool call limit reached ({self._limits.tool_calls_per_run} per run); "
+                f"only finish with status {' or '.join(accepted)} is accepted")
 
     def _passed(self) -> list[str]:
         return [name for name in self._targets if self._state.targets[name].passed]
@@ -390,10 +472,22 @@ class Guard:
 
     def _finish(self, tool, args, target) -> tuple[GuardReply, dict]:
         self._state.finished = args["status"]
+        self._state.finished_at_limit = self._state.tool_calls > self._limits.tool_calls_per_run
         reply = GuardReply("ok", {"status": args["status"], "passed": self._passed()})
         return reply, reply.detail
 
     # ---------------------------------------------------------------- log
+
+    def _record(self, started: float, tool, args, outcome: str, detail: dict | None,
+                rejection: str | None) -> None:
+        """The call's log line, unless it is one of the rejections after the
+        tool-call limit that are no longer logged (module notes, D-39)."""
+        over = self._state.tool_calls - self._limits.tool_calls_per_run
+        if rejection is not None and over > MAX_LOGGED_OVER_LIMIT:
+            if over > MAX_LOGGED_OVER_LIMIT + 1:
+                return
+            rejection += NOT_RECORDED_NOTE
+        self._append_log(started, tool, args, outcome, detail, rejection)
 
     def _append_log(self, started: float, tool, args, outcome: str, detail: dict | None,
                     rejection: str | None) -> None:
