@@ -1,0 +1,12 @@
+diff --git a/src/main/java/com/tainted/authuser/service/AuthService.java b/src/main/java/com/tainted/authuser/service/AuthService.java
+index aa0a30e..7f38b0a 100644
+--- a/src/main/java/com/tainted/authuser/service/AuthService.java
++++ b/src/main/java/com/tainted/authuser/service/AuthService.java
+@@ -74,6 +74,6 @@ public class AuthService {
+     public UserResponse getUser(String id) {
+         UserAccount user = repository.findById(id)
+                 .orElseThrow(() -> new UserNotFoundException("user not found: " + id));
+-        return new UserResponse(user.getId(), user.getSocialProvider(), user.getCreatedAt().toString());
++        return new UserResponse(user.getId(), user.getSocialProvider(), user.getCreatedAt().toString().substring(0, 64));
+     }
+ }

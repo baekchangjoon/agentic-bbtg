@@ -54,3 +54,25 @@ def test_notify_tool_uses_configured_channel(executor_with_policy):
     executor = executor_with_policy(notifier=spy)
     out = executor.call("notify", {"title": "결함 보고", "body": "500 응답"})
     assert out["ok"] is True and spy.sent[0].title == "결함 보고" and spy.sent[0].body == "500 응답"
+
+
+def test_file_channel_appends_notifications(project_root, tmp_path):
+    target = tmp_path / "out" / "notifications.jsonl"
+    path = project_root / "policy/policy.yaml"
+    import yaml
+
+    data = yaml.safe_load(path.read_text())
+    data["notify"] = {"channel": "jsonl_file", "options": {"path": str(target)}}
+    path.write_text(yaml.safe_dump(data, allow_unicode=True))
+    notifier = get_notifier(load_policy(path))
+    assert notifier.send("제목1", "본문1", {"run_id": "r1"}).ok
+    assert notifier.send("제목2", "본문2", {"run_id": "r1"}).ok
+    rows = [json.loads(line) for line in target.read_text().splitlines()]
+    assert [row["title"] for row in rows] == ["제목1", "제목2"] and rows[0]["context"]["run_id"] == "r1"
+
+
+def test_file_channel_without_path_is_reported():
+    from harness.notify.jsonl_file import JsonlFileNotifier
+
+    result = JsonlFileNotifier({}).send("t", "b", {})
+    assert result.ok is False and "path" in result.detail

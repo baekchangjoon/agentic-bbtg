@@ -320,6 +320,7 @@ Notifier.send(title, body, context) -> 결과
 
 - **선택의 흔들림.** 같은 요청에 다른 행위가 나올 수 있다. 5.2에서 재고, 결과에 따라 메인 에이전트 선언을 고친다. 코드로 분기해 고정하지 않는다.
 - **시험 대상의 선정 경위.** 처음 고른 `spring-petclinic-rest`에는 외부 HTTP 호출이 없어 WireMock stub 전후처리를 시험할 수 없었다(2026-12-20에 원본 커밋 `476026a`를 받아 확인). 그래서 사용자가 `tainted-spring-*` 저장소를 쓰기로 했다. `auth-user`(커밋 `c269e2a`)는 MySQL, Redis, 외부 HTTP 호출(카카오, 네이버 검증), 엔드포인트 5개를 갖고 Kafka가 없다. `mindgraph`는 PostgreSQL, Redis, OpenFeign, Kafka를 갖는다.
+- **외부 호출 주소.** `auth-user` 원본은 카카오, 네이버 호출 주소가 코드에 박혀 있고 기본값이 `mode=mock`이다. 서비스 밖의 테스트가 WireMock으로 대신할 수 없다. 사용자가 2026-12-20에 출발점 사본에 주소 설정화 패치를 넣기로 정했다(`tests/judgement/fixtures/patches/baseline-external-urls.patch`).
 - **기존 테스트의 유입.** 사본에서 `graphrag-blackbox/`를 지워도 git 이력에는 남는다. 출발점 사본은 이력 없이(지운 상태를 첫 커밋으로) 만든다.
 - **mindgraph의 Kafka.** 한 컨테이너 안에서 Kafka까지 띄울 수 있는지는 해 봐야 안다. 안 되면 실행 범위 정책을 넓힐지 사용자에게 확인한다.
 - **컨테이너 안에서의 서비스 기동.** 서비스, DB, WireMock을 한 컨테이너에서 띄울 수 없으면 실행 범위 정책을 다시 봐야 한다. 그때는 사용자에게 확인한다.

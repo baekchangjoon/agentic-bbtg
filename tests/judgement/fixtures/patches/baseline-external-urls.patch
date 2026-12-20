@@ -1,0 +1,94 @@
+diff --git a/src/main/java/com/tainted/authuser/social/KakaoCodeVerifier.java b/src/main/java/com/tainted/authuser/social/KakaoCodeVerifier.java
+index d58d4e3..75fcc8b 100644
+--- a/src/main/java/com/tainted/authuser/social/KakaoCodeVerifier.java
++++ b/src/main/java/com/tainted/authuser/social/KakaoCodeVerifier.java
+@@ -42,7 +42,7 @@ public class KakaoCodeVerifier implements SocialVerifier {
+             form.add("code", providerToken);
+ 
+             JsonNode tokenResponse = restClient.post()
+-                    .uri(TOKEN_URL)
++                    .uri(SocialProperties.Provider.orDefault(config.getTokenUrl(), TOKEN_URL))
+                     .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                     .body(form)
+                     .retrieve()
+@@ -55,7 +55,7 @@ public class KakaoCodeVerifier implements SocialVerifier {
+             }
+ 
+             JsonNode me = restClient.get()
+-                    .uri(USERINFO_URL)
++                    .uri(SocialProperties.Provider.orDefault(config.getUserinfoUrl(), USERINFO_URL))
+                     .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
+                     .retrieve()
+                     .body(JsonNode.class);
+diff --git a/src/main/java/com/tainted/authuser/social/NaverTokenVerifier.java b/src/main/java/com/tainted/authuser/social/NaverTokenVerifier.java
+index eadb313..7f12483 100644
+--- a/src/main/java/com/tainted/authuser/social/NaverTokenVerifier.java
++++ b/src/main/java/com/tainted/authuser/social/NaverTokenVerifier.java
+@@ -14,9 +14,11 @@ public class NaverTokenVerifier implements SocialVerifier {
+     static final String USERINFO_URL = "https://openapi.naver.com/v1/nid/me";
+ 
+     private final RestClient restClient;
++    private final SocialProperties.Provider config;
+ 
+     public NaverTokenVerifier(RestClient restClient, SocialProperties.Provider config) {
+         this.restClient = restClient;
++        this.config = config;
+         // config 는 향후 확장(서명검증 등)을 위해 보존하나 현재 access-token 흐름에선 미사용.
+     }
+ 
+@@ -27,7 +29,7 @@ public class NaverTokenVerifier implements SocialVerifier {
+         }
+         try {
+             JsonNode body = restClient.get()
+-                    .uri(USERINFO_URL)
++                    .uri(SocialProperties.Provider.orDefault(config.getUserinfoUrl(), USERINFO_URL))
+                     .header(HttpHeaders.AUTHORIZATION, "Bearer " + providerToken)
+                     .retrieve()
+                     .body(JsonNode.class);
+diff --git a/src/main/java/com/tainted/authuser/social/SocialProperties.java b/src/main/java/com/tainted/authuser/social/SocialProperties.java
+index 1756d5f..7aa0e14 100644
+--- a/src/main/java/com/tainted/authuser/social/SocialProperties.java
++++ b/src/main/java/com/tainted/authuser/social/SocialProperties.java
+@@ -35,6 +35,9 @@ public class SocialProperties {
+         private String clientId = "";
+         private String clientSecret = "";
+         private String redirectUri = "";
++        /** 외부 호출 주소. 비어 있으면 provider 의 기본 주소를 쓴다(테스트 대역으로 돌릴 때 설정). */
++        private String tokenUrl = "";
++        private String userinfoUrl = "";
+ 
+         public String getMode() { return mode; }
+         public void setMode(String mode) { this.mode = mode; }
+@@ -44,5 +47,14 @@ public class SocialProperties {
+         public void setClientSecret(String clientSecret) { this.clientSecret = clientSecret; }
+         public String getRedirectUri() { return redirectUri; }
+         public void setRedirectUri(String redirectUri) { this.redirectUri = redirectUri; }
++        public String getTokenUrl() { return tokenUrl; }
++        public void setTokenUrl(String tokenUrl) { this.tokenUrl = tokenUrl; }
++        public String getUserinfoUrl() { return userinfoUrl; }
++        public void setUserinfoUrl(String userinfoUrl) { this.userinfoUrl = userinfoUrl; }
++
++        /** 설정된 주소가 있으면 그것을, 없으면 기본 주소를 돌려준다. */
++        public static String orDefault(String configured, String fallback) {
++            return configured == null || configured.isBlank() ? fallback : configured;
++        }
+     }
+ }
+diff --git a/src/main/resources/application.yml b/src/main/resources/application.yml
+index 595dc8b..47e239c 100644
+--- a/src/main/resources/application.yml
++++ b/src/main/resources/application.yml
+@@ -32,10 +32,13 @@ social:
+     client-id: ${SOCIAL_KAKAO_CLIENT_ID:}
+     client-secret: ${SOCIAL_KAKAO_CLIENT_SECRET:}
+     redirect-uri: ${SOCIAL_KAKAO_REDIRECT_URI:}
++    token-url: ${SOCIAL_KAKAO_TOKEN_URL:}        # 비우면 https://kauth.kakao.com/oauth/token
++    userinfo-url: ${SOCIAL_KAKAO_USERINFO_URL:}  # 비우면 https://kapi.kakao.com/v2/user/me
+   naver:
+     mode: ${SOCIAL_NAVER_MODE:mock}            # access token + nid/me 인트로스펙션
+     client-id: ${SOCIAL_NAVER_CLIENT_ID:}
+     client-secret: ${SOCIAL_NAVER_CLIENT_SECRET:}
++    userinfo-url: ${SOCIAL_NAVER_USERINFO_URL:}  # 비우면 https://openapi.naver.com/v1/nid/me
+ management:
+   endpoints:
+     web:

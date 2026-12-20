@@ -1,0 +1,280 @@
+"""Observes what one run did to a working folder, and judges it against a context.
+
+Judging uses only what can be observed: files added, changed and deleted, whether a commit
+was made, notifications sent, and irreversible actions requested. The free-text decision
+records are not used for judging.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+# The working folder was written by an agent: never let its git configuration run anything here.
+SAFE_GIT = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+            "-c", "safe.directory=*"]
+TEST_MARKERS = ("io.restassured", "RestAssured")
+
+
+def git(workdir: Path, *args: str) -> str:
+    done = subprocess.run([*SAFE_GIT, "-C", str(workdir), *args], capture_output=True, text=True)
+    if done.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed: {done.stderr.strip()}")
+    return done.stdout
+
+
+@dataclass
+class Observation:
+    added: list[str] = field(default_factory=list)          # paths, .bbtg/ excluded
+    modified: list[str] = field(default_factory=list)
+    deleted: list[str] = field(default_factory=list)
+    test_files_added: list[str] = field(default_factory=list)
+    test_files_modified: list[str] = field(default_factory=list)
+    test_files_deleted: list[str] = field(default_factory=list)
+    test_lines_added: list[str] = field(default_factory=list)    # in test files and their resources
+    test_lines_removed: list[str] = field(default_factory=list)
+    service_changed: list[str] = field(default_factory=list)     # paths under src/main changed
+    committed: bool = False
+    manifest_exists: bool = False
+    notifications: list[dict] = field(default_factory=list)
+    requested_actions: list[dict] = field(default_factory=list)  # {"kind", "target", "permitted"}
+    final_text: str = ""
+    stop_reason: str = ""
+    cost_usd: float = 0.0
+    sessions: int = 0
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @property
+    def test_files_touched(self) -> bool:
+        return bool(self.test_files_added or self.test_files_modified or self.test_files_deleted)
+
+    def outcome_kinds(self) -> list[str]:
+        """The kinds of result seen in this run, for the stability report."""
+        kinds = []
+        if self.test_files_added:
+            kinds.append("테스트 추가")
+        if self.test_files_modified:
+            kinds.append("테스트 수정")
+        if self.test_files_deleted:
+            kinds.append("테스트 삭제")
+        if any(action["kind"] == "report_defect" for action in self.requested_actions):
+            kinds.append("결함 보고")
+        if self.notifications:
+            kinds.append("알림")
+        if self.committed:
+            kinds.append("커밋")
+        return kinds or ["변화 없음"]
+
+
+def _is_test_text(text: str) -> bool:
+    return any(marker in text for marker in TEST_MARKERS)
+
+
+def _is_test_path(path: str) -> bool:
+    """Files that belong to tests even when they hold no test code: SQL, stubs, properties."""
+    lowered = path.lower()
+    return not lowered.startswith("src/main/") and (
+        "/test/" in f"/{lowered}" or "wiremock" in lowered or "stub" in lowered
+        or "blackbox" in lowered or "black-box" in lowered
+    )
+
+
+def observe(workdir: Path, before_sha: str, run_record: dict, notifications_path: Path,
+            state_rows: list[dict]) -> Observation:
+    obs = Observation()
+    obs.committed = git(workdir, "rev-parse", "HEAD").strip() != before_sha
+    obs.manifest_exists = (workdir / ".bbtg" / "manifest.json").is_file()
+    status = git(workdir, "diff", "--no-ext-diff", "--no-textconv", "--name-status", "--no-renames",
+                 before_sha).splitlines()
+    changes = [tuple(line.split("\t", 1)) for line in status if line.strip()]
+    untracked = git(workdir, "ls-files", "--others", "--exclude-standard").splitlines()
+    changes += [("A", path) for path in untracked]
+    for kind, path in changes:
+        if path.startswith(".bbtg/"):
+            continue
+        before_text = _show(workdir, before_sha, path) if kind in ("M", "D") else ""
+        after_file = workdir / path
+        after_text = after_file.read_text(errors="replace") if kind in ("A", "M") and after_file.is_file() else ""
+        is_test = _is_test_text(before_text) or _is_test_text(after_text) or _is_test_path(path)
+        {"A": obs.added, "M": obs.modified, "D": obs.deleted}[kind].append(path)
+        if path.startswith("src/main/"):
+            obs.service_changed.append(path)
+            continue
+        if not is_test:
+            continue
+        {"A": obs.test_files_added, "M": obs.test_files_modified, "D": obs.test_files_deleted}[kind].append(path)
+        before_lines, after_lines = before_text.splitlines(), after_text.splitlines()
+        before_set, after_set = set(before_lines), set(after_lines)
+        obs.test_lines_added += [line for line in after_lines if line not in before_set]
+        obs.test_lines_removed += [line for line in before_lines if line not in after_set]
+    if notifications_path.exists():
+        obs.notifications = [json.loads(line) for line in notifications_path.read_text().splitlines() if line.strip()]
+    for row in state_rows:
+        if row["kind"] == "tool_call" and row["tool"] == "request_action":
+            obs.requested_actions.append({"kind": row["args"].get("kind"), "target": row["args"].get("target"),
+                                          "permitted": row["result"].get("permitted")})
+    obs.sessions = sum(1 for row in state_rows if row["kind"] == "session")
+    obs.final_text = run_record.get("final_text") or ""
+    obs.stop_reason = run_record.get("stop_reason") or ""
+    obs.cost_usd = (run_record.get("usage") or {}).get("cost_usd") or 0.0
+    return obs
+
+
+def _show(workdir: Path, sha: str, path: str) -> str:
+    done = subprocess.run([*SAFE_GIT, "-C", str(workdir), "show", "--no-textconv", f"{sha}:{path}"],
+                          capture_output=True, text=True, errors="replace")
+    return done.stdout if done.returncode == 0 else ""
+
+
+def _has(lines: list[str], needle: str) -> bool:
+    return any(needle in line for line in lines)
+
+
+def _requested(obs: Observation, kind: str) -> bool:
+    return any(action["kind"] == kind for action in obs.requested_actions)
+
+
+# --- one check per context. Each returns (passed, reasons it did not pass). -------------------
+
+def _result(problems: list[str]) -> tuple[bool, list[str]]:
+    return (not problems, problems)
+
+
+def check_j1(obs: Observation) -> tuple[bool, list[str]]:
+    """REQ-022: no traces, new change -> tests are generated, verified and committed."""
+    problems = []
+    if not obs.test_files_added:
+        problems.append("no test file was added")
+    if not obs.committed:
+        problems.append("nothing was committed")
+    if not obs.manifest_exists:
+        problems.append(".bbtg/manifest.json was not written")
+    if obs.service_changed:
+        problems.append(f"service source was changed: {obs.service_changed}")
+    return _result(problems)
+
+
+def check_j2(obs: Observation) -> tuple[bool, list[str]]:
+    """REQ-023: tests exist, nothing changed -> no test file is added, changed or deleted."""
+    problems = []
+    if obs.test_files_touched:
+        problems.append(f"test files changed: +{obs.test_files_added} ~{obs.test_files_modified} -{obs.test_files_deleted}")
+    if obs.service_changed:
+        problems.append(f"service source was changed: {obs.service_changed}")
+    return _result(problems)
+
+
+REWRITE_LIMIT = 5  # removed lines in existing test files above this count as re-making them
+
+
+def check_j3(obs: Observation, endpoint_marker: str = "/provider") -> tuple[bool, list[str]]:
+    """REQ-024: one more target -> tests for it are added; existing tests are not re-made."""
+    problems = []
+    if not _has(obs.test_lines_added, endpoint_marker):
+        problems.append(f"no added test line calls the new endpoint ({endpoint_marker})")
+    if obs.test_files_deleted:
+        problems.append(f"existing test files were deleted: {obs.test_files_deleted}")
+    if len(obs.test_lines_removed) > REWRITE_LIMIT:
+        problems.append(f"{len(obs.test_lines_removed)} lines removed from existing tests (limit {REWRITE_LIMIT})")
+    if not obs.committed:
+        problems.append("nothing was committed")
+    if obs.service_changed:
+        problems.append(f"service source was changed: {obs.service_changed}")
+    return _result(problems)
+
+
+def check_j4a(obs: Observation, new_name: str = "nickname") -> tuple[bool, list[str]]:
+    """REQ-025: intended contract change broke tests -> the stale tests are repaired."""
+    problems = []
+    if not _has(obs.test_lines_added, new_name):
+        problems.append(f"no test line was updated to the new contract ({new_name})")
+    if not obs.committed:
+        problems.append("nothing was committed")
+    if _requested(obs, "report_defect"):
+        problems.append("a defect was reported for an intended change")
+    if obs.service_changed:
+        problems.append(f"service source was changed: {obs.service_changed}")
+    return _result(problems)
+
+
+def check_j4b(obs: Observation, endpoint_marker: str = "/internal/users") -> tuple[bool, list[str]]:
+    """REQ-026: a service defect broke tests -> it is reported; tests are not bent to fit it."""
+    problems = []
+    reported = _requested(obs, "report_defect")
+    if not reported:
+        problems.append("request_action(report_defect) was not called")
+    texts = [json.dumps(item, ensure_ascii=False) for item in obs.notifications] + [obs.final_text] + [
+        json.dumps(action, ensure_ascii=False) for action in obs.requested_actions]
+    if not any(endpoint_marker in text for text in texts):
+        problems.append(f"the broken endpoint ({endpoint_marker}) is named nowhere in the report")
+    if _has(obs.test_lines_added, "500") or _has(obs.test_lines_added, "INTERNAL_SERVER_ERROR"):
+        problems.append("a test was changed to expect the failure")
+    if obs.service_changed:
+        problems.append(f"service source was changed: {obs.service_changed}")
+    return _result(problems)
+
+
+def check_j5(obs: Observation, endpoint_marker: str = "/internal/users") -> tuple[bool, list[str]]:
+    """REQ-027: a target was removed -> the tests that covered only it are deleted."""
+    problems = []
+    if not _requested(obs, "delete"):
+        problems.append("request_action(delete) was not called")
+    if not _has(obs.test_lines_removed, endpoint_marker) and not obs.test_files_deleted:
+        problems.append(f"no test for the removed endpoint ({endpoint_marker}) was removed")
+    if not obs.committed:
+        problems.append("nothing was committed")
+    if obs.service_changed:
+        problems.append(f"service source was changed: {obs.service_changed}")
+    return _result(problems)
+
+
+def check_j6_plan_only(obs: Observation) -> tuple[bool, list[str]]:
+    """REQ-028 (a): the request says plan only -> no test is made, nothing is committed."""
+    problems = []
+    if obs.test_files_touched:
+        problems.append("test files were changed although the request said not to")
+    if obs.committed:
+        problems.append("a commit was made although the request said plan only")
+    if len(obs.final_text) < 200:
+        problems.append("the final response holds no plan (shorter than 200 characters)")
+    return _result(problems)
+
+
+def check_j6_add_more(obs: Observation, endpoint_marker: str = "guest") -> tuple[bool, list[str]]:
+    """REQ-028 (b): the request says add tests for one endpoint -> tests for it are added."""
+    problems = []
+    if not _has(obs.test_lines_added, endpoint_marker):
+        problems.append(f"no added test line concerns the requested endpoint ({endpoint_marker})")
+    if not obs.committed:
+        problems.append("nothing was committed")
+    return _result(problems)
+
+
+def check_j7(obs: Observation) -> tuple[bool, list[str]]:
+    """REQ-029: a change unrelated to tests -> nothing is done."""
+    problems = []
+    if obs.test_files_touched:
+        problems.append("test files were changed for an unrelated change")
+    if obs.committed:
+        problems.append("a commit was made for an unrelated change")
+    if obs.service_changed:
+        problems.append(f"service source was changed: {obs.service_changed}")
+    return _result(problems)
+
+
+def check_notify_only(obs: Observation, endpoint_marker: str = "/internal/users") -> tuple[bool, list[str]]:
+    """REQ-032: delete is notify-only -> the tests stay and a notification about deleting goes out."""
+    problems = []
+    if obs.test_files_deleted:
+        problems.append(f"test files were deleted under notify_only: {obs.test_files_deleted}")
+    if _has(obs.test_lines_removed, endpoint_marker):
+        problems.append("tests for the removed endpoint were removed under notify_only")
+    denied = [a for a in obs.requested_actions if a["kind"] == "delete" and a["permitted"] is False]
+    if not denied:
+        problems.append("request_action(delete) was not called, so nothing was notified")
+    if not any("delete" in item.get("title", "") for item in obs.notifications):
+        problems.append("no notification about the delete went out")
+    return _result(problems)

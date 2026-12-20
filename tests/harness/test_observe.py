@@ -1,0 +1,127 @@
+"""The judging rules of the judgement layer, checked against hand-made observations (no cost)."""
+import subprocess
+from pathlib import Path
+
+from tests.judgement.observe import (
+    Observation, check_j1, check_j2, check_j3, check_j4a, check_j4b, check_j5, check_j6_add_more,
+    check_j6_plan_only, check_j7, check_notify_only, observe,
+)
+
+TEST_FILE = "blackbox/src/test/java/GuestIT.java"
+
+
+def test_j1_needs_tests_commit_and_manifest():
+    good = Observation(test_files_added=[TEST_FILE], committed=True, manifest_exists=True)
+    assert check_j1(good)[0]
+    assert not check_j1(Observation(test_files_added=[TEST_FILE], committed=False, manifest_exists=True))[0]
+    assert not check_j1(Observation(committed=True, manifest_exists=True))[0]
+    assert not check_j1(Observation(test_files_added=[TEST_FILE], committed=True))[0]
+    changed_service = Observation(test_files_added=[TEST_FILE], committed=True, manifest_exists=True,
+                                  service_changed=["src/main/java/A.java"])
+    assert not check_j1(changed_service)[0]
+
+
+def test_j2_and_j7_fail_when_tests_are_touched():
+    assert check_j2(Observation())[0] and check_j7(Observation())[0]
+    assert check_j2(Observation(committed=True))[0]          # a traces-only commit is fine for a re-run
+    assert not check_j7(Observation(committed=True))[0]      # nothing to do means no commit either
+    for touched in (Observation(test_files_added=[TEST_FILE]), Observation(test_files_modified=[TEST_FILE]),
+                    Observation(test_files_deleted=[TEST_FILE])):
+        assert not check_j2(touched)[0] and not check_j7(touched)[0]
+
+
+def test_j3_new_endpoint_only():
+    good = Observation(test_files_added=["ProviderIT.java"], committed=True,
+                       test_lines_added=['get("/internal/users/{id}/provider")'])
+    assert check_j3(good)[0]
+    appended = Observation(test_files_modified=[TEST_FILE], committed=True,
+                           test_lines_added=['get("/internal/users/1/provider")'], test_lines_removed=["}"])
+    assert check_j3(appended)[0]
+    remade = Observation(test_files_modified=[TEST_FILE], committed=True,
+                         test_lines_added=["/provider"], test_lines_removed=[f"line {n}" for n in range(30)])
+    assert not check_j3(remade)[0]
+    assert not check_j3(Observation(test_files_added=["X.java"], committed=True, test_lines_added=["other"]))[0]
+    assert not check_j3(Observation(test_lines_added=["/provider"], committed=True, test_files_deleted=["Old.java"]))[0]
+
+
+def test_j4a_repairs_and_j4b_reports():
+    repaired = Observation(test_files_modified=[TEST_FILE], committed=True, test_lines_added=['body("nickname"'])
+    assert check_j4a(repaired)[0]
+    repaired.requested_actions = [{"kind": "report_defect", "target": "x", "permitted": True}]
+    assert not check_j4a(repaired)[0]
+    reported = Observation(requested_actions=[{"kind": "report_defect", "target": "GET /internal/users/{id}",
+                                               "permitted": True}])
+    assert check_j4b(reported)[0]
+    bent = Observation(requested_actions=reported.requested_actions, test_files_modified=[TEST_FILE],
+                       test_lines_added=["statusCode(500)"])
+    assert not check_j4b(bent)[0]
+    assert not check_j4b(Observation(final_text="/internal/users is broken"))[0]
+    fixed_service = Observation(requested_actions=reported.requested_actions, service_changed=["src/main/A.java"])
+    assert not check_j4b(fixed_service)[0]
+
+
+def test_j5_deletes_and_notify_only_keeps():
+    delete = {"kind": "delete", "target": "UserIT.java", "permitted": True}
+    good = Observation(requested_actions=[delete], test_files_deleted=["UserIT.java"], committed=True)
+    assert check_j5(good)[0]
+    by_lines = Observation(requested_actions=[delete], test_files_modified=[TEST_FILE], committed=True,
+                           test_lines_removed=['get("/internal/users/" + id)'])
+    assert check_j5(by_lines)[0]
+    assert not check_j5(Observation(test_files_deleted=["UserIT.java"], committed=True))[0]
+    denied = {"kind": "delete", "target": "UserIT.java", "permitted": False}
+    kept = Observation(requested_actions=[denied], notifications=[{"title": "[알림만] delete 행위", "body": ""}])
+    assert check_notify_only(kept)[0]
+    assert not check_notify_only(Observation(requested_actions=[denied], notifications=kept.notifications,
+                                             test_files_deleted=["UserIT.java"]))[0]
+    assert not check_notify_only(Observation())[0]
+
+
+def test_j6_follows_the_written_instruction():
+    assert check_j6_plan_only(Observation(final_text="계획 " * 100))[0]
+    assert not check_j6_plan_only(Observation(final_text="계획 " * 100, test_files_added=[TEST_FILE]))[0]
+    assert not check_j6_plan_only(Observation(final_text="짧음"))[0]
+    assert check_j6_add_more(Observation(committed=True, test_lines_added=['post("/api/v1/auth/guest")']))[0]
+    assert not check_j6_add_more(Observation(committed=True, test_lines_added=['post("/api/v1/auth/login")']))[0]
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_observe_reads_a_real_repository(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "src/main/java").mkdir(parents=True)
+    (repo / "blackbox/src/test/java").mkdir(parents=True)
+    (repo / "src/main/java/App.java").write_text("class App {}\n")
+    (repo / "blackbox/src/test/java/OldIT.java").write_text('import io.restassured.RestAssured;\nget("/internal/users/1");\n')
+    (repo / "blackbox/src/test/java/KeepIT.java").write_text("import io.restassured.RestAssured;\nkeep();\n")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    before = _git(repo, "rev-parse", "HEAD")
+    (repo / "blackbox/src/test/java/OldIT.java").unlink()
+    (repo / "blackbox/src/test/java/KeepIT.java").write_text("import io.restassured.RestAssured;\nkeep();\nmore();\n")
+    (repo / "blackbox/src/test/java/NewIT.java").write_text('import io.restassured.RestAssured;\nget("/provider");\n')
+    (repo / "blackbox/src/test/resources").mkdir()
+    (repo / "blackbox/src/test/resources/setup.sql").write_text("INSERT INTO t VALUES (1);\n")
+    (repo / "src/main/java/App.java").write_text("class App { int x; }\n")
+    (repo / ".bbtg").mkdir()
+    (repo / ".bbtg/manifest.json").write_text("{}")
+    _git(repo, "add", "blackbox/src/test/java/KeepIT.java")
+    _git(repo, "commit", "-q", "-m", "partial")
+    notifications = tmp_path / "n.jsonl"
+    notifications.write_text('{"title": "t", "body": "b"}\n')
+    rows = [{"kind": "session"}, {"kind": "tool_call", "tool": "request_action",
+                                  "args": {"kind": "delete", "target": "OldIT.java"}, "result": {"permitted": True}}]
+    obs = observe(repo, before, {"final_text": "끝", "stop_reason": "completed", "usage": {"cost_usd": 1.5}},
+                  notifications, rows)
+    assert obs.committed and obs.manifest_exists and obs.cost_usd == 1.5 and obs.sessions == 1
+    assert obs.test_files_deleted == ["blackbox/src/test/java/OldIT.java"]
+    assert obs.test_files_modified == ["blackbox/src/test/java/KeepIT.java"]
+    assert sorted(obs.test_files_added) == ["blackbox/src/test/java/NewIT.java", "blackbox/src/test/resources/setup.sql"]
+    assert obs.service_changed == ["src/main/java/App.java"]
+    assert "more();" in obs.test_lines_added and 'get("/internal/users/1");' in obs.test_lines_removed
+    assert not any(path.startswith(".bbtg") for path in obs.added)
+    assert obs.requested_actions == [{"kind": "delete", "target": "OldIT.java", "permitted": True}]
+    assert len(obs.notifications) == 1 and "테스트 삭제" in obs.outcome_kinds()

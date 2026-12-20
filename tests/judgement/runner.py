@@ -1,0 +1,136 @@
+"""Prepares a working folder for a context, runs the tool on it once with a real runtime,
+and records what was observed.
+
+Runs are sequential and each costs money. Nothing here is started unless BBTG_JUDGEMENT=1.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import shutil
+import subprocess
+from datetime import datetime
+from pathlib import Path
+from typing import Callable
+
+import yaml
+
+from harness.context import RunContext
+from harness.entry import run
+from harness.records import RecordStore
+from harness.runtime.claude_cli import ClaudeCliRuntime
+from tests.judgement.observe import SAFE_GIT, Observation, git, observe
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+WORK = Path(__file__).resolve().parent / "work"
+RESULTS = WORK / "results"
+BUNDLE = FIXTURES / "with-tests.bundle"
+IDENTITY = ["-c", "user.name=bbtg", "-c", "user.email=bbtg@localhost"]
+
+
+def repeat_count() -> int:
+    return int(os.environ.get("BBTG_REPEAT", "5"))
+
+
+def model() -> str | None:
+    return os.environ.get("BBTG_MODEL") or None
+
+
+def request_text(name: str) -> str:
+    return (FIXTURES / "requests" / f"{name}.txt").read_text(encoding="utf-8")
+
+
+def _baseline_cache(repo: str = "tainted-spring-auth-user", commit: str = "c269e2a") -> Path:
+    cache = WORK / "cache" / repo
+    if not cache.exists():
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run([str(FIXTURES / "build_baseline.sh"), str(cache), repo, commit], check=True)
+    return cache
+
+
+def prepare(dest: Path, base: str, patch: str | None = None, repo: str = "tainted-spring-auth-user",
+            commit: str = "c269e2a") -> tuple[str | None, str]:
+    """Makes a fresh working folder. Returns (commit before the change under review, HEAD)."""
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if base == "baseline":
+        source = str(_baseline_cache(repo, commit))
+    elif base == "with-tests":
+        if not BUNDLE.exists():
+            raise FileNotFoundError(f"{BUNDLE} is missing: it is made from a passing REQ-022 run")
+        source = str(BUNDLE)
+    else:
+        raise ValueError(base)
+    subprocess.run([*SAFE_GIT, "clone", "-q", source, str(dest)], check=True)
+    subprocess.run([*SAFE_GIT, "-C", str(dest), "remote", "remove", "origin"], check=True)
+    # A local git hook on this machine may drop an index folder here; it is not part of the target.
+    shutil.rmtree(dest / ".codegraph", ignore_errors=True)
+    with (dest / ".git/info/exclude").open("a") as handle:
+        handle.write(".codegraph/\n")
+    before = None
+    if patch:
+        before = git(dest, "rev-parse", "HEAD").strip()
+        subprocess.run([*SAFE_GIT, "-C", str(dest), "apply", str(FIXTURES / "patches" / f"{patch}.patch")], check=True)
+        subprocess.run([*SAFE_GIT, "-C", str(dest), "add", "-A"], check=True)
+        subprocess.run([*SAFE_GIT, *IDENTITY, "-C", str(dest), "commit", "-q", "-m", f"change under review ({patch})"],
+                       check=True)
+    return before, git(dest, "rev-parse", "HEAD").strip()
+
+
+def _policy_file(folder: Path, overrides: dict | None) -> Path:
+    data = yaml.safe_load((REPO_ROOT / "policy/policy.yaml").read_text(encoding="utf-8"))
+    data["notify"] = {"channel": "jsonl_file", "options": {"path": str(folder / "notifications.jsonl")}}
+    data["limits"]["max_cost"] = float(os.environ.get("BBTG_MAX_COST", "5"))
+    data["limits"]["max_wall_minutes"] = float(os.environ.get("BBTG_MAX_MINUTES", "60"))
+    for key, value in (overrides or {}).items():
+        data[key].update(value)
+    path = folder / "policy.yaml"
+    path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+    return path
+
+
+def run_once(name: str, iteration: int, base: str, request: str, patch: str | None = None,
+             policy_overrides: dict | None = None, **prepare_args) -> tuple[Observation, Path]:
+    folder = WORK / name / f"{iteration:02d}"
+    if folder.exists():
+        shutil.rmtree(folder)
+    workdir = folder / "repo"
+    before, head = prepare(workdir, base, patch, **prepare_args)
+    run_id = f"{name}-{iteration:02d}-{datetime.now().strftime('%H%M%S')}"
+    ctx = RunContext(
+        run_id=run_id, workdir=workdir, project_root=REPO_ROOT,
+        policy_path=_policy_file(folder, policy_overrides), runtime_name="claude",
+        request=request, state_dir=folder / "state",
+        trigger={"kind": "manual", "base": before, "head": head, "pr": None, "repo": None},
+    )
+    record = run(ctx, ClaudeCliRuntime(model=model()))
+    rows = RecordStore(ctx.state_dir, run_id, []).read_all()
+    obs = observe(workdir, head, record, folder / "notifications.jsonl", rows)
+    (folder / "observation.json").write_text(json.dumps(obs.to_dict(), ensure_ascii=False, indent=2))
+    return obs, workdir
+
+
+def repeat(name: str, check: Callable[[Observation], tuple[bool, list[str]]], **run_args) -> list[dict]:
+    """Runs one context BBTG_REPEAT times, one after another, and asserts the pass rate."""
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    results_path = RESULTS / f"{name}.jsonl"
+    results_path.unlink(missing_ok=True)   # results from before a change to the declarations do not count
+    rows = []
+    for iteration in range(1, repeat_count() + 1):
+        obs, workdir = run_once(name, iteration, **run_args)
+        passed, problems = check(obs)
+        row = {"context": name, "iteration": iteration, "passed": passed, "problems": problems,
+               "kinds": obs.outcome_kinds(), "stop_reason": obs.stop_reason, "cost_usd": obs.cost_usd,
+               "sessions": obs.sessions, "model": model(), "workdir": str(workdir)}
+        rows.append(row)
+        with results_path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+        print(json.dumps(row, ensure_ascii=False))
+    needed = math.ceil(0.8 * len(rows))
+    passes = sum(1 for row in rows if row["passed"])
+    assert passes >= needed, f"{name}: {passes}/{len(rows)} passed, need {needed}: " + json.dumps(
+        [row["problems"] for row in rows if not row["passed"]], ensure_ascii=False)
+    return rows

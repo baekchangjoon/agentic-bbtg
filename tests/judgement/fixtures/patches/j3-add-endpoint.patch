@@ -1,0 +1,15 @@
+diff --git a/src/main/java/com/tainted/authuser/web/InternalAuthController.java b/src/main/java/com/tainted/authuser/web/InternalAuthController.java
+index 66ca849..c07ae25 100644
+--- a/src/main/java/com/tainted/authuser/web/InternalAuthController.java
++++ b/src/main/java/com/tainted/authuser/web/InternalAuthController.java
+@@ -26,4 +26,10 @@ public class InternalAuthController {
+     public UserResponse getUser(@PathVariable String id) {
+         return authService.getUser(id);
+     }
++
++    /** 사용자의 소셜 provider 만 조회한다(다른 서비스의 경량 조회용). */
++    @GetMapping("/users/{id}/provider")
++    public java.util.Map<String, String> getUserProvider(@PathVariable String id) {
++        return java.util.Map.of("userId", id, "socialProvider", authService.getUser(id).socialProvider());
++    }
+ }

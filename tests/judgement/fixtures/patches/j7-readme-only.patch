@@ -1,0 +1,11 @@
+diff --git a/README.md b/README.md
+index f8ebf8b..93631a5 100644
+--- a/README.md
++++ b/README.md
+@@ -161,3 +161,6 @@ docker run -p 8081:8081 \
+ ## 라이선스
+ 
+ [MIT](LICENSE) © 2026 baekchangjoon
++
++
++문의는 플랫폼 팀 채널로 한다.

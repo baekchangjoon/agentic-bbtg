@@ -1,0 +1,13 @@
+diff --git a/src/main/java/com/tainted/authuser/web/InternalAuthController.java b/src/main/java/com/tainted/authuser/web/InternalAuthController.java
+index 66ca849..d0cc38c 100644
+--- a/src/main/java/com/tainted/authuser/web/InternalAuthController.java
++++ b/src/main/java/com/tainted/authuser/web/InternalAuthController.java
+@@ -22,8 +22,4 @@ public class InternalAuthController {
+         return authService.verify(request.token());
+     }
+ 
+-    @GetMapping("/users/{id}")
+-    public UserResponse getUser(@PathVariable String id) {
+-        return authService.getUser(id);
+-    }
+ }

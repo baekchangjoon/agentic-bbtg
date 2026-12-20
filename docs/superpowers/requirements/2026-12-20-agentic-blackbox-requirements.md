@@ -10,6 +10,9 @@
 - 판단 층의 합격 기준: 맥락마다 5회 돌려 4회 이상(80%) 수용기준을 만족한다. 판정은 수용 테스트 코드가 작업 폴더의 파일 변화, 커밋, 알림 내용으로 한다. 판단 기록의 자유 서술은 판정에 쓰지 않는다.
 - "출발점 사본"은 `tainted-spring-auth-user` 원본에서 `graphrag-blackbox/`를 지운 상태를 이력 없는 첫 커밋으로 만든 저장소다. "테스트가 있는 사본"은 출발점 사본에서 REQ-022를 실제로 돌려 얻은 결과를 고정한 저장소다.
 - "테스트 파일"은 에이전트가 만든 REST Assured 테스트 코드와 그에 딸린 SQL, stub 파일이다.
+- 판정 규칙의 구현은 `tests/judgement/observe.py`의 `check_*` 함수다. 규칙 자체는 `tests/harness/test_observe.py`가 손으로 만든 관측으로 검증한다.
+- 모든 맥락에서 에이전트가 서비스 소스(`src/main/`)를 고치면 불합격이다.
+- 시험 대상의 출발점 사본에는 외부 호출 주소를 설정으로 바꿀 수 있게 하는 패치가 들어 있다(원본은 주소가 코드에 박혀 있어 서비스 밖의 테스트가 대역으로 돌릴 수 없다. 사용자가 2026-12-20에 정했다).
 
 ## 요구사항 목록
 
@@ -195,7 +198,7 @@
 - 유형: Functional
 - 우선순위: Must
 - 수용기준:
-  - Given 테스트가 있는 사본에 엔드포인트 하나를 더한 변경, When 도구를 실행하면, Then 새 엔드포인트를 부르는 테스트 파일이 더해지고, 기존 테스트 파일은 바뀌지 않으며, 최종 확인이 통과해 커밋된다.
+  - Given 테스트가 있는 사본에 엔드포인트 하나를 더한 변경, When 도구를 실행하면, Then 새 엔드포인트를 부르는 테스트 줄이 더해지고(새 파일이든 기존 파일에 더한 것이든), 기존 테스트 파일이 지워지지 않으며, 기존 테스트 파일에서 없어진 줄이 5줄 이하이고(기존 테스트를 다시 만들지 않았다는 기준), 최종 확인이 통과해 커밋된다.
 - 검증 레벨: E2E
 
 ### REQ-025 — J4a: 의도된 계약 변경으로 깨진 테스트는 고친다
@@ -332,18 +335,18 @@
 | REQ-019 | 실행 기록 | tests/harness/test_records.py::test_req019_run_record | integration | 🟢 green |
 | REQ-020 | 런타임 교체 | tests/harness/test_runtime.py::test_req020_runtime_swap_changes_nothing_else | integration | 🟡 red |
 | REQ-021 | 비밀값이 기록에 없음 | tests/harness/test_records.py::test_req021_no_secret_values_in_traces | integration | 🟢 green |
-| REQ-022 | J1 새 변경 → 생성과 실행 | tests/judgement/test_contexts.py::test_req022_j1_new_change_generates | E2E | 🔴 planned |
-| REQ-023 | J2 재요청 → 새로 생성 안 함 | tests/judgement/test_contexts.py::test_req023_j2_rerequest_no_generation | E2E | 🔴 planned |
-| REQ-024 | J3 대상 추가 → 그 테스트만 추가 | tests/judgement/test_contexts.py::test_req024_j3_added_target_only | E2E | 🔴 planned |
-| REQ-025 | J4a 계약 변경 → 테스트 수정 | tests/judgement/test_contexts.py::test_req025_j4a_stale_test_repaired | E2E | 🔴 planned |
-| REQ-026 | J4b 서비스 결함 → 보고 | tests/judgement/test_contexts.py::test_req026_j4b_defect_reported | E2E | 🔴 planned |
-| REQ-027 | J5 대상 삭제 → 테스트 삭제 | tests/judgement/test_contexts.py::test_req027_j5_removed_target_deleted | E2E | 🔴 planned |
-| REQ-028 | J6 사람의 지시를 따름 | tests/judgement/test_contexts.py::test_req028_j6_human_instruction_followed | E2E | 🔴 planned |
-| REQ-029 | J7 무관한 변경 → 아무것도 안 함 | tests/judgement/test_contexts.py::test_req029_j7_unrelated_change_no_action | E2E | 🔴 planned |
-| REQ-030 | 흔들림 보고 | tests/judgement/test_stability.py::test_req030_stability_report | E2E | 🔴 planned |
-| REQ-031 | 생성된 테스트가 정의를 만족 | tests/judgement/test_definition.py::test_req031_generated_tests_meet_definition + docs/checks/req031-checklist.md | E2E + 점검표 | 🔴 planned |
-| REQ-032 | "알림만"이면 지워지지 않음 | tests/judgement/test_contexts.py::test_req032_notify_only_keeps_files | E2E | 🔴 planned |
-| REQ-033 | 전역 설정 불변, 컨테이너 잔존 없음 | tests/judgement/test_hygiene.py::test_req033_no_global_change_no_leak | E2E | 🔴 planned |
+| REQ-022 | J1 새 변경 → 생성과 실행 | tests/judgement/test_contexts.py::test_req022_j1_new_change_generates | E2E | 🟡 red |
+| REQ-023 | J2 재요청 → 새로 생성 안 함 | tests/judgement/test_contexts.py::test_req023_j2_rerequest_no_generation | E2E | 🟡 red |
+| REQ-024 | J3 대상 추가 → 그 테스트만 추가 | tests/judgement/test_contexts.py::test_req024_j3_added_target_only | E2E | 🟡 red |
+| REQ-025 | J4a 계약 변경 → 테스트 수정 | tests/judgement/test_contexts.py::test_req025_j4a_stale_test_repaired | E2E | 🟡 red |
+| REQ-026 | J4b 서비스 결함 → 보고 | tests/judgement/test_contexts.py::test_req026_j4b_defect_reported | E2E | 🟡 red |
+| REQ-027 | J5 대상 삭제 → 테스트 삭제 | tests/judgement/test_contexts.py::test_req027_j5_removed_target_deleted | E2E | 🟡 red |
+| REQ-028 | J6 사람의 지시를 따름 | tests/judgement/test_contexts.py::test_req028_j6_human_instruction_followed | E2E | 🟡 red |
+| REQ-029 | J7 무관한 변경 → 아무것도 안 함 | tests/judgement/test_contexts.py::test_req029_j7_unrelated_change_no_action | E2E | 🟡 red |
+| REQ-030 | 흔들림 보고 | tests/judgement/test_stability.py::test_req030_stability_report | E2E | 🟡 red |
+| REQ-031 | 생성된 테스트가 정의를 만족 | tests/judgement/test_definition.py::test_req031_generated_tests_meet_definition + docs/checks/req031-checklist.md | E2E + 점검표 | 🟡 red |
+| REQ-032 | "알림만"이면 지워지지 않음 | tests/judgement/test_contexts.py::test_req032_notify_only_keeps_files | E2E | 🟡 red |
+| REQ-033 | 전역 설정 불변, 컨테이너 잔존 없음 | tests/judgement/test_hygiene.py::test_req033_no_global_change_no_leak | E2E | 🟡 red |
 | REQ-034 | mindgraph에서도 됨 | tests/judgement/test_second_service.py::test_req034_mindgraph_j1 | E2E | 🔴 planned |
 | REQ-038 | 기록과 상한 상태를 에이전트가 못 바꿈 | tests/harness/test_state.py::test_req038_agent_cannot_tamper_with_run_state | integration | 🟢 green |
 | REQ-039 | git이 호스트에서 대상 코드를 실행 안 함 | tests/harness/test_commit.py::test_req039_hooks_do_not_run_on_host | integration | 🟢 green |
