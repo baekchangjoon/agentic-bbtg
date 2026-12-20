@@ -62,6 +62,25 @@ def build_system_prompt(ctx: RunContext, policy, extra: str = "") -> str:
     return "\n\n".join(part.strip() for part in parts) + "\n"
 
 
+def build_sub_prompt(ctx: RunContext, policy, module_body: str | None) -> str:
+    """What a delegated session starts from: the module's declaration and the shared context."""
+    agent_dir = ctx.project_root / "agent"
+    parts = []
+    if module_body:
+        parts.append(module_body)
+    shared = agent_dir / "context" / "subagent.md"
+    if shared.exists():
+        parts.append(shared.read_text(encoding="utf-8"))
+    parts.append((agent_dir / "context" / "test-definition.md").read_text(encoding="utf-8"))
+    if policy.format_rules:
+        rules = "\n".join(f"- {rule}" for rule in policy.format_rules)
+        parts.append("# 형식 규칙 (정책이 정한 것)\n\n" + rules)
+    parts.append("# 정책 요약\n\n" + policy.summary())
+    parts.append(f"# 작업 폴더\n\n- 호스트 경로: {ctx.workdir}\n"
+                 "- 파일 도구의 경로는 이 폴더 기준 상대 경로다. 컨테이너 안에서는 /work 다.")
+    return "\n\n".join(part.strip() for part in parts) + "\n"
+
+
 def build_first_message(ctx: RunContext, policy, modules: list) -> str:
     """Hands over the request as written, plus where things are. It interprets nothing."""
     trigger = ctx.trigger or {}

@@ -70,6 +70,9 @@ class RecordStore:
     def append_session(self, agent: AgentRef, role_hint: str | None, usage: dict | None) -> str:
         return self._append("session", agent, {"role_hint": role_hint, "usage": usage})
 
+    def append_session_end(self, agent: AgentRef, usage: dict | None, stop_reason: str) -> str:
+        return self._append("session_end", agent, {"usage": usage, "stop_reason": stop_reason})
+
     def write_run(self, record: dict) -> dict:
         """Writes the run record and returns it as written (secrets masked)."""
         self.run_path.parent.mkdir(parents=True, exist_ok=True)

@@ -1,6 +1,7 @@
 """Starts one run and closes it. Gathers the request and context; decides nothing."""
 from __future__ import annotations
 
+from harness.limits import read_stop, stop_path, total_usage
 from harness.context import MAIN_AGENT, RunContext, build_first_message, build_system_prompt
 from harness.modules import list_modules
 from harness.policy import load_policy
@@ -26,6 +27,11 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
         stop_reason, error = "error", f"{type(failure).__name__}: {failure}"
     finally:
         Sandbox.remove_for_run(ctx.run_id)
+    records.append_session_end(MAIN_AGENT, usage, stop_reason)
+    limit_reason = read_stop(ctx.workdir, ctx.run_id)
+    if limit_reason:
+        stop_reason = limit_reason
+        stop_path(ctx.workdir, ctx.run_id).unlink()
     record = {
         "request": ctx.request,
         "trigger": ctx.trigger,
@@ -33,7 +39,7 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
         "started_at": started_at,
         "ended_at": now_iso(),
         "stop_reason": stop_reason,
-        "usage": usage,
+        "usage": total_usage(records.read_all()),
         "final_text": final_text,
         "error": error,
     }

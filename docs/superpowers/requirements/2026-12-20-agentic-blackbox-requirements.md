@@ -295,8 +295,8 @@
 | REQ-002 | 테스트 정의와 형식 규칙 전달 | tests/harness/test_entry.py::test_req002_context_has_definition_and_format_rules | integration | 🟢 green |
 | REQ-003 | 모듈 추가에 코드 수정 없음 | tests/harness/test_modules.py::test_req003_new_module_listed | integration | 🟢 green |
 | REQ-004 | 모듈이 서로를 참조하지 않음 | tests/harness/test_modules.py::test_req004_modules_independent_and_declarative | static | 🔴 planned |
-| REQ-005 | inline 위임 | tests/harness/test_delegate.py::test_req005_inline_returns_module_body | integration | 🔴 planned |
-| REQ-006 | session 위임 | tests/harness/test_delegate.py::test_req006_session_starts_new_session | integration | 🔴 planned |
+| REQ-005 | inline 위임 | tests/harness/test_delegate.py::test_req005_inline_returns_module_body | integration | 🟢 green |
+| REQ-006 | session 위임 | tests/harness/test_delegate.py::test_req006_session_starts_new_session | integration | 🟢 green |
 | REQ-007 | 작업 폴더 밖 거부 | tests/harness/test_files.py::test_req007_outside_workdir_rejected | integration | 🟢 green |
 | REQ-008 | 기본은 컨테이너 안 실행 | tests/harness/test_command.py::test_req008_runs_in_container_host_denied | integration | 🟢 green |
 | REQ-009 | 호스트 명령은 정책으로 켬 | tests/harness/test_command.py::test_req009_host_allowed_when_enabled | integration | 🟢 green |
@@ -306,9 +306,9 @@
 | REQ-013 | 최종 확인 실패 시 커밋 안 함 | tests/harness/test_commit.py::test_req013_failed_check_blocks_commit | integration | 🔴 planned |
 | REQ-014 | 최종 확인 통과 시 커밋 | tests/harness/test_commit.py::test_req014_passed_check_commits_with_traces | integration | 🔴 planned |
 | REQ-015 | 최종 확인 끄기 | tests/harness/test_commit.py::test_req015_disabled_check_commits_directly | integration | 🔴 planned |
-| REQ-016 | 상한에 닿으면 멈춤 | tests/harness/test_limits.py::test_req016_limit_stops_run_with_reason | integration | 🔴 planned |
+| REQ-016 | 상한에 닿으면 멈춤 | tests/harness/test_limits.py::test_req016_limit_stops_run_with_reason | integration | 🟢 green |
 | REQ-017 | 판단 기록 저장 | tests/harness/test_records.py::test_req017_decision_record_fields | integration | 🟢 green |
-| REQ-018 | 판단의 나무 복원 | tests/harness/test_records.py::test_req018_tree_reconstructible | integration | 🔴 planned |
+| REQ-018 | 판단의 나무 복원 | tests/harness/test_records.py::test_req018_tree_reconstructible | integration | 🟢 green |
 | REQ-019 | 실행 기록 | tests/harness/test_records.py::test_req019_run_record | integration | 🟢 green |
 | REQ-020 | 런타임 교체 | tests/harness/test_runtime.py::test_req020_runtime_swap_changes_nothing_else | integration | 🟡 red |
 | REQ-021 | 비밀값이 기록에 없음 | tests/harness/test_records.py::test_req021_no_secret_values_in_traces | integration | 🟡 red |
@@ -329,7 +329,7 @@
 | REQ-036 | kiro, agy, openai 어댑터 | — | — | 🔵 out-of-scope |
 | REQ-037 | PR 이벤트 진입점 | — | — | 🔵 out-of-scope |
 
-Coverage: 8/34 green (23%) — target 100% (대상: Must 33 + 미연기 Should 1) — Won't: 3 (REQ-035, REQ-036, REQ-037)
+Coverage: 12/34 green (35%) — target 100% (대상: Must 33 + 미연기 Should 1) — Won't: 3 (REQ-035, REQ-036, REQ-037)
 
 ## 설계 문서와의 대응
 

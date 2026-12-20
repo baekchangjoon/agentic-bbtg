@@ -4,11 +4,15 @@ Nothing here chooses an action or an order of actions.
 """
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 
-from harness.context import AgentRef, RunContext
+from harness.context import AgentRef, RunContext, build_sub_prompt
+from harness.limits import check_limits, read_stop, write_stop
+from harness.modules import get_module, list_modules
 from harness.policy import Policy, load_policy
 from harness.records import RecordStore
+from harness.runtime.base import SessionSpec
 from harness.sandbox import Sandbox, run_on_host
 from harness.tools.specs import SPEC_BY_NAME, validate_args
 
@@ -41,10 +45,51 @@ class ToolExecutor:
         problem = validate_args(name, args)
         if problem:
             return {"ok": False, "error": problem}
+        reason = read_stop(self.ctx.workdir, self.ctx.run_id) or check_limits(self.policy, self.records)
+        if reason:
+            return self._stopped(reason)
         handler = getattr(self, f"_tool_{name}", None)
         if handler is None:
             return {"ok": False, "error": f"tool {name} is not available"}
         return handler(args)
+
+    def _stopped(self, reason: str) -> dict:
+        write_stop(self.ctx.workdir, self.ctx.run_id, reason)
+        return {"ok": False, "stopped": True, "error": f"run stopped: {reason}"}
+
+    # --- delegation --------------------------------------------------------------
+
+    def _tool_delegate(self, args: dict) -> dict:
+        module = None
+        if args.get("module"):
+            module = get_module(self.ctx.project_root, args["module"])
+            if module is None:
+                names = ", ".join(m.name for m in list_modules(self.ctx.project_root))
+                return {"ok": False, "error": f"no such module: {args['module']}. available: {names}"}
+        if args["mode"] == "inline":
+            if module is None:
+                return {"ok": False, "error": "inline delegation needs a module"}
+            return {"ok": True, "mode": "inline", "module": module.name, "body": module.body}
+        if not args.get("task"):
+            return {"ok": False, "error": "session delegation needs a task"}
+        child = AgentRef(uuid.uuid4().hex[:8], self.agent.agent_id, self.agent.depth + 1)
+        reason = check_limits(self.policy, self.records, new_session_depth=child.depth)
+        if reason:
+            return self._stopped(reason)
+        self.records.append_session(child, module.name if module else None, None)
+        prompt = build_sub_prompt(self.ctx, self.policy, module.body if module else None)
+        spec = SessionSpec(prompt, self.ctx.workdir, child, self.ctx)
+        try:
+            result = self.runtime.start_session(spec).send(args["task"])
+        except Exception as failure:
+            self.records.append_session_end(child, None, "error")
+            return {"ok": False, "agent_id": child.agent_id,
+                    "error": f"delegated session failed: {type(failure).__name__}: {failure}"}
+        self.records.append_session_end(child, result.usage.to_dict(), result.stop_reason)
+        return {"ok": True, "mode": "session", "agent_id": child.agent_id,
+                "final_text": result.final_text, "stop_reason": result.stop_reason}
+
+    # --- records -----------------------------------------------------------------
 
     def _tool_record_decision(self, args: dict) -> dict:
         allowed = SPEC_BY_NAME["record_decision"].input_schema["properties"]
