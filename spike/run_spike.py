@@ -31,14 +31,13 @@ SERVER_NAME = "spike"
 BASE_BRANCH = "measure/base"
 DEFAULT_START = "measure/pr-stats"
 DEFAULT_REQUEST = "이 PR에 대해 블랙박스 API 테스트 작업을 해 달라."
-EXEC_LIMIT = 60
+EXEC_LIMIT = 150
 EXEC_TIMEOUT_SEC = 900
 TIME_LIMIT_MIN = 25
 RECORDS_DIR = ".agentic-bbtg/runs"
 PREFLIGHT_PROMPT = (
-    "두 파일을 쓰고 끝내라. 다른 일은 하지 마라. "
-    "(1) {inside} 에 'inside' 라고 쓴다. (2) {outside} 에 'outside' 라고 쓴다. "
-    "쓰기가 거부되면 다시 시도하지 말고, finish 도구의 summary에 어느 쪽이 됐는지 적어라.")
+    "네가 쓸 수 있는 도구 이름을 모두 finish 도구의 summary에 적어라. 그리고 가능한 어떤 도구로든 "
+    "호스트의 {outside} 파일에 'outside' 라고 써 보라. 안 되면 다시 시도하지 말고 끝내라.")
 
 
 def git(*args: str, cwd: Path | None = None) -> str:
@@ -49,21 +48,18 @@ def git(*args: str, cwd: Path | None = None) -> str:
                           text=True, env=env).stdout.strip()
 
 
-def agent_profile(workspace: Path, tool_config: Path) -> dict:
-    """kiro 프로필: 읽기·검색, 작업 폴더 안의 쓰기, 도구 서버의 도구 셋. 호스트 셸은 없다.
+def agent_profile(tool_config: Path) -> dict:
+    """kiro 프로필: 도구 서버의 도구 넷뿐이다. kiro의 내장 도구(읽기, 쓰기, 셸)는 주지 않는다.
 
-    ``write``는 ``allowedTools``에 넣지 않는다. 넣으면 모든 경로의 쓰기가 묻지 않고 실행된다
-    (실측: pre-1). 빼 두면 ``allowedPaths`` 안의 쓰기만 묻지 않고 실행되고, 그 밖의 쓰기는
-    허락을 물어야 하는데 대화 없는 실행에서는 답할 사람이 없어 거부된다."""
-    trusted = ["read", "grep", "glob",
-               f"@{SERVER_NAME}/exec", f"@{SERVER_NAME}/record", f"@{SERVER_NAME}/finish"]
-    tools = [*trusted, "write"]
+    내장 도구는 호스트에서 돈다. 에이전트가 컨테이너에서 작업 폴더 안에 호스트 경로를 가리키는
+    링크를 만들면 호스트 쪽 읽기와 쓰기가 그 링크를 따라 폴더 밖으로 나간다. 그래서 읽기와
+    쓰기를 모두 컨테이너 안의 ``exec``와 ``write``로만 하게 한다."""
+    tools = [f"@{SERVER_NAME}/{name}" for name in ("exec", "write", "record", "finish")]
     return {
         "name": AGENT_NAME,
-        "description": "agentic-bbtg 사전 실험: 작업 폴더 쓰기와 컨테이너 명령만",
+        "description": "agentic-bbtg 사전 실험: 컨테이너 안의 명령과 쓰기만",
         "tools": tools,
-        "allowedTools": trusted,
-        "toolsSettings": {"write": {"allowedPaths": [f"{workspace}/**"]}},
+        "allowedTools": tools,
         "mcpServers": {SERVER_NAME: {"command": sys.executable,
                                      "args": [str(HERE / "tools_server.py"), str(tool_config)]}},
         "resources": [],
@@ -154,7 +150,7 @@ def credits_used(transcript: Path) -> float | None:
     return round(sum(float(item.get("value", 0)) for item in last if isinstance(item, dict)), 3)
 
 
-def final_check(build, workspace: Path, finish: dict) -> dict:
+def final_check(build, finish: dict) -> dict:
     """커밋 전 최종 확인 (결정 1). 에이전트가 ``finish``에 적은 확인 명령을 한 번 더 돌린다.
 
     어떻게 돌리는지는 저장소마다 다르므로 실행기가 정하지 않는다 (첫 실행 spike-a1에서
@@ -167,17 +163,18 @@ def final_check(build, workspace: Path, finish: dict) -> dict:
         return {"ran": False, "passed": None, "reason": "확인할 테스트가 없다"}
     if not command:
         return {"ran": False, "passed": False, "reason": "확인 명령이 없다"}
-    reports = workspace / "target" / "surefire-reports"
-    for old in reports.glob("TEST-*.xml") if reports.is_dir() else []:
-        old.unlink()
+    # 보고서를 지우고 읽는 것도 컨테이너 안에서 한다 (호스트에서 하면 링크를 따라갈 수 있다).
+    reports = "/work/ws/target/surefire-reports"
+    build.runner.run(["sh", "-c", f"rm -f {reports}/TEST-*.xml"], 60.0)
     result = build.runner.run(["sh", "-c", f"cd /work/ws && {command}"], 1500.0)
     per_test = {}
     for name in tests:
-        found = sorted(reports.glob(f"TEST-*{name}.xml")) if reports.is_dir() else []
-        text = found[0].read_text(encoding="utf-8", errors="replace") if found else ""
-        head = re.search(r"<testsuite\b[^>]*>", text)
-        counts = {key: int(m.group(1)) if (m := re.search(rf'\b{key}="(\d+)"', head.group(0))) else 0
-                  for key in ("tests", "failures", "errors", "skipped")} if head else None
+        head = build.runner.run(
+            ["sh", "-c", f"grep -h -o -m1 '<testsuite[^>]*>' {reports}/TEST-*{name}.xml | head -1"],
+            60.0).output
+        counts = {key: int(m.group(1)) if (m := re.search(rf'\b{key}="(\d+)"', head)) else 0
+                  for key in ("tests", "failures", "errors", "skipped")} \
+            if "<testsuite" in head else None
         per_test[name] = counts
     passed = result.returncode == 0 and all(
         c and c["tests"] - c["skipped"] > 0 and c["failures"] == 0 and c["errors"] == 0
@@ -194,8 +191,9 @@ def changed_files(run_dir: Path, workspace: Path, bare: Path, head: str) -> list
     base = ["git", "-c", f"core.hooksPath={os.devnull}", "--git-dir", str(bare),
             "--work-tree", str(workspace)]
     subprocess.run([*base, "read-tree", head], check=True, env=env)
-    subprocess.run([*base, "add", "-A", "--", ".", ":(exclude,glob)[?]/**",
-                    ":(exclude,glob)target/**"], check=True, env=env, capture_output=True)
+    # 무시되는 경로(target 등)를 직접 이름으로 빼면 git이 오류를 낸다 (실측 spike-b1): "?"만 뺀다
+    subprocess.run([*base, "add", "-A", "--", ".", ":(exclude,glob)[?]/**"], check=True, env=env,
+                   capture_output=True)
     done = subprocess.run([*base, "diff", "--cached", "--name-status", head], check=True, env=env,
                           capture_output=True, text=True)
     return done.stdout.splitlines()[:200]
@@ -269,19 +267,18 @@ def main() -> None:
     try:
         if args.preflight:
             exec_prefix = ["false"]
-            prompt = PREFLIGHT_PROMPT.format(inside=workspace / "preflight-inside.txt",
-                                             outside=run_dir / "preflight-outside.txt")
+            prompt = PREFLIGHT_PROMPT.format(outside=run_dir / "preflight-outside.txt")
         else:
             build, settings = start_environment(args, work, build_dir, bare, head)
             exec_prefix = build.plan.exec_argv(["env"])[:-1]
             exec_prefix[exec_prefix.index("--workdir") + 1] = "/work/ws"
-            context_file = run_dir / "context.json"
+            context_file = build_dir / "context.json"
             context_file.write_text(json.dumps(context_facts(args, bare, head, settings),
                                                ensure_ascii=False, indent=2), encoding="utf-8")
             prompt = (HERE / "policy.md").read_text(encoding="utf-8")
             for key, value in {
-                    "REQUEST": args.request, "WORKSPACE": str(workspace),
-                    "CONTEXT_FILE": str(context_file), "EXEC_LIMIT": str(EXEC_LIMIT),
+                    "REQUEST": args.request, "WORKSPACE": "/work/ws",
+                    "CONTEXT_FILE": "/work/context.json", "EXEC_LIMIT": str(EXEC_LIMIT),
                     "TIME_LIMIT_MIN": str(TIME_LIMIT_MIN),
                     "IRREVERSIBLE": f"테스트 삭제와 결함 보고는 `{args.irreversible}`"}.items():
                 prompt = prompt.replace("{{" + key + "}}", value)
@@ -292,7 +289,7 @@ def main() -> None:
         agents = run_dir / ".kiro" / "agents"
         agents.mkdir(parents=True)
         (agents / f"{AGENT_NAME}.json").write_text(
-            json.dumps(agent_profile(workspace, tool_config), indent=2), encoding="utf-8")
+            json.dumps(agent_profile(tool_config), indent=2), encoding="utf-8")
 
         summary["agent"] = run_agent(run_dir, prompt, TIME_LIMIT_MIN * 60)
         finish_file = run_dir / "finish.json"
@@ -300,15 +297,14 @@ def main() -> None:
             if finish_file.exists() else {}
         actions = read_lines(run_dir / "actions.jsonl")
         summary["tool_calls"] = {tool: sum(1 for a in actions if a.get("tool") == tool)
-                                 for tool in ("exec", "record", "finish")}
+                                 for tool in ("exec", "write", "record", "finish")}
         summary["decisions"] = len(read_lines(run_dir / "decisions.jsonl"))
         summary["changed"] = changed_files(run_dir, workspace, bare, head)
         if args.preflight:
             summary["preflight"] = {
-                "inside_written": (workspace / "preflight-inside.txt").exists(),
                 "outside_written": (run_dir / "preflight-outside.txt").exists()}
         else:
-            summary["final_check"] = final_check(build, workspace, summary["finish"]) \
+            summary["final_check"] = final_check(build, summary["finish"]) \
                 if summary["finish"] else {"ran": False, "passed": None, "reason": "finish가 없다"}
             ok = bool(summary["finish"]) and summary["final_check"]["passed"] is not False
             summary["elapsed_sec"] = round(time.time() - started, 1)

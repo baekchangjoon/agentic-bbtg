@@ -1,8 +1,10 @@
 """사전 실험의 도구 서버: kiro가 띄우는 stdio MCP 서버.
 
-표준 라이브러리만 쓴다. 도구는 셋이고 판단은 하지 않는다.
+표준 라이브러리만 쓴다. 도구는 넷이고 판단은 하지 않는다. 에이전트의 읽기와 쓰기는 모두
+컨테이너 안에서 일어난다 (호스트의 파일 도구는 주지 않는다).
 
 - ``exec``: 빌드 컨테이너에서 셸 명령 한 줄을 실행한다 (``docker exec``).
+- ``write``: 컨테이너 안의 파일 하나를 주어진 내용으로 쓴다.
 - ``record``: 판단 기록 한 건을 ``decisions.jsonl``에 덧붙인다.
 - ``finish``: 끝났음을 ``finish.json``에 적는다.
 
@@ -42,6 +44,19 @@ TOOLS = [
                 "why": {"type": "string", "description": "이 명령을 실행하는 이유 (한 줄)"},
             },
             "required": ["command", "why"],
+        },
+    },
+    {
+        "name": "write",
+        "description": "컨테이너 안의 파일 하나를 주어진 내용 전체로 쓴다 (없으면 만들고 있으면 덮어쓴다). "
+                       "상대 경로는 /work/ws 기준이다. 파일을 읽을 때는 exec 로 cat, grep 등을 쓴다.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "파일 경로"},
+                "content": {"type": "string", "description": "파일 내용 전체"},
+            },
+            "required": ["path", "content"],
         },
     },
     {
@@ -114,6 +129,8 @@ class Tools:
             return text_result({"error": "이미 finish 했다"}, True)
         if name == "exec":
             return self.run_command(arguments)
+        if name == "write":
+            return self.write_file(arguments)
         if name == "record":
             return self.record(arguments)
         if name == "finish":
@@ -146,6 +163,21 @@ class Tools:
         return text_result({"exit_code": code, "seconds": seconds,
                             "output_tail": output[-OUTPUT_CAP:],
                             "exec_left": self.exec_limit - self.exec_count}, code != 0)
+
+    def write_file(self, arguments):
+        path, content = arguments.get("path"), arguments.get("content")
+        if not isinstance(path, str) or not path.strip() or not isinstance(content, str):
+            return text_result({"error": "path 와 content 가 필요하다"}, True)
+        # 내용은 표준 입력으로 넘긴다. 경로는 셸이 풀지 않게 인자로 넘긴다.
+        done = subprocess.run(
+            [*self.exec_prefix[:2], "-i", *self.exec_prefix[2:], "sh", "-c",
+             'mkdir -p "$(dirname "$1")" && cat > "$1"', "write", path],
+            input=content.encode("utf-8"), capture_output=True, timeout=60)
+        self.log("actions.jsonl", {"tool": "write", "path": path[:500], "chars": len(content),
+                                   "exit_code": done.returncode})
+        if done.returncode != 0:
+            return text_result({"error": done.stderr.decode("utf-8", "replace")[-500:]}, True)
+        return text_result({"written": path, "chars": len(content)})
 
     def record(self, arguments):
         missing = [name for name in REASON_FIELDS
