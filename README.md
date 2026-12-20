@@ -20,6 +20,7 @@ Java/Spring REST 서비스의 블랙박스 API 테스트를 에이전트가 맡�
 | [uv](https://docs.astral.sh/uv/) | Python 3.12와 의존성을 관리한다 | 0.11 |
 | claude CLI | 에이전트 런타임이다. 로그인돼 있어야 한다 | 2.1 |
 | git | 대상 저장소의 사본을 다룬다 | |
+| `gh` CLI | 알림을 PR 댓글로 보낼 때만 필요하다. 로그인돼 있어야 한다 | |
 
 ## 설치
 
@@ -48,6 +49,8 @@ uv run bbtg run --workdir /path/to/copy --request "이 저장소의 변경을 �
 ```bash
 git -C /path/to/copy log --stat -3
 ```
+
+기본 알림 통로는 PR 댓글이다. `--pr`과 `--repo`를 주지 않으면 알림은 전송되지 않고, 에이전트는 전송 실패를 결과로 받는다. PR 없이 알림을 받으려면 정책의 `notify.channel`을 `jsonl_file`로 바꾼다.
 
 실제 런타임을 부르므로 실행마다 비용이 든다. 상한을 걸려면 [정책 파일](#정책-파일)의 `limits`를 쓴다.
 
@@ -80,6 +83,8 @@ uv run bbtg run --workdir /path/to/copy --request-file request.txt \
 | `--pr`, `--repo` | PR 번호와 저장소(`OWNER/NAME`). GitHub 댓글 알림에 쓴다 |
 | `--policy` | 정책 파일. 기본은 `policy/policy.yaml` |
 | `--model` | 런타임에 넘길 모델 이름 |
+| `--runtime` | 런타임 이름. 지금은 `claude`뿐이다 |
+| `--project-root` | `agent/`와 `policy/`가 있는 폴더. 기본은 이 저장소 |
 
 ## 정책 파일
 
@@ -128,7 +133,7 @@ secrets:
 |---|---|
 | `.bbtg/manifest.json` | 에이전트가 쓴 요약. 어떤 대상을 어떤 테스트가 다루는지, 테스트를 돌리는 방법, 마지막 결과 |
 | `.bbtg/decisions/<실행 식별자>.jsonl` | 판단 기록과 도구 호출 기록. 한 줄에 하나 |
-| `.bbtg/runs/<실행 식별자>.json` | 요청, 시작과 종료 시각, 종료 사유, 사용량, 최종 응답 |
+| `.bbtg/runs/<실행 식별자>.json` | 요청, 시작과 종료 시각, 종료 사유, 사용량, 최종 응답. 실행 중의 커밋에는 그 시점까지의 내용(종료 사유 `in_progress`)이 들어가고, 끝난 뒤의 내용은 커밋되지 않은 채 작업 폴더에 남는다 |
 
 다음 실행의 에이전트는 이 흔적과 저장소의 테스트, git 이력을 보고 전에 다룬 과제인지 판단한다.
 

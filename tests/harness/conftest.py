@@ -41,6 +41,8 @@ def write_policy(project_root: Path, **overrides) -> None:
             data["format_rules"] = value
         elif key == "secrets":
             data["secrets"] = value
+        elif key == "notify":
+            data["notify"] = value
         elif key == "notify_channel":
             data["notify"]["channel"] = value
         elif key == "final_check_enabled":

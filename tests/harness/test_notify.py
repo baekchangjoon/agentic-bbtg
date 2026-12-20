@@ -76,3 +76,19 @@ def test_file_channel_without_path_is_reported():
 
     result = JsonlFileNotifier({}).send("t", "b", {})
     assert result.ok is False and "path" in result.detail
+
+
+def test_req012_notify_tool_uses_the_channel_named_in_the_policy(make_ctx, fake_runtime, project_root, tmp_path):
+    """Through the tool, not the notifier: the policy picks the channel and the trigger reaches it."""
+    from harness.tools.executor import build_executor
+    from harness.context import MAIN_AGENT
+
+    target = tmp_path / "n.jsonl"
+    write_policy(project_root, notify={"channel": "jsonl_file", "options": {"path": str(target)}})
+    ctx = make_ctx()
+    tools = build_executor(ctx, MAIN_AGENT, fake_runtime([]))
+    out = tools.call("notify", {"title": "제목", "body": "본문"})
+    assert out["ok"] is True
+    row = json.loads(target.read_text().splitlines()[0])
+    assert row["title"] == "제목" and row["context"]["run_id"] == ctx.run_id
+    assert row["context"]["kind"] == ctx.trigger["kind"]

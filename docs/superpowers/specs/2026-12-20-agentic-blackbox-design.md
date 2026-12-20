@@ -2,7 +2,7 @@
 
 - 작성일: 2026-12-20
 - 근거 문서: `BRIEF.md`
-- 상태: 사용자 승인 대기
+- 상태: 사용자 승인(2026-12-20). 구현 중 바뀐 곳은 본문에 날짜와 함께 적었다.
 
 ## 1. 누가 무엇을 정하는가
 
@@ -84,8 +84,10 @@ agentic-bbtg-fresh/
   agent/
     main.md                    메인 에이전트 선언
     context/test-definition.md 다루는 테스트의 정의
+    context/subagent.md        위임받은 세션의 공통 선언
     modules/<이름>/module.md    하위 행위 모듈 선언 (모듈마다 폴더 하나)
   policy/policy.yaml           정책과 설정
+  sandbox/Dockerfile           에이전트의 명령이 실행될 컨테이너 이미지
   harness/                     코드 (진입점, 도구 실행부, 정책 집행, 기록 저장)
     runtime/                   런타임 인터페이스와 어댑터
     notify/                    알림 통로 인터페이스와 구현
@@ -161,7 +163,7 @@ summary: 대상 서비스의 API와 외부 의존을 파악한다
 - 위 두 파일과 상한의 중단 표시는 실행 중에는 작업 폴더 밖(컨테이너에 붙지 않는 실행 상태 폴더)에 둔다. 커밋할 때와 실행이 끝날 때 harness가 작업 폴더의 `.bbtg/`로 옮긴다. 작업 폴더 안에 두면 에이전트가 고치거나 지워 상한을 풀고 기록을 위조할 수 있기 때문이다(2026-12-20 구현 중 반영).
 - git 이력과, 원격이 있으면 PR 이력.
 
-커밋은 작업 폴더(사본)의 현재 브랜치에 한다. harness의 git 명령은 컨테이너 안에서 실행한다. 에이전트가 쓸 수 있는 `.git/hooks`나 git 설정이 호스트에서 실행되지 않게 하기 위해서다(2026-12-20 구현 중 반영). `.bbtg/` 아래의 파일도 같은 커밋에 넣는다. 그래야 다음 실행이 실행 기록을 흔적으로 읽을 수 있다. 원본 저장소로 전달하는 일(push, PR 생성)은 1차 범위 밖이다.
+커밋은 작업 폴더(사본)의 현재 브랜치에 한다. harness의 git 명령은 컨테이너 안에서 실행한다. 에이전트가 쓸 수 있는 `.git/hooks`나 git 설정이 호스트에서 실행되지 않게 하기 위해서다(2026-12-20 구현 중 반영). `.bbtg/` 아래의 파일도 같은 커밋에 넣는다. 그래야 다음 실행이 실행 기록을 흔적으로 읽을 수 있다. 커밋에 들어가는 실행 기록은 그 시점까지의 것이다(요청, 트리거, 시작 시각, 종료 사유 `in_progress`). 종료 시각과 최종 응답이 든 기록은 실행이 끝날 때 작업 폴더에 쓰이고 커밋되지 않은 채 남는다. 원본 저장소로 전달하는 일(push, PR 생성)은 1차 범위 밖이다.
 
 1차 범위의 트리거는 수동 CLI 호출 하나다. PR에서 온 요청은 PR 번호, 저장소, 기준 커밋과 대상 커밋을 인자로 받는 것으로 흉내 낸다. PR 이벤트를 직접 받는 진입점은 나중에 더한다.
 
@@ -178,19 +180,21 @@ actions:               # 행위별 execute 또는 notify_only. 목록에 없는 
   quarantine: execute
   report_defect: execute
 notify:
-  channel: github_comment     # teams, slack, jira는 같은 인터페이스로 나중에 더한다
+  channel: github_comment     # 또는 jsonl_file. teams, slack, jira는 같은 인터페이스로 나중에 더한다
+  options: {}                 # 통로별 설정 (jsonl_file은 path)
 final_check:
   enabled: true
 execution:
-  workdir_write: true
-  container: true
   host_commands: false
+  image: bbtg-sandbox:local
 limits:                # 비우면 제한 없음
   max_cost: null
   max_sessions: null
   max_delegate_depth: null
   max_wall_minutes: null
 format_rules: []       # 선택적 형식 규칙. 에이전트에게 맥락으로 전달된다
+secrets:
+  env_names: []        # 값이 기록과 알림에 남으면 안 되는 환경 변수의 이름
 ```
 
 - `format_rules`는 에이전트에게 주는 규칙이다. 코드가 검사하지 않는다.
@@ -231,10 +235,11 @@ format_rules: []       # 선택적 형식 규칙. 에이전트에게 맥락으�
 ### 4.8 런타임 인터페이스
 
 ```
-Runtime.start_session(system_prompt, tools, workdir, limits) -> Session
+Runtime.start_session(spec) -> Session      # spec: 시스템 프롬프트, 작업 폴더, 에이전트 식별, 실행 맥락
 Session.send(message) -> 결과 (최종 응답, 종료 사유, 사용량)
 ```
 
+- 도구 목록과 상한은 인자로 넘기지 않는다. 어댑터가 `harness/tools/specs.py`의 목록을 읽고, 상한은 도구 실행부가 정책에서 읽는다. 다만 진행 중인 세션의 비용 상한은 어댑터가 런타임의 기능으로 건다(끝난 세션의 비용만 harness가 더할 수 있기 때문이다).
 - 어댑터가 하는 일은 둘이다. 도구 목록을 그 런타임의 방식으로 노출하고, 런타임이 낸 도구 호출을 harness의 도구 실행부로 넘긴다.
 - 에이전트 선언, 모듈, 정책, 도구 실행부는 런타임을 모른다.
 - 1차는 claude CLI 어댑터다. 런타임의 전역 설정을 바꾸지 않도록 실행할 때 필요한 설정을 인자와 작업 폴더 안의 파일로만 준다.

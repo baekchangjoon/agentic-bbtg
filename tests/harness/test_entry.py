@@ -43,3 +43,15 @@ def test_returned_record_has_secrets_masked(make_ctx, fake_runtime, project_root
     write_policy(project_root, secrets={"env_names": ["FAKE_TOKEN"]})
     record = run(make_ctx(request="토큰은 s3cr3t-value"), fake_runtime([lambda t, m: "응답 s3cr3t-value"]))
     assert record["final_text"] == "응답 ***" and record["request"] == "토큰은 ***"
+
+
+def test_req019_run_record_written_by_run(make_ctx, fake_runtime):
+    import json
+
+    ctx = make_ctx(request="요청 본문")
+    run(ctx, fake_runtime([lambda tools, message: "끝"]))
+    data = json.loads((ctx.workdir / ".bbtg/runs" / f"{ctx.run_id}.json").read_text())
+    assert data["request"] == "요청 본문" and data["trigger"] == ctx.trigger
+    assert data["started_at"] and data["ended_at"] and data["started_at"] <= data["ended_at"]
+    assert data["stop_reason"] == "completed" and "cost_usd" in data["usage"]
+    assert data["run_id"] == ctx.run_id

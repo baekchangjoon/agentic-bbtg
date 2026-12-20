@@ -103,3 +103,29 @@ def test_commit_with_only_traces_still_commits(executor):
     assert out["committed"] is True
     files = committed_files(executor.ctx.workdir, out["commit"])
     assert files and all(name.startswith(".bbtg/") for name in files)
+
+
+@pytest.mark.docker
+def test_commit_carries_the_run_record_so_far(make_ctx, fake_runtime):
+    """Design 4.4: the next run reads this run's request from the committed traces."""
+    import json
+
+    from harness.entry import run
+
+    ctx = make_ctx(request="봐 달라")
+    seen = {}
+
+    def main(tools, message):
+        (ctx.workdir / "a.txt").write_text("x")
+        seen["out"] = tools.call("request_commit", {"verify_command": "true", "message": "m"})
+        return "done"
+
+    run(ctx, fake_runtime([main]))
+    sha = seen["out"]["commit"]
+    path = f".bbtg/runs/{ctx.run_id}.json"
+    assert path in committed_files(ctx.workdir, sha)
+    committed = json.loads(git(ctx.workdir, "show", f"{sha}:{path}"))
+    assert committed["request"] == "봐 달라" and committed["stop_reason"] == "in_progress"
+    assert committed["started_at"] and committed["ended_at"] is None
+    final = json.loads((ctx.workdir / path).read_text())
+    assert final["stop_reason"] == "completed" and final["ended_at"]

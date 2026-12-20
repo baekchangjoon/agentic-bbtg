@@ -121,7 +121,10 @@ def validate_args(name: str, args: object) -> str | None:
     if not isinstance(args, dict):
         return "arguments must be an object"
     properties = spec.input_schema["properties"]
-    missing = [key for key in spec.input_schema["required"] if args.get(key) in (None, "")]
+    # An empty string is a value (an empty file); only write_file's content may be empty.
+    may_be_empty = {("write_file", "content")}
+    missing = [key for key in spec.input_schema["required"]
+               if args.get(key) is None or (args.get(key) == "" and (name, key) not in may_be_empty)]
     if missing:
         return "missing required arguments: " + ", ".join(missing)
     for key, value in args.items():

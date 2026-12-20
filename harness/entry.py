@@ -15,6 +15,9 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
     records = RecordStore(ctx.state_dir, ctx.run_id, policy.secret_values())
     started_at = now_iso()
     final_text, error, usage = "", None, None
+    # Written now so that a commit made during the run carries the request as a trace.
+    records.write_run({"request": ctx.request, "trigger": ctx.trigger, "runtime": ctx.runtime_name,
+                       "started_at": started_at, "ended_at": None, "stop_reason": "in_progress"})
     records.append_session(MAIN_AGENT, "main", None)
     try:
         spec = SessionSpec(build_system_prompt(ctx, policy), ctx.workdir, MAIN_AGENT, ctx)

@@ -325,14 +325,14 @@
 | REQ-009 | 호스트 명령은 정책으로 켬 | tests/harness/test_command.py::test_req009_host_allowed_when_enabled | integration | 🟢 green |
 | REQ-010 | 켬이면 허가 | tests/harness/test_actions.py::test_req010_execute_permits_without_notification | integration | 🟢 green |
 | REQ-011 | 끔이면 알림으로 바꿈 | tests/harness/test_actions.py::test_req011_notify_only_sends_and_denies | integration | 🟢 green |
-| REQ-012 | 설정된 통로로 알림 | tests/harness/test_notify.py::test_req012_github_comment_and_pluggable_channel | integration | 🟢 green |
+| REQ-012 | 설정된 통로로 알림 | tests/harness/test_notify.py::test_req012_github_comment_request, test_req012_pluggable_channel, test_req012_notify_tool_uses_the_channel_named_in_the_policy | integration | 🟢 green |
 | REQ-013 | 최종 확인 실패 시 커밋 안 함 | tests/harness/test_commit.py::test_req013_failed_check_blocks_commit | integration | 🟢 green |
 | REQ-014 | 최종 확인 통과 시 커밋 | tests/harness/test_commit.py::test_req014_passed_check_commits_with_traces | integration | 🟢 green |
 | REQ-015 | 최종 확인 끄기 | tests/harness/test_commit.py::test_req015_disabled_check_commits_directly | integration | 🟢 green |
 | REQ-016 | 상한에 닿으면 멈춤 | tests/harness/test_limits.py::test_req016_limit_stops_run_with_reason | integration | 🟢 green |
 | REQ-017 | 판단 기록 저장 | tests/harness/test_records.py::test_req017_decision_record_fields | integration | 🟢 green |
-| REQ-018 | 판단의 나무 복원 | tests/harness/test_records.py::test_req018_tree_reconstructible | integration | 🟢 green |
-| REQ-019 | 실행 기록 | tests/harness/test_records.py::test_req019_run_record | integration | 🟢 green |
+| REQ-018 | 판단의 나무 복원 | tests/harness/test_delegate.py::test_req018_tree_reconstructible | integration | 🟢 green |
+| REQ-019 | 실행 기록 | tests/harness/test_records.py::test_req019_run_record, tests/harness/test_entry.py::test_req019_run_record_written_by_run | integration | 🟢 green |
 | REQ-020 | 런타임 교체 | tests/harness/test_runtime.py::test_req020_runtime_swap_changes_nothing_else | integration | 🟢 green |
 | REQ-021 | 비밀값이 기록에 없음 | tests/harness/test_records.py::test_req021_no_secret_values_in_traces | integration | 🟢 green |
 | REQ-022 | J1 새 변경 → 생성과 실행 | tests/judgement/test_contexts.py::test_req022_j1_new_change_generates | E2E | 🟢 green |
@@ -346,7 +346,7 @@
 | REQ-030 | 흔들림 보고 | tests/judgement/test_stability.py::test_req030_stability_report | E2E | 🟢 green |
 | REQ-031 | 생성된 테스트가 정의를 만족 | tests/judgement/test_definition.py::test_req031_generated_tests_meet_definition + docs/checks/req031-checklist.md | E2E + 점검표 | 🟢 green |
 | REQ-032 | "알림만"이면 지워지지 않음 | tests/judgement/test_contexts.py::test_req032_notify_only_keeps_files | E2E | 🟢 green |
-| REQ-033 | 전역 설정 불변, 컨테이너 잔존 없음 | tests/judgement/test_hygiene.py::test_req033_no_global_change_no_leak | E2E | 🟢 green |
+| REQ-033 | 전역 설정 불변, 컨테이너 잔존 없음 | tests/judgement/test_hygiene.py::test_req033_no_global_change_no_leak, tests/harness/test_command.py::test_req033_container_removed_after_error_and_after_limit_stop | E2E | 🟢 green |
 | REQ-034 | mindgraph에서도 됨 | tests/judgement/test_second_service.py::test_req034_mindgraph_j1 | E2E | 🔴 planned |
 | REQ-038 | 기록과 상한 상태를 에이전트가 못 바꿈 | tests/harness/test_state.py::test_req038_agent_cannot_tamper_with_run_state | integration | 🟢 green |
 | REQ-039 | git이 호스트에서 대상 코드를 실행 안 함 | tests/harness/test_commit.py::test_req039_hooks_do_not_run_on_host | integration | 🟢 green |
@@ -372,3 +372,10 @@ Coverage: 35/36 green (97%) — target 100% (대상: Must 35 + 미연기 Should 
 | 4.10 실행 환경 | REQ-008, REQ-033 |
 | 5.1 결정적 층 H1~H9 | REQ-011, REQ-013, REQ-015, REQ-007~REQ-009, REQ-016, REQ-010, REQ-018, REQ-003, REQ-020 |
 | 5.2 판단 층 J1~J7 | REQ-022~REQ-031, REQ-034 |
+
+## 알려진 공백 (2026-12-20 최종 리뷰에서 확인)
+
+- **위임이 실제 런타임에서 쓰인 적이 없다.** 판단 층 60회 실행에서 에이전트는 `delegate`를 한 번도 부르지 않았다. REQ-005, REQ-006, REQ-009, REQ-018의 🟢는 가짜 런타임으로 확인한 것이다. 실제 런타임에서 별도 세션 위임이 도는지는 확인되지 않았다.
+- **REQ-028 (a)의 "계획이 들어 있다"는 최종 응답이 200자 이상인지로 판정한다.** 내용이 계획인지는 코드로 보지 않는다.
+- **REQ-031의 확인용 명령은 `tests/judgement/fixtures/with-tests.verify.txt`에 옮겨 적은 것이다.** `request_commit` 호출 기록은 그 커밋에 들어가지 않기 때문이다. 값은 번들의 `.bbtg/manifest.json`의 `how_to_run`과 같다.
+- **진행 중인 세션의 비용 상한은 런타임 어댑터가 집행한다.** harness는 끝난 세션의 비용만 더한다. 새 어댑터는 세션 도중의 비용 상한을 스스로 구현해야 한다.

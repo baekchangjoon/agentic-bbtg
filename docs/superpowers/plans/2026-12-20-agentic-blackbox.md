@@ -693,7 +693,7 @@ def test_req004_modules_independent_and_declarative():
 
 ## 완료의 정의
 
-- 추적 매트릭스의 대상 34개(Must 33 + Should 1)가 모두 🟢이고, 각각이 실제 통과한 테스트 이름과 맞는다.
+- 추적 매트릭스의 대상 36개(Must 35 + Should 1. 구현 중 REQ-038, REQ-039가 더해졌다)가 모두 🟢이고, 각각이 실제 통과한 테스트 이름과 맞는다.
 - `uv run pytest tests/harness -q`가 전체 통과한다.
 - 판단 층의 각 맥락이 5회 중 4회 이상 합격했고, 흔들림 보고서가 있다.
 - 실행 뒤 `bbtg-run` 표식의 컨테이너가 남아 있지 않다.

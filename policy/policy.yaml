@@ -17,8 +17,6 @@ final_check:
   enabled: true
 
 execution:
-  workdir_write: true
-  container: true
   host_commands: false      # 호스트에서의 명령 실행. 명시적으로 켜야 한다
   image: bbtg-sandbox:local
 

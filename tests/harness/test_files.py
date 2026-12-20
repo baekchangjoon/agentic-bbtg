@@ -59,3 +59,9 @@ def test_special_files_are_refused_without_blocking(executor):
     assert executor.call("write_file", {"path": "pipe", "content": "x"})["ok"] is False
     (workdir / "a-folder").mkdir()
     assert executor.call("read_file", {"path": "a-folder"})["ok"] is False
+
+
+def test_write_file_accepts_empty_content(executor):
+    out = executor.call("write_file", {"path": "empty.txt", "content": ""})
+    assert out["ok"] is True
+    assert (executor.ctx.workdir / "empty.txt").read_text() == ""

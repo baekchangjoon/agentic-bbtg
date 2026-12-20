@@ -49,3 +49,27 @@ def test_container_removed_on_error_and_interrupt(make_ctx, fake_runtime):
     record = run(ctx, fake_runtime([interrupted]))
     assert record["stop_reason"] == "interrupted"
     assert docker_ps(f"bbtg-run={ctx.run_id}") == []
+
+
+@pytest.mark.docker
+def test_req033_container_removed_after_error_and_after_limit_stop(make_ctx, fake_runtime, project_root):
+    from tests.harness.conftest import write_policy
+
+    def failing(tools, message):
+        assert tools.call("run_command", {"command": "true"})["ok"]
+        raise RuntimeError("boom")
+
+    ctx = make_ctx()
+    assert run(ctx, fake_runtime([failing]))["stop_reason"] == "error"
+    assert docker_ps(f"bbtg-run={ctx.run_id}") == []
+
+    write_policy(project_root, limits={"max_sessions": 1})
+
+    def limited(tools, message):
+        assert tools.call("run_command", {"command": "true"})["ok"]
+        assert tools.call("delegate", {"mode": "session", "task": "x"})["stopped"] is True
+        return "done"
+
+    ctx = make_ctx()
+    assert run(ctx, fake_runtime([limited]))["stop_reason"] == "limit:max_sessions"
+    assert docker_ps(f"bbtg-run={ctx.run_id}") == []
