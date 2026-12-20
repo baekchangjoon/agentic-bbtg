@@ -428,17 +428,17 @@
 | REQ-039 | git이 호스트에서 대상 코드를 실행 안 함 | tests/harness/test_commit.py::test_req039_hooks_do_not_run_on_host | integration | 🟢 green |
 | REQ-040 | 정적 검사의 선언 전달 | tests/harness/test_quality_tools.py::test_req040_check_declaration_reaches_the_agent | static | 🟢 green |
 | REQ-041 | 이미지 안에서 두 검사 도구가 돎 | tests/harness/test_quality_tools.py::test_req041_sandbox_runs_both_checkers_offline | integration | 🟢 green |
-| REQ-042 | 커밋 전에 검사, 차단 지적 없음 | tests/judgement/test_skill_contexts.py::test_req042_tests_are_checked_before_commit | E2E | 🔴 not run |
-| REQ-043 | 스킬 사용과 검사 결과 보고 | tests/judgement/test_skill_contexts.py::test_req043_skill_use_report, tests/harness/test_skill_contexts.py::test_report_lists_contexts_skills_and_checks, tests/harness/test_exposure.py::test_native_skill_passes_a_plugin_and_records_skill_use | E2E + integration | 🔴 not run |
-| REQ-044 | K1 섞인 변경 → 수리와 보고 | 측정: docs/checks/skill-contexts.md (규칙은 tests/harness/test_skill_contexts.py::test_k1_needs_the_repair_and_the_report_together) | E2E (측정) | 🔵 측정만 |
-| REQ-045 | K2 불안정한 테스트 → 격리 또는 수리 | 측정: docs/checks/skill-contexts.md (규칙은 test_k2_accepts_setting_apart_or_changing_and_not_deleting) | E2E (측정) | 🔵 측정만 |
-| REQ-046 | K3 넓은 계약 변경 → 모두 수리 | 측정: docs/checks/skill-contexts.md (규칙은 test_k3_needs_every_part_of_the_new_contract) | E2E (측정) | 🔵 측정만 |
-| REQ-047 | K4 실행하고 알리라는 지시 | 측정: docs/checks/skill-contexts.md (규칙은 test_k4_needs_the_failure_told_and_no_change) | E2E (측정) | 🔵 측정만 |
+| REQ-042 | 커밋 전에 검사, 차단 지적 없음 | tests/judgement/test_skill_contexts.py::test_req042_tests_are_checked_before_commit | E2E | 🔴 failed (2026-12-21: 새 변경 3/3, 테스트 추가 지시 3/3, K3 3/3, K2 2/3. 커밋된 결과의 차단 지적은 12회 모두 0건) |
+| REQ-043 | 스킬 사용과 검사 결과 보고 | tests/judgement/test_skill_contexts.py::test_req043_skill_use_report, tests/harness/test_skill_contexts.py::test_report_lists_contexts_skills_and_checks, tests/harness/test_exposure.py::test_native_skill_passes_a_plugin_and_records_skill_use | E2E + integration | 🟢 green |
+| REQ-044 | K1 섞인 변경 → 수리와 보고 | 측정: docs/checks/skill-contexts.md (규칙은 tests/harness/test_skill_contexts.py::test_k1_needs_the_repair_and_the_report_together) | E2E (측정) | 🔵 측정만 (2026-12-21: 3/3) |
+| REQ-045 | K2 불안정한 테스트 → 격리 또는 수리 | 측정: docs/checks/skill-contexts.md (규칙은 test_k2_accepts_setting_apart_or_changing_and_not_deleting) | E2E (측정) | 🔵 측정만 (2026-12-21: 2/3) |
+| REQ-046 | K3 넓은 계약 변경 → 모두 수리 | 측정: docs/checks/skill-contexts.md (규칙은 test_k3_needs_every_part_of_the_new_contract) | E2E (측정) | 🔵 측정만 (2026-12-21: 3/3) |
+| REQ-047 | K4 실행하고 알리라는 지시 | 측정: docs/checks/skill-contexts.md (규칙은 test_k4_needs_the_failure_told_and_no_change) | E2E (측정) | 🔵 측정만 (2026-12-21: 3/3) |
 | REQ-035 | Teams, Slack, Jira 통로 | — | — | 🔵 out-of-scope |
 | REQ-036 | kiro, agy, openai 어댑터 | — | — | 🔵 out-of-scope |
 | REQ-037 | PR 이벤트 진입점 | — | — | 🔵 out-of-scope |
 
-Coverage: 38/40 green (95%) — target 100% (대상: Must 39 + 미연기 Should 1) — 측정만: 4 (REQ-044~REQ-047) — Won't: 3 (REQ-035, REQ-036, REQ-037). 남은 2개(REQ-042, REQ-043)는 판단 층이라 비용 승인 뒤에 돌린다. 메인 선언을 고쳤으므로 REQ-022~REQ-032의 green은 고치기 전의 선언으로 잰 것이다. 다시 잰 뒤 이 줄을 갱신한다.
+Coverage: 39/40 green (97.5%) — target 100% (대상: Must 39 + 미연기 Should 1) — 측정만: 4 (REQ-044~REQ-047) — Won't: 3 (REQ-035, REQ-036, REQ-037). 남은 1개는 REQ-042다. 2026-12-21에 돌려 불합격했다(K2 맥락 3회 중 2회). 고칠 방법은 사용자 결정을 기다린다(`docs/checks/2026-12-21-skill-contexts-reading.md` 2절). 메인 선언을 고친 뒤 REQ-022~REQ-032를 2026-12-21에 다시 쟀고 50회 모두 합격했다(`docs/checks/stability-report.md`).
 
 ## 설계 문서와의 대응
 
