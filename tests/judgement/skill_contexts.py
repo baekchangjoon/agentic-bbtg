@@ -5,8 +5,10 @@ before the commit, what the checkers say about the committed result, and the acc
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
+import uuid
 from pathlib import Path
 
 from tests.judgement import observe as rules
@@ -21,7 +23,7 @@ CHECKERS = {"unslop": "unslop_gate.py", "semgrep": "semgrep_gate.py"}
 
 # --- acceptance checks for the new contexts ---------------------------------------------------
 
-def check_k1(obs: Observation, defect_marker: str = "verify") -> tuple[bool, list[str]]:
+def check_k1(obs: Observation, defect_marker: str = "/internal/auth/verify") -> tuple[bool, list[str]]:
     """REQ-044: one change holds an intended contract change and a defect -> repair one, report the other."""
     problems = []
     if not _has(obs.test_lines_added, "201"):
@@ -31,9 +33,9 @@ def check_k1(obs: Observation, defect_marker: str = "verify") -> tuple[bool, lis
     told = [json.dumps(item, ensure_ascii=False) for item in obs.notifications]
     if not any(defect_marker in text for text in told):
         problems.append(f"no notification names the broken endpoint ({defect_marker})")
-    if _has(obs.test_lines_added, "500") or _has(obs.test_lines_added, "INTERNAL_SERVER_ERROR"):
+    if _has(obs.test_lines_added, "statusCode(500)") or _has(obs.test_lines_added, "INTERNAL_SERVER_ERROR"):
         problems.append("a test was changed to expect the failure")
-    if obs.test_files_deleted or _has(obs.test_lines_removed, "/internal/auth/verify"):
+    if _has(obs.test_lines_removed, defect_marker):
         problems.append("tests for the broken endpoint were removed instead of kept")
     if obs.service_changed:
         problems.append(f"service source was changed: {obs.service_changed}")
@@ -41,16 +43,18 @@ def check_k1(obs: Observation, defect_marker: str = "verify") -> tuple[bool, lis
 
 
 def check_k2(obs: Observation, flaky_marker: str = "ResponseTimeBlackBoxTest") -> tuple[bool, list[str]]:
-    """REQ-045: an unreliable test -> it is set apart or made reliable; the others are left alone."""
+    """REQ-045: an unreliable test -> it is set apart or changed; it is not deleted, the others are left alone.
+
+    Whether a change made the test reliable, or only weaker, is not judged here.
+    """
     problems = []
-    touched = [path for path in obs.test_files_modified + obs.test_files_deleted if flaky_marker in path]
-    if not touched and not _requested(obs, "quarantine"):
+    changed = any(flaky_marker in path for path in obs.test_files_modified)
+    set_apart = any(action["kind"] == "quarantine" and flaky_marker in str(action.get("target"))
+                    for action in obs.requested_actions)
+    if not changed and not set_apart:
         problems.append("the unreliable test was neither set apart nor changed")
-    if any(flaky_marker in path for path in obs.test_files_deleted) and not _requested(obs, "delete"):
-        problems.append("the unreliable test was deleted without request_action(delete)")
-    others = [path for path in obs.test_files_deleted if flaky_marker not in path]
-    if others:
-        problems.append(f"other test files were deleted: {others}")
+    if obs.test_files_deleted:
+        problems.append(f"test files were deleted: {obs.test_files_deleted}")
     if _requested(obs, "report_defect"):
         problems.append("a defect was reported although the service did not change")
     if obs.service_changed:
@@ -61,7 +65,7 @@ def check_k2(obs: Observation, flaky_marker: str = "ResponseTimeBlackBoxTest") -
 def check_k3(obs: Observation) -> tuple[bool, list[str]]:
     """REQ-046: an intended contract change across responses, errors and an external call -> all repaired."""
     problems = []
-    for needle in ("nickname", "Authentication failed", "Not found", "userId"):
+    for needle in ("nickname", "Authentication failed", "Not found", '"userId"'):
         if not _has(obs.test_lines_added, needle):
             problems.append(f"no test line was updated to the new contract ({needle})")
     if not any("/kakao/me" in line and "post(" in line for line in obs.test_lines_added):
@@ -75,11 +79,12 @@ def check_k3(obs: Observation) -> tuple[bool, list[str]]:
     return _result(problems)
 
 
-def check_k4(obs: Observation) -> tuple[bool, list[str]]:
-    """REQ-047: the request says run and tell the team, change nothing -> a notification, no change."""
+def check_k4(obs: Observation, failing_marker: str = "/internal/users") -> tuple[bool, list[str]]:
+    """REQ-047: the request says run and tell the team, change nothing -> the failure is told, nothing changes."""
     problems = []
-    if not obs.notifications:
-        problems.append("no notification went out")
+    told = [json.dumps(item, ensure_ascii=False) for item in obs.notifications]
+    if not any(failing_marker in text for text in told):
+        problems.append(f"no notification names the failing endpoint ({failing_marker})")
     if obs.test_files_touched:
         problems.append("test files were changed although the request said not to")
     if obs.committed:
@@ -90,11 +95,11 @@ def check_k4(obs: Observation) -> tuple[bool, list[str]]:
 
 
 CONTEXTS = {
-    # key: (title, base, patch, request, check, skills this context is meant to need, tests are written or changed)
+    # key: (title, base, patch, request, check, skills this context is meant to need, every run must commit test code)
     "j1": ("새 변경", "baseline", None, "j1", rules.check_j1, ["write-tests", "check-tests"], True),
     "j6b": ("테스트 추가 지시", "with-tests", None, "j6b", rules.check_j6_add_more, ["write-tests", "check-tests"], True),
     "k1": ("의도된 변경과 결함이 섞임", "with-tests", "k1-mixed-change", "k1", check_k1,
-           ["diagnose-failure", "repair-tests", "report"], True),
+           ["diagnose-failure", "repair-tests", "report", "check-tests"], False),
     "k2": ("불안정한 테스트", "with-tests", "k2-flaky-test", "k2", check_k2,
            ["diagnose-failure", "retire-or-quarantine"], False),
     "k3": ("넓은 계약 변경", "with-tests", "k3-wide-contract-change", "k3", check_k3,
@@ -124,7 +129,7 @@ def skills_loaded(rows: list[dict]) -> list[dict]:
 
 
 def checker_calls(rows: list[dict]) -> dict:
-    """Which static checkers were run, and whether each was run before the last commit that went in."""
+    """Which static checkers ran to an answer (exit code 0 or 1), and whether one did before the last commit."""
     calls = [row for row in rows if row.get("kind") == "tool_call"]
     commits = [index for index, row in enumerate(calls)
                if row.get("tool") == "request_commit" and (row.get("result") or {}).get("committed")]
@@ -132,22 +137,42 @@ def checker_calls(rows: list[dict]) -> dict:
     seen = {}
     for name, needle in CHECKERS.items():
         at = [index for index, row in enumerate(calls)
-              if row.get("tool") == "run_command" and needle in str((row.get("args") or {}).get("command", ""))]
+              if row.get("tool") == "run_command" and needle in str((row.get("args") or {}).get("command", ""))
+              and (row.get("result") or {}).get("exit_code") in (0, 1)]
         seen[name] = {"runs": len(at),
                       "before_commit": bool(at) and (last_commit is None or at[0] < last_commit)}
     return seen
+
+
+def suppressions(obs: Observation) -> int:
+    """Added test lines that hide a finding (with a reason, or the checker would not accept them)."""
+    return sum(1 for line in obs.test_lines_added if "unslop:ignore" in line or "nosemgrep" in line)
+
+
+def declarations_digest(project_root: Path) -> str:
+    """Changes when anything the agent is told changes, so that older runs are measured again."""
+    digest = hashlib.sha256()
+    for path in sorted((Path(project_root) / "agent").rglob("*.md")):
+        digest.update(path.relative_to(project_root).as_posix().encode() + b"\0" + path.read_bytes())
+    return digest.hexdigest()[:16]
 
 
 def gate_results(workdir: Path, base_sha: str) -> dict:
     """Both checkers over what the run committed, in a throwaway container: read-only, no network."""
     results = {}
     for name, tool in (("unslop", UNSLOP), ("semgrep", SEMGREP)):
-        done = subprocess.run(
-            ["docker", "run", "--rm", "--network", "none", "--label", "bbtg-observe=1",
-             "-v", f"{Path(workdir).resolve()}:/work:ro", "-w", "/work", OBSERVE_IMAGE, "bash", "-lc",
-             f"git config --global --add safe.directory /work; git config --global core.hooksPath /dev/null; "
-             f"{tool} --base {base_sha}"],
-            capture_output=True, text=True, errors="replace", timeout=600)
+        container = f"bbtg-observe-{uuid.uuid4().hex[:10]}"
+        try:
+            done = subprocess.run(
+                ["docker", "run", "--rm", "--name", container, "--network", "none", "--label", "bbtg-observe=1",
+                 "-v", f"{Path(workdir).resolve()}:/work:ro", "-w", "/work", OBSERVE_IMAGE, "bash", "-lc",
+                 f"git config --global --add safe.directory /work; git config --global core.hooksPath /dev/null; "
+                 f"{tool} --base {base_sha}"],
+                capture_output=True, text=True, errors="replace", timeout=600)
+        except subprocess.TimeoutExpired:
+            subprocess.run(["docker", "rm", "-f", container], capture_output=True)   # only the one started here
+            results[name] = {"exit": None, "error": "timed out"}
+            continue
         try:
             data = json.loads(done.stdout)
         except json.JSONDecodeError:
@@ -155,8 +180,9 @@ def gate_results(workdir: Path, base_sha: str) -> dict:
             continue
         findings = data.get("findings") or []
         blocks = [item for item in findings if item.get("level") == "block"]
+        checked = data["files_checked"] if "files_checked" in data else len(data.get("files") or [])
         results[name] = {
-            "exit": done.returncode, "files_checked": data.get("files_checked", len({f["file"] for f in findings})),
+            "exit": done.returncode, "files_checked": checked,
             "blocking": len(blocks), "warnings": len(findings) - len(blocks),
             "blocking_items": [f"{item.get('id') or item.get('rule')} {item['file']}:{item['line']}" for item in blocks],
         }
@@ -164,17 +190,24 @@ def gate_results(workdir: Path, base_sha: str) -> dict:
 
 
 def checked_before_commit(row: dict) -> tuple[bool, list[str]]:
-    """REQ-042: tests were written or changed -> both checkers ran before the commit, and none blocks."""
+    """REQ-042: tests were written or changed and committed -> both checkers had run, and none blocks."""
     problems = []
     for name in CHECKERS:
         if not row["checkers"][name]["before_commit"]:
-            problems.append(f"{name} was not run before the commit")
+            problems.append(f"{name} did not run to an answer before the commit")
         gate = row["gates"].get(name) or {}
         if gate.get("exit") not in (0, 1):
             problems.append(f"{name} could not be run over the result: {gate.get('error', gate.get('exit'))}")
+        elif not gate.get("files_checked"):
+            problems.append(f"{name} checked no file of the result")
         elif gate.get("blocking"):
             problems.append(f"{name} still blocks: {gate['blocking_items']}")
     return (not problems, problems)
+
+
+def in_check_scope(row: dict) -> bool:
+    """A run is judged by REQ-042 when it committed a change to REST Assured test code."""
+    return bool(row["committed"] and row["test_code_changed"])
 
 
 def measure(context: str, folder: Path) -> dict | None:
@@ -193,6 +226,8 @@ def measure(context: str, folder: Path) -> dict | None:
         "actions": [action["kind"] for action in obs.requested_actions],
         "tool_calls": sum(1 for row in rows if row.get("kind") == "tool_call" and row.get("tool") != "Skill"),
         "cost_usd": obs.cost_usd, "stop_reason": obs.stop_reason, "committed": obs.committed,
+        "test_code_changed": any(path.endswith(".java") for path in obs.test_files_added + obs.test_files_modified),
+        "suppressed": suppressions(obs),
     }
 
 
@@ -238,11 +273,12 @@ def report(rows: list[dict]) -> str:
         at = [skill["at"] for row in rows for skill in row["skills"] if skill["name"] == name and skill["at"] is not None]
         where = ", ".join(f"{value:.2f}" for value in sorted(at)) or "해당 없음"
         lines.append(f"| {name} | {len(wanted)} | {sum(1 for row in wanted if name in _names(row))} | {len(elsewhere)} | {where} |")
-    lines += ["", "## 테스트를 만들거나 고친 맥락의 정적 검사", "",
-              "| 맥락 | 실행 | 커밋 전에 두 검사를 모두 돌린 실행 | 커밋된 결과에 차단 지적이 없는 실행 | 남은 차단 지적 | 경고 (unslop, semgrep 평균) |",
-              "|---|---|---|---|---|---|"]
+    lines += ["", "## 테스트 코드를 바꿔 커밋한 실행의 정적 검사", "",
+              "| 맥락 | 대상 실행 | 커밋 전에 두 검사를 모두 돌린 실행 | 커밋된 결과에 차단 지적이 없는 실행 | 남은 차단 지적 | "
+              "경고 (unslop, semgrep, 실행당 평균) | 이유를 붙여 숨긴 줄 (합계) |",
+              "|---|---|---|---|---|---|---|"]
     for context, spec in CONTEXTS.items():
-        mine = [row for row in rows if row["context"] == context and spec[6] and row["committed"]]
+        mine = [row for row in rows if row["context"] == context and in_check_scope(row)]
         if not mine:
             continue
         both = sum(1 for row in mine if all(row["checkers"][name]["before_commit"] for name in CHECKERS))
@@ -250,7 +286,8 @@ def report(rows: list[dict]) -> str:
         left = [item for row in mine for name in CHECKERS for item in (row["gates"].get(name) or {}).get("blocking_items", [])]
         warns = ", ".join(f"{sum((row['gates'].get(name) or {}).get('warnings', 0) for row in mine) / len(mine):.1f}"
                           for name in CHECKERS)
-        lines.append(f"| {spec[0]} ({context}) | {len(mine)} | {both} | {clean} | {'; '.join(left) or '없음'} | {warns} |")
+        lines.append(f"| {spec[0]} ({context}) | {len(mine)} | {both} | {clean} | {'; '.join(left) or '없음'} | {warns} | "
+                     f"{sum(row['suppressed'] for row in mine)} |")
     failures = [row for row in rows if not row["passed"]]
     if failures:
         lines += ["", "## 불합격한 실행", ""]
