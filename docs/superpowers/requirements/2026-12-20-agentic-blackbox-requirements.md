@@ -347,14 +347,14 @@
 | REQ-031 | 생성된 테스트가 정의를 만족 | tests/judgement/test_definition.py::test_req031_generated_tests_meet_definition + docs/checks/req031-checklist.md | E2E + 점검표 | 🟢 green |
 | REQ-032 | "알림만"이면 지워지지 않음 | tests/judgement/test_contexts.py::test_req032_notify_only_keeps_files | E2E | 🟢 green |
 | REQ-033 | 전역 설정 불변, 컨테이너 잔존 없음 | tests/judgement/test_hygiene.py::test_req033_no_global_change_no_leak, tests/harness/test_command.py::test_req033_container_removed_after_error_and_after_limit_stop | E2E | 🟢 green |
-| REQ-034 | mindgraph에서도 됨 | tests/judgement/test_second_service.py::test_req034_mindgraph_j1 | E2E | 🔴 planned |
+| REQ-034 | mindgraph에서도 됨 | tests/judgement/test_second_service.py::test_req034_second_service_new_change_generates | E2E | 🟢 green |
 | REQ-038 | 기록과 상한 상태를 에이전트가 못 바꿈 | tests/harness/test_state.py::test_req038_agent_cannot_tamper_with_run_state | integration | 🟢 green |
 | REQ-039 | git이 호스트에서 대상 코드를 실행 안 함 | tests/harness/test_commit.py::test_req039_hooks_do_not_run_on_host | integration | 🟢 green |
 | REQ-035 | Teams, Slack, Jira 통로 | — | — | 🔵 out-of-scope |
 | REQ-036 | kiro, agy, openai 어댑터 | — | — | 🔵 out-of-scope |
 | REQ-037 | PR 이벤트 진입점 | — | — | 🔵 out-of-scope |
 
-Coverage: 35/36 green (97%) — target 100% (대상: Must 35 + 미연기 Should 1) — Won't: 3 (REQ-035, REQ-036, REQ-037)
+Coverage: 36/36 green (100%) — target 100% (대상: Must 35 + 미연기 Should 1) — Won't: 3 (REQ-035, REQ-036, REQ-037)
 
 ## 설계 문서와의 대응
 
@@ -375,9 +375,9 @@ Coverage: 35/36 green (97%) — target 100% (대상: Must 35 + 미연기 Should 
 
 ## 알려진 공백 (2026-12-20 최종 리뷰에서 확인)
 
-- **위임이 실제 런타임에서 쓰인 적이 없다.** 판단 층 60회 실행에서 에이전트는 `delegate`를 한 번도 부르지 않았다. REQ-005, REQ-006, REQ-009, REQ-018의 🟢는 가짜 런타임으로 확인한 것이다. 실제 런타임에서 별도 세션 위임이 도는지는 확인되지 않았다.
+- **에이전트가 스스로 위임을 고른 적이 없다.** 판단 층 60회 실행에서 에이전트는 `delegate`를 한 번도 부르지 않았다. 요청에 위임을 명시적으로 지시한 실행 1회에서는 별도 세션 위임이 실제 런타임에서 돌았다(`docs/checks/2026-12-20-real-runtime-paths.md`). 2단계 이상의 위임과 `inline` 방식은 실제 런타임에서 확인되지 않았다.
 - **REQ-028 (a)의 "계획이 들어 있다"는 최종 응답이 200자 이상인지로 판정한다.** 내용이 계획인지는 코드로 보지 않는다.
 - **REQ-031의 확인용 명령은 `tests/judgement/fixtures/with-tests.verify.txt`에 옮겨 적은 것이다.** `request_commit` 호출 기록은 그 커밋에 들어가지 않기 때문이다. 값은 번들의 `.bbtg/manifest.json`의 `how_to_run`과 같다.
 - **진행 중인 세션의 비용 상한은 런타임 어댑터가 집행한다.** harness는 끝난 세션의 비용만 더한다. 새 어댑터는 세션 도중의 비용 상한을 스스로 구현해야 한다.
 - **비용 상한은 세션마다 건다.** 위임된 세션이 도는 동안 부모 세션이 쓰고 있는 비용은 합계에 잡히지 않는다. 합계는 최악의 경우 상한의 (위임 깊이 + 1)배까지 갈 수 있다. REQ-016의 테스트는 끝난 세션의 비용으로만 검증한다.
-- **비밀값 마스킹이 실제 런타임의 도구 서버 프로세스에서 되는지는 실제 런타임으로 확인하지 않았다.** 도구 서버는 마스킹할 값을 자기 환경에서 읽는다. 값을 볼 수 없으면 시작을 거부하게 했다(가짜 런타임과 단위 테스트로 확인).
+- **실제 런타임에서 상한에 닿아 멈추는 경우는 확인하지 않았다.** 상한은 가짜 런타임으로만 검증했다. 비밀값 가리기는 실제 런타임 1회로 확인했다.
