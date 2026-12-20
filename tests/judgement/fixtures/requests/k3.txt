@@ -1,0 +1,5 @@
+이 변경을 봐 달라. 모두 클라이언트, 연동 팀과 합의한 계약 변경이다.
+- 로그인, 게스트 로그인, 내 정보 조회 응답의 displayName 필드를 nickname으로 바꿨다.
+- 오류 응답의 title을 바꿨다. 인증 실패는 "Authentication failed", 사용자 없음은 "Not found"다.
+- 내부 사용자 조회 응답의 id 필드를 userId로 바꿨다.
+- 카카오 사용자 정보 호출을 GET에서 POST로 바꿨다.

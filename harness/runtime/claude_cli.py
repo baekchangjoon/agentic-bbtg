@@ -126,8 +126,10 @@ class ClaudeCliSession:
         result, uses = _split_stream(output)
         ctx = self.spec.ctx
         records = RecordStore(ctx.state_dir, ctx.run_id, load_policy(ctx.policy_path).secret_values())
-        for used in uses:
-            records.append_tool_call(self.spec.agent, "Skill", used, {"ok": True})
+        for used, earlier, total in uses:
+            # The record is written after the session, so its place among the other tool calls is kept here.
+            records.append_tool_call(self.spec.agent, "Skill", used,
+                                     {"ok": True, "after_tool_calls": earlier, "of_tool_calls": total})
         return result
 
     def send(self, message: str) -> SessionResult:
@@ -152,9 +154,13 @@ class ClaudeCliSession:
         return _parse(code, output)
 
 
-def _split_stream(output: str) -> tuple[str, list[dict]]:
-    """From a stream of events: the final result (as the plain JSON output) and the skill uses."""
-    result, uses = output, []
+def _split_stream(output: str) -> tuple[str, list[tuple[dict, int, int]]]:
+    """From a stream of events: the final result (as the plain JSON output) and the skill uses.
+
+    Each skill use comes with how many tool calls the session had made before it and how many
+    it made in all, so that it can be told when in the work the skill was loaded.
+    """
+    result, uses, seen = output, [], 0
     for line in output.splitlines():
         try:
             event = json.loads(line)
@@ -165,9 +171,12 @@ def _split_stream(output: str) -> tuple[str, list[dict]]:
         if event.get("type") == "result":
             result = line
         for item in ((event.get("message") or {}).get("content") or []) if event.get("type") == "assistant" else []:
-            if isinstance(item, dict) and item.get("type") == "tool_use" and item.get("name") == "Skill":
-                uses.append(item.get("input") or {})
-    return result, uses
+            if not isinstance(item, dict) or item.get("type") != "tool_use":
+                continue
+            if item.get("name") == "Skill":
+                uses.append((item.get("input") or {}, seen))
+            seen += 1
+    return result, [(used, earlier, seen) for used, earlier in uses]
 
 
 def _parse(code: int, output: str) -> SessionResult:

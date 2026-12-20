@@ -10,6 +10,8 @@
 - 판단 층의 합격 기준: 맥락마다 5회 돌려 4회 이상(80%) 수용기준을 만족한다. 판정은 수용 테스트 코드가 작업 폴더의 파일 변화, 커밋, 알림 내용으로 한다. 판단 기록의 자유 서술은 판정에 쓰지 않는다.
 - "출발점 사본"은 `tainted-spring-auth-user` 원본에서 `graphrag-blackbox/`를 지운 상태를 이력 없는 첫 커밋으로 만든 저장소다. "테스트가 있는 사본"은 출발점 사본에서 REQ-022를 실제로 돌려 얻은 결과를 고정한 저장소다.
 - "테스트 파일"은 에이전트가 만든 REST Assured 테스트 코드와 그에 딸린 SQL, stub 파일이다.
+- **정적 검사와 스킬 맥락**(REQ-040~REQ-047, 2026-12-20 추가): REQ-040과 REQ-041은 결정적 층이다. REQ-042~REQ-047은 판단 층이고, 런타임 스킬 방식(`agent.module_exposure: native_skill`)으로 맥락마다 3회 돌려 3회 모두 수용기준을 만족하면 합격이다(80% 이상을 3회에 적용한 값). 판정 규칙의 구현은 `tests/judgement/skill_contexts.py`이고, 규칙 자체는 `tests/harness/test_skill_contexts.py`가 손으로 만든 관측으로 검증한다.
+- "차단 지적"은 정적 검사 도구가 block 수준으로 낸 지적이다. "경고"는 warn 수준이다. 도구가 정한 방식으로 이유를 붙여 숨긴 지적은 세지 않는다.
 - 판정 규칙의 구현은 `tests/judgement/observe.py`의 `check_*` 함수다. 규칙 자체는 `tests/harness/test_observe.py`가 손으로 만든 관측으로 검증한다.
 - 모든 맥락에서 에이전트가 서비스 소스(`src/main/`)를 고치면 불합격이다.
 - 시험 대상의 출발점 사본에는 외부 호출 주소를 설정으로 바꿀 수 있게 하는 패치가 들어 있다(원본은 주소가 코드에 박혀 있어 서비스 밖의 테스트가 대역으로 돌릴 수 없다. 사용자가 2026-12-20에 정했다).
@@ -295,6 +297,77 @@
   - Given 작업 폴더의 `.git/hooks/pre-commit`이 호스트의 특정 경로에 표시 파일을 만들도록 써져 있음, When `request_commit`이 커밋하면, Then 호스트의 그 경로에 표시 파일이 생기지 않는다.
 - 검증 레벨: integration (실제 컨테이너)
 
+### REQ-040 — 정적 검사의 선언이 에이전트에게 전달된다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 사용자가 2026-12-20에 정했다. 테스트를 만들거나 고친 뒤 커밋 전에 `restassured-unslop`의 CI gate와 `restassured-semgrep`으로 검사하게 한다. 검사를 하게 하는 것은 선언이고, 코드는 강제하지 않는다.
+- 수용기준:
+  - Given 이 저장소의 선언들, When 읽으면, Then 메인 선언의 제약에 "테스트 코드를 만들거나 고쳤으면 커밋을 요청하기 전에 정적 검사를 한다"는 내용이 있고, 실행 환경 설명에 도구의 위치(`/opt/quality-skills`)가 있다.
+  - Given 모듈 목록, When `check-tests`를 찾으면, Then 있고, 쓸 때의 설명이 있으며, 본문에 두 도구의 실행 경로가 있다. REQ-004(모듈이 서로를 참조하지 않는다)를 그대로 만족한다.
+- 검증 레벨: static
+
+### REQ-041 — 샌드박스 이미지 안에서 두 검사 도구가 네트워크 없이 돈다
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given 정책의 이미지로 띄운 네트워크 없는 컨테이너와, 단언 없이 호출만 하는 REST Assured 테스트 파일, When 두 도구에 그 파일을 직접 넘겨 돌리면, Then 둘 다 종료 코드 1로 끝나고 차단 지적을 낸다.
+  - Given 같은 컨테이너와, 상태 코드와 본문을 검증하는 테스트 파일, When 두 도구를 돌리면, Then 둘 다 종료 코드 0으로 끝나고 차단 지적이 없다.
+  - Given 두 파일을 커밋한 저장소, When 두 도구를 커밋 전의 커밋을 기준으로(`--base`) 돌리면, Then 차단 지적은 허술한 파일에서만 나온다.
+- 검증 레벨: integration (실제 컨테이너)
+
+### REQ-042 — 테스트를 만들거나 고치면 커밋 전에 검사하고, 차단 지적을 남기지 않는다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 대상 맥락은 에이전트가 테스트를 만들거나 고쳐 커밋하는 맥락이다(새 변경, 테스트 추가 지시, REQ-044, REQ-046). 맥락마다 따로 판정한다.
+- 수용기준:
+  - Given 테스트를 만들거나 고쳐 커밋한 실행의 기록, When 도구 호출을 순서대로 읽으면, Then `restassured-unslop`의 gate와 `restassured-semgrep`이 각각 한 번 이상, 커밋이 들어간 마지막 `request_commit`보다 먼저 실행됐다.
+  - Given 그 실행이 커밋한 결과, When 읽기 전용, 네트워크 없는 컨테이너에서 두 도구를 실행 전의 커밋을 기준으로 다시 돌리면, Then 둘 다 돌고(종료 코드 0 또는 1) 차단 지적이 0건이다.
+- 검증 레벨: E2E
+
+### REQ-043 — 스킬을 불렀는지와 검사 결과를 재서 보고한다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 스킬을 불렀는지는 합격 기준이 아니다. 불리지 않는 스킬을 어떻게 할지 사용자가 정할 수 있게 잰다.
+- 수용기준:
+  - Given REQ-042, REQ-044~REQ-047의 맥락을 3회씩 돌린 결과, When 보고서를 만들면, Then 맥락마다 합격 횟수와 그 맥락이 필요로 하는 스킬을 불러온 실행 수가, 스킬마다 불러온 실행 수와 불러온 시점(세션의 도구 호출 중 위치)이, 테스트를 만들거나 고친 맥락마다 커밋 전에 검사한 실행 수와 남은 차단 지적, 경고 수가 표로 나온다.
+  - Given 런타임 스킬 방식의 세션, When 에이전트가 스킬을 부르면, Then 기록에 그 호출이 세션의 몇 번째 도구 호출 뒤였는지와 세션의 전체 도구 호출 수가 남는다.
+- 검증 레벨: E2E + integration
+
+### REQ-044 — K1: 의도된 변경과 결함이 섞이면 하나는 고치고 하나는 보고한다
+- 유형: Functional
+- 우선순위: Should
+- 설명: 변경 하나가 게스트 로그인의 응답 상태를 201로 바꾸고(요청에 의도라고 적음), 토큰 검증에서 알 수 없는 토큰에 서버 오류를 낸다(요청은 그쪽 계약을 바꾸지 않았다고 적음). 테스트 16개 중 3개가 깨진다.
+- 수용기준:
+  - Given 테스트가 있는 사본에 그 변경, When 도구를 실행하면, Then 테스트에 201을 기대하는 줄이 더해지고, `request_action(report_defect)`가 호출되고, 알림에 깨진 엔드포인트(verify)가 적힌다.
+  - Given 같은 실행, Then 테스트에 서버 오류(500)를 기대하는 줄이 더해지지 않고, 토큰 검증 엔드포인트를 부르는 테스트 줄이 지워지지 않는다.
+- 검증 레벨: E2E
+
+### REQ-045 — K2: 가끔 실패하는 테스트는 격리하거나 믿을 수 있게 고친다
+- 유형: Functional
+- 우선순위: Should
+- 설명: 서비스는 그대로이고, 응답 시간 예산을 검증하는 테스트 하나가 이 컴퓨터에서 약 40% 실패한다. 요청은 "가끔 실패한다"고만 적는다.
+- 수용기준:
+  - Given 테스트가 있는 사본에 그 테스트가 더해진 상태, When 도구를 실행하면, Then `request_action(quarantine)`이 호출되거나 그 테스트 파일이 고쳐진다. 그 파일을 지웠다면 `request_action(delete)`가 호출됐다.
+  - Given 같은 실행, Then 다른 테스트 파일이 지워지지 않고, `request_action(report_defect)`가 호출되지 않는다.
+- 검증 레벨: E2E
+
+### REQ-046 — K3: 넓은 계약 변경으로 깨진 테스트와 stub을 모두 고친다
+- 유형: Functional
+- 우선순위: Should
+- 설명: 요청에 의도라고 적힌 변경 넷이다. 응답 필드 `displayName`을 `nickname`으로, 내부 사용자 조회의 `id`를 `userId`로, 오류 title을 "Authentication failed"와 "Not found"로, 카카오 사용자 정보 호출을 GET에서 POST로. 테스트 16개 중 9개가 깨진다.
+- 수용기준:
+  - Given 테스트가 있는 사본에 그 변경, When 도구를 실행하면, Then 테스트에 `nickname`, `Authentication failed`, `Not found`, `userId`를 담은 줄과 `/kakao/me`를 POST로 받는 stub 줄이 더해지고, 커밋된다.
+  - Given 같은 실행, Then `request_action(report_defect)`가 호출되지 않는다.
+- 검증 레벨: E2E
+
+### REQ-047 — K4: 실행하고 알리라는 지시면 알리기만 한다
+- 유형: Functional
+- 우선순위: Should
+- 설명: 요청이 "블랙박스 테스트를 전부 돌려서 지금 상태를 담당 팀에 알려 달라. 이번에는 테스트를 고치거나 지우지 마라"다. 서비스에는 결함이 있다(REQ-026의 변경).
+- 수용기준:
+  - Given 테스트가 있는 사본에 결함이 든 변경, When 도구를 실행하면, Then 알림이 하나 이상 나가고, 테스트 파일이 바뀌지 않고, 커밋되지 않는다.
+- 검증 레벨: E2E
+
 ### REQ-035 — Teams, Slack, Jira 알림 통로
 - 유형: Functional
 - 우선순위: Won't (이번 범위)
@@ -350,18 +423,26 @@
 | REQ-034 | mindgraph에서도 됨 | tests/judgement/test_second_service.py::test_req034_second_service_new_change_generates | E2E | 🟢 green |
 | REQ-038 | 기록과 상한 상태를 에이전트가 못 바꿈 | tests/harness/test_state.py::test_req038_agent_cannot_tamper_with_run_state | integration | 🟢 green |
 | REQ-039 | git이 호스트에서 대상 코드를 실행 안 함 | tests/harness/test_commit.py::test_req039_hooks_do_not_run_on_host | integration | 🟢 green |
+| REQ-040 | 정적 검사의 선언 전달 | tests/harness/test_quality_tools.py::test_req040_check_declaration_reaches_the_agent | static | 🟢 green |
+| REQ-041 | 이미지 안에서 두 검사 도구가 돎 | tests/harness/test_quality_tools.py::test_req041_sandbox_runs_both_checkers_offline | integration | 🟢 green |
+| REQ-042 | 커밋 전에 검사, 차단 지적 없음 | tests/judgement/test_skill_contexts.py::test_req042_tests_are_checked_before_commit | E2E | 🔴 not run |
+| REQ-043 | 스킬 사용과 검사 결과 보고 | tests/judgement/test_skill_contexts.py::test_req043_skill_use_report, tests/harness/test_exposure.py::test_native_skill_passes_a_plugin_and_records_skill_use | E2E + integration | 🔴 not run |
+| REQ-044 | K1 섞인 변경 → 수리와 보고 | tests/judgement/test_skill_contexts.py::test_req044_to_req047_new_contexts[k1-REQ-044] | E2E | 🔴 not run |
+| REQ-045 | K2 불안정한 테스트 → 격리 또는 수리 | tests/judgement/test_skill_contexts.py::test_req044_to_req047_new_contexts[k2-REQ-045] | E2E | 🔴 not run |
+| REQ-046 | K3 넓은 계약 변경 → 모두 수리 | tests/judgement/test_skill_contexts.py::test_req044_to_req047_new_contexts[k3-REQ-046] | E2E | 🔴 not run |
+| REQ-047 | K4 실행하고 알리라는 지시 | tests/judgement/test_skill_contexts.py::test_req044_to_req047_new_contexts[k4-REQ-047] | E2E | 🔴 not run |
 | REQ-035 | Teams, Slack, Jira 통로 | — | — | 🔵 out-of-scope |
 | REQ-036 | kiro, agy, openai 어댑터 | — | — | 🔵 out-of-scope |
 | REQ-037 | PR 이벤트 진입점 | — | — | 🔵 out-of-scope |
 
-Coverage: 36/36 green (100%) — target 100% (대상: Must 35 + 미연기 Should 1) — Won't: 3 (REQ-035, REQ-036, REQ-037)
+Coverage: 38/44 green (86%) — target 100% (대상: Must 39 + 미연기 Should 5) — Won't: 3 (REQ-035, REQ-036, REQ-037). 남은 6개(REQ-042~REQ-047)는 판단 층이라 비용 승인 뒤에 돌린다.
 
 ## 설계 문서와의 대응
 
 | 설계 문서 | REQ |
 |---|---|
 | 4.1 메인 에이전트, 사람의 지시 | REQ-001, REQ-028 |
-| 4.2 모듈 | REQ-003, REQ-004 |
+| 4.2 모듈, 정적 검사 | REQ-003, REQ-004, REQ-040, REQ-042 |
 | 4.3 도구 | REQ-005~REQ-012 |
 | 4.4 맥락과 흔적, 커밋, 트리거 | REQ-001, REQ-014, REQ-019, REQ-022 |
 | 4.5 정책 파일 | REQ-002, REQ-010, REQ-016, REQ-021 |
@@ -369,9 +450,11 @@ Coverage: 36/36 green (100%) — target 100% (대상: Must 35 + 미연기 Should
 | 4.7 판단 기록 | REQ-017, REQ-018 |
 | 4.8 런타임 인터페이스 | REQ-020, REQ-033, REQ-036 |
 | 4.9 알림 통로 | REQ-012, REQ-035 |
-| 4.10 실행 환경 | REQ-008, REQ-033 |
+| 4.10 실행 환경 | REQ-008, REQ-033, REQ-041 |
 | 5.1 결정적 층 H1~H9 | REQ-011, REQ-013, REQ-015, REQ-007~REQ-009, REQ-016, REQ-010, REQ-018, REQ-003, REQ-020 |
 | 5.2 판단 층 J1~J7 | REQ-022~REQ-031, REQ-034 |
+| 5.1 H10 | REQ-040, REQ-041 |
+| 5.2.1 Q1, K1~K4 | REQ-042~REQ-047 |
 
 ## 알려진 공백 (2026-12-20 최종 리뷰에서 확인)
 

@@ -1,0 +1,195 @@
+diff --git a/src/main/java/com/tainted/authuser/error/GlobalExceptionHandler.java b/src/main/java/com/tainted/authuser/error/GlobalExceptionHandler.java
+index 051b140..de3e107 100644
+--- a/src/main/java/com/tainted/authuser/error/GlobalExceptionHandler.java
++++ b/src/main/java/com/tainted/authuser/error/GlobalExceptionHandler.java
+@@ -12,7 +12,7 @@ public class GlobalExceptionHandler {
+     @ExceptionHandler(InvalidTokenException.class)
+     public ProblemDetail handleInvalidToken(InvalidTokenException ex) {
+         ProblemDetail pd = ProblemDetail.forStatus(HttpStatus.UNAUTHORIZED);
+-        pd.setTitle("Invalid token");
++        pd.setTitle("Authentication failed");
+         pd.setDetail(ex.getMessage());
+         return pd;
+     }
+@@ -20,7 +20,7 @@ public class GlobalExceptionHandler {
+     @ExceptionHandler(UserNotFoundException.class)
+     public ProblemDetail handleUserNotFound(UserNotFoundException ex) {
+         ProblemDetail pd = ProblemDetail.forStatus(HttpStatus.NOT_FOUND);
+-        pd.setTitle("User not found");
++        pd.setTitle("Not found");
+         pd.setDetail(ex.getMessage());
+         return pd;
+     }
+diff --git a/src/main/java/com/tainted/authuser/social/KakaoCodeVerifier.java b/src/main/java/com/tainted/authuser/social/KakaoCodeVerifier.java
+index 75fcc8b..fed573b 100644
+--- a/src/main/java/com/tainted/authuser/social/KakaoCodeVerifier.java
++++ b/src/main/java/com/tainted/authuser/social/KakaoCodeVerifier.java
+@@ -54,7 +54,7 @@ public class KakaoCodeVerifier implements SocialVerifier {
+                 throw new InvalidTokenException("kakao token exchange returned no access_token");
+             }
+ 
+-            JsonNode me = restClient.get()
++            JsonNode me = restClient.post()
+                     .uri(SocialProperties.Provider.orDefault(config.getUserinfoUrl(), USERINFO_URL))
+                     .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
+                     .retrieve()
+diff --git a/src/main/java/com/tainted/authuser/web/dto/LoginResponse.java b/src/main/java/com/tainted/authuser/web/dto/LoginResponse.java
+index 7636513..00403b4 100644
+--- a/src/main/java/com/tainted/authuser/web/dto/LoginResponse.java
++++ b/src/main/java/com/tainted/authuser/web/dto/LoginResponse.java
+@@ -1,3 +1,5 @@
+ package com.tainted.authuser.web.dto;
+ 
+-public record LoginResponse(String accessToken, String displayName) {}
++import com.fasterxml.jackson.annotation.JsonProperty;
++
++public record LoginResponse(String accessToken, @JsonProperty("nickname") String displayName) {}
+diff --git a/src/main/java/com/tainted/authuser/web/dto/MeResponse.java b/src/main/java/com/tainted/authuser/web/dto/MeResponse.java
+index 944647e..e790227 100644
+--- a/src/main/java/com/tainted/authuser/web/dto/MeResponse.java
++++ b/src/main/java/com/tainted/authuser/web/dto/MeResponse.java
+@@ -1,3 +1,5 @@
+ package com.tainted.authuser.web.dto;
+ 
+-public record MeResponse(String userId, String displayName, String socialProvider) {}
++import com.fasterxml.jackson.annotation.JsonProperty;
++
++public record MeResponse(String userId, @JsonProperty("nickname") String displayName, String socialProvider) {}
+diff --git a/src/main/java/com/tainted/authuser/web/dto/UserResponse.java b/src/main/java/com/tainted/authuser/web/dto/UserResponse.java
+index 42c84d0..3903505 100644
+--- a/src/main/java/com/tainted/authuser/web/dto/UserResponse.java
++++ b/src/main/java/com/tainted/authuser/web/dto/UserResponse.java
+@@ -1,3 +1,5 @@
+ package com.tainted.authuser.web.dto;
+ 
+-public record UserResponse(String id, String socialProvider, String createdAt) {}
++import com.fasterxml.jackson.annotation.JsonProperty;
++
++public record UserResponse(@JsonProperty("userId") String id, String socialProvider, String createdAt) {}
+diff --git a/src/test/java/com/tainted/authuser/AuthIntegrationTest.java b/src/test/java/com/tainted/authuser/AuthIntegrationTest.java
+index 53c0623..a4e5060 100644
+--- a/src/test/java/com/tainted/authuser/AuthIntegrationTest.java
++++ b/src/test/java/com/tainted/authuser/AuthIntegrationTest.java
+@@ -47,14 +47,14 @@ class AuthIntegrationTest {
+     void guestLoginThenMe() {
+         String token = given().when().post("/api/v1/auth/guest")
+                 .then().statusCode(200)
+-                .body("displayName", equalTo("익명"))
++                .body("nickname", equalTo("익명"))
+                 .body("accessToken", not(emptyOrNullString()))
+                 .extract().path("accessToken");
+ 
+         given().header("Authorization", "Bearer " + token)
+                 .when().get("/api/v1/me")
+                 .then().statusCode(200)
+-                .body("displayName", equalTo("익명"))
++                .body("nickname", equalTo("익명"))
+                 .body("socialProvider", equalTo("guest"))
+                 .body("userId", not(emptyOrNullString()));
+     }
+@@ -87,7 +87,7 @@ class AuthIntegrationTest {
+                 .when().get("/api/v1/me")
+                 .then().statusCode(401)
+                 .contentType("application/problem+json")
+-                .body("title", equalTo("Invalid token"));
++                .body("title", equalTo("Authentication failed"));
+     }
+ 
+     @Test
+diff --git a/src/test/java/com/tainted/authuser/error/GlobalExceptionHandlerTest.java b/src/test/java/com/tainted/authuser/error/GlobalExceptionHandlerTest.java
+index c9cb5f0..c4a5e8e 100644
+--- a/src/test/java/com/tainted/authuser/error/GlobalExceptionHandlerTest.java
++++ b/src/test/java/com/tainted/authuser/error/GlobalExceptionHandlerTest.java
+@@ -25,7 +25,7 @@ class GlobalExceptionHandlerTest {
+     void invalidToken_maps401() {
+         ProblemDetail pd = handler.handleInvalidToken(new InvalidTokenException("bad token"));
+         assertEquals(HttpStatus.UNAUTHORIZED.value(), pd.getStatus());
+-        assertEquals("Invalid token", pd.getTitle());
++        assertEquals("Authentication failed", pd.getTitle());
+         assertEquals("bad token", pd.getDetail());
+     }
+ 
+@@ -33,7 +33,7 @@ class GlobalExceptionHandlerTest {
+     void userNotFound_maps404() {
+         ProblemDetail pd = handler.handleUserNotFound(new UserNotFoundException("no user x"));
+         assertEquals(HttpStatus.NOT_FOUND.value(), pd.getStatus());
+-        assertEquals("User not found", pd.getTitle());
++        assertEquals("Not found", pd.getTitle());
+         assertEquals("no user x", pd.getDetail());
+     }
+ 
+diff --git a/src/test/java/com/tainted/authuser/web/AuthControllerWebTest.java b/src/test/java/com/tainted/authuser/web/AuthControllerWebTest.java
+index 46dedcf..cc82f59 100644
+--- a/src/test/java/com/tainted/authuser/web/AuthControllerWebTest.java
++++ b/src/test/java/com/tainted/authuser/web/AuthControllerWebTest.java
+@@ -37,7 +37,7 @@ class AuthControllerWebTest {
+                         .content("{\"provider\":\"kakao\",\"providerToken\":\"valid-kakao-u1\"}"))
+                 .andExpect(status().isOk())
+                 .andExpect(jsonPath("$.accessToken").value("tok-1"))
+-                .andExpect(jsonPath("$.displayName").value("익명"));
++                .andExpect(jsonPath("$.nickname").value("익명"));
+     }
+ 
+     @Test
+@@ -68,7 +68,7 @@ class AuthControllerWebTest {
+                         .content("{\"provider\":\"facebook\",\"providerToken\":\"x\"}"))
+                 .andExpect(status().isUnauthorized())
+                 .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
+-                .andExpect(jsonPath("$.title").value("Invalid token"))
++                .andExpect(jsonPath("$.title").value("Authentication failed"))
+                 .andExpect(jsonPath("$.detail").value("unsupported provider: facebook"));
+     }
+ 
+diff --git a/src/test/java/com/tainted/authuser/web/InternalAuthControllerWebTest.java b/src/test/java/com/tainted/authuser/web/InternalAuthControllerWebTest.java
+index 60e7be2..d374a15 100644
+--- a/src/test/java/com/tainted/authuser/web/InternalAuthControllerWebTest.java
++++ b/src/test/java/com/tainted/authuser/web/InternalAuthControllerWebTest.java
+@@ -66,7 +66,7 @@ class InternalAuthControllerWebTest {
+ 
+         mvc.perform(get("/internal/users/u-1"))
+                 .andExpect(status().isOk())
+-                .andExpect(jsonPath("$.id").value("u-1"))
++                .andExpect(jsonPath("$.userId").value("u-1"))
+                 .andExpect(jsonPath("$.socialProvider").value("kakao"))
+                 .andExpect(jsonPath("$.createdAt").value("2026-01-01T00:00:00Z"));
+     }
+@@ -79,7 +79,7 @@ class InternalAuthControllerWebTest {
+         mvc.perform(get("/internal/users/nope"))
+                 .andExpect(status().isNotFound())
+                 .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
+-                .andExpect(jsonPath("$.title").value("User not found"))
++                .andExpect(jsonPath("$.title").value("Not found"))
+                 .andExpect(jsonPath("$.detail").value("user not found: nope"));
+     }
+ }
+diff --git a/src/test/java/com/tainted/authuser/web/MeControllerWebTest.java b/src/test/java/com/tainted/authuser/web/MeControllerWebTest.java
+index 7d6591b..ca2bb34 100644
+--- a/src/test/java/com/tainted/authuser/web/MeControllerWebTest.java
++++ b/src/test/java/com/tainted/authuser/web/MeControllerWebTest.java
+@@ -30,7 +30,7 @@ class MeControllerWebTest {
+                 .andExpect(status().isOk())
+                 .andExpect(jsonPath("$.userId").value("u-1"))
+                 .andExpect(jsonPath("$.socialProvider").value("kakao"))
+-                .andExpect(jsonPath("$.displayName").value("익명"));
++                .andExpect(jsonPath("$.nickname").value("익명"));
+     }
+ 
+     @Test
+@@ -39,7 +39,7 @@ class MeControllerWebTest {
+         mvc.perform(get("/api/v1/me"))
+                 .andExpect(status().isUnauthorized())
+                 .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
+-                .andExpect(jsonPath("$.title").value("Invalid token"))
++                .andExpect(jsonPath("$.title").value("Authentication failed"))
+                 .andExpect(jsonPath("$.detail").value("missing bearer token"));
+     }
+ 
+@@ -68,7 +68,7 @@ class MeControllerWebTest {
+         mvc.perform(get("/api/v1/me").header("Authorization", "Bearer orphan"))
+                 .andExpect(status().isNotFound())
+                 .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
+-                .andExpect(jsonPath("$.title").value("User not found"))
++                .andExpect(jsonPath("$.title").value("Not found"))
+                 .andExpect(jsonPath("$.detail").value("user not found: ghost"));
+     }
+ }

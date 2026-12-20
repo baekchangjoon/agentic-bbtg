@@ -103,6 +103,7 @@ def run_once(name: str, iteration: int, base: str, request: str, patch: str | No
         shutil.rmtree(folder)
     workdir = folder / "repo"
     before, head = prepare(workdir, base, patch, **prepare_args)
+    (folder / "start.json").write_text(json.dumps({"before": before, "head": head}))   # where the agent started from
     run_id = f"{name}-{iteration:02d}-{datetime.now().strftime('%H%M%S')}"
     ctx = RunContext(
         run_id=run_id, workdir=workdir, project_root=REPO_ROOT,

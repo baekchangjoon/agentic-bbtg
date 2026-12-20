@@ -31,7 +31,9 @@ uv sync
 docker build -t bbtg-sandbox:local sandbox/
 ```
 
-`uv sync`는 Python 3.12 가상 환경을 만들고 의존성을 설치한다. `docker build`는 에이전트의 명령이 실행될 컨테이너 이미지를 만든다. 이미지에는 JDK 11, 17, 21, Maven, MySQL, PostgreSQL, Redis가 들어 있고 크기는 약 2.4GB다.
+`uv sync`는 Python 3.12 가상 환경을 만들고 의존성을 설치한다. `docker build`는 에이전트의 명령이 실행될 컨테이너 이미지를 만든다. 이미지에는 JDK 11, 17, 21, Maven, MySQL, PostgreSQL, Redis와 테스트 코드의 정적 검사 도구(Semgrep 1.189.0, `quality-skills`의 `restassured-unslop`과 `restassured-semgrep`)가 들어 있고 크기는 약 2.9GB다. 정적 검사 도구는 이미지를 만들 때 GitHub에서 받으므로 네트워크가 필요하다.
+
+에이전트는 테스트를 만들거나 고치면 커밋 전에 이 도구로 그 코드를 검사한다. 검사를 시키는 것은 `agent/main.md`의 제약과 `agent/modules/check-tests/module.md`의 선언이고, 코드는 강제하지 않는다.
 
 ## 첫 실행
 

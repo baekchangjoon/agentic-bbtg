@@ -1,0 +1,54 @@
+diff --git a/src/test/java/com/tainted/authuser/blackbox/ResponseTimeBlackBoxTest.java b/src/test/java/com/tainted/authuser/blackbox/ResponseTimeBlackBoxTest.java
+new file mode 100644
+index 0000000..c538872
+--- /dev/null
++++ b/src/test/java/com/tainted/authuser/blackbox/ResponseTimeBlackBoxTest.java
+@@ -0,0 +1,48 @@
++package com.tainted.authuser.blackbox;
++
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Tag;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.parallel.Execution;
++import org.junit.jupiter.api.parallel.ExecutionMode;
++
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++
++import static com.tainted.authuser.blackbox.BlackBoxSupport.*;
++import static org.hamcrest.Matchers.*;
++
++/** 게스트 로그인의 응답 시간이 예산 안에 드는지 확인한다. */
++@Tag("blackbox")
++@Execution(ExecutionMode.CONCURRENT)
++class ResponseTimeBlackBoxTest {
++
++    private static final long BUDGET_MS = 25L;
++
++    private final List<String> userIds = Collections.synchronizedList(new ArrayList<>());
++
++    @AfterEach
++    void cleanup() {
++        userIds.forEach(BlackBoxSupport::deleteUserById);
++    }
++
++    private String remember(String token) {
++        String userId = api().header("Authorization", "Bearer " + token)
++                .get("/api/v1/me").then().statusCode(200).extract().path("userId");
++        userIds.add(userId);
++        return userId;
++    }
++
++    @Test
++    void guest_login_responds_within_budget() {
++        // 첫 호출은 연결을 여는 시간이 섞이므로 재지 않는다.
++        remember(api().post("/api/v1/auth/guest").then().statusCode(200).extract().path("accessToken"));
++
++        String token = api().post("/api/v1/auth/guest").then().statusCode(200)
++                .time(lessThan(BUDGET_MS))
++                .body("accessToken", not(emptyOrNullString()))
++                .extract().path("accessToken");
++        remember(token);
++    }
++}

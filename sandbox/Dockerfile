@@ -12,5 +12,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       mysql-server postgresql redis-server \
     && rm -rf /var/lib/apt/lists/*
 
+# 테스트 코드의 정적 검사 도구. 에이전트가 만든 테스트를 커밋 전에 검사하는 데 쓴다.
+# quality-skills는 커밋을 고정해 받고, 쓰는 두 스킬(restassured-unslop, restassured-semgrep)만 남긴다.
+ARG QUALITY_SKILLS_COMMIT=b4bb5bb007c3fafe12789401b59417d600ecdf96
+ARG SEMGREP_VERSION=1.189.0
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv \
+    && python3 -m venv /opt/semgrep \
+    && /opt/semgrep/bin/pip install --no-cache-dir "semgrep==${SEMGREP_VERSION}" \
+    && ln -s /opt/semgrep/bin/semgrep /usr/local/bin/semgrep \
+    && rm -rf /var/lib/apt/lists/*
+RUN git clone -q https://github.com/baekchangjoon/quality-skills.git /tmp/quality-skills \
+    && git -C /tmp/quality-skills checkout -q "${QUALITY_SKILLS_COMMIT}" \
+    && mkdir -p /opt/quality-skills \
+    && cp -r /tmp/quality-skills/skills/restassured-unslop /tmp/quality-skills/skills/restassured-semgrep /opt/quality-skills/ \
+    && rm -rf /tmp/quality-skills
+# 검사 도구가 밖으로 사용 통계를 보내거나 새 버전을 확인하지 않게 한다.
+ENV SEMGREP_SEND_METRICS=off SEMGREP_ENABLE_VERSION_CHECK=0
+
 WORKDIR /work
 CMD ["sleep", "infinity"]

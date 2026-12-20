@@ -95,6 +95,8 @@ def test_every_real_module_says_when_to_use_it():
 OK_STREAM = "\n".join(json.dumps(event, ensure_ascii=False) for event in [
     {"type": "system", "subtype": "init"},
     {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "mcp__bbtg__run_command", "input": {"command": "ls"}}]}},
+    {"type": "assistant", "message": {"content": [
         {"type": "tool_use", "name": "Skill", "input": {"skill": "bbtg:write-tests"}},
         {"type": "tool_use", "name": "mcp__bbtg__read_file", "input": {"path": "a"}}]}},
     {"type": "result", "subtype": "success", "result": "끝", "is_error": False, "total_cost_usd": 0.02,
@@ -131,6 +133,7 @@ def test_native_skill_passes_a_plugin_and_records_skill_use(make_ctx, project_ro
     rows = RecordStore(ctx.state_dir, ctx.run_id, []).read_all()
     used = [row for row in rows if row["kind"] == "tool_call" and row["tool"] == "Skill"]
     assert len(used) == 1 and used[0]["args"]["skill"] == "bbtg:write-tests"
+    assert used[0]["result"] == {"ok": True, "after_tool_calls": 1, "of_tool_calls": 3}
 
 
 def test_other_modes_keep_the_runtime_closed(make_ctx):

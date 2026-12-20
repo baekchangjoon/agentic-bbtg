@@ -1,0 +1,56 @@
+diff --git a/src/main/java/com/tainted/authuser/service/AuthService.java b/src/main/java/com/tainted/authuser/service/AuthService.java
+index aa0a30e..1f6f0c2 100644
+--- a/src/main/java/com/tainted/authuser/service/AuthService.java
++++ b/src/main/java/com/tainted/authuser/service/AuthService.java
+@@ -64,10 +64,10 @@ public class AuthService {
+ 
+     @Transactional(readOnly = true)
+     public VerifyResponse verify(String token) {
+-        return tokenService.resolveUserId(token)
++        UserAccount user = tokenService.resolveUserId(token)
+                 .flatMap(repository::findById)
+-                .map(u -> new VerifyResponse(true, u.getId(), u.getSocialProvider()))
+-                .orElse(new VerifyResponse(false, null, null));
++                .orElseThrow();
++        return new VerifyResponse(true, user.getId(), user.getSocialProvider());
+     }
+ 
+     @Transactional(readOnly = true)
+diff --git a/src/main/java/com/tainted/authuser/web/AuthController.java b/src/main/java/com/tainted/authuser/web/AuthController.java
+index 6231acd..113a874 100644
+--- a/src/main/java/com/tainted/authuser/web/AuthController.java
++++ b/src/main/java/com/tainted/authuser/web/AuthController.java
+@@ -4,6 +4,7 @@ import com.tainted.authuser.service.AuthService;
+ import com.tainted.authuser.web.dto.LoginRequest;
+ import com.tainted.authuser.web.dto.LoginResponse;
+ import jakarta.validation.Valid;
++import org.springframework.http.HttpStatus;
+ import org.springframework.web.bind.annotation.*;
+ 
+ @RestController
+@@ -22,6 +23,7 @@ public class AuthController {
+     }
+ 
+     @PostMapping("/guest")
++    @ResponseStatus(HttpStatus.CREATED)
+     public LoginResponse guest() {
+         return authService.guest();
+     }
+diff --git a/src/test/java/com/tainted/authuser/web/AuthControllerWebTest.java b/src/test/java/com/tainted/authuser/web/AuthControllerWebTest.java
+index 46dedcf..95c04d2 100644
+--- a/src/test/java/com/tainted/authuser/web/AuthControllerWebTest.java
++++ b/src/test/java/com/tainted/authuser/web/AuthControllerWebTest.java
+@@ -73,11 +73,11 @@ class AuthControllerWebTest {
+     }
+ 
+     @Test
+-    void guest_returns200() throws Exception {
++    void guest_returns201() throws Exception {
+         when(authService.guest()).thenReturn(new LoginResponse("g-tok", "익명"));
+ 
+         mvc.perform(post("/api/v1/auth/guest"))
+-                .andExpect(status().isOk())
++                .andExpect(status().isCreated())
+                 .andExpect(jsonPath("$.accessToken").value("g-tok"));
+     }
+ }
