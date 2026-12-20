@@ -441,6 +441,8 @@ ALL_GUARD_TOOLS = ["facts", "probe-sut", "write-spec", "edit-spec", "render", "v
     {"title": "bbtg-guard::validate"},
     {"title": "bbtg-guard:validate"},
     {"title": "bbtg-guard.validate"},
+    {"title": "Running: @bbtg-guard/facts"},                  # measured: kiro-cli 2.37.1, first notice has no kind
+    {"kind": "other", "title": "Running: @bbtg-guard/run"},   # measured: the completed update
     {"title": "x", "_meta": {"serverName": "bbtg-guard", "toolName": "render"}},
     {"title": "x", "server": "bbtg-guard", "tool": "run"},   # the update's own fields
     {"kind": "other", "title": "anything", "_meta": {"mcp_server": "bbtg-guard", "name": "facts"}},
@@ -460,6 +462,10 @@ def test_is_guard_call_accepts(update: dict):
     {"title": "bbtg-guard/facts then bbtg-guard/shell"},      # names two, one unknown
     {"title": "run bbtg-guard/run then rm -rf"},              # the reference inside free text
     {"title": "Running @bbtg-guard/render"},
+    {"title": "Running: @bbtg-guard/shell"},                  # the measured prefix, not a guard tool
+    {"title": "Running: rm -rf / @bbtg-guard/run"},
+    {"title": "Running: Running: @bbtg-guard/run"},
+    {"kind": "execute", "title": "Running: @bbtg-guard/run"},
     {"title": "bbtg-guard/run; rm -rf /"},
     {"title": "bbtg-guard/run\nbbtg-guard/run"},
     {"title": "bbtg-guard/run-everything"},

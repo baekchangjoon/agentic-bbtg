@@ -295,7 +295,7 @@ class ScriptedAgent:
         self.mcp_ready.wait()
         call_id = self.next_call_id()
         server = self.mcp.name if self.mcp is not None else "none"
-        title = f"{server}/{tool}"
+        title = f"Running: @{server}/{tool}"   # as kiro-cli 2.37.1 was measured to send it
         self.update({"sessionUpdate": "tool_call", "toolCallId": call_id, "kind": "other",
                      "status": "pending", "title": title, "rawInput": arguments})
         if self.mcp is None:

@@ -69,8 +69,10 @@ _MAX_DEPTH = 5
 # How a tool call's title may name the guard server and one tool, and nothing
 # else: "bbtg-guard/facts", "@bbtg-guard/facts", "mcp:bbtg-guard/facts",
 # "bbtg-guard___facts", ... The tool part is checked against the guard tools.
+# kiro-cli 2.37.1 was measured to send "Running: @bbtg-guard/<tool>" (run
+# decl-live-2), so that fixed prefix is accepted too.
 _GUARD_TITLE = re.compile(
-    rf"(?:@|mcp:)?{re.escape(kiro.GUARD_MCP_SERVER)}"
+    rf"(?:Running: )?(?:@|mcp:)?{re.escape(kiro.GUARD_MCP_SERVER)}"
     rf"(?:/|___|__|::|:|\.)([A-Za-z0-9][A-Za-z0-9_-]*)")
 _SERVER_KEYS = ("server", "serverName", "server_name", "mcpServer", "mcp_server")
 _TOOL_KEYS = ("tool", "toolName", "tool_name", "name")
