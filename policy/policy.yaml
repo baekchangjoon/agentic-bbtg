@@ -1,0 +1,37 @@
+# 정책과 설정. 기본값은 최소한의 제한이다.
+
+# 되돌리기 어려운 행위별 설정. execute(실행) 또는 notify_only(알림만).
+# 목록에 없는 행위는 default를 따른다.
+actions:
+  default: execute
+  delete: execute
+  quarantine: execute
+  report_defect: execute
+
+notify:
+  channel: github_comment   # 통로를 더하면 여기 값으로 고른다
+  options: {}
+
+# 커밋 전 최종 확인. 켜면 커밋 전에 확인용 명령을 한 번 더 돌린다.
+final_check:
+  enabled: true
+
+execution:
+  workdir_write: true
+  container: true
+  host_commands: false      # 호스트에서의 명령 실행. 명시적으로 켜야 한다
+  image: bbtg-sandbox:local
+
+# 실행당 상한. 비우면(null) 제한 없음.
+limits:
+  max_cost: null
+  max_sessions: null
+  max_delegate_depth: null
+  max_wall_minutes: null
+
+# 선택적 형식 규칙. 에이전트에게 맥락으로 전달된다. 코드는 검사하지 않는다.
+format_rules: []
+
+# 값이 기록에 남으면 안 되는 환경 변수의 이름. 값은 여기에 적지 않는다.
+secrets:
+  env_names: []

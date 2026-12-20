@@ -1,0 +1,93 @@
+import shutil
+import subprocess
+import uuid
+from pathlib import Path
+
+import pytest
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def git(workdir: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(workdir), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+@pytest.fixture
+def workdir(tmp_path: Path) -> Path:
+    path = tmp_path / "target-repo"
+    path.mkdir()
+    git(path, "init", "-q")
+    git(path, "config", "user.email", "test@example.invalid")
+    git(path, "config", "user.name", "test")
+    (path / "README.md").write_text("# target\n")
+    git(path, "add", "-A")
+    git(path, "commit", "-q", "-m", "init")
+    return path
+
+
+def write_policy(project_root: Path, **overrides) -> None:
+    """Overrides use the flat test vocabulary and are mapped onto the YAML layout."""
+    path = project_root / "policy/policy.yaml"
+    data = yaml.safe_load(path.read_text())
+    for key, value in overrides.items():
+        if key == "actions":
+            data["actions"] = value
+        elif key == "limits":
+            data["limits"].update(value)
+        elif key == "format_rules":
+            data["format_rules"] = value
+        elif key == "secrets":
+            data["secrets"] = value
+        elif key == "notify_channel":
+            data["notify"]["channel"] = value
+        elif key == "final_check_enabled":
+            data["final_check"]["enabled"] = value
+        elif key == "host_commands":
+            data["execution"]["host_commands"] = value
+        else:
+            raise KeyError(key)
+    path.write_text(yaml.safe_dump(data, allow_unicode=True))
+
+
+def add_module(project_root: Path, name: str, summary: str, body: str = "## 목표\n시험용\n") -> None:
+    folder = project_root / "agent/modules" / name
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "module.md").write_text(f"---\nname: {name}\nsummary: {summary}\n---\n{body}")
+
+
+@pytest.fixture
+def project_root(tmp_path: Path) -> Path:
+    root = tmp_path / "project"
+    (root / "agent/context").mkdir(parents=True)
+    (root / "policy").mkdir()
+    shutil.copy(REPO_ROOT / "policy/policy.yaml", root / "policy/policy.yaml")
+    definition = REPO_ROOT / "agent/context/test-definition.md"
+    (root / "agent/context/test-definition.md").write_text(
+        definition.read_text() if definition.exists() else "REST Assured\n"
+    )
+    (root / "agent/main.md").write_text("# 메인 에이전트 (시험용)\n")
+    add_module(root, "sample-module", "시험용 모듈")
+    return root
+
+
+@pytest.fixture
+def make_ctx(workdir: Path, project_root: Path):
+    from harness.context import RunContext
+
+    def factory(**overrides):
+        values = dict(
+            run_id="run-" + uuid.uuid4().hex[:8],
+            workdir=workdir,
+            project_root=project_root,
+            policy_path=project_root / "policy/policy.yaml",
+            runtime_name="fake",
+            request="테스트 요청",
+            trigger={"kind": "manual", "base": None, "head": None, "pr": None, "repo": None},
+        )
+        values.update(overrides)
+        return RunContext(**values)
+
+    return factory

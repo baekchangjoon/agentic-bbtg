@@ -1,0 +1,72 @@
+"""Stores decision, tool-call, session and run records under <workdir>/.bbtg/."""
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+from harness.context import AgentRef
+
+REQUIRED_DECISION_FIELDS = ("subject", "background", "rationale", "chosen")
+MASK = "***"
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+class RecordStore:
+    def __init__(self, workdir: Path, run_id: str, secrets: list[str]):
+        self.run_id = run_id
+        self.secrets = [secret for secret in secrets if secret]
+        self.base = Path(workdir) / ".bbtg"
+        self.decisions_path = self.base / "decisions" / f"{run_id}.jsonl"
+        self.run_path = self.base / "runs" / f"{run_id}.json"
+
+    def _redact(self, text: str) -> str:
+        for secret in self.secrets:
+            text = text.replace(secret, MASK)
+        return text
+
+    def _append(self, kind: str, agent: AgentRef, fields: dict) -> str:
+        record_id = uuid.uuid4().hex[:12]
+        row = {
+            "id": record_id,
+            "kind": kind,
+            "run_id": self.run_id,
+            "ts": now_iso(),
+            "agent_id": agent.agent_id,
+            "parent_agent_id": agent.parent_agent_id,
+            "depth": agent.depth,
+            **fields,
+        }
+        self.decisions_path.parent.mkdir(parents=True, exist_ok=True)
+        line = self._redact(json.dumps(row, ensure_ascii=False))
+        with self.decisions_path.open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+        return record_id
+
+    def append_decision(self, agent: AgentRef, fields: dict) -> str:
+        missing = [name for name in REQUIRED_DECISION_FIELDS if not fields.get(name)]
+        if missing:
+            raise ValueError("missing required decision fields: " + ", ".join(missing))
+        return self._append("decision", agent, fields)
+
+    def append_tool_call(self, agent: AgentRef, tool: str, args: dict, result: dict) -> str:
+        return self._append("tool_call", agent, {"tool": tool, "args": args, "result": result})
+
+    def append_session(self, agent: AgentRef, role_hint: str | None, usage: dict | None) -> str:
+        return self._append("session", agent, {"role_hint": role_hint, "usage": usage})
+
+    def write_run(self, record: dict) -> None:
+        self.run_path.parent.mkdir(parents=True, exist_ok=True)
+        data = {"run_id": self.run_id, **record}
+        text = json.dumps(data, ensure_ascii=False, indent=2)
+        self.run_path.write_text(self._redact(text) + "\n", encoding="utf-8")
+
+    def read_all(self) -> list[dict]:
+        if not self.decisions_path.exists():
+            return []
+        lines = self.decisions_path.read_text(encoding="utf-8").splitlines()
+        return [json.loads(line) for line in lines if line.strip()]

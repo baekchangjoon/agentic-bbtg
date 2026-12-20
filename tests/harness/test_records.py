@@ -1,0 +1,62 @@
+import json
+
+import pytest
+
+from harness.context import AgentRef
+from harness.records import RecordStore
+
+DECISION = {
+    "level": "upper",
+    "agent_role": "main",
+    "subject": "s",
+    "background": "b",
+    "rationale": "r",
+    "chosen": "c",
+    "rejected": [{"option": "o", "reason": "y"}],
+    "parent_decision_id": None,
+}
+
+
+def test_req017_decision_record_fields(workdir):
+    store = RecordStore(workdir, "run1", secrets=[])
+    record_id = store.append_decision(AgentRef("s2", "main", 1), dict(DECISION))
+    row = store.read_all()[-1]
+    assert row["id"] == record_id and row["kind"] == "decision" and row["run_id"] == "run1"
+    assert row["agent_id"] == "s2" and row["parent_agent_id"] == "main" and "ts" in row
+    assert row["subject"] == "s" and row["rejected"][0]["option"] == "o"
+    assert row["level"] == "upper" and row["agent_role"] == "main"
+    assert (workdir / ".bbtg/decisions/run1.jsonl").exists()
+
+
+def test_req017_decision_missing_required_field_is_refused(workdir):
+    store = RecordStore(workdir, "run1", secrets=[])
+    with pytest.raises(ValueError, match="background"):
+        store.append_decision(AgentRef("main", None, 0), {"subject": "only this"})
+    assert store.read_all() == []
+
+
+def test_req019_run_record(workdir):
+    store = RecordStore(workdir, "run1", secrets=[])
+    store.write_run(
+        {
+            "request": "q",
+            "trigger": {"kind": "manual"},
+            "started_at": "t0",
+            "ended_at": "t1",
+            "stop_reason": "completed",
+            "usage": {"cost_usd": 0.0},
+        }
+    )
+    data = json.loads((workdir / ".bbtg/runs/run1.json").read_text())
+    assert {"request", "trigger", "started_at", "ended_at", "stop_reason", "usage"} <= data.keys()
+    assert data["run_id"] == "run1"
+
+
+def test_req021_no_secret_values_in_traces(workdir):
+    store = RecordStore(workdir, "run1", secrets=["s3cr3t-value"])
+    store.append_tool_call(
+        AgentRef("main", None, 0), "notify", {"body": "token s3cr3t-value"}, {"ok": True}
+    )
+    store.write_run({"request": "use s3cr3t-value", "stop_reason": "completed"})
+    assert "s3cr3t-value" not in (workdir / ".bbtg/decisions/run1.jsonl").read_text()
+    assert "s3cr3t-value" not in (workdir / ".bbtg/runs/run1.json").read_text()
