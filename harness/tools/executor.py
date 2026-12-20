@@ -4,6 +4,7 @@ Nothing here chooses an action or an order of actions.
 """
 from __future__ import annotations
 
+import shlex
 import uuid
 from pathlib import Path
 
@@ -18,6 +19,14 @@ from harness.runtime.base import SessionSpec
 from harness.sandbox import Sandbox, run_on_host
 from harness.tools.specs import SPEC_BY_NAME, validate_args
 
+GIT_BASE = (
+    "git", "-C", "/work",
+    "-c", "safe.directory=/work",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "core.fsmonitor=false",
+    "-c", "user.name=bbtg",
+    "-c", "user.email=bbtg@localhost",
+)
 READ_LIMIT = 200_000
 LIST_LIMIT = 2000
 
@@ -90,6 +99,40 @@ class ToolExecutor:
         self.records.append_session_end(child, result.usage.to_dict(), result.stop_reason)
         return {"ok": True, "mode": "session", "agent_id": child.agent_id,
                 "final_text": result.final_text, "stop_reason": result.stop_reason}
+
+    # --- commit -------------------------------------------------------------------
+
+    def _git(self, *args: str) -> tuple[int | None, str]:
+        """Runs git inside the container, never on the host.
+
+        The agent can write hooks and git configuration into the repository; on the host
+        those would run outside the sandbox. Hooks are switched off as well.
+        """
+        command = " ".join(shlex.quote(part) for part in (*GIT_BASE, *args))
+        done = self.sandbox.exec(command, 120)
+        return done.exit_code, done.output
+
+    def _tool_request_commit(self, args: dict) -> dict:
+        code, output = self._git("rev-parse", "--is-inside-work-tree")
+        if code != 0:
+            return {"ok": False, "error": f"the working folder is not a git repository: {output.strip()[:300]}"}
+        verified = False
+        if self.policy.final_check_enabled:
+            check = self._run(args["verify_command"], 1800, "container")
+            if check["exit_code"] != 0:
+                return {"ok": True, "committed": False, "exit_code": check["exit_code"],
+                        "timed_out": check["timed_out"], "output": check["output"]}
+            verified = True
+        if not self.records.publish(self.ctx.workdir):
+            return {"ok": False, "error": "could not place the run records under .bbtg/ "
+                                          "(is .bbtg a symbolic link?)"}
+        self._git("add", "-A")
+        code, output = self._git("commit", "-m", args["message"])
+        if code != 0:
+            return {"ok": True, "committed": False, "verified": verified,
+                    "error": f"git commit failed: {output.strip()[-500:]}"}
+        _, sha = self._git("rev-parse", "HEAD")
+        return {"ok": True, "committed": True, "commit": sha.strip(), "verified": verified}
 
     # --- irreversible actions and notifications ----------------------------------
 
