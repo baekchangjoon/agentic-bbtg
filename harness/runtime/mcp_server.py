@@ -15,7 +15,7 @@ from mcp.server.stdio import stdio_server
 
 from harness.context import AgentRef, RunContext
 from harness.tools.executor import build_executor
-from harness.tools.specs import TOOL_SPECS
+from harness.tools.specs import tool_specs
 
 SERVER_NAME = "bbtg"
 
@@ -25,7 +25,7 @@ def build_server(executor) -> Server:
         return types.ListToolsResult(
             tools=[
                 types.Tool(name=spec.name, description=spec.description, input_schema=spec.input_schema)
-                for spec in TOOL_SPECS
+                for spec in tool_specs(executor.policy)
             ]
         )
 

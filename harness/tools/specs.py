@@ -108,7 +108,20 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
 ]
 
-SPEC_BY_NAME = {spec.name: spec for spec in TOOL_SPECS}
+LOAD_SKILL = ToolSpec(
+    "load_skill",
+    "스킬의 본문(한 가지 일의 목표, 제약, 규칙)을 불러온다. name은 스킬 이름이다. "
+    "불러온 선언에 따라 지금 세션에서 직접 수행한다.",
+    _schema({"name": STRING}, ["name"]),
+)
+
+
+def tool_specs(policy) -> list[ToolSpec]:
+    """The tools offered to the agent under this policy."""
+    return [*TOOL_SPECS, LOAD_SKILL] if policy.module_exposure == "skill_tool" else list(TOOL_SPECS)
+
+
+SPEC_BY_NAME = {spec.name: spec for spec in [*TOOL_SPECS, LOAD_SKILL]}
 
 _TYPES = {"string": str, "integer": int, "array": list, "object": dict, "boolean": bool}
 

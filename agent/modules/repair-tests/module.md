@@ -1,6 +1,7 @@
 ---
 name: repair-tests
 summary: 낡은 테스트를 지금의 계약에 맞게 고친다
+use_when: 의도된 변경으로 낡게 된 테스트를 고쳐야 할 때
 ---
 ## 목표
 

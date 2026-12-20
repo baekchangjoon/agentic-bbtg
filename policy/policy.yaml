@@ -12,6 +12,14 @@ notify:
   channel: github_comment   # 통로를 더하면 여기 값으로 고른다
   options: {}
 
+# 하위 행위 모듈의 선언을 에이전트에게 주는 방식.
+#   delegate     이름과 요약을 알려 주고, 본문은 delegate 도구로 받는다 (기본)
+#   skill_tool   이름과 설명을 알려 주고, 본문은 load_skill 도구로 받는다
+#   native_skill 런타임의 스킬 기능으로 준다
+#   preload      본문을 처음부터 모두 준다
+agent:
+  module_exposure: delegate
+
 # 커밋 전 최종 확인. 켜면 커밋 전에 확인용 명령을 한 번 더 돌린다.
 final_check:
   enabled: true

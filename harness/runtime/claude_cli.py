@@ -20,12 +20,14 @@ from harness.policy import load_policy
 from harness.records import RecordStore
 from harness.runtime.base import SessionResult, SessionSpec, Usage
 from harness.runtime.mcp_server import SERVER_NAME
-from harness.tools.specs import TOOL_SPECS
+from harness.modules import describe, list_modules
+from harness.tools.specs import tool_specs
 
 CODE_ROOT = Path(__file__).resolve().parents[2]
 Runner = Callable[[list[str], dict, Path, str], tuple[int, str]]
 
 # Tool calls can take long (a build, a delegated session), so the client-side limits are lifted.
+PLUGIN_NAME = "bbtg"
 LONG_TIMEOUT_MS = str(6 * 60 * 60 * 1000)
 
 
@@ -74,13 +76,38 @@ class ClaudeCliSession:
         spent = total_usage(RecordStore(ctx.state_dir, ctx.run_id, []).read_all())["cost_usd"]
         return max(max_cost - spent, 0.01)
 
-    def _argv(self, config_path: Path) -> list[str]:
-        allowed = ",".join(f"mcp__{SERVER_NAME}__{tool.name}" for tool in TOOL_SPECS)
+    def _native_skills(self) -> bool:
+        """Skills go to the main session only, through the runtime's own skill feature."""
+        policy = load_policy(self.spec.ctx.policy_path)
+        return policy.module_exposure == "native_skill" and self.spec.agent.depth == 0
+
+    def _write_skill_plugin(self, scratch: Path) -> Path:
+        """A throwaway plugin holding one skill per module. Nothing is installed anywhere."""
+        plugin = scratch / "bbtg-skills"
+        (plugin / ".claude-plugin").mkdir(parents=True)
+        manifest = {"name": PLUGIN_NAME, "version": "0.0.1", "description": "lower-action declarations"}
+        (plugin / ".claude-plugin" / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+        for module in list_modules(self.spec.ctx.project_root):
+            folder = plugin / "skills" / module.name
+            folder.mkdir(parents=True)
+            # A JSON string is valid YAML: the description may hold colons without further quoting.
+            name, description = module.name, json.dumps(describe(module), ensure_ascii=False)
+            (folder / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: {description}\n---\n\n{module.body}", encoding="utf-8")
+        return plugin
+
+    def _argv(self, config_path: Path, plugin: Path | None = None) -> list[str]:
+        policy = load_policy(self.spec.ctx.policy_path)
+        names = [f"mcp__{SERVER_NAME}__{tool.name}" for tool in tool_specs(policy)]
+        if plugin is not None:
+            names.append("Skill")
+        allowed = ",".join(names)
         argv = [
             "claude", "-p",
             "--system-prompt", self.spec.system_prompt,
-            "--output-format", "json",
-            "--tools", "",
+            *(["--output-format", "stream-json", "--verbose", "--plugin-dir", str(plugin)]
+              if plugin is not None else ["--output-format", "json"]),
+            "--tools", "Skill" if plugin is not None else "",
             "--mcp-config", str(config_path),
             "--strict-mcp-config",
             "--setting-sources", "",
@@ -94,6 +121,15 @@ class ClaudeCliSession:
             argv += ["--max-budget-usd", f"{budget:.2f}"]
         return argv
 
+    def _record_skill_use(self, output: str) -> str:
+        """The runtime's skill tool does not pass through the tool executor; record its use here."""
+        result, uses = _split_stream(output)
+        ctx = self.spec.ctx
+        records = RecordStore(ctx.state_dir, ctx.run_id, load_policy(ctx.policy_path).secret_values())
+        for used in uses:
+            records.append_tool_call(self.spec.agent, "Skill", used, {"ok": True})
+        return result
+
     def send(self, message: str) -> SessionResult:
         # The session runs from an empty scratch folder: not the target repository, so that
         # nothing in it is picked up as the runtime's own project configuration.
@@ -105,12 +141,33 @@ class ClaudeCliSession:
             ctx = self.spec.ctx
             left = remaining_wall_seconds(load_policy(ctx.policy_path), RecordStore(ctx.state_dir, ctx.run_id, []))
             extra = {} if left is None else {"timeout": max(1.0, left)}
-            code, output = self.runtime.runner(self._argv(config_path), env, scratch, message, **extra)
+            plugin = self._write_skill_plugin(scratch) if self._native_skills() else None
+            code, output = self.runtime.runner(self._argv(config_path, plugin), env, scratch, message, **extra)
+            if plugin is not None:
+                output = self._record_skill_use(output)
         except subprocess.TimeoutExpired:
             return SessionResult("", "limit:max_wall_minutes", Usage())
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
         return _parse(code, output)
+
+
+def _split_stream(output: str) -> tuple[str, list[dict]]:
+    """From a stream of events: the final result (as the plain JSON output) and the skill uses."""
+    result, uses = output, []
+    for line in output.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") == "result":
+            result = line
+        for item in ((event.get("message") or {}).get("content") or []) if event.get("type") == "assistant" else []:
+            if isinstance(item, dict) and item.get("type") == "tool_use" and item.get("name") == "Skill":
+                uses.append(item.get("input") or {})
+    return result, uses
 
 
 def _parse(code: int, output: str) -> SessionResult:

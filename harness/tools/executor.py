@@ -104,6 +104,15 @@ class ToolExecutor:
         return {"ok": True, "mode": "session", "agent_id": child.agent_id,
                 "final_text": result.final_text, "stop_reason": result.stop_reason}
 
+    def _tool_load_skill(self, args: dict) -> dict:
+        if self.policy.module_exposure != "skill_tool":
+            return {"ok": False, "error": "tool load_skill is not available"}
+        module = get_module(self.ctx.project_root, args["name"])
+        if module is None:
+            names = ", ".join(m.name for m in list_modules(self.ctx.project_root))
+            return {"ok": False, "error": f"no such skill: {args['name']}. available: {names}"}
+        return {"ok": True, "name": module.name, "body": module.body}
+
     # --- commit -------------------------------------------------------------------
 
     def _git(self, *args: str) -> tuple[int | None, str]:

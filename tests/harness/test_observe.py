@@ -213,3 +213,20 @@ def test_observe_handles_non_ascii_paths_and_type_changes(tmp_path):
     obs = observe(repo, before, {}, tmp_path / "none.jsonl", [])
     assert obs.service_changed == ["src/main/java/한글.java"]
     assert "plain.txt" in obs.modified
+
+
+def test_experiment_measures_loads_and_quality():
+    from tests.judgement.experiment import loaded, quality
+
+    rows = [{"kind": "tool_call", "tool": "load_skill", "args": {"name": "write-tests"}},
+            {"kind": "tool_call", "tool": "Skill", "args": {"skill": "bbtg:run-tests"}},
+            {"kind": "tool_call", "tool": "delegate", "args": {"mode": "inline", "module": "report"}},
+            {"kind": "tool_call", "tool": "read_file", "args": {"path": "x"}}]
+    assert loaded("skill_tool", rows) == ["write-tests"]
+    assert loaded("native_skill", rows) == ["run-tests"]
+    assert loaded("delegate", rows) == ["report"]
+    assert loaded("preload", rows) == []
+    obs = Observation(test_lines_added=["  @Test", "  void a() {", '    .body("id", equalTo(1));',
+                                        "    wm.verify(postRequestedFor(urlEqualTo(\"/x\")));",
+                                        '    "select count(*) from t"'])
+    assert quality(obs) == {"tests": 1, "body_checks": 1, "stub_verified": True, "db_checked": True}

@@ -12,6 +12,7 @@ class ModuleInfo:
     name: str
     summary: str
     body: str
+    use_when: str = ""
 
 
 def _parse(path: Path) -> ModuleInfo | None:
@@ -24,7 +25,13 @@ def _parse(path: Path) -> ModuleInfo | None:
     meta = yaml.safe_load(parts[1]) or {}
     if not meta.get("name"):
         return None
-    return ModuleInfo(str(meta["name"]), str(meta.get("summary", "")), parts[2].lstrip("\n"))
+    return ModuleInfo(str(meta["name"]), str(meta.get("summary", "")), parts[2].lstrip("\n"),
+                      str(meta.get("use_when", "")))
+
+
+def describe(module: ModuleInfo) -> str:
+    """One line for a skill listing: what it does and when to use it."""
+    return f"{module.summary}. 쓸 때: {module.use_when}" if module.use_when else module.summary
 
 
 def list_modules(project_root: Path) -> list[ModuleInfo]:

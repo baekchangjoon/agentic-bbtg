@@ -41,6 +41,8 @@ def write_policy(project_root: Path, **overrides) -> None:
             data["format_rules"] = value
         elif key == "secrets":
             data["secrets"] = value
+        elif key == "agent":
+            data["agent"] = value
         elif key == "notify":
             data["notify"] = value
         elif key == "notify_channel":
@@ -54,10 +56,12 @@ def write_policy(project_root: Path, **overrides) -> None:
     path.write_text(yaml.safe_dump(data, allow_unicode=True))
 
 
-def add_module(project_root: Path, name: str, summary: str, body: str = "## 목표\n시험용\n") -> None:
+def add_module(project_root: Path, name: str, summary: str, body: str = "## 목표\n시험용\n",
+               use_when: str = "") -> None:
     folder = project_root / "agent/modules" / name
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "module.md").write_text(f"---\nname: {name}\nsummary: {summary}\n---\n{body}")
+    extra = f"use_when: {use_when}\n" if use_when else ""
+    (folder / "module.md").write_text(f"---\nname: {name}\nsummary: {summary}\n{extra}---\n{body}")
 
 
 @pytest.fixture

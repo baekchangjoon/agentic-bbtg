@@ -5,6 +5,8 @@ import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from harness.modules import describe
+
 
 @dataclass(frozen=True)
 class AgentRef:
@@ -48,11 +50,25 @@ class RunContext:
 MAIN_AGENT = AgentRef("main", None, 0)
 
 
+MODULES_HEADING = "## 하위 행위 모듈과 위임"
+
+
+def _main_declaration(agent_dir: Path, exposure: str) -> str:
+    """main.md as written; for another exposure, its section on modules is swapped for that mode's."""
+    text = (agent_dir / "main.md").read_text(encoding="utf-8")
+    variant = agent_dir / "context" / f"modules-{exposure.replace('_', '-')}.md"
+    if exposure == "delegate" or not variant.exists() or MODULES_HEADING not in text:
+        return text
+    before, _, rest = text.partition(MODULES_HEADING)
+    _, marker, after = rest.partition("\n## ")
+    return before + variant.read_text(encoding="utf-8").strip() + "\n" + marker + after
+
+
 def build_system_prompt(ctx: RunContext, policy, extra: str = "") -> str:
     """The main agent's declaration, the test definition and any format rules."""
     agent_dir = ctx.project_root / "agent"
     parts = [
-        (agent_dir / "main.md").read_text(encoding="utf-8"),
+        _main_declaration(agent_dir, policy.module_exposure),
         (agent_dir / "context" / "test-definition.md").read_text(encoding="utf-8"),
     ]
     if policy.format_rules:
@@ -82,11 +98,28 @@ def build_sub_prompt(ctx: RunContext, policy, module_body: str | None) -> str:
     return "\n\n".join(part.strip() for part in parts) + "\n"
 
 
+def _demote(body: str) -> str:
+    """Module headings one level down, so that they sit under the module's own heading."""
+    return "\n".join("#" + line if line.startswith("## ") else line for line in body.strip().splitlines())
+
+
 def build_first_message(ctx: RunContext, policy, modules: list) -> str:
     """Hands over the request as written, plus where things are. It interprets nothing."""
     trigger = ctx.trigger or {}
     trigger_lines = [f"- {key}: {value}" for key, value in trigger.items() if value is not None]
-    module_lines = [f"- {module.name}: {module.summary}" for module in modules]
+    exposure = getattr(policy, "module_exposure", "delegate")
+    if exposure == "skill_tool":
+        heading = "# 스킬"
+        module_lines = [f"- {module.name}: {describe(module)}" for module in modules]
+    elif exposure == "native_skill":
+        heading = "# 스킬"
+        module_lines = ["- 스킬은 런타임의 스킬 기능으로 주어져 있다."] if modules else []
+    elif exposure == "preload":
+        heading = "# 하위 행위 선언"
+        module_lines = [f"## 선언: {module.name}\n\n{module.summary}\n\n{_demote(module.body)}" for module in modules]
+    else:
+        heading = "# 하위 행위 모듈"
+        module_lines = [f"- {module.name}: {module.summary}" for module in modules]
     return "\n".join(
         [
             "# 요청",
@@ -104,7 +137,7 @@ def build_first_message(ctx: RunContext, policy, modules: list) -> str:
             "# 정책 요약",
             policy.summary(),
             "",
-            "# 하위 행위 모듈",
+            heading,
             *(module_lines or ["- (없음)"]),
         ]
     )

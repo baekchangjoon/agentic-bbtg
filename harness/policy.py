@@ -8,6 +8,7 @@ from pathlib import Path
 import yaml
 
 ACTION_MODES = ("execute", "notify_only")
+MODULE_EXPOSURES = ("delegate", "skill_tool", "native_skill", "preload")
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,7 @@ class Policy:
     limits: Limits
     format_rules: list[str] = field(default_factory=list)
     secret_env_names: list[str] = field(default_factory=list)
+    module_exposure: str = "delegate"
 
     def action_mode(self, kind: str) -> str:
         return self.actions.get(kind, self.actions.get("default", "execute"))
@@ -60,6 +62,9 @@ def load_policy(path: Path) -> Policy:
         if mode not in ACTION_MODES:
             raise ValueError(f"actions.{kind} must be one of {ACTION_MODES}, got {mode!r}")
     notify = data.get("notify") or {}
+    exposure = (data.get("agent") or {}).get("module_exposure", "delegate")
+    if exposure not in MODULE_EXPOSURES:
+        raise ValueError(f"agent.module_exposure must be one of {MODULE_EXPOSURES}, got {exposure!r}")
     execution = data.get("execution") or {}
     return Policy(
         actions=actions,
@@ -70,5 +75,6 @@ def load_policy(path: Path) -> Policy:
         image=execution.get("image", "bbtg-sandbox:local"),
         limits=Limits(**(data.get("limits") or {})),
         format_rules=list(data.get("format_rules") or []),
+        module_exposure=exposure,
         secret_env_names=list((data.get("secrets") or {}).get("env_names") or []),
     )
