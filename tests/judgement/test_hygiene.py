@@ -42,11 +42,17 @@ def test_req033_no_global_change_no_leak(tmp_path):
     workdir.mkdir()
     (workdir / "README.md").write_text("# 샘플 서비스\n\n주문을 받아 저장하는 작은 REST 서비스다.\n")
     subprocess.run(["git", "init", "-q", str(workdir)], check=True)
+    # A minimal project: this test checks the connection, not the agent declarations.
+    project = tmp_path / "project"
+    (project / "agent/context").mkdir(parents=True)
+    (project / "agent/main.md").write_text("요청받은 일을 주어진 도구로 수행한다. 판단은 record_decision으로 남긴다.\n")
+    (project / "agent/context/test-definition.md").write_text(
+        (REPO_ROOT / "agent/context/test-definition.md").read_text())
     policy = tmp_path / "policy.yaml"
     policy.write_text((REPO_ROOT / "policy/policy.yaml").read_text().replace("max_cost: null", "max_cost: 1.0"))
     run_id = "smoke-" + uuid.uuid4().hex[:6]
     ctx = RunContext(
-        run_id=run_id, workdir=workdir, project_root=REPO_ROOT, policy_path=policy,
+        run_id=run_id, workdir=workdir, project_root=project, policy_path=policy,
         runtime_name="claude", state_dir=tmp_path / "state" / run_id,
         request=("연결 확인용 요청이다. README.md를 읽고 한 줄로 요약하라. 컨테이너에서 `echo hello`를 "
                  "한 번 실행하라. 그리고 무엇을 했는지 판단을 하나 기록하라. 그 밖의 일은 하지 마라."),
