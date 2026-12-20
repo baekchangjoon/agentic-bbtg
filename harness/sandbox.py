@@ -48,6 +48,7 @@ class Sandbox:
             return
         started = _docker(
             "run", "-d", "--name", self.name, "--label", f"{LABEL}={self.run_id}",
+            "--cap-drop", "MKNOD",
             "-v", f"{self.workdir}:/work", "-w", "/work", self.image, "sleep", "infinity",
         )
         # Another session of the same run may have started it between the check and here.

@@ -170,7 +170,7 @@ class ToolExecutor:
 
     def _tool_read_file(self, args: dict) -> dict:
         try:
-            text = safe_fs.read_text(self.ctx.workdir, args["path"])
+            text = safe_fs.read_text(self.ctx.workdir, args["path"], READ_LIMIT + 1)
         except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
             return {"ok": False, "error": f"no such file: {args['path']}"}
         return {"ok": True, "content": text[:READ_LIMIT], "truncated": len(text) > READ_LIMIT}

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
 from pathlib import Path
 
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -40,8 +41,6 @@ def _is_link(name: str, dir_fd: int) -> bool:
 
 
 def _lstat_is_link(name: str, dir_fd: int) -> bool:
-    import stat
-
     return stat.S_ISLNK(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode)
 
 
@@ -63,17 +62,27 @@ def _open_dir(root: Path, parts: list[str], create: bool) -> int:
         raise
 
 
-def read_text(root: Path, path: str) -> str:
+def _regular_only(fd: int, name: str) -> int:
+    """Refuses pipes, devices and folders, which could block or misbehave when read or written."""
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise PermissionError(f"not a regular file: {name}")
+    return fd
+
+
+def read_text(root: Path, path: str, limit: int | None = None) -> str:
     parts = split(path)
     if not parts:
         raise FileNotFoundError(path)
     folder = _open_dir(root, parts[:-1], create=False)
     try:
-        fd = _open_component(parts[-1], os.O_RDONLY | os.O_NOFOLLOW, folder)
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = _regular_only(_open_component(parts[-1], flags, folder), parts[-1])
     finally:
         os.close(folder)
-    with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as handle:
-        return handle.read()
+    with os.fdopen(fd, "rb") as handle:
+        data = handle.read() if limit is None else handle.read(limit)
+    return data.decode("utf-8", errors="replace")
 
 
 def write_text(root: Path, path: str, text: str) -> None:
@@ -82,9 +91,12 @@ def write_text(root: Path, path: str, text: str) -> None:
         raise IsADirectoryError(path)
     folder = _open_dir(root, parts[:-1], create=True)
     try:
-        fd = _open_component(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, folder)
+        # O_TRUNC is applied only after the descriptor is known to be a regular file.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = _regular_only(_open_component(parts[-1], flags, folder), parts[-1])
     finally:
         os.close(folder)
+    os.ftruncate(fd, 0)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(text)
 

@@ -48,3 +48,14 @@ def test_req007_list_pattern_cannot_reach_outside(executor, tmp_path):
     (workdir / "link").symlink_to(outside, target_is_directory=True)
     listed = executor.call("list_files", {"path": ".", "pattern": "**/*"})
     assert listed["ok"] is True and not any("leak.txt" in name for name in listed["files"])
+
+
+def test_special_files_are_refused_without_blocking(executor):
+    import os
+
+    workdir = executor.ctx.workdir
+    os.mkfifo(workdir / "pipe")
+    assert executor.call("read_file", {"path": "pipe"})["ok"] is False
+    assert executor.call("write_file", {"path": "pipe", "content": "x"})["ok"] is False
+    (workdir / "a-folder").mkdir()
+    assert executor.call("read_file", {"path": "a-folder"})["ok"] is False
