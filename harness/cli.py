@@ -57,6 +57,7 @@ def build_context(args: argparse.Namespace) -> RunContext:
         policy_path=(args.policy or project_root / "policy" / "policy.yaml").resolve(),
         runtime_name=args.runtime,
         request=request,
+        state_dir=project_root / ".run-state" / run_id,
         trigger={"kind": args.trigger, "base": args.base, "head": args.head, "pr": args.pr,
                  "repo": args.repo},
     )

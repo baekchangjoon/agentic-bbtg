@@ -12,7 +12,7 @@ from harness.sandbox import Sandbox
 
 def run(ctx: RunContext, runtime: Runtime) -> dict:
     policy = load_policy(ctx.policy_path)
-    records = RecordStore(ctx.workdir, ctx.run_id, policy.secret_values())
+    records = RecordStore(ctx.state_dir, ctx.run_id, policy.secret_values())
     started_at = now_iso()
     final_text, error, usage = "", None, None
     records.append_session(MAIN_AGENT, "main", None)
@@ -28,10 +28,10 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
     finally:
         Sandbox.remove_for_run(ctx.run_id)
     records.append_session_end(MAIN_AGENT, usage, stop_reason)
-    limit_reason = read_stop(ctx.workdir, ctx.run_id)
+    limit_reason = read_stop(ctx.state_dir)
     if limit_reason:
         stop_reason = limit_reason
-        stop_path(ctx.workdir, ctx.run_id).unlink()
+        stop_path(ctx.state_dir).unlink()
     record = {
         "request": ctx.request,
         "trigger": ctx.trigger,
@@ -43,4 +43,10 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
         "final_text": final_text,
         "error": error,
     }
-    return records.write_run(record)
+    records.write_run(record)
+    # Publishing can be refused (for example when .bbtg was replaced by a link); say so.
+    record["traces_published"] = records.publish(ctx.workdir)
+    written = records.write_run(record)
+    if record["traces_published"]:
+        records.publish(ctx.workdir)
+    return written

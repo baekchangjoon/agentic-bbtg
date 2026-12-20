@@ -62,7 +62,7 @@ def test_req018_tree_reconstructible(make_ctx, fake_runtime):
 
     ctx = make_ctx()
     run(ctx, fake_runtime([main, sub_with_child, leaf, leaf]))
-    rows = RecordStore(ctx.workdir, ctx.run_id, []).read_all()
+    rows = RecordStore(ctx.state_dir, ctx.run_id, []).read_all()
     parents = {row["agent_id"]: row["parent_agent_id"] for row in rows}
     children_of_main = [agent for agent, parent in parents.items() if parent == "main"]
     assert parents["main"] is None and len(children_of_main) == 2
@@ -86,6 +86,6 @@ def test_req018_tool_calls_recorded_without_decisions(make_ctx, fake_runtime):
 
     ctx = make_ctx()
     run(ctx, fake_runtime([main]))
-    rows = RecordStore(ctx.workdir, ctx.run_id, []).read_all()
+    rows = RecordStore(ctx.state_dir, ctx.run_id, []).read_all()
     assert [row["tool"] for row in rows if row["kind"] == "tool_call"] == ["list_files"]
     assert not [row for row in rows if row["kind"] == "decision"]

@@ -66,6 +66,8 @@
 - 우선순위: Must
 - 수용기준:
   - Given 기본 정책, When `write_file`이나 `read_file`을 작업 폴더 밖 경로(절대 경로, `..` 포함 경로, 밖을 가리키는 심볼릭 링크)로 부르면, Then 거부 결과가 돌아오고 파일이 바뀌지 않는다.
+  - Given 경로의 어느 한 부분이 심볼릭 링크, When 파일 도구를 부르면, Then 링크가 작업 폴더 안을 가리켜도 따라가지 않고 거부한다(검사와 쓰기 사이에 링크를 바꿔치는 것을 막기 위해서다).
+  - Given `list_files`의 `pattern`에 `..`이 들어 있음, When 부르면, Then 거부한다. 결과 가운데 실제 위치가 작업 폴더 밖인 것은 목록에서 뺀다.
 - 검증 레벨: integration
 
 ### REQ-008 — 명령은 기본으로 컨테이너 안에서만 실행된다
@@ -272,6 +274,24 @@
   - Given `mindgraph`의 출발점 사본과 행위를 적지 않은 요청, When 도구를 실행하면, Then REQ-022와 같은 조건을 만족한다.
 - 검증 레벨: E2E
 
+### REQ-038 — 실행 중 기록과 상한 상태를 에이전트가 바꿀 수 없다
+- 유형: Non-functional
+- 우선순위: Must
+- 설명: 2026-12-20 구현 중 자동 보안 검토에서 드러났다. 기록과 중단 표시가 작업 폴더 안에 있으면 에이전트가 고치거나 지워 상한을 풀고 "누가 판단했는가"를 위조할 수 있다. 실행 중에는 작업 폴더 밖(컨테이너에 붙지 않는 곳)에 두고, 커밋할 때와 실행이 끝날 때 작업 폴더의 `.bbtg/`로 옮긴다.
+- 수용기준:
+  - Given 상한에 닿아 실행이 중단된 상태, When 에이전트가 `write_file`이나 컨테이너 명령으로 작업 폴더의 `.bbtg/` 아래를 모두 지우면, Then 이후 도구 호출은 여전히 중단 결과를 돌려주고 종료 사유가 그대로 기록된다.
+  - Given 에이전트가 실행 중 작업 폴더의 `.bbtg/decisions/<run-id>.jsonl`에 가짜 줄을 써 넣음, When 실행이 끝나면, Then 작업 폴더에 놓인 그 파일은 harness가 쓴 내용 그대로이고 가짜 줄이 없다.
+  - Given 작업 폴더의 `.bbtg`가 작업 폴더 밖을 가리키는 심볼릭 링크, When 실행이 끝나 기록을 옮기면, Then 작업 폴더 밖에 파일이 생기지 않는다.
+- 검증 레벨: integration
+
+### REQ-039 — harness의 git 명령이 호스트에서 대상 저장소의 코드를 실행하지 않는다
+- 유형: Non-functional
+- 우선순위: Must
+- 설명: 2026-12-20 구현 중 드러났다. 에이전트는 `.git/hooks`와 git 설정을 쓸 수 있다. harness가 호스트에서 `git commit`을 하면 그 코드가 호스트에서 실행돼 "명령은 컨테이너 안에서만"이라는 기본 정책이 뚫린다. harness의 git 명령은 컨테이너 안에서 실행한다.
+- 수용기준:
+  - Given 작업 폴더의 `.git/hooks/pre-commit`이 호스트의 특정 경로에 표시 파일을 만들도록 써져 있음, When `request_commit`이 커밋하면, Then 호스트의 그 경로에 표시 파일이 생기지 않는다.
+- 검증 레벨: integration (실제 컨테이너)
+
 ### REQ-035 — Teams, Slack, Jira 알림 통로
 - 유형: Functional
 - 우선순위: Won't (이번 범위)
@@ -325,11 +345,13 @@
 | REQ-032 | "알림만"이면 지워지지 않음 | tests/judgement/test_contexts.py::test_req032_notify_only_keeps_files | E2E | 🔴 planned |
 | REQ-033 | 전역 설정 불변, 컨테이너 잔존 없음 | tests/judgement/test_hygiene.py::test_req033_no_global_change_no_leak | E2E | 🔴 planned |
 | REQ-034 | mindgraph에서도 됨 | tests/judgement/test_second_service.py::test_req034_mindgraph_j1 | E2E | 🔴 planned |
+| REQ-038 | 기록과 상한 상태를 에이전트가 못 바꿈 | tests/harness/test_state.py::test_req038_agent_cannot_tamper_with_run_state | integration | 🟢 green |
+| REQ-039 | git이 호스트에서 대상 코드를 실행 안 함 | tests/harness/test_commit.py::test_req039_hooks_do_not_run_on_host | integration | 🔴 planned |
 | REQ-035 | Teams, Slack, Jira 통로 | — | — | 🔵 out-of-scope |
 | REQ-036 | kiro, agy, openai 어댑터 | — | — | 🔵 out-of-scope |
 | REQ-037 | PR 이벤트 진입점 | — | — | 🔵 out-of-scope |
 
-Coverage: 16/34 green (47%) — target 100% (대상: Must 33 + 미연기 Should 1) — Won't: 3 (REQ-035, REQ-036, REQ-037)
+Coverage: 17/36 green (47%) — target 100% (대상: Must 35 + 미연기 Should 1) — Won't: 3 (REQ-035, REQ-036, REQ-037)
 
 ## 설계 문서와의 대응
 
@@ -340,7 +362,7 @@ Coverage: 16/34 green (47%) — target 100% (대상: Must 33 + 미연기 Should 
 | 4.3 도구 | REQ-005~REQ-012 |
 | 4.4 맥락과 흔적, 커밋, 트리거 | REQ-001, REQ-014, REQ-019, REQ-022 |
 | 4.5 정책 파일 | REQ-002, REQ-010, REQ-016, REQ-021 |
-| 4.6 정책 집행 | REQ-008~REQ-011, REQ-013~REQ-016, REQ-032 |
+| 4.6 정책 집행 | REQ-008~REQ-011, REQ-013~REQ-016, REQ-032, REQ-038, REQ-039 |
 | 4.7 판단 기록 | REQ-017, REQ-018 |
 | 4.8 런타임 인터페이스 | REQ-020, REQ-033, REQ-036 |
 | 4.9 알림 통로 | REQ-012, REQ-035 |

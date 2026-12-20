@@ -7,6 +7,7 @@ from __future__ import annotations
 import uuid
 from pathlib import Path
 
+from harness import safe_fs
 from harness.context import AgentRef, RunContext, build_sub_prompt
 from harness.limits import check_limits, read_stop, write_stop
 from harness.modules import get_module, list_modules
@@ -39,14 +40,14 @@ class ToolExecutor:
         except Exception as error:  # a tool failure is a result for the agent, not a crash
             result = {"ok": False, "error": f"{type(error).__name__}: {error}"}
         logged_args = args if isinstance(args, dict) else {"_raw": repr(args)}
-        self.records.append_tool_call(self.agent, str(name), logged_args, _brief(result))
+        self.records.append_tool_call(self.agent, str(name), _brief(logged_args), _brief(result))
         return result
 
     def _dispatch(self, name: str, args: dict) -> dict:
         problem = validate_args(name, args)
         if problem:
             return {"ok": False, "error": problem}
-        reason = read_stop(self.ctx.workdir, self.ctx.run_id) or check_limits(self.policy, self.records)
+        reason = read_stop(self.ctx.state_dir) or check_limits(self.policy, self.records)
         if reason:
             return self._stopped(reason)
         handler = getattr(self, f"_tool_{name}", None)
@@ -55,7 +56,7 @@ class ToolExecutor:
         return handler(args)
 
     def _stopped(self, reason: str) -> dict:
-        write_stop(self.ctx.workdir, self.ctx.run_id, reason)
+        write_stop(self.ctx.state_dir, reason)
         return {"ok": False, "stopped": True, "error": f"run stopped: {reason}"}
 
     # --- delegation --------------------------------------------------------------
@@ -95,10 +96,11 @@ class ToolExecutor:
     def _notify(self, title: str, body: str) -> tuple[bool, str]:
         try:
             notifier = self.notifier or get_notifier(self.policy)
-            result = notifier.send(title, body, {**(self.ctx.trigger or {}), "run_id": self.ctx.run_id})
-            return result.ok, result.detail
+            context = {**(self.ctx.trigger or {}), "run_id": self.ctx.run_id}
+            result = notifier.send(self.records.redact(title), self.records.redact(body), context)
+            return result.ok, self.records.redact(result.detail)
         except Exception as failure:  # a failed notification must not change what is permitted
-            return False, f"{type(failure).__name__}: {failure}"
+            return False, self.records.redact(f"{type(failure).__name__}: {failure}")
 
     def _tool_request_action(self, args: dict) -> dict:
         if self.policy.action_mode(args["kind"]) == "execute":
@@ -123,37 +125,31 @@ class ToolExecutor:
 
     # --- files -------------------------------------------------------------------
 
-    def _inside(self, path: str) -> Path:
-        """Resolves a path and refuses anything that ends up outside the working folder."""
-        root = self.ctx.workdir.resolve()
-        resolved = (root / path).resolve()
-        if resolved != root and root not in resolved.parents:
-            raise PermissionError(f"path is outside the working folder: {path}")
-        return resolved
-
     def _tool_read_file(self, args: dict) -> dict:
-        target = self._inside(args["path"])
-        if not target.is_file():
+        try:
+            text = safe_fs.read_text(self.ctx.workdir, args["path"])
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
             return {"ok": False, "error": f"no such file: {args['path']}"}
-        text = target.read_text(encoding="utf-8", errors="replace")
         return {"ok": True, "content": text[:READ_LIMIT], "truncated": len(text) > READ_LIMIT}
 
     def _tool_write_file(self, args: dict) -> dict:
-        target = self._inside(args["path"])
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(args["content"], encoding="utf-8")
+        safe_fs.write_text(self.ctx.workdir, args["path"], args["content"])
         return {"ok": True, "path": args["path"], "bytes": len(args["content"].encode("utf-8"))}
 
     def _tool_list_files(self, args: dict) -> dict:
-        folder = self._inside(args["path"])
-        if not folder.is_dir():
+        pattern = args.get("pattern") or "*"
+        if ".." in Path(pattern).parts or Path(pattern).is_absolute():
+            raise PermissionError(f"pattern is outside the working folder: {pattern}")
+        try:
+            safe_fs.check_dir(self.ctx.workdir, args["path"])
+        except (FileNotFoundError, NotADirectoryError):
             return {"ok": False, "error": f"no such folder: {args['path']}"}
         root = self.ctx.workdir.resolve()
-        pattern = args.get("pattern") or "*"
         found = []
-        for item in sorted(folder.glob(pattern)):
+        for item in sorted((root / args["path"]).glob(pattern)):
             relative = item.relative_to(root)
-            if ".git" in relative.parts:
+            real = item.resolve()
+            if ".git" in relative.parts or (real != root and root not in real.parents):
                 continue
             found.append(str(relative) + ("/" if item.is_dir() else ""))
         return {"ok": True, "files": found[:LIST_LIMIT], "truncated": len(found) > LIST_LIMIT}
@@ -188,5 +184,5 @@ def _brief(result: dict, limit: int = 2000) -> dict:
 
 def build_executor(ctx: RunContext, agent: AgentRef, runtime, notifier=None) -> ToolExecutor:
     policy = load_policy(ctx.policy_path)
-    records = RecordStore(ctx.workdir, ctx.run_id, policy.secret_values())
+    records = RecordStore(ctx.state_dir, ctx.run_id, policy.secret_values())
     return ToolExecutor(ctx, agent, runtime, notifier, records, policy)

@@ -74,7 +74,7 @@ def project_root(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def make_ctx(workdir: Path, project_root: Path, request):
+def make_ctx(workdir: Path, project_root: Path, request, tmp_path):
     from harness.context import RunContext
 
     def factory(**overrides):
@@ -88,6 +88,7 @@ def make_ctx(workdir: Path, project_root: Path, request):
             trigger={"kind": "manual", "base": None, "head": None, "pr": None, "repo": None},
         )
         values.update(overrides)
+        values.setdefault("state_dir", tmp_path / "run-state" / values["run_id"])
         request.node._bbtg_run_ids.append(values["run_id"])
         return RunContext(**values)
 

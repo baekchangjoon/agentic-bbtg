@@ -16,6 +16,7 @@ def test_cli_builds_context_with_request_file_verbatim(workdir, project_root, tm
     assert ctx.trigger == {"kind": "pr", "base": "aaa", "head": "bbb", "pr": 12, "repo": "o/r"}
     assert ctx.workdir == workdir.resolve() and ctx.policy_path == project_root / "policy/policy.yaml"
     assert ctx.run_id and ctx.runtime_name
+    assert ctx.state_dir.name == ctx.run_id and workdir.resolve() not in ctx.state_dir.parents
 
 
 def test_cli_requires_a_request(workdir):

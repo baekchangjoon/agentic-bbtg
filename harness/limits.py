@@ -12,17 +12,17 @@ from harness.policy import Policy
 from harness.records import RecordStore
 
 
-def stop_path(workdir: Path, run_id: str) -> Path:
-    return Path(workdir) / ".bbtg" / "runs" / f"{run_id}.stop"
+def stop_path(state_dir: Path) -> Path:
+    return Path(state_dir) / "stop"
 
 
-def read_stop(workdir: Path, run_id: str) -> str | None:
-    path = stop_path(workdir, run_id)
+def read_stop(state_dir: Path) -> str | None:
+    path = stop_path(state_dir)
     return path.read_text(encoding="utf-8").strip() if path.exists() else None
 
 
-def write_stop(workdir: Path, run_id: str, reason: str) -> None:
-    path = stop_path(workdir, run_id)
+def write_stop(state_dir: Path, reason: str) -> None:
+    path = stop_path(state_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():  # the first limit reached is the reason for the stop
         path.write_text(reason, encoding="utf-8")

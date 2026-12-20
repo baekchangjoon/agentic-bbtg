@@ -23,7 +23,7 @@ def test_record_decision_returns_id_and_is_stored(executor):
         },
     )
     assert out["ok"] is True and out["decision_id"]
-    rows = RecordStore(executor.ctx.workdir, executor.ctx.run_id, []).read_all()
+    rows = RecordStore(executor.ctx.state_dir, executor.ctx.run_id, []).read_all()
     kinds = [row["kind"] for row in rows]
     assert kinds == ["decision", "tool_call"]
     assert rows[0]["id"] == out["decision_id"] and rows[0]["chosen"] == "생성"
@@ -31,7 +31,7 @@ def test_record_decision_returns_id_and_is_stored(executor):
 
 def test_every_call_is_recorded_even_when_refused(executor):
     executor.call("no_such_tool", {"x": 1})
-    rows = RecordStore(executor.ctx.workdir, executor.ctx.run_id, []).read_all()
+    rows = RecordStore(executor.ctx.state_dir, executor.ctx.run_id, []).read_all()
     assert rows[-1]["kind"] == "tool_call" and rows[-1]["tool"] == "no_such_tool"
     assert rows[-1]["result"]["ok"] is False
 
@@ -44,7 +44,14 @@ def test_agent_cannot_overwrite_harness_fields_in_a_decision(executor):
          "id": "forged", "kind": "tool_call", "ts": "1999", "unknown_field": "x"},
     )
     assert out["ok"] is True
-    row = RecordStore(executor.ctx.workdir, executor.ctx.run_id, []).read_all()[0]
+    row = RecordStore(executor.ctx.state_dir, executor.ctx.run_id, []).read_all()[0]
     assert row["agent_id"] == "main" and row["parent_agent_id"] is None
     assert row["run_id"] == executor.ctx.run_id and row["id"] == out["decision_id"]
     assert row["kind"] == "decision" and row["ts"] != "1999" and "unknown_field" not in row
+
+
+def test_long_arguments_are_cut_in_tool_call_records(executor):
+    executor.call("write_file", {"path": "big.txt", "content": "x" * 50_000})
+    row = RecordStore(executor.ctx.state_dir, executor.ctx.run_id, []).read_all()[-1]
+    assert len(row["args"]["content"]) < 3000 and "50000 chars" in row["args"]["content"]
+    assert (executor.ctx.workdir / "big.txt").stat().st_size == 50_000

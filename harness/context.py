@@ -29,17 +29,18 @@ class RunContext:
     runtime_name: str
     request: str
     trigger: dict
+    state_dir: Path  # this run's records and stop marker; outside the working folder
 
     def to_json(self) -> str:
         data = asdict(self)
-        for key in ("workdir", "project_root", "policy_path"):
+        for key in ("workdir", "project_root", "policy_path", "state_dir"):
             data[key] = str(data[key])
         return json.dumps(data, ensure_ascii=False)
 
     @classmethod
     def from_json(cls, text: str) -> "RunContext":
         data = json.loads(text)
-        for key in ("workdir", "project_root", "policy_path"):
+        for key in ("workdir", "project_root", "policy_path", "state_dir"):
             data[key] = Path(data[key])
         return cls(**data)
 

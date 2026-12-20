@@ -38,7 +38,7 @@ def script(tools, message):
 
 
 def tool_calls(ctx):
-    rows = RecordStore(ctx.workdir, ctx.run_id, []).read_all()
+    rows = RecordStore(ctx.state_dir, ctx.run_id, []).read_all()
     keep = ("kind", "agent_id", "parent_agent_id", "tool", "args", "subject", "chosen")
     return [
         {key: row[key] for key in keep if key in row}

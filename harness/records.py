@@ -1,4 +1,8 @@
-"""Stores decision, tool-call, session and run records under <workdir>/.bbtg/."""
+"""Stores decision, tool-call, session and run records.
+
+During a run they live in the run's state folder, which the agent cannot write to.
+They are copied into <workdir>/.bbtg/ when the run commits and when it ends.
+"""
 from __future__ import annotations
 
 import json
@@ -17,12 +21,15 @@ def now_iso() -> str:
 
 
 class RecordStore:
-    def __init__(self, workdir: Path, run_id: str, secrets: list[str]):
+    def __init__(self, state_dir: Path, run_id: str, secrets: list[str]):
         self.run_id = run_id
         self.secrets = [secret for secret in secrets if secret]
-        self.base = Path(workdir) / ".bbtg"
+        self.base = Path(state_dir)
         self.decisions_path = self.base / "decisions" / f"{run_id}.jsonl"
         self.run_path = self.base / "runs" / f"{run_id}.json"
+
+    def redact(self, value):
+        return self._redact(value)
 
     def _redact(self, value):
         """Masks secrets in every string of a value, keys included, before it is serialised.
@@ -80,6 +87,19 @@ class RecordStore:
         text = json.dumps(data, ensure_ascii=False, indent=2)
         self.run_path.write_text(text + "\n", encoding="utf-8")
         return data
+
+    def publish(self, workdir: Path) -> bool:
+        """Copies this run's records into <workdir>/.bbtg/. Returns False if that is refused."""
+        from harness import safe_fs
+
+        try:
+            for source in (self.decisions_path, self.run_path):
+                if source.exists():
+                    relative = f".bbtg/{source.parent.name}/{source.name}"
+                    safe_fs.write_text(Path(workdir), relative, source.read_text(encoding="utf-8"))
+        except OSError:
+            return False
+        return True
 
     def read_all(self) -> list[dict]:
         if not self.decisions_path.exists():

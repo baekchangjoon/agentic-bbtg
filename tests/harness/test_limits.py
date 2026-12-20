@@ -25,7 +25,7 @@ def test_req016_limit_stops_run_with_reason(make_ctx, fake_runtime, project_root
     assert record["stop_reason"] == "limit:max_sessions"
     stored = json.loads((ctx.workdir / ".bbtg/runs" / f"{ctx.run_id}.json").read_text())
     assert stored["stop_reason"] == "limit:max_sessions"
-    assert not list((ctx.workdir / ".bbtg/runs").glob("*.stop"))
+    assert not list((ctx.workdir / ".bbtg").rglob("*.stop"))
 
 
 def test_req016_no_limits_no_stop(make_ctx, fake_runtime):

@@ -22,3 +22,29 @@ def test_write_then_read_inside_workdir(executor):
     listed = executor.call("list_files", {"path": ".", "pattern": "**/*.java"})
     assert listed["files"] == ["src/test/java/FooIT.java"]
     assert executor.call("read_file", {"path": "missing.txt"})["ok"] is False
+
+
+def test_req007_symlink_inside_workdir_is_not_followed(executor):
+    workdir = executor.ctx.workdir
+    (workdir / "real-dir").mkdir()
+    (workdir / "real-dir/a.txt").write_text("content")
+    (workdir / "alias").symlink_to(workdir / "real-dir", target_is_directory=True)
+    (workdir / "alias-file.txt").symlink_to(workdir / "real-dir/a.txt")
+    assert executor.call("read_file", {"path": "alias/a.txt"})["ok"] is False
+    assert executor.call("read_file", {"path": "alias-file.txt"})["ok"] is False
+    out = executor.call("write_file", {"path": "alias-file.txt", "content": "changed"})
+    assert out["ok"] is False and (workdir / "real-dir/a.txt").read_text() == "content"
+    assert executor.call("read_file", {"path": "real-dir/a.txt"})["content"] == "content"
+
+
+def test_req007_list_pattern_cannot_reach_outside(executor, tmp_path):
+    workdir = executor.ctx.workdir
+    (tmp_path / "secret-sibling.txt").write_text("x")
+    out = executor.call("list_files", {"path": ".", "pattern": "../*"})
+    assert out["ok"] is False and "outside" in out["error"]
+    outside = tmp_path / "outside-dir2"
+    outside.mkdir()
+    (outside / "leak.txt").write_text("x")
+    (workdir / "link").symlink_to(outside, target_is_directory=True)
+    listed = executor.call("list_files", {"path": ".", "pattern": "**/*"})
+    assert listed["ok"] is True and not any("leak.txt" in name for name in listed["files"])

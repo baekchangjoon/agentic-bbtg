@@ -18,7 +18,7 @@ DECISION = {
 
 
 def test_req017_decision_record_fields(workdir):
-    store = RecordStore(workdir, "run1", secrets=[])
+    store = RecordStore(workdir / ".bbtg", "run1", secrets=[])
     record_id = store.append_decision(AgentRef("s2", "main", 1), dict(DECISION))
     row = store.read_all()[-1]
     assert row["id"] == record_id and row["kind"] == "decision" and row["run_id"] == "run1"
@@ -29,14 +29,14 @@ def test_req017_decision_record_fields(workdir):
 
 
 def test_req017_decision_missing_required_field_is_refused(workdir):
-    store = RecordStore(workdir, "run1", secrets=[])
+    store = RecordStore(workdir / ".bbtg", "run1", secrets=[])
     with pytest.raises(ValueError, match="background"):
         store.append_decision(AgentRef("main", None, 0), {"subject": "only this"})
     assert store.read_all() == []
 
 
 def test_req019_run_record(workdir):
-    store = RecordStore(workdir, "run1", secrets=[])
+    store = RecordStore(workdir / ".bbtg", "run1", secrets=[])
     store.write_run(
         {
             "request": "q",
@@ -53,7 +53,7 @@ def test_req019_run_record(workdir):
 
 
 def test_req021_no_secret_values_in_traces(workdir):
-    store = RecordStore(workdir, "run1", secrets=["s3cr3t-value"])
+    store = RecordStore(workdir / ".bbtg", "run1", secrets=["s3cr3t-value"])
     store.append_tool_call(
         AgentRef("main", None, 0), "notify", {"body": "token s3cr3t-value"}, {"ok": True}
     )
@@ -64,7 +64,7 @@ def test_req021_no_secret_values_in_traces(workdir):
 
 def test_req021_secret_with_json_special_characters_is_redacted(workdir):
     secret = 'p"a\\ss\nword-값'
-    store = RecordStore(workdir, "run1", secrets=[secret])
+    store = RecordStore(workdir / ".bbtg", "run1", secrets=[secret])
     store.append_tool_call(
         AgentRef("main", None, 0), "notify", {"body": f"token {secret}", secret: "as key"}, {"ok": True}
     )

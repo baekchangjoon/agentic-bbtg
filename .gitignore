@@ -6,3 +6,4 @@ __pycache__/
 .codegraph/
 .remember/
 tests/judgement/work/
+.run-state/
