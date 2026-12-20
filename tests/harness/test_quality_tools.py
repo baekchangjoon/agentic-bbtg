@@ -52,7 +52,8 @@ def test_req040_check_declaration_reaches_the_agent():
     module = get_module(REPO_ROOT, "check-tests")
     assert module is not None
     assert module.use_when and "커밋" in describe(module)
-    for tool in ("restassured-unslop/scripts/unslop_gate.py", "restassured-semgrep/scripts/semgrep_gate.py"):
+    for tool in ("restassured-unslop/scripts/unslop_gate.py", "restassured-semgrep/scripts/semgrep_gate.py",
+                 "restassured-unslop/scripts/rules-any-java.tsv"):
         assert f"/opt/quality-skills/{tool}" in module.body
     main = (REPO_ROOT / "agent/main.md").read_text(encoding="utf-8")
     constraints = main.split("## 제약", 1)[1].split("\n## ", 1)[0]
@@ -84,6 +85,20 @@ def test_req041_sandbox_runs_both_checkers_offline(workdir):
         clean = _in_sandbox(workdir, f"{tool} {files} {careful}")
         assert clean.returncode == 0, clean.stdout + clean.stderr
         assert not any(item["level"] == "block" for item in json.loads(clean.stdout)["findings"])
+
+    # A test that reaches REST Assured only through a helper is skipped unless it is named as a target.
+    indirect = "src/test/java/sample/IndirectIT.java"
+    (workdir / indirect).write_text(SLOPPY.replace("import static io.restassured.RestAssured.given;",
+                                                   "import static sample.Support.given;").replace("SloppyIT", "IndirectIT"))
+    skipped = _in_sandbox(workdir, f"{UNSLOP} --files {indirect}")
+    assert skipped.returncode == 0 and json.loads(skipped.stdout)["files_checked"] == 0
+    any_java = UNSLOP.replace("rules.tsv", "rules-any-java.tsv")
+    named = _in_sandbox(workdir, f"{any_java} --files {indirect}")
+    assert named.returncode == 1 and json.loads(named.stdout)["files_checked"] == 1, named.stdout + named.stderr
+    assert json.loads(_in_sandbox(workdir, f"{SEMGREP} {indirect}").stdout)["files"] == []
+    listed = _in_sandbox(workdir, f"echo {indirect} > /tmp/targets.txt; {SEMGREP} --targets /tmp/targets.txt {indirect}")
+    assert listed.returncode == 1 and json.loads(listed.stdout)["files"] == [indirect], listed.stdout + listed.stderr
+    (workdir / indirect).unlink()
 
     # Committed changes are seen through the diff against the commit before them.
     base = git(workdir, "rev-parse", "HEAD")

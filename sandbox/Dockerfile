@@ -25,7 +25,11 @@ RUN git clone -q https://github.com/baekchangjoon/quality-skills.git /tmp/qualit
     && git -C /tmp/quality-skills checkout -q "${QUALITY_SKILLS_COMMIT}" \
     && mkdir -p /opt/quality-skills \
     && cp -r /tmp/quality-skills/skills/restassured-unslop /tmp/quality-skills/skills/restassured-semgrep /opt/quality-skills/ \
-    && rm -rf /tmp/quality-skills
+    && rm -rf /tmp/quality-skills \
+    # unslop은 io.restassured라는 글자가 없는 파일을 건너뛴다. 공용 도우미를 거쳐 REST Assured를 쓰는
+    # 테스트도 검사할 수 있게, 그 조건만 뺀 규칙 파일을 하나 더 둔다.
+    && grep -v '^@content' /opt/quality-skills/restassured-unslop/scripts/rules.tsv \
+       > /opt/quality-skills/restassured-unslop/scripts/rules-any-java.tsv
 # 검사 도구가 밖으로 사용 통계를 보내거나 새 버전을 확인하지 않게 한다.
 ENV SEMGREP_SEND_METRICS=off SEMGREP_ENABLE_VERSION_CHECK=0
 

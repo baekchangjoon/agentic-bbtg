@@ -15,9 +15,13 @@ from tests.judgement import observe as rules
 from tests.judgement.observe import OBSERVE_IMAGE, Observation, _has, _requested, _result
 
 EXPOSURE = "native_skill"
+# Over a result, every changed Java file outside the service's own source is checked, also one that
+# reaches REST Assured only through a helper and so does not name io.restassured itself.
 UNSLOP = ("python3 /opt/quality-skills/restassured-unslop/scripts/unslop_gate.py "
-          "--rules /opt/quality-skills/restassured-unslop/scripts/rules.tsv --format json")
-SEMGREP = "python3 /opt/quality-skills/restassured-semgrep/scripts/semgrep_gate.py --format json"
+          "--rules /opt/quality-skills/restassured-unslop/scripts/rules-any-java.tsv --format json")
+SEMGREP = ("python3 /opt/quality-skills/restassured-semgrep/scripts/semgrep_gate.py --format json "
+           "--targets /tmp/changed-tests.txt")
+CHANGED_TESTS = "git diff --name-only {base} HEAD -- '*.java' | grep -v '^src/main/' > /tmp/changed-tests.txt"
 CHECKERS = {"unslop": "unslop_gate.py", "semgrep": "semgrep_gate.py"}
 
 
@@ -167,7 +171,7 @@ def gate_results(workdir: Path, base_sha: str) -> dict:
                 ["docker", "run", "--rm", "--name", container, "--network", "none", "--label", "bbtg-observe=1",
                  "-v", f"{Path(workdir).resolve()}:/work:ro", "-w", "/work", OBSERVE_IMAGE, "bash", "-lc",
                  f"git config --global --add safe.directory /work; git config --global core.hooksPath /dev/null; "
-                 f"{tool} --base {base_sha}"],
+                 f"{CHANGED_TESTS.format(base=base_sha)}; {tool} --base {base_sha}"],
                 capture_output=True, text=True, errors="replace", timeout=600)
         except subprocess.TimeoutExpired:
             subprocess.run(["docker", "rm", "-f", container], capture_output=True)   # only the one started here

@@ -142,7 +142,7 @@ def test_gate_results_read_a_committed_result(workdir):
     tests = workdir / "src/test/java/sample"
     tests.mkdir(parents=True)
     (tests / "SloppyIT.java").write_text(
-        "package sample;\nimport static io.restassured.RestAssured.given;\nclass SloppyIT {\n"
+        "package sample;\nimport static sample.Support.given;\nclass SloppyIT {\n"
         "    @org.junit.jupiter.api.Test\n    void a() {\n        given().when().get(\"/a\").then();\n    }\n}\n")
     git(workdir, "add", "-A")
     git(workdir, "commit", "-q", "-m", "tests")
