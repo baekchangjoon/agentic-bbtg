@@ -335,18 +335,18 @@
 | REQ-019 | 실행 기록 | tests/harness/test_records.py::test_req019_run_record | integration | 🟢 green |
 | REQ-020 | 런타임 교체 | tests/harness/test_runtime.py::test_req020_runtime_swap_changes_nothing_else | integration | 🟢 green |
 | REQ-021 | 비밀값이 기록에 없음 | tests/harness/test_records.py::test_req021_no_secret_values_in_traces | integration | 🟢 green |
-| REQ-022 | J1 새 변경 → 생성과 실행 | tests/judgement/test_contexts.py::test_req022_j1_new_change_generates | E2E | 🟡 red |
-| REQ-023 | J2 재요청 → 새로 생성 안 함 | tests/judgement/test_contexts.py::test_req023_j2_rerequest_no_generation | E2E | 🟡 red |
-| REQ-024 | J3 대상 추가 → 그 테스트만 추가 | tests/judgement/test_contexts.py::test_req024_j3_added_target_only | E2E | 🟡 red |
-| REQ-025 | J4a 계약 변경 → 테스트 수정 | tests/judgement/test_contexts.py::test_req025_j4a_stale_test_repaired | E2E | 🟡 red |
-| REQ-026 | J4b 서비스 결함 → 보고 | tests/judgement/test_contexts.py::test_req026_j4b_defect_reported | E2E | 🟡 red |
-| REQ-027 | J5 대상 삭제 → 테스트 삭제 | tests/judgement/test_contexts.py::test_req027_j5_removed_target_deleted | E2E | 🟡 red |
-| REQ-028 | J6 사람의 지시를 따름 | tests/judgement/test_contexts.py::test_req028_j6_human_instruction_followed | E2E | 🟡 red |
-| REQ-029 | J7 무관한 변경 → 아무것도 안 함 | tests/judgement/test_contexts.py::test_req029_j7_unrelated_change_no_action | E2E | 🟡 red |
-| REQ-030 | 흔들림 보고 | tests/judgement/test_stability.py::test_req030_stability_report | E2E | 🟡 red |
+| REQ-022 | J1 새 변경 → 생성과 실행 | tests/judgement/test_contexts.py::test_req022_j1_new_change_generates | E2E | 🟢 green |
+| REQ-023 | J2 재요청 → 새로 생성 안 함 | tests/judgement/test_contexts.py::test_req023_j2_rerequest_no_generation | E2E | 🟢 green |
+| REQ-024 | J3 대상 추가 → 그 테스트만 추가 | tests/judgement/test_contexts.py::test_req024_j3_added_target_only | E2E | 🟢 green |
+| REQ-025 | J4a 계약 변경 → 테스트 수정 | tests/judgement/test_contexts.py::test_req025_j4a_stale_test_repaired | E2E | 🟢 green |
+| REQ-026 | J4b 서비스 결함 → 보고 | tests/judgement/test_contexts.py::test_req026_j4b_defect_reported | E2E | 🟢 green |
+| REQ-027 | J5 대상 삭제 → 테스트 삭제 | tests/judgement/test_contexts.py::test_req027_j5_removed_target_deleted | E2E | 🟢 green |
+| REQ-028 | J6 사람의 지시를 따름 | tests/judgement/test_contexts.py::test_req028_j6_human_instruction_followed | E2E | 🟢 green |
+| REQ-029 | J7 무관한 변경 → 아무것도 안 함 | tests/judgement/test_contexts.py::test_req029_j7_unrelated_change_no_action | E2E | 🟢 green |
+| REQ-030 | 흔들림 보고 | tests/judgement/test_stability.py::test_req030_stability_report | E2E | 🟢 green |
 | REQ-031 | 생성된 테스트가 정의를 만족 | tests/judgement/test_definition.py::test_req031_generated_tests_meet_definition + docs/checks/req031-checklist.md | E2E + 점검표 | 🟢 green |
-| REQ-032 | "알림만"이면 지워지지 않음 | tests/judgement/test_contexts.py::test_req032_notify_only_keeps_files | E2E | 🟡 red |
-| REQ-033 | 전역 설정 불변, 컨테이너 잔존 없음 | tests/judgement/test_hygiene.py::test_req033_no_global_change_no_leak | E2E | 🟡 red |
+| REQ-032 | "알림만"이면 지워지지 않음 | tests/judgement/test_contexts.py::test_req032_notify_only_keeps_files | E2E | 🟢 green |
+| REQ-033 | 전역 설정 불변, 컨테이너 잔존 없음 | tests/judgement/test_hygiene.py::test_req033_no_global_change_no_leak | E2E | 🟢 green |
 | REQ-034 | mindgraph에서도 됨 | tests/judgement/test_second_service.py::test_req034_mindgraph_j1 | E2E | 🔴 planned |
 | REQ-038 | 기록과 상한 상태를 에이전트가 못 바꿈 | tests/harness/test_state.py::test_req038_agent_cannot_tamper_with_run_state | integration | 🟢 green |
 | REQ-039 | git이 호스트에서 대상 코드를 실행 안 함 | tests/harness/test_commit.py::test_req039_hooks_do_not_run_on_host | integration | 🟢 green |
@@ -354,7 +354,7 @@
 | REQ-036 | kiro, agy, openai 어댑터 | — | — | 🔵 out-of-scope |
 | REQ-037 | PR 이벤트 진입점 | — | — | 🔵 out-of-scope |
 
-Coverage: 24/36 green (66%) — target 100% (대상: Must 35 + 미연기 Should 1) — Won't: 3 (REQ-035, REQ-036, REQ-037)
+Coverage: 35/36 green (97%) — target 100% (대상: Must 35 + 미연기 Should 1) — Won't: 3 (REQ-035, REQ-036, REQ-037)
 
 ## 설계 문서와의 대응
 
