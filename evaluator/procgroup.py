@@ -15,6 +15,9 @@ from pathlib import Path
 GRACE_S = 10.0
 """Seconds between SIGTERM and SIGKILL to the group. A constant on purpose (no environment variable)."""
 POLL_S = 0.1
+MAX_SURVIVORS = 200
+PS_TIMEOUT_S = 10
+MAX_COMMAND_CHARS = 100
 
 
 class Terminated(BaseException):
@@ -27,6 +30,9 @@ class GroupResult:
     """The shell's exit status; None when it had to be ended (time limit, output limit)."""
     timed_out: bool
     output_limit_hit: bool = False
+    survivors: tuple[str, ...] = ()
+    """`<pid> <command name>` of the group's members still running after the shell exited by itself; the
+    group was ended (like on a time limit) before this was returned. At most MAX_SURVIVORS entries."""
 
 
 def run_group(command: str, cwd: Path, env: dict[str, str], timeout_s: float, output_path: Path,
@@ -48,9 +54,14 @@ def run_group(command: str, cwd: Path, env: dict[str, str], timeout_s: float, ou
             deadline = time.monotonic() + timeout_s
             while True:
                 try:
-                    return GroupResult(process.wait(timeout=POLL_S), timed_out=False)
+                    exit_code = process.wait(timeout=POLL_S)
                 except subprocess.TimeoutExpired:
                     pass
+                else:
+                    survivors = _survivors(process.pid)
+                    if survivors:
+                        end_group(process)
+                    return GroupResult(exit_code, timed_out=False, survivors=survivors)
                 if time.monotonic() >= deadline:
                     end_group(process)
                     return GroupResult(None, timed_out=True)
@@ -63,6 +74,32 @@ def run_group(command: str, cwd: Path, env: dict[str, str], timeout_s: float, ou
         except BaseException:
             end_group(process)
             raise
+
+
+def _survivors(group_id: int) -> tuple[str, ...]:
+    """Members of the process group that are still running, not zombies waiting to be reaped.
+
+    The group is the evaluator's own (a session of its own), so every member belongs to the command.
+    When the process table cannot be read but the group still answers signals, one unreadable entry is
+    returned: the members cannot be told from zombies, and the group is ended to be safe.
+    """
+    try:
+        os.killpg(group_id, 0)
+    except ProcessLookupError:
+        return ()
+    except PermissionError:
+        pass
+    try:
+        table = subprocess.run(["ps", "-ax", "-o", "pid=,pgid=,state=,comm="], capture_output=True, text=True,
+                               stdin=subprocess.DEVNULL, timeout=PS_TIMEOUT_S, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ("? (process table unreadable)",)
+    members = []
+    for line in table.splitlines():
+        fields = line.split(None, 3)
+        if len(fields) == 4 and fields[1] == str(group_id) and not fields[2].startswith("Z"):
+            members.append(f"{fields[0]} {fields[3][:MAX_COMMAND_CHARS]}")
+    return tuple(members[:MAX_SURVIVORS])
 
 
 def end_group(process: subprocess.Popen) -> None:

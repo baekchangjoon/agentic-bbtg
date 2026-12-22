@@ -37,6 +37,12 @@ def start_container(test_label: str, *labels: str, running: bool = False) -> str
     return f"docker create --pull never {options} {SANDBOX_IMAGE} true >/dev/null"
 
 
+def docker_names(kind: str, label: str) -> list[str]:
+    """Names of the containers carrying `label`."""
+    return subprocess.run(["docker", "ps", "-a", "--filter", f"label={label}", "--format", "{{.Names}}"],
+                          capture_output=True, text=True, check=True).stdout.split()
+
+
 def run_with(shell: str, **extra) -> dict:
     return run(shell=shell, **extra)
 
@@ -108,7 +114,9 @@ def test_req064_marked_docker_leftovers(repo, tmp_path, test_label):
     assert result.code == 0, result.stdout
     leaked = leftovers_of(result.data)
     assert leaked["containers"] == []
-    assert len(leaked["unmarked"]) == 1 and leaked["unmarked"][0].startswith("container:")
+    own = docker_names("container", f"{TEST_LABEL}={test_label}")
+    assert any(entry == f"container:{name}" for entry in leaked["unmarked"] for name in own)  # others may be there too
+    assert not any("Docker 자원" in problem for problem in result.data["problems"])
 
     # 7. Docker cannot be used: the check is skipped, which alone does not make the evaluation unmet.
     without_docker = tmp_path / "without-docker"
@@ -174,11 +182,47 @@ def test_a_failing_listing_is_unavailable_not_a_leftover(tmp_path, monkeypatch, 
 
 
 def test_a_hanging_docker_is_unavailable(tmp_path, monkeypatch):
-    monkeypatch.setenv("PATH", str(fake_docker(tmp_path, "sleep 30")))
+    monkeypatch.setenv("PATH", str(fake_docker(tmp_path, "/bin/sleep 30")))
     monkeypatch.setattr(leftovers, "DOCKER_TIMEOUT_S", 0.5)
     started = time.monotonic()
-    assert leftovers.docker_available() is False
+    with pytest.raises(DockerUnavailable):
+        leftovers.docker_ids()
     assert time.monotonic() - started < 5
+
+
+def test_one_listing_has_an_overall_time_budget(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(fake_docker(tmp_path, "/bin/sleep 0.4")))
+    monkeypatch.setattr(leftovers, "DOCKER_BUDGET_S", 1)
+    started = time.monotonic()
+    with pytest.raises(DockerUnavailable):
+        leftovers.after_run("bbtg-eval-0123456789ab", set())
+    assert time.monotonic() - started < 5
+    assert len((tmp_path / "args.log").read_text().splitlines()) < 6
+
+
+def docker_breaking_after_the_command(tmp_path: Path) -> dict:
+    """PATH with a `docker` that lists nothing until the file `broken` exists, then fails."""
+    flag = tmp_path / "broken"
+    folder = fake_docker(tmp_path, f"[ -e {shlex.quote(str(flag))} ] && {{ echo daemon gone >&2; exit 1; }}; exit 0")
+    return {"PATH": f"{folder}:{os.environ['PATH']}"}, f"touch {shlex.quote(str(flag))}"
+
+
+def test_docker_that_breaks_during_the_evaluation_is_not_a_skipped_check(repo, tmp_path):
+    env, command = docker_breaking_after_the_command(tmp_path)
+    result = full(repo, tmp_path, {"runs": [run_with(command)]}, "--repeats", "2", env=env)
+    assert result.code == 2, result.stdout
+    assert result.data["environment"]["skipped_checks"] == []
+    problems = result.data["problems"]
+    assert any("실행 1" in problem and "실행 뒤에는 읽지 못했다" in problem for problem in problems), problems
+    assert any("실행 2" in problem and "실행 전에는 목록을 읽지 못했다" in problem for problem in problems), problems
+
+
+def test_docker_that_never_worked_is_a_skipped_check_not_a_failure(repo, tmp_path):
+    folder = fake_docker(tmp_path, "exit 1")
+    env = {"PATH": f"{folder}:{os.environ['PATH']}"}
+    result = full(repo, tmp_path, {"runs": [run()]}, "--repeats", "2", env=env)
+    assert result.code == 0, result.stdout
+    assert result.data["environment"]["skipped_checks"] == ["docker-leftovers"]
 
 
 def test_new_unmarked_resources_are_found_by_comparing_ids(tmp_path, monkeypatch):
@@ -209,6 +253,41 @@ def kill_if_still_sleeping(pid_file: Path) -> None:
     command = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True).stdout
     if "sleep 600" in command:
         os.kill(pid, signal.SIGKILL)
+
+
+def test_survivors_of_the_command_group_are_ended_and_make_the_run_unmet(repo, tmp_path):
+    pid_file = repo / "child.pid"
+    try:
+        result = full(repo, tmp_path, {"runs": [run_with("sleep 600 >/dev/null 2>&1 & echo $! > child.pid")]},
+                      "--repeats", "1")
+        assert result.code == 1, result.stdout
+        survivors = leftovers_of(result.data)["processes"]
+        assert len(survivors) == 1 and "sleep" in survivors[0]
+        assert any("프로세스가 남아" in problem for problem in result.data["problems"])
+        deadline = time.monotonic() + 5
+        child = int(pid_file.read_text())
+        while alive(child) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not alive(child)
+    finally:
+        kill_if_still_sleeping(pid_file)
+
+
+def test_background_process_that_is_ended_before_the_command_returns_is_fine(repo, tmp_path):
+    shell = "sleep 600 & child=$!; kill $child; wait $child; true"
+    result = full(repo, tmp_path, {"runs": [run_with(shell)]}, "--repeats", "1")
+    assert result.code == 0, result.stdout
+    assert leftovers_of(result.data)["processes"] == []
+
+
+@pytest.mark.docker
+def test_survivor_creating_a_marked_container_after_the_command_returned_is_stopped(repo, tmp_path, test_label):
+    late = (f"( sleep 3; {start_container(test_label, f'{RUN_LABEL}=$BBTG_EVAL_RUN_ID')} ) >/dev/null 2>&1 &")
+    result = full(repo, tmp_path, {"runs": [run_with(late)]}, "--repeats", "1")
+    assert result.code == 1, result.stdout
+    assert any("프로세스가 남아" in problem for problem in result.data["problems"])
+    time.sleep(6)
+    assert docker_ids("container", f"{TEST_LABEL}={test_label}") == []
 
 
 CHILD_COMMAND = "sleep 600 & echo $! > child.pid; wait"

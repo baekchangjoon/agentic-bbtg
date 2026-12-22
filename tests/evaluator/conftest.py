@@ -92,15 +92,14 @@ def test_label(request):
     try:
         yield value
     finally:
-        containers = docker_ids("container", label)
-        if containers:
-            subprocess.run(["docker", "rm", "-f", "-v", *containers], capture_output=True)
-        networks = docker_ids("network", label)
-        if networks:
-            subprocess.run(["docker", "network", "rm", *networks], capture_output=True)
-        volumes = docker_ids("volume", label)
-        if volumes:
-            subprocess.run(["docker", "volume", "rm", "-f", *volumes], capture_output=True)
+        for kind, remove in (("container", ["rm", "-f", "-v"]), ("network", ["network", "rm"]),
+                             ("volume", ["volume", "rm", "-f"])):
+            try:  # a failure on one kind must not skip the others; the assertion below still decides
+                found = docker_ids(kind, label)
+                if found:
+                    subprocess.run(["docker", *remove, *found], capture_output=True)
+            except (OSError, subprocess.CalledProcessError):
+                pass
         assert [docker_ids(kind, label) for kind in ("container", "network", "volume")] == [[], [], []]
 
 

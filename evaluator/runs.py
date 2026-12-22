@@ -49,6 +49,13 @@ class RunsResult:
 
 
 @dataclass
+class _DockerWatch:
+    """Whether Docker has been seen usable in this evaluation. "Skipped" is only for Docker that was never
+    usable: once it worked, a listing that fails later leaves the run's leftovers unknown (not evaluated)."""
+    seen_usable: bool = False
+
+
+@dataclass
 class _Run:
     record: dict
     executed: set[str]
@@ -66,9 +73,10 @@ def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, t
     targets = _targets(selection)
     result = RunsResult([], [], [], {"ran": False, "reason": "", "failed": []}, dict.fromkeys(EVENT_TAGS, 0))
     repeated: list[_Run] = []
+    docker = _DockerWatch()
     try:
         for index in range(1, repeats + 1):
-            repeated.append(_run(index, "repeat", root, command, timeout_s, faults, targets, coverage_root))
+            repeated.append(_run(index, "repeat", root, command, timeout_s, faults, targets, coverage_root, docker))
     except UnsafeFolder as error:
         result.not_evaluated.append(str(error))
     result.runs = [run.record for run in repeated]
@@ -85,7 +93,8 @@ def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, t
             result.fault = {"ran": False, "reason": FAULT_SKIPPED, "failed": []}
         else:
             try:
-                fault_run = _run(repeats + 1, "fault", root, command, timeout_s, faults, targets, coverage_root)
+                fault_run = _run(repeats + 1, "fault", root, command, timeout_s, faults, targets, coverage_root,
+                                  docker)
             except UnsafeFolder as error:
                 result.not_evaluated.append(str(error))
                 return result
@@ -173,7 +182,7 @@ def _ancestors(name: str, parents: dict[str, set[str]]) -> set[str]:
 
 
 def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faults: dict[str, str],
-         targets: _Targets, coverage_root: Path | None) -> _Run:
+         targets: _Targets, coverage_root: Path | None, docker: _DockerWatch) -> _Run:
     """One run of the command. Raises UnsafeFolder, before running anything, when a folder the
     evaluator writes into is now a link (the previous run may have planted one)."""
     run_id = RUN_ID_PREFIX + secrets.token_hex(6)
@@ -201,12 +210,13 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
     except ReportError as error:
         return _Run(record, set(), set(), [], [f"{label}: {error}"])
     log = output_folder / f"{run_id}.log"
-    docker_before = _docker_ids_before()
+    docker_before = _docker_ids_before(docker)
     outcome = run_group(command, root, environment, timeout_s, log, max_output_bytes=MAX_LOG_BYTES)
     record.update(exit_code=outcome.exit_code, timed_out=outcome.timed_out, output_tail=_tail(log))
-    skipped_checks = _record_docker_leftovers(record, run_id, docker_before)
+    record["leftovers"]["processes"] = list(outcome.survivors)
+    skipped_checks, docker_lost = _record_docker_leftovers(record, run_id, docker_before, docker)
     leftover_unmet = _leftover_problems(label, record)
-    not_evaluated = []
+    not_evaluated = [f"{label}: {docker_lost}"] if docker_lost else []
     if outcome.output_limit_hit:
         not_evaluated.append(f"{label}: 출력이 {MAX_LOG_BYTES // 1024 ** 3}GB를 넘어 묶음을 끝냈다: {record['log']}")
     try:
@@ -240,38 +250,47 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
                 not_evaluated, skipped_checks)
 
 
-def _docker_ids_before() -> set[tuple[str, str]] | None:
-    """None when Docker cannot be used: the leftover check is then skipped for this run."""
-    if not leftovers.docker_available():
-        return None
+def _docker_ids_before(docker: _DockerWatch) -> set[tuple[str, str]] | None:
+    """None when Docker cannot be listed. Until Docker has worked, that skips the check for this run;
+    afterwards it is reported by _record_docker_leftovers as a run that cannot be evaluated."""
     try:
-        return leftovers.docker_ids()
+        before = leftovers.docker_ids()
     except leftovers.DockerUnavailable:
         return None
+    docker.seen_usable = True
+    return before
 
 
-def _record_docker_leftovers(record: dict, run_id: str, before: set[tuple[str, str]] | None) -> list[str]:
-    """Fills `record["leftovers"]`; returns the checks that could not be made."""
+def _record_docker_leftovers(record: dict, run_id: str, before: set[tuple[str, str]] | None,
+                             docker: _DockerWatch) -> tuple[list[str], str]:
+    """Fills `record["leftovers"]`; returns the checks skipped and, when Docker worked earlier but not
+    now, the reason the run cannot be evaluated."""
     if before is None:
-        return [DOCKER_CHECK]
+        if docker.seen_usable:
+            return [], "Docker를 쓸 수 있었는데 이 실행 전에는 목록을 읽지 못했다: 이 실행이 남긴 것을 알 수 없다"
+        return [DOCKER_CHECK], ""
     try:
         after = leftovers.after_run(run_id, before)
-    except leftovers.DockerUnavailable:
-        return [DOCKER_CHECK]
+    except leftovers.DockerUnavailable as error:
+        return [], f"실행 전에는 Docker의 목록을 읽었는데 실행 뒤에는 읽지 못했다: 이 실행이 남긴 것을 알 수 없다 ({error})"
     record["leftovers"].update(after.marked)
     record["leftovers"]["unmarked"] = after.unmarked
     record["leftovers"]["omitted"] = after.omitted
-    return []
+    return [], ""
 
 
 def _leftover_problems(label: str, record: dict) -> list[str]:
     found = record["leftovers"]
+    problems = []
+    if found["processes"]:
+        problems.append(f"{label}: 실행 명령이 끝난 뒤에도 그 프로세스 묶음에 프로세스가 남아 있어 묶음을 끝냈다: "
+                        f"{_names(found['processes'])}")
     parts = [f"{word} {len(found[kind]) + found['omitted'].get(kind, 0)}개 ({_names(found[kind])})"
              for kind, word in (("containers", "컨테이너"), ("networks", "네트워크"), ("volumes", "볼륨"))
              if found[kind]]
-    if not parts:
-        return []
-    return [f"{label}: 이 실행의 표식을 단 Docker 자원이 남았다: {', '.join(parts)}"]
+    if parts:
+        problems.append(f"{label}: 이 실행의 표식을 단 Docker 자원이 남았다: {', '.join(parts)}")
+    return problems
 
 
 def _carried_by_report(type_info: _Uncarried, methods_by_class: dict[str, set[str]]) -> bool:

@@ -484,6 +484,7 @@ INTERFACE_LISTS = """
     enum Level implements Shape { LOW }
     class Annotated implements @Deprecated IIT, @Nullable Generic<String>, @p.Mark(1) q.Far {}
     class Nothing {}
+    class Inside implements q.@Mark Far, a.@X b.@Y Z<T>, @W q.r.S {}
 """
 
 
@@ -498,4 +499,5 @@ def test_declared_interfaces_are_plain_type_names(tmp_path):
         "Level": ["Shape"],
         "Annotated": ["IIT", "Generic", "q.Far"],
         "Nothing": [],
+        "Inside": ["q.Far", "a.b.Z", "q.r.S"],
     }

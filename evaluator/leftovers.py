@@ -11,11 +11,15 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 
 from evaluator.errors import ToolError
 
 DOCKER_TIMEOUT_S = 30
+"""One docker call."""
+DOCKER_BUDGET_S = 60
+"""All the calls of one listing (before a run, or after it) together."""
 MAX_NAMES = 200
 """Names kept per kind; the rest is only counted, so a command creating thousands of resources cannot blow up the result."""
 MAX_NAME_CHARS = 200
@@ -47,32 +51,25 @@ class AfterRun:
     """How many more than MAX_NAMES there were, for each kind (and `unmarked`) where that happened."""
 
 
-def docker_available() -> bool:
-    try:
-        _docker(["version", "--format", "{{.Server.Version}}"])
-    except DockerUnavailable:
-        return False
-    return True
-
-
 def marked(run_id: str) -> dict[str, list[str]]:
     """Names, by kind, of the containers (stopped ones too), networks and volumes carrying the run's marker."""
     names: dict[str, list[str]] = {kind: [] for kind in LISTINGS}
-    for kind, _identifier, name in _marked_resources(run_id):
+    for kind, _identifier, name in _marked_resources(run_id, _Budget()):
         names[kind].append(name)
     return names
 
 
 def docker_ids() -> set[tuple[str, str]]:
     """(kind, id) of every container, network and volume now present."""
-    return {(kind, identifier) for kind, identifier, _name in _resources([])}
+    return {(kind, identifier) for kind, identifier, _name in _resources([], _Budget())}
 
 
 def after_run(run_id: str, before: set[tuple[str, str]]) -> AfterRun:
     """The run's marked resources and those that appeared since `before` (from docker_ids) without a marker."""
-    own = _marked_resources(run_id)
+    budget = _Budget()
+    own = _marked_resources(run_id, budget)
     own_ids = {(kind, identifier) for kind, identifier, _name in own}
-    appeared = [f"{SINGULAR[kind]}:{name}" for kind, identifier, name in _resources([])
+    appeared = [f"{SINGULAR[kind]}:{name}" for kind, identifier, name in _resources([], budget)
                 if (kind, identifier) not in before and (kind, identifier) not in own_ids]
     kept: dict[str, list[str]] = {kind: [] for kind in LISTINGS}
     for kind, _identifier, name in own:
@@ -83,30 +80,43 @@ def after_run(run_id: str, before: set[tuple[str, str]]) -> AfterRun:
     return AfterRun({kind: names[:MAX_NAMES] for kind, names in kept.items()}, appeared[:MAX_NAMES], omitted)
 
 
-def _marked_resources(run_id: str) -> list[Resource]:
+class _Budget:
+    """The time one listing may take in all; a call that would run past it is a failure."""
+
+    def __init__(self) -> None:
+        self.deadline = time.monotonic() + DOCKER_BUDGET_S
+
+    def call_timeout(self) -> float:
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise DockerUnavailable(f"docker의 호출들이 {DOCKER_BUDGET_S}초 안에 끝나지 않았다")
+        return min(DOCKER_TIMEOUT_S, remaining)
+
+
+def _marked_resources(run_id: str, budget: _Budget) -> list[Resource]:
     found: dict[tuple[str, str], Resource] = {}
     for label in (RUN_LABEL, COMPOSE_LABEL):
-        for resource in _resources(["--filter", f"label={label}={run_id}"]):
+        for resource in _resources(["--filter", f"label={label}={run_id}"], budget):
             found[resource[:2]] = resource
     return list(found.values())
 
 
-def _resources(filters: list[str]) -> list[Resource]:
+def _resources(filters: list[str], budget: _Budget) -> list[Resource]:
     resources = []
     for kind, command in LISTINGS.items():
-        for line in _docker([*command, *filters]).splitlines():
+        for line in _docker([*command, *filters], budget).splitlines():
             identifier, _separator, name = line.partition(SEPARATOR)
             if identifier:
                 resources.append((kind, identifier, name[:MAX_NAME_CHARS]))
     return resources
 
 
-def _docker(arguments: list[str]) -> str:
+def _docker(arguments: list[str], budget: _Budget) -> str:
     if shutil.which("docker") is None:
         raise DockerUnavailable("docker를 찾을 수 없다")
     try:
         completed = subprocess.run(["docker", *arguments], capture_output=True, stdin=subprocess.DEVNULL,
-                                   timeout=DOCKER_TIMEOUT_S, check=False)
+                                   timeout=budget.call_timeout(), check=False)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise DockerUnavailable(f"docker {arguments[0]}를 부르지 못했다: {type(error).__name__}") from error
     if completed.returncode != 0:

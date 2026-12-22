@@ -419,8 +419,23 @@ def _type_name(node: Node) -> str:
     if node.type == "annotated_type" and node.named_children:
         return _type_name(node.named_children[-1])
     if node.type == "generic_type" and node.named_children:
-        return _text(node.named_children[0])
+        return _type_name(node.named_children[0])
+    if node.type == "scoped_type_identifier":
+        return _scoped_name(node)
     return _text(node)
+
+
+def _scoped_name(node: Node) -> str:
+    """`a.b.C` of a qualified type, annotations between the segments dropped (walked without recursion)."""
+    segments = []
+    while node.type == "scoped_type_identifier":
+        parts = [part for part in node.named_children if part.type not in ("annotation", "marker_annotation")]
+        if len(parts) < 2:
+            break
+        segments.append(_text(parts[-1]))
+        node = parts[0]
+    segments.append(_text(node))
+    return ".".join(reversed(segments))
 
 
 def _superclass(node: Node) -> str | None:
