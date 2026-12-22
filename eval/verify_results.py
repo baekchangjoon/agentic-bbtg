@@ -92,6 +92,72 @@ TARGETS = {
     ],
     "spring-petclinic": PETCLINIC_DEFECTS,
 }
+# 3회차(브랜치 커버리지 요청)가 더한 테스트가 지키는 코드에 넣는 결함. 환경 변수 BBTG_EVAL_DEFECT_SET=coverage 로 고른다.
+# "놓칠 것으로 본 것"은 테스트를 읽고 미리 적은 예상이다. 테스트가 상태 코드만 보거나 응답만 보는 곳을 겨눈다.
+COVERAGE_TARGETS = {
+    "spring-petclinic": [
+        ("REST: owner 목록 필터의 대소문자 무시를 없앰", "src/main/java/org/springframework/samples/petclinic/owner/OwnerRestController.java",
+         "owner.getLastName().toLowerCase().startsWith(lastName.toLowerCase())", "owner.getLastName().startsWith(lastName)"),
+        ("REST: owner 수정이 id를 넣지 않아 새 owner를 만듦", "src/main/java/org/springframework/samples/petclinic/owner/OwnerRestController.java",
+         "owner.setId(ownerId);", ""),
+        ("REST: pet 수정이 종류를 바꾸지 않음", "src/main/java/org/springframework/samples/petclinic/owner/PetRestController.java",
+         "existingPet.setType(pet.getType());", ""),
+        ("REST: 없는 pet 조회에 200", "src/main/java/org/springframework/samples/petclinic/owner/PetRestController.java",
+         "ResponseEntity.notFound().build()", "ResponseEntity.ok().build()"),
+        ("REST: vet 진료 과목 필터의 대소문자 무시를 없앰", "src/main/java/org/springframework/samples/petclinic/vet/VetRestController.java",
+         "contains(specialty.toLowerCase())", "contains(specialty)"),
+        ("폼: 미래 생일의 pet을 받아들임", "src/main/java/org/springframework/samples/petclinic/owner/PetController.java",
+         "pet.getBirthDate() != null && pet.getBirthDate().isAfter(currentDate)",
+         "false && pet.getBirthDate().isAfter(currentDate)"),
+        ("폼: 같은 이름의 pet을 받아들임", "src/main/java/org/springframework/samples/petclinic/owner/PetController.java",
+         'result.rejectValue("name", "duplicate", "already exists");', "result.getErrorCount();"),
+        ("폼: 한 명만 찾아도 상세로 보내지 않음", "src/main/java/org/springframework/samples/petclinic/owner/OwnerController.java",
+         "ownersResults.getTotalElements() == 1", "ownersResults.getTotalElements() == -1"),
+        ("폼: owner 수정을 저장하지 않음 (놓칠 것으로 본 것: 수정 뒤 값을 확인하지 않는다)", "src/main/java/org/springframework/samples/petclinic/owner/OwnerController.java",
+         'this.owners.save(owner);\n\t\tredirectAttributes.addFlashAttribute("message", "Owner Values Updated");',
+         'redirectAttributes.addFlashAttribute("message", "Owner Values Updated");'),
+        ("폼: 전화번호 형식 검사를 없앰", "src/main/java/org/springframework/samples/petclinic/owner/Owner.java",
+         '@Pattern(regexp = "\\\\d{10}"', '@Pattern(regexp = ".*"'),
+        # owner.addVisit 호출을 지우는 것은 결함이 아니다. 폼을 받기 전에 loadPetWithVisit이 이미 pet에 붙인다.
+        ("폼: 진료 예약을 저장하지 않음", "src/main/java/org/springframework/samples/petclinic/owner/VisitController.java",
+         "owner.addVisit(petId, visit);\n\t\tthis.owners.save(owner);", "owner.addVisit(petId, visit);"),
+    ],
+    "order-service": [
+        ("예약: nights 상한 30을 31로", "src/main/java/io/graphrag/sample/orders/BookingController.java",
+         "req.nights() == null || req.nights() < 1 || req.nights() > 30", "req.nights() == null || req.nights() < 1 || req.nights() > 31"),
+        ("예약: 포인트 식의 7을 8로", "src/main/java/io/graphrag/sample/orders/BookingController.java",
+         "req.nights() * 600 + 7", "req.nights() * 600 + 8"),
+        ("예약: VIP 포인트 하한 500을 50으로 (놓칠 것으로 본 것: 다른 규칙도 같은 422를 낸다)", "src/main/java/io/graphrag/sample/orders/BookingController.java",
+         "req.loyaltyPoints() < 500", "req.loyaltyPoints() < 50"),
+        ("예약: 지난 예약을 숨기는 조건을 뒤집음", "src/main/java/io/graphrag/sample/orders/BookingController.java",
+         "!includeStale && b.getCheckInDate()", "includeStale && b.getCheckInDate()"),
+        ("예약: 확정된 예약도 삭제됨", "src/main/java/io/graphrag/sample/orders/BookingController.java",
+         "b.getStatus() != BookingStatus.PENDING && b.getStatus() != BookingStatus.CANCELLED",
+         "b.getStatus() != BookingStatus.PENDING && b.getStatus() != BookingStatus.CANCELLED"
+         " && b.getStatus() != BookingStatus.CONFIRMED"),
+        ("예약: 수정을 저장하지 않음 (놓칠 것으로 본 것: 수정 응답만 확인한다)", "src/main/java/io/graphrag/sample/orders/BookingController.java",
+         "b.setStatus(req.status());\n        }\n        return toResponse(bookings.save(b));",
+         "b.setStatus(req.status());\n        }\n        return toResponse(b);"),
+        ("예약: 확정이 아니어도 VIP면 premium", "src/main/java/io/graphrag/sample/orders/BookingController.java",
+         "b.getStatus() == BookingStatus.CONFIRMED && b.getTier() == BookingTier.VIP", "b.getTier() == BookingTier.VIP"),
+        ("이체: 잔액과 같은 금액을 거절", "src/main/java/io/graphrag/sample/orders/TransferController.java",
+         "account.getBalance() < req.amount()", "account.getBalance() <= req.amount()"),
+        ("이체: CLEAR가 아닌 판정도 통과", "src/main/java/io/graphrag/sample/orders/TransferController.java",
+         '!"CLEAR".equals(fraud.status())', '"BLOCK".equals(fraud.status())'),
+        ("이행: 최대 무게와 같으면 거절", "src/main/java/io/graphrag/sample/orders/FulfillmentController.java",
+         "req.parcelWeight() > policy.maxWeight()", "req.parcelWeight() >= policy.maxWeight()"),
+        ("쿠폰: GOLD 접두사를 GOLDEN으로", "src/main/java/io/graphrag/sample/orders/CouponController.java",
+         'startsWith("GOLD")', 'startsWith("GOLDEN")'),
+        ("견적: 하한 99.5를 거절", "src/main/java/io/graphrag/sample/orders/PricingController.java",
+         "combined < 99.5f", "combined <= 99.5f"),
+        ("청구서: 합계가 모자라도 통과", "src/main/java/io/graphrag/sample/orders/InvoiceController.java",
+         "sum != req.total()", "sum > req.total()"),
+        ("폼: 수량 상한 100을 1000으로", "src/main/java/io/graphrag/sample/orders/OrderWebController.java",
+         "form.getQuantity() > 100", "form.getQuantity() > 1000"),
+        ("배치: 금액 0인 항목도 만듦", "src/main/java/io/graphrag/sample/orders/OrderBatchController.java",
+         "r.amount() <= 0", "r.amount() < 0"),
+    ],
+}
 COUNTS = [re.compile(r"Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)"),
           re.compile(r"(\d+) tests? completed, (\d+) failed")]
 
@@ -201,10 +267,11 @@ def run_once(target: str, run: int, name: str, command: str, change: tuple | Non
 
 
 def main() -> None:
-    names = sys.argv[1:] or list(TARGETS)
+    defects = COVERAGE_TARGETS if os.environ.get("BBTG_EVAL_DEFECT_SET") == "coverage" else TARGETS
+    names = sys.argv[1:] or list(defects)
     try:
         for target in names:
-            changes = TARGETS[target]
+            changes = defects[target]
             run = latest_run(target)
             command = confirm_command(target, run)
             print(target, json.dumps({"run": run, "command": command}, ensure_ascii=False), flush=True)
