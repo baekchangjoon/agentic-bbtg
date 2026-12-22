@@ -59,7 +59,7 @@ def test_cli_refuses_a_workdir_that_holds_the_harness_code(project_root):
                                   "--request", "x"]))
 
 
-def test_req049_cli_reports_a_refused_mount_in_one_line(workdir, project_root, tmp_path, capsys, monkeypatch):
+def test_req098_cli_reports_a_refused_mount_in_one_line(workdir, project_root, tmp_path, capsys, monkeypatch):
     """Same shape as a refused working folder: one line on stderr, exit code 2, no traceback."""
     from harness import cli
     from tests.harness.conftest import write_policy

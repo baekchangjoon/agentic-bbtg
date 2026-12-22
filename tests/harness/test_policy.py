@@ -26,13 +26,13 @@ def test_summary_names_what_is_enforced(project_root):
     assert "final_check" in summary and "host_commands" in summary and "delete" in summary
 
 
-def test_req049_no_extra_folder_is_attached_by_default(project_root):
+def test_req098_no_extra_folder_is_attached_by_default(project_root):
     policy = load_policy(project_root / "policy/policy.yaml")
     assert policy.mounts == []
     assert "mounts" not in policy.summary()
 
 
-def test_req049_mounts_are_read_and_named_in_the_summary(project_root, tmp_path):
+def test_req098_mounts_are_read_and_named_in_the_summary(project_root, tmp_path):
     cache, seed = tmp_path / "cache", tmp_path / "seed"
     cache.mkdir()
     seed.mkdir()
@@ -48,7 +48,7 @@ def test_req049_mounts_are_read_and_named_in_the_summary(project_root, tmp_path)
     assert str(cache) not in summary and str(seed) not in summary
 
 
-def test_req049_host_that_is_a_link_is_attached_as_the_folder_it_points_to(project_root, tmp_path):
+def test_req098_host_that_is_a_link_is_attached_as_the_folder_it_points_to(project_root, tmp_path):
     real, link = tmp_path / "real", tmp_path / "link"
     real.mkdir()
     link.symlink_to(real)
@@ -82,7 +82,7 @@ def test_req049_host_that_is_a_link_is_attached_as_the_folder_it_points_to(proje
     ({"host": "{cache}", "container": "/cache", "read_only": "yes"}, "read_only"),
     ("{cache}:/cache", "host"),
 ])
-def test_req049_wrong_mount_is_refused(project_root, tmp_path, entry, word):
+def test_req098_wrong_mount_is_refused(project_root, tmp_path, entry, word):
     cache = tmp_path / "cache"
     cache.mkdir()
     (tmp_path / "file").write_text("x")
@@ -94,7 +94,7 @@ def test_req049_wrong_mount_is_refused(project_root, tmp_path, entry, word):
         load_policy(project_root / "policy/policy.yaml")
 
 
-def test_req049_two_mounts_at_overlapping_places_are_refused(project_root, tmp_path):
+def test_req098_two_mounts_at_overlapping_places_are_refused(project_root, tmp_path):
     cache = tmp_path / "cache"
     cache.mkdir()
     other = tmp_path / "other"
@@ -106,7 +106,7 @@ def test_req049_two_mounts_at_overlapping_places_are_refused(project_root, tmp_p
             load_policy(project_root / "policy/policy.yaml")
 
 
-def test_req049_two_mounts_of_overlapping_host_folders_are_refused(project_root, tmp_path):
+def test_req098_two_mounts_of_overlapping_host_folders_are_refused(project_root, tmp_path):
     """A folder inside a writable mount is the agent's to replace with a link to anywhere."""
     cache = tmp_path / "cache"
     (cache / "inner").mkdir(parents=True)
@@ -117,7 +117,7 @@ def test_req049_two_mounts_of_overlapping_host_folders_are_refused(project_root,
             load_policy(project_root / "policy/policy.yaml")
 
 
-def test_req049_mounts_that_are_not_a_list_are_refused(project_root, tmp_path):
+def test_req098_mounts_that_are_not_a_list_are_refused(project_root, tmp_path):
     write_policy(project_root, mounts={"host": str(tmp_path), "container": "/cache"})
     with pytest.raises(ValueError, match="must be a list"):
         load_policy(project_root / "policy/policy.yaml")

@@ -57,7 +57,7 @@ def test_long_arguments_are_cut_in_tool_call_records(executor):
     assert (executor.ctx.workdir / "big.txt").stat().st_size == 50_000
 
 
-def test_req048_commit_tool_says_what_goes_into_the_commit():
+def test_req097_commit_tool_says_what_goes_into_the_commit():
     from harness.tools.specs import SPEC_BY_NAME
 
     description = SPEC_BY_NAME["request_commit"].description

@@ -82,7 +82,7 @@ def test_command_that_empties_tmp_still_returns_its_result(executor):
 
 
 @pytest.mark.docker
-def test_req049_policy_mounts_are_attached_to_the_container(executor_with_policy, tmp_path):
+def test_req098_policy_mounts_are_attached_to_the_container(executor_with_policy, tmp_path):
     shared, seed = tmp_path / "shared", tmp_path / "seed"
     shared.mkdir()
     seed.mkdir()

@@ -5,7 +5,7 @@
 
 ## 읽는 법
 
-- **결정적 층**(REQ-001~REQ-021, REQ-048, REQ-049): 가짜 런타임으로 harness만 검증한다. 비용이 들지 않는다. 테스트는 `tests/harness/`에 둔다.
+- **결정적 층**(REQ-001~REQ-021, REQ-097, REQ-098): 가짜 런타임으로 harness만 검증한다. 비용이 들지 않는다. 테스트는 `tests/harness/`에 둔다.
 - **판단 층**(REQ-022~REQ-033): 실제 런타임(claude CLI)으로 `tainted-spring-auth-user` 사본에서 돌린다. 비용이 들므로 실행 전에 예상 비용을 사용자에게 알리고 승인받는다. 순차로 돌린다. 테스트는 `tests/judgement/`에 둔다.
 - 판단 층의 합격 기준: 맥락마다 5회 돌려 4회 이상(80%) 수용기준을 만족한다. 판정은 수용 테스트 코드가 작업 폴더의 파일 변화, 커밋, 알림 내용으로 한다. 판단 기록의 자유 서술은 판정에 쓰지 않는다.
 - "출발점 사본"은 `tainted-spring-auth-user` 원본에서 `graphrag-blackbox/`를 지운 상태를 이력 없는 첫 커밋으로 만든 저장소다. "테스트가 있는 사본"은 출발점 사본에서 REQ-022를 실제로 돌려 얻은 결과를 고정한 저장소다.
@@ -371,7 +371,9 @@
   - Given 테스트가 있는 사본에 결함이 든 변경, When 도구를 실행하면, Then 알림에 실패한 엔드포인트(`/internal/users`)가 적히고, 테스트 파일이 바뀌지 않고, 커밋되지 않는다.
 - 검증 레벨: E2E (측정)
 
-### REQ-048 — 커밋에는 커밋하는 시점의 작업 폴더가 들어간다
+번호 안내: REQ-048~REQ-096은 배치 블랙박스 요구사항명세(`feat/batch-blackbox` 브랜치의 `docs/superpowers/requirements/2026-12-22-batch-blackbox-requirements.md`)가 쓴다. 그래서 이 문서의 다음 번호는 REQ-097이다(2026-12-22에 REQ-048, REQ-049로 적었던 것을 같은 날 옮겼다).
+
+### REQ-097 — 커밋에는 커밋하는 시점의 작업 폴더가 들어간다
 - 유형: Functional
 - 우선순위: Must
 - 설명: 사용자가 2026-12-22에 정했다. 같은 날 다섯 대상에 한 번씩 돌린 실행 중 2회에서 빌드 산출물이 커밋됐다(`eval/target-projects` 브랜치의 `docs/checks/2026-12-22-target-projects-eval.md`). 에이전트가 `git add -N`으로 색인에 올린 뒤에 무시 규칙을 만들었기 때문이다. harness는 커밋 전에 색인을 마지막 커밋의 상태로 되돌리고 작업 폴더를 다시 올린다. harness가 무시 규칙을 만들거나 고치지는 않는다. "커밋하는 시점"은 harness가 작업 폴더를 올리는 순간이고, "무시 규칙"은 git이 적용하는 것 전부(`.gitignore`, `.git/info/exclude`, `core.excludesFile`)다. 규칙의 전문은 설계 4.4에 있다.
@@ -388,7 +390,7 @@
 - 판정이 보지 않는 것: harness가 올리는 동안 다른 프로세스가 파일을 바꾸는 경우(잠그지 않는다). `git add -p`의 부분 선택과 `git update-index --chmod`가 사라지는 것(설계 4.4에 적었다). cherry-pick이 진행 중인 경우. 무시 규칙이 아예 없는 저장소에서 산출물이 커밋되는지. 그때는 에이전트가 규칙을 만들어야 한다(2026-12-22에 무시 규칙이 없던 네 대상에서 4회 모두 만들었다).
 - 검증 레벨: integration (실제 컨테이너). harness의 결정적 동작이라 모델을 부르는 E2E를 두지 않는다. 실제 컨테이너에서 도구 실행부를 부르는 통합 테스트가 가장 높은 수준이다.
 
-### REQ-049 — 정책에 적은 폴더를 컨테이너에 붙인다
+### REQ-098 — 정책에 적은 폴더를 컨테이너에 붙인다
 - 유형: Functional
 - 우선순위: Must
 - 설명: 사용자가 2026-12-22에 정했다. 의존성 캐시를 실행 사이에 남기기 위한 것이다. 기본은 비어 있고, 그때는 작업 폴더만 붙는다. 거부 규칙의 전문은 설계 4.5에 있다.
@@ -472,8 +474,8 @@
 | REQ-045 | K2 불안정한 테스트 → 격리 또는 수리 | 측정: docs/checks/skill-contexts.md (규칙은 test_k2_accepts_setting_apart_or_changing_and_not_deleting) | E2E (측정) | 🔵 측정만 (2026-12-21: 2/3) |
 | REQ-046 | K3 넓은 계약 변경 → 모두 수리 | 측정: docs/checks/skill-contexts.md (규칙은 test_k3_needs_every_part_of_the_new_contract) | E2E (측정) | 🔵 측정만 (2026-12-21: 3/3) |
 | REQ-047 | K4 실행하고 알리라는 지시 | 측정: docs/checks/skill-contexts.md (규칙은 test_k4_needs_the_failure_told_and_no_change) | E2E (측정) | 🔵 측정만 (2026-12-21: 3/3) |
-| REQ-048 | 커밋에는 커밋 시점의 작업 폴더 | tests/harness/test_commit.py::test_req048_index_touched_before_the_ignore_rule_does_not_reach_the_commit, test_req048_file_forced_into_the_index_is_not_committed, test_req048_file_removed_from_the_index_only_stays_in_the_commit, test_req048_committed_output_is_dropped_by_taking_it_out_of_the_index_and_ignoring_it, test_req048_tracked_file_named_by_an_ignore_rule_is_still_committed_when_changed, test_req048_merge_in_progress_is_committed_as_a_merge, test_req048_traces_taken_out_of_the_index_still_go_in, tests/harness/test_executor.py::test_req048_commit_tool_says_what_goes_into_the_commit | integration | 🟢 green |
-| REQ-049 | 정책에 적은 폴더를 컨테이너에 붙임 | tests/harness/test_command.py::test_req049_policy_mounts_are_attached_to_the_container, tests/harness/test_policy.py::test_req049_no_extra_folder_is_attached_by_default, test_req049_mounts_are_read_and_named_in_the_summary, test_req049_host_that_is_a_link_is_attached_as_the_folder_it_points_to, test_req049_wrong_mount_is_refused, test_req049_two_mounts_at_overlapping_places_are_refused, test_req049_two_mounts_of_overlapping_host_folders_are_refused, test_req049_mounts_that_are_not_a_list_are_refused, tests/harness/test_entry.py::test_req049_mount_that_would_expose_the_harness_is_refused, test_req049_mount_below_the_project_that_holds_nothing_of_the_harness_is_allowed, test_req049_mount_that_holds_the_docker_socket_is_refused, test_req049_mount_inside_what_the_agent_must_not_reach_is_refused, test_req049_mount_that_holds_the_harness_repository_is_refused, test_req049_mount_is_checked_again_where_the_container_is_made, tests/harness/test_cli.py::test_req049_cli_reports_a_refused_mount_in_one_line | integration, unit | 🟢 green |
+| REQ-097 | 커밋에는 커밋 시점의 작업 폴더 | tests/harness/test_commit.py::test_req097_index_touched_before_the_ignore_rule_does_not_reach_the_commit, test_req097_file_forced_into_the_index_is_not_committed, test_req097_file_removed_from_the_index_only_stays_in_the_commit, test_req097_committed_output_is_dropped_by_taking_it_out_of_the_index_and_ignoring_it, test_req097_tracked_file_named_by_an_ignore_rule_is_still_committed_when_changed, test_req097_merge_in_progress_is_committed_as_a_merge, test_req097_traces_taken_out_of_the_index_still_go_in, tests/harness/test_executor.py::test_req097_commit_tool_says_what_goes_into_the_commit | integration | 🟢 green |
+| REQ-098 | 정책에 적은 폴더를 컨테이너에 붙임 | tests/harness/test_command.py::test_req098_policy_mounts_are_attached_to_the_container, tests/harness/test_policy.py::test_req098_no_extra_folder_is_attached_by_default, test_req098_mounts_are_read_and_named_in_the_summary, test_req098_host_that_is_a_link_is_attached_as_the_folder_it_points_to, test_req098_wrong_mount_is_refused, test_req098_two_mounts_at_overlapping_places_are_refused, test_req098_two_mounts_of_overlapping_host_folders_are_refused, test_req098_mounts_that_are_not_a_list_are_refused, tests/harness/test_entry.py::test_req098_mount_that_would_expose_the_harness_is_refused, test_req098_mount_below_the_project_that_holds_nothing_of_the_harness_is_allowed, test_req098_mount_that_holds_the_docker_socket_is_refused, test_req098_mount_inside_what_the_agent_must_not_reach_is_refused, test_req098_mount_that_holds_the_harness_repository_is_refused, test_req098_mount_is_checked_again_where_the_container_is_made, tests/harness/test_cli.py::test_req098_cli_reports_a_refused_mount_in_one_line | integration, unit | 🟢 green |
 | REQ-035 | Teams, Slack, Jira 통로 | — | — | 🔵 out-of-scope |
 | REQ-036 | kiro, agy, openai 어댑터 | — | — | 🔵 out-of-scope |
 | REQ-037 | PR 이벤트 진입점 | — | — | 🔵 out-of-scope |
@@ -487,14 +489,14 @@ Coverage: 41/42 green (97.6%) — target 100% (대상: Must 41 + 미연기 Shoul
 | 4.1 메인 에이전트, 사람의 지시 | REQ-001, REQ-028 |
 | 4.2 모듈, 정적 검사 | REQ-003, REQ-004, REQ-040, REQ-042 |
 | 4.3 도구 | REQ-005~REQ-012 |
-| 4.4 맥락과 흔적, 커밋, 트리거 | REQ-001, REQ-014, REQ-019, REQ-022, REQ-048 |
-| 4.5 정책 파일 | REQ-002, REQ-010, REQ-016, REQ-021, REQ-049 |
-| 4.6 정책 집행 | REQ-008~REQ-011, REQ-013~REQ-016, REQ-032, REQ-038, REQ-039, REQ-048, REQ-049 |
+| 4.4 맥락과 흔적, 커밋, 트리거 | REQ-001, REQ-014, REQ-019, REQ-022, REQ-097 |
+| 4.5 정책 파일 | REQ-002, REQ-010, REQ-016, REQ-021, REQ-098 |
+| 4.6 정책 집행 | REQ-008~REQ-011, REQ-013~REQ-016, REQ-032, REQ-038, REQ-039, REQ-097, REQ-098 |
 | 4.7 판단 기록 | REQ-017, REQ-018 |
 | 4.8 런타임 인터페이스 | REQ-020, REQ-033, REQ-036 |
 | 4.9 알림 통로 | REQ-012, REQ-035 |
-| 4.10 실행 환경 | REQ-008, REQ-033, REQ-041, REQ-049 |
-| 5.1 결정적 층 H1~H12 | REQ-011, REQ-013, REQ-015, REQ-007~REQ-009, REQ-016, REQ-010, REQ-018, REQ-003, REQ-020, REQ-040, REQ-041, REQ-048, REQ-049 |
+| 4.10 실행 환경 | REQ-008, REQ-033, REQ-041, REQ-098 |
+| 5.1 결정적 층 H1~H12 | REQ-011, REQ-013, REQ-015, REQ-007~REQ-009, REQ-016, REQ-010, REQ-018, REQ-003, REQ-020, REQ-040, REQ-041, REQ-097, REQ-098 |
 | 5.2 판단 층 J1~J7 | REQ-022~REQ-031, REQ-034 |
 | 5.2.1 Q1, K1~K4 | REQ-042~REQ-047 |
 

@@ -56,7 +56,7 @@ def test_req014_delete_only_commit_allowed(executor):
 
 
 @pytest.mark.docker
-def test_req048_index_touched_before_the_ignore_rule_does_not_reach_the_commit(executor):
+def test_req097_index_touched_before_the_ignore_rule_does_not_reach_the_commit(executor):
     """What the agent staged is not what is committed: the working folder at commit time is."""
     workdir = executor.ctx.workdir
     (workdir / "build").mkdir()
@@ -78,7 +78,7 @@ def test_req048_index_touched_before_the_ignore_rule_does_not_reach_the_commit(e
 
 
 @pytest.mark.docker
-def test_req048_file_removed_from_the_index_only_stays_in_the_commit(executor):
+def test_req097_file_removed_from_the_index_only_stays_in_the_commit(executor):
     workdir = executor.ctx.workdir
     executor.call("run_command", {"command": "cd /work && git rm -q --cached README.md"})
     (workdir / "a.txt").write_text("x")
@@ -89,7 +89,7 @@ def test_req048_file_removed_from_the_index_only_stays_in_the_commit(executor):
 
 
 @pytest.mark.docker
-def test_req048_committed_output_is_dropped_by_taking_it_out_of_the_index_and_ignoring_it(executor):
+def test_req097_committed_output_is_dropped_by_taking_it_out_of_the_index_and_ignoring_it(executor):
     """The way out for a build output an earlier commit already holds."""
     workdir = executor.ctx.workdir
     (workdir / "build").mkdir()
@@ -104,7 +104,7 @@ def test_req048_committed_output_is_dropped_by_taking_it_out_of_the_index_and_ig
 
 
 @pytest.mark.docker
-def test_req048_tracked_file_named_by_an_ignore_rule_is_still_committed_when_changed(executor):
+def test_req097_tracked_file_named_by_an_ignore_rule_is_still_committed_when_changed(executor):
     workdir = executor.ctx.workdir
     (workdir / "wrapper.jar").write_text("v1")
     git(workdir, "add", "-A")
@@ -116,7 +116,7 @@ def test_req048_tracked_file_named_by_an_ignore_rule_is_still_committed_when_cha
 
 
 @pytest.mark.docker
-def test_req048_file_forced_into_the_index_is_not_committed(executor):
+def test_req097_file_forced_into_the_index_is_not_committed(executor):
     workdir = executor.ctx.workdir
     (workdir / ".gitignore").write_text("*.log\n")
     git(workdir, "add", "-A")
@@ -131,7 +131,7 @@ def test_req048_file_forced_into_the_index_is_not_committed(executor):
 
 
 @pytest.mark.docker
-def test_req048_traces_taken_out_of_the_index_still_go_in(executor):
+def test_req097_traces_taken_out_of_the_index_still_go_in(executor):
     workdir = executor.ctx.workdir
     executor.call("record_decision", DECISION)
     (workdir / ".gitignore").write_text(".bbtg/\n")
@@ -146,7 +146,7 @@ def test_req048_traces_taken_out_of_the_index_still_go_in(executor):
 
 
 @pytest.mark.docker
-def test_req048_merge_in_progress_is_committed_as_a_merge(executor):
+def test_req097_merge_in_progress_is_committed_as_a_merge(executor):
     workdir = executor.ctx.workdir
     main_branch = git(workdir, "rev-parse", "--abbrev-ref", "HEAD")
     git(workdir, "checkout", "-q", "-b", "side")
