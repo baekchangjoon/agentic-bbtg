@@ -5,6 +5,15 @@ Each setting takes the first value found in JUnit's own order: for a Maven modul
 run), then their `systemPropertyVariables`, (3) the module's `junit-platform.properties`. For a Gradle
 module: `systemProperty` calls of its build file, then the properties file (a `-D` on the Gradle
 command line does not reach the test JVM). Anything not understood counts as not enabled.
+
+Maven inheritance: `configurationParameters` is one text parameter, so the nearest element replaces
+the whole text (a child POM over its parents, a plugin's own `configuration` over its pluginManagement
+entry); `systemPropertyVariables` merge key by key. When both Surefire and Failsafe are declared in
+the POM chain, each must be enabled on its own.
+
+Read as "on" although they may not take effect: a `systemProperty` call inside a Groovy slashy string
+(`/.../`, `$/.../$`), inside a branch that never runs, or on another test task. Not read at all:
+`.mvn/maven.config`, `.mvn/jvm.config` and Surefire's `argLine`.
 """
 from __future__ import annotations
 
@@ -13,6 +22,7 @@ import re
 import shlex
 import xml.etree.ElementTree as ElementTree
 import xml.parsers.expat
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -38,7 +48,7 @@ MODE = "junit.jupiter.execution.parallel.mode.default"
 CLASSES_MODE = "junit.jupiter.execution.parallel.mode.classes.default"
 KEYS = (ENABLED, MODE, CLASSES_MODE)
 UNKNOWN = "<알 수 없음>"
-"""A value the rule cannot know (a `${...}` placeholder, plugins that disagree); never "true" or "concurrent"."""
+"""A value the rule cannot know (a `${...}` placeholder); never "true" or "concurrent"."""
 TEST_PLUGINS = ("maven-surefire-plugin", "maven-failsafe-plugin")
 PLUGIN_PATHS = (("build", "plugins", "plugin"), ("build", "pluginManagement", "plugins", "plugin"))
 """Plugin's own settings first, then pluginManagement; `profiles` are never read."""
@@ -51,7 +61,9 @@ GRADLE_TOKEN = re.compile(
     r"|/\*[\s\S]*?(?:\*/|\Z)")
 """A string or a comment. Every alternative matches once it starts, so scanning is linear."""
 STRING_MARK = "\0{}\0"
-GRADLE_SYSTEM_PROPERTY = re.compile(r"\bsystemProperty\s*\(?\s*\0(\d+)\0\s*,\s*(?:\0(\d+)\0|([\w.]+))")
+GRADLE_SYSTEM_PROPERTY = re.compile(
+    r"\bsystemProperty\s*+(?:\(\s*+)?\0(\d+)\0\s*+,\s*+(?:\0(\d+)\0|([\w.]+))")
+"""Possessive whitespace and an optional parenthesis that brings its own: no run of spaces can be split two ways."""
 
 
 def check(selection: Selection, cwd: Path, config: RuleConfig, command: str | None) -> list[Finding]:
@@ -61,13 +73,16 @@ def check(selection: Selection, cwd: Path, config: RuleConfig, command: str | No
         first_test_of.setdefault(module_of(root, java.path), java)
     findings = []
     for module, first_test in first_test_of.items():
-        settings = effective_settings(root, module, command)
-        if not is_on(settings):
+        off = [(runner, settings) for runner, settings in effective_settings(root, module, command)
+               if not is_on(settings)]
+        if off:
+            runner, settings = off[0]
             shown = ", ".join(f"{key.rsplit('parallel.', 1)[1]}={settings.get(key, '없음')}" for key in KEYS)
             label = module.relative_to(root).as_posix() or "."
+            where = f"{label}의 {runner}" if runner else label
             findings.append(file_finding(
                 RULE, first_test,
-                f"모듈 {label}에서 JUnit의 병렬 실행이 켜져 있지 않다 ({shown}). "
+                f"모듈 {where}에서 JUnit의 병렬 실행이 켜져 있지 않다 ({shown}). "
                 f"{ENABLED}=true와 함께 {MODE}나 {CLASSES_MODE}를 concurrent로 둔다."))
     return findings
 
@@ -88,21 +103,36 @@ def module_of(root: Path, test_path: str) -> Path:
     return root
 
 
-def effective_settings(root: Path, module: Path, command: str | None) -> dict[str, str]:
-    """For each key, the first value in JUnit's order of sources."""
-    if os.path.lexists(module / POM):
-        poms = [_pom_levels(root, folder / POM) for folder in _folders_up(root, module)
-                if os.path.lexists(folder / POM)]
-        sources = [_nearest_first([parameters for parameters, _ in poms]), command_settings(command),
-                   _nearest_first([variables for _, variables in poms])]
-    elif any(os.path.lexists(module / name) for name in GRADLE_FILES):
-        sources = [gradle_settings(_read(root, module / name, MAX_TEXT_SETTINGS_BYTES).decode("utf-8", errors="replace"))
-                   for name in GRADLE_FILES if os.path.lexists(module / name)]
-    else:
-        sources = []
+def effective_settings(root: Path, module: Path, command: str | None) -> list[tuple[str, dict[str, str]]]:
+    """For each test runner of the module (a Maven test plugin, or "" for one runner), each key's first
+    value in JUnit's order of sources. The module is on only when every runner is."""
+    properties: dict[str, str] = {}
     if os.path.lexists(module / PROPERTIES_FILE):
-        sources.append(java_properties(
-            _read(root, module / PROPERTIES_FILE, MAX_TEXT_SETTINGS_BYTES).decode("utf-8", errors="replace")))
+        properties = java_properties(
+            _read(root, module / PROPERTIES_FILE, MAX_TEXT_SETTINGS_BYTES).decode("utf-8", errors="replace"))
+    if os.path.lexists(module / POM):
+        poms = [_pom_plugins(root, folder / POM) for folder in _folders_up(root, module)
+                if os.path.lexists(folder / POM)]
+        declared = [artifact for artifact in TEST_PLUGINS if any(artifact in pom for pom in poms)]
+        if not declared:
+            return [("", _first_of([command_settings(command), properties]))]
+        runners = []
+        for artifact in declared:
+            entries = [pom[artifact] for pom in poms if artifact in pom]
+            parameters = next((entry.parameters for entry in entries if entry.parameters is not None), {})
+            variables: dict[str, str] = {}
+            for entry in entries:
+                for key, value in entry.variables.items():
+                    variables.setdefault(key, value)
+            runners.append((artifact, _first_of([_known(parameters), command_settings(command), _known(variables),
+                                                 properties])))
+        return runners
+    gradle = [gradle_settings(_read(root, module / name, MAX_TEXT_SETTINGS_BYTES).decode("utf-8", errors="replace"))
+              for name in GRADLE_FILES if os.path.lexists(module / name)]
+    return [("", _first_of([*gradle, properties]))]
+
+
+def _first_of(sources: list[dict[str, str]]) -> dict[str, str]:
     effective: dict[str, str] = {}
     for source in sources:
         for key in KEYS:
@@ -111,17 +141,14 @@ def effective_settings(root: Path, module: Path, command: str | None) -> dict[st
     return effective
 
 
+def _known(settings: dict[str, str]) -> dict[str, str]:
+    """A POM value holding a `${...}` placeholder is not resolved: it is UNKNOWN."""
+    return {key: UNKNOWN if "${" in value else value for key, value in settings.items()}
+
+
 def _folders_up(root: Path, module: Path) -> list[Path]:
     folders = [module, *module.parents]
     return folders[:folders.index(root) + 1]
-
-
-def _nearest_first(levels: list[dict[str, str]]) -> dict[str, str]:
-    merged: dict[str, str] = {}
-    for level in levels:
-        for key, value in level.items():
-            merged.setdefault(key, value)
-    return merged
 
 
 def _read(root: Path, path: Path, limit: int) -> bytes:
@@ -131,49 +158,50 @@ def _read(root: Path, path: Path, limit: int) -> bytes:
         raise ToolError(f"병렬 실행 설정을 읽지 못했다: {error}") from error
 
 
-def _pom_levels(root: Path, path: Path) -> tuple[dict[str, str], dict[str, str]]:
+@dataclass(frozen=True)
+class PluginEntry:
+    """What one POM says for one test plugin."""
+    parameters: dict[str, str] | None
+    """The JUnit keys of its `configurationParameters`; None when the POM has no such element for it."""
+    variables: dict[str, str]
+
+
+def _pom_plugins(root: Path, path: Path) -> dict[str, PluginEntry]:
     label = path.relative_to(root).as_posix()
     return pom_settings(_read(root, path, MAX_SETTINGS_BYTES), label)
 
 
-def pom_settings(content: bytes, label: str) -> tuple[dict[str, str], dict[str, str]]:
-    """(`configurationParameters`, `systemPropertyVariables`) of the Surefire and Failsafe plugins.
+def pom_settings(content: bytes, label: str) -> dict[str, PluginEntry]:
+    """The Surefire and Failsafe plugins the POM declares (in `build/plugins` or `build/pluginManagement`).
 
-    A plugin's own `configuration` overrides its pluginManagement entry; when the two plugins disagree
-    on a key, its value is UNKNOWN. A value holding `${` is UNKNOWN.
+    The plugin's own `configuration` comes before its pluginManagement entry: its `configurationParameters`
+    element replaces the other whole, its `systemPropertyVariables` win key by key.
     """
     _refuse_doctype(content, label)
     try:
         document = ElementTree.fromstring(content)
     except ElementTree.ParseError as error:
         raise ToolError(f"XML로 읽을 수 없다: {label}: {error}") from error
-    per_plugin: dict[str, tuple[dict[str, str], dict[str, str]]] = {}
+    parameters: dict[str, dict[str, str] | None] = {}
+    variables: dict[str, dict[str, str]] = {}
     for plugin_path in PLUGIN_PATHS:
         for plugin in _children_at(document, plugin_path):
             artifact = _child_text(plugin, "artifactId")
-            configuration = _child(plugin, "configuration")
-            if artifact not in TEST_PLUGINS or configuration is None:
+            if artifact not in TEST_PLUGINS:
                 continue
-            parameters, variables = per_plugin.setdefault(artifact, ({}, {}))
-            for element in _children_at(configuration, ("properties", "configurationParameters")):
-                for key, value in java_properties(element.text or "").items():
-                    parameters.setdefault(key, value)
+            parameters.setdefault(artifact, None)
+            artifact_variables = variables.setdefault(artifact, {})
+            configuration = _child(plugin, "configuration")
+            if configuration is None:
+                continue
+            elements = _children_at(configuration, ("properties", "configurationParameters"))
+            if elements and parameters[artifact] is None:
+                parameters[artifact] = java_properties(elements[0].text or "")
             for element in _children_at(configuration, ("systemPropertyVariables",)):
                 for variable in element:
                     if _local_name(variable.tag) in KEYS:
-                        variables.setdefault(_local_name(variable.tag), (variable.text or "").strip())
-    return (_agreed([levels[0] for levels in per_plugin.values()]),
-            _agreed([levels[1] for levels in per_plugin.values()]))
-
-
-def _agreed(plugins: list[dict[str, str]]) -> dict[str, str]:
-    agreed: dict[str, str] = {}
-    for key in KEYS:
-        values = {plugin[key] for plugin in plugins if key in plugin}
-        if values:
-            value = values.pop() if len(values) == 1 else UNKNOWN
-            agreed[key] = UNKNOWN if "${" in value else value
-    return agreed
+                        artifact_variables.setdefault(_local_name(variable.tag), (variable.text or "").strip())
+    return {artifact: PluginEntry(parameters[artifact], variables[artifact]) for artifact in parameters}
 
 
 def _refuse_doctype(content: bytes, label: str) -> None:

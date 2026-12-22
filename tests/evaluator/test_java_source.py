@@ -1,6 +1,8 @@
 """Reading Java sources with tree-sitter."""
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from evaluator.java_source import Import, parse_java
@@ -107,7 +109,15 @@ def test_every_junit_test_marker_makes_a_test_file(tmp_path, annotation):
 JUNIT_RESOLUTION_CASES = {
     "foreign-test-import": ("import com.evil.Test;\nclass A { @Test void a() {} }", False, []),
     "foreign-test-qualified": ("class A { @com.evil.Test void a() {} }", False, []),
-    "unimported-test": ("class A { @Test void a() {} }", False, []),
+    "unimported-test": ("class A { @Test void a() {} }", True, []),
+    "unimported-tag": ("class A { @Test @Tag(\"event-api\") void a() {} }", True, []),
+    "test-type-nested-elsewhere-in-the-file": (
+        "import org.junit.jupiter.api.*;\nclass ATest { static class Fixtures { static class Test {} }\n"
+        "@Test void realJupiterTest() {} }", True, []),
+    "import-split-around-a-dot": ("import org.junit.jupiter.api\n    .Tag;\nclass A { @Test @Tag(\"event-api\") void a() {} }",
+                                  True, ["event-api"]),
+    "foreign-parameterized-test-import": ("import com.other.ParameterizedTest;\nclass A { @ParameterizedTest void a() {} }",
+                                          False, []),
     "wildcard-shadowed-by-single-import": (
         "import org.junit.jupiter.api.*;\nimport com.evil.Tag;\nclass A { @Test @Tag(\"event-api\") void a() {} }",
         True, []),
@@ -229,6 +239,7 @@ UNREAD_CASES = {
     "missing-brace": ("class A { void a() {", "구문 오류"),
     "escaped-line-break-in-comment": ("class A {} // x \\u000a class B {}", "유니코드 이스케이프"),
     "escaped-quote-in-string": ('class A { String s = "a\\u0022; String t = \\u0022"; }', "유니코드 이스케이프"),
+    "lone-carriage-return": ("// note\rimport com.x.Foo;\nclass A {}", "\\r"),
 }
 
 
@@ -237,6 +248,25 @@ def test_files_tree_sitter_cannot_read_like_java_are_marked(tmp_path, source, re
     parsed = parse_java(java(tmp_path, "A.java", source), tmp_path)
     assert parsed.unread_reason is not None
     assert reason in parsed.unread_reason
+
+
+def test_crlf_line_ends_are_read(tmp_path):
+    path = tmp_path / "A.java"
+    path.write_bytes(b"// note\r\nclass A {\r\n    void a() {}\r\n}\r\n")
+    parsed = parse_java(path, tmp_path)
+    assert parsed.unread_reason is None
+    assert parsed.types[0].methods[0].line == 3
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["class A { int x; }" + "\\" * 300_000, "class A { int x; }\\" + "u" * 300_000, "class A {" + " " * 300_000],
+    ids=["backslashes", "escape-without-digits", "spaces"],
+)
+def test_reading_a_source_is_linear(tmp_path, source):
+    started = time.monotonic()
+    parse_java(java(tmp_path, "A.java", source), tmp_path)
+    assert time.monotonic() - started < 2
 
 
 def test_unicode_escapes_inside_literals_and_comments_are_not_a_reason(tmp_path):

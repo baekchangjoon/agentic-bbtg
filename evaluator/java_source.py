@@ -1,6 +1,7 @@
 """Reads a Java source file with tree-sitter into the facts the rules look at."""
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,9 +12,11 @@ from tree_sitter import Language, Node, Parser
 JUPITER = "org.junit.jupiter.api"
 TEST_MARKERS = frozenset({f"{JUPITER}.Test", f"{JUPITER}.RepeatedTest", f"{JUPITER}.TestFactory",
                           f"{JUPITER}.TestTemplate", "org.junit.jupiter.params.ParameterizedTest"})
+MARKER_NAMES = frozenset(name.rsplit(".", 1)[1] for name in TEST_MARKERS)
 TAG = f"{JUPITER}.Tag"
 TAGS = f"{JUPITER}.Tags"
 NESTED = f"{JUPITER}.Nested"
+STRICT_NAMES = ("Tag", "Tags", "Nested")
 TYPE_DECLARATIONS = frozenset({"class_declaration", "interface_declaration", "enum_declaration",
                                "record_declaration", "annotation_type_declaration"})
 ANNOTATIONS = frozenset({"annotation", "marker_annotation"})
@@ -24,11 +27,12 @@ IDENTIFIERS = frozenset({"identifier", "type_identifier"})
 QUALIFIED_NAMES = frozenset({"scoped_type_identifier", "scoped_identifier", "field_access"})
 OUTSIDE_CODE = frozenset({"package_declaration", "import_declaration"})
 NOT_LINE_BREAK = re.compile(rb"[^\r\n]")
-UNICODE_ESCAPE = re.compile(rb"(?<!\\)(?:\\\\)*\\u+([0-9A-Fa-f]{4})")
+UNICODE_ESCAPE = re.compile(rb"(?<!\\)(?:\\\\)*+\\u++([0-9A-Fa-f]{4})")
 """An escape Java translates: its backslash is preceded by an even number of backslashes (JLS 3.3)."""
 STRUCTURAL_CHARACTERS = frozenset("\n\r\"'\\*/")
 """Characters that, written as an escape inside a literal or comment, end it or start another in Java."""
-WHITESPACE = re.compile(r"\s+")
+LONE_CARRIAGE_RETURN = re.compile(rb"\r(?!\n)")
+SAME_PACKAGE_SUFFIXES = (".java", ".kt")
 
 _PARSER = Parser(Language(tree_sitter_java.language()))
 
@@ -126,8 +130,11 @@ def parse_java(path: Path, root: Path) -> JavaFile:
             package = _text(child.named_children[0])
         elif child.type == "import_declaration":
             imports.extend(_import(child))
-    resolver = _Resolver(imports, {_text(name) for declaration in _descendants(program, TYPE_DECLARATIONS)
-                                   if (name := declaration.child_by_field_name("name")) is not None})
+    declared = {_text(name) for declaration in _descendants(program, TYPE_DECLARATIONS)
+                if (name := declaration.child_by_field_name("name")) is not None}
+    same_package = {name for name in STRICT_NAMES
+                    if any(os.path.lexists(resolved.parent / f"{name}{suffix}") for suffix in SAME_PACKAGE_SUFFIXES)}
+    resolver = _Resolver(imports, declared | same_package)
     types: list[TypeDecl] = []
     for child in program.named_children:
         if child.type in TYPE_DECLARATIONS:
@@ -141,9 +148,8 @@ def parse_java(path: Path, root: Path) -> JavaFile:
         text=text,
         code=code_bytes.decode("utf-8", errors="replace"),
         line_comments={_line(comment): _text(comment) for comment in comments if comment.type == "line_comment"},
-        identifiers=_first_lines(program, IDENTIFIERS, lambda node: _text(node)),
-        qualified_names=_first_lines(program, QUALIFIED_NAMES, lambda node: WHITESPACE.sub(
-            "", code_bytes[node.start_byte:node.end_byte].decode("utf-8", errors="replace"))),
+        identifiers=_first_lines(program, IDENTIFIERS, _text),
+        qualified_names=_first_lines(program, QUALIFIED_NAMES, _dotted),
         unread_reason=_unread_reason(program, source),
     )
 
@@ -154,6 +160,8 @@ def _unread_reason(program: Node, source: bytes) -> str | None:
     read something other than Java does."""
     if program.has_error:
         return "구문 오류가 있어 tree-sitter가 일부만 읽었다"
+    if LONE_CARRIAGE_RETURN.search(source):
+        return "줄바꿈 없이 홀로 쓰인 \\r가 있다(Java는 줄의 끝으로 읽고 tree-sitter는 그렇지 않다)"
     inside = _descendants(program, LITERALS | COMMENTS)
     if UNICODE_ESCAPE.search(_blank(source, inside)):
         return "문자열과 주석 밖에 유니코드 이스케이프(\\uXXXX)가 있어 tree-sitter가 Java와 다르게 읽는다"
@@ -166,15 +174,29 @@ def _unread_reason(program: Node, source: bytes) -> str | None:
 
 
 class _Resolver:
-    """Tells whether an annotation names a given class, from the file's imports and declared types."""
+    """Tells what an annotation names, from the file's imports and the type names it may also mean.
 
-    def __init__(self, imports: list[Import], declared: set[str]) -> None:
+    Test markers count unless they are certainly another class; tags and `@Nested` count only when
+    they are certainly JUnit's.
+    """
+
+    def __init__(self, imports: list[Import], shadowing: set[str]) -> None:
         self.single = {item.name.rsplit(".", 1)[-1]: item.name
                        for item in imports if not item.is_static and not item.is_wildcard}
         self.wildcards = {item.name for item in imports if not item.is_static and item.is_wildcard}
-        self.declared = declared
+        self.shadowing = shadowing
+        """Type names declared anywhere in the file, and those of STRICT_NAMES with a file in the same folder."""
 
-    def names(self, annotation: Node, qualified_name: str) -> bool:
+    def is_test_marker(self, annotation: Node) -> bool:
+        written = _annotation_text(annotation)
+        simple = written.rsplit(".", 1)[-1]
+        if simple not in MARKER_NAMES:
+            return False
+        if "." in written:
+            return written in TEST_MARKERS
+        return simple not in self.single or self.single[simple] in TEST_MARKERS
+
+    def is_junit(self, annotation: Node, qualified_name: str) -> bool:
         written = _annotation_text(annotation)
         if "." in written:
             return written == qualified_name
@@ -183,7 +205,7 @@ class _Resolver:
             return False
         if simple in self.single:
             return self.single[simple] == qualified_name
-        return package in self.wildcards and simple not in self.declared
+        return package in self.wildcards and simple not in self.shadowing
 
 
 def _blank(source: bytes, nodes: list[Node]) -> bytes:
@@ -201,9 +223,23 @@ def _first_lines(program: Node, node_types: frozenset[str], name_of) -> dict[str
         if child.type in OUTSIDE_CODE:
             continue
         for node in [child, *_descendants(child, node_types)]:
-            if node.type in node_types:
-                first_lines.setdefault(name_of(node), _line(node))
+            if node.type in node_types and (name := name_of(node)) is not None:
+                first_lines.setdefault(name, _line(node))
     return first_lines
+
+
+def _dotted(node: Node) -> str | None:
+    """The dotted name the node spells from its identifiers, skipping annotations and comments;
+    None when a part is something else (`this`, a call)."""
+    if node.type in IDENTIFIERS:
+        return _text(node)
+    if node.type not in QUALIFIED_NAMES:
+        return None
+    parts = [_dotted(child) for child in node.named_children
+             if child.type not in ANNOTATIONS and child.type not in COMMENTS]
+    if not parts or None in parts:
+        return None
+    return ".".join(parts)
 
 
 def _text(node: Node) -> str:
@@ -217,10 +253,10 @@ def _line(node: Node) -> int:
 def _import(node: Node) -> list[Import]:
     """The import, or nothing when tree-sitter could not recover its name."""
     child_types = [child.type for child in node.children]
-    names = [child for child in node.named_children if child.type in ("identifier", "scoped_identifier")]
+    names = [name for child in node.named_children if (name := _dotted(child)) is not None]
     if not names:
         return []
-    return [Import(name=_text(names[0]), is_static="static" in child_types,
+    return [Import(name=names[0], is_static="static" in child_types,
                    is_wildcard="asterisk" in child_types, line=_line(node))]
 
 
@@ -243,7 +279,7 @@ def _collect_types(node: Node, package: str, outer: str | None, types: list[Type
         first_line=_line(node),
         superclass=_superclass(node),
         tags=_tags(annotations, resolver),
-        nested=any(resolver.names(annotation, NESTED) for annotation in annotations),
+        nested=any(resolver.is_junit(annotation, NESTED) for annotation in annotations),
         methods=[_method(member, code, resolver) for member in members
                  if member.type == "method_declaration" and member.child_by_field_name("name") is not None],
     ))
@@ -283,7 +319,7 @@ def _method(node: Node, code: bytes, resolver: _Resolver) -> Method:
         line=_line(node.child_by_field_name("name")),
         first_line=_line(node),
         annotations=[_annotation_name(annotation) for annotation in annotations],
-        is_test=any(resolver.names(annotation, marker) for annotation in annotations for marker in TEST_MARKERS),
+        is_test=any(resolver.is_test_marker(annotation) for annotation in annotations),
         tags=_tags(annotations, resolver),
         disabled_reason=_disabled_reason(annotations),
         body=code[body.start_byte:body.end_byte].decode("utf-8", errors="replace") if body is not None else "",
@@ -300,7 +336,7 @@ def _annotations(declaration: Node) -> list[Node]:
 
 def _annotation_text(annotation: Node) -> str:
     name = annotation.child_by_field_name("name")
-    return WHITESPACE.sub("", _text(name)) if name is not None else ""
+    return (_dotted(name) or "") if name is not None else ""
 
 
 def _annotation_name(annotation: Node) -> str:
@@ -310,11 +346,11 @@ def _annotation_name(annotation: Node) -> str:
 def _tags(annotations: list[Node], resolver: _Resolver) -> list[str]:
     tags = []
     for annotation in annotations:
-        if resolver.names(annotation, TAG):
+        if resolver.is_junit(annotation, TAG):
             tags.append(_tag_value(annotation))
-        elif resolver.names(annotation, TAGS):
+        elif resolver.is_junit(annotation, TAGS):
             tags.extend(_tag_value(inner) for inner in _descendants(annotation, ANNOTATIONS)
-                        if resolver.names(inner, TAG))
+                        if resolver.is_junit(inner, TAG))
     return [tag for tag in tags if tag is not None]
 
 

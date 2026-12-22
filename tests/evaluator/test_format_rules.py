@@ -371,6 +371,11 @@ OUT_OF_PROCESS_CASES = {
     "qualified-name-split-around-a-dot": (
         {IT_FILE: blackbox_test(body="Object o = new com.example\n            .billing.Invoice();")}, (IT_FILE, 9)),
     "class-on-the-line-of-an-import": ({IT_FILE: ONE_LINE_TEST}, (IT_FILE, 2)),
+    "import-split-around-a-dot": (
+        {IT_FILE: blackbox_test(imports="import com.example.orders\n    .OrderService;", body="new OrderService();")},
+        (IT_FILE, 4)),
+    "type-annotation-inside-a-qualified-name": (
+        {IT_FILE: blackbox_test(body="Object o = new com.example.billing.@Deprecated Invoice();")}, (IT_FILE, 9)),
     "static-import-does-not-hide-a-same-package-class": (
         {SAME_PACKAGE_FILE: blackbox_test(package="com.example.orders", imports="import static com.acme.Util.Order;",
                                           body="Order order = null;")},
@@ -726,6 +731,51 @@ def test_parallel_on_refuses_build_files_it_cannot_trust(tmp_path, build_file, c
     assert "Traceback" not in result.stdout + result.stderr
 
 
+def module_pom(plugins: str = "", management: str = "") -> str:
+    build = ""
+    if plugins:
+        build += f"<plugins>{plugins}</plugins>"
+    if management:
+        build += f"<pluginManagement><plugins>{management}</plugins></pluginManagement>"
+    return f'<project xmlns="http://maven.apache.org/POM/4.0.0"><build>{build}</build></project>'
+
+
+def plugin(artifact: str, configuration: str = "") -> str:
+    return f"<plugin><artifactId>{artifact}</artifactId><configuration>{configuration}</configuration></plugin>"
+
+
+SUREFIRE = "maven-surefire-plugin"
+FAILSAFE = "maven-failsafe-plugin"
+MODE_ONLY = parameters(f"{MODE} = concurrent")
+ENABLED_ONLY = parameters(f"{ENABLED} = true")
+POM_CHAIN_CASES = {
+    "child-parameters-replace-the-parent-text": (
+        module_pom(plugin(SUREFIRE, MODE_ONLY)), module_pom(plugin(SUREFIRE, ENABLED_ONLY)), True),
+    "plugin-parameters-replace-the-management-text": (
+        None, module_pom(plugin(SUREFIRE, ENABLED_ONLY), plugin(SUREFIRE, MODE_ONLY)), True),
+    "parent-only-complete-parameters": (module_pom(plugin(SUREFIRE, PARAMETERS_ON)), module_pom(), False),
+    "system-property-variables-merge-across-poms": (
+        module_pom(plugin(SUREFIRE, f"<systemPropertyVariables><{MODE}>concurrent</{MODE}></systemPropertyVariables>")),
+        module_pom(plugin(SUREFIRE, f"<systemPropertyVariables><{ENABLED}>true</{ENABLED}></systemPropertyVariables>")),
+        False),
+    "surefire-on-failsafe-without-setting": (
+        None, module_pom(plugin(SUREFIRE, PARAMETERS_ON) + plugin(FAILSAFE)), True),
+    "surefire-and-failsafe-both-on": (
+        None, module_pom(plugin(SUREFIRE, PARAMETERS_ON) + plugin(FAILSAFE, PARAMETERS_ON)), False),
+}
+
+
+@pytest.mark.parametrize("parent, child, flagged", POM_CHAIN_CASES.values(), ids=POM_CHAIN_CASES.keys())
+def test_parallel_on_follows_maven_inheritance(tmp_path, parent, child, flagged):
+    if parent is not None:
+        java(tmp_path, "pom.xml", parent)
+    java(tmp_path, "blackbox/pom.xml", child)
+    java(tmp_path, f"blackbox/{PARALLEL_TEST_FILE}", java_test_source())
+    result = run_files(tmp_path, structure_only(tmp_path, "parallel_on"), f"blackbox/{PARALLEL_TEST_FILE}")
+    assert result.code == (1 if flagged else 0), result.stdout
+    assert len(rule_findings(result, "parallel-on")) == (1 if flagged else 0)
+
+
 def test_parallel_on_refuses_a_doctype_in_any_encoding(tmp_path):
     document = '<?xml version="1.0" encoding="UTF-16"?>\n<!DOCTYPE project [<!ENTITY on "true">]>\n<project/>'
     (tmp_path / "pom.xml").write_bytes(document.encode("utf-16"))
@@ -737,9 +787,12 @@ def test_parallel_on_refuses_a_doctype_in_any_encoding(tmp_path):
 
 @pytest.mark.parametrize(
     "text",
-    ["/* " * 100_000, '"\\' * 150_000, "'" + "\\'" * 150_000, '"""' + "x" * 300_000, "// x\n" * 60_000],
+    ["/* " * 100_000, '"\\' * 150_000, "'" + "\\'" * 150_000, '"""' + "x" * 300_000, "// x\n" * 60_000,
+     "systemProperty" + " " * 300_000 + "x", "systemProperty(" + " " * 300_000 + "x",
+     'systemProperty "a"' + " " * 300_000 + "x", 'systemProperty "a",' + " " * 300_000 + ")"],
     ids=["unterminated-block-comments", "escaped-quotes", "escaped-single-quotes", "unterminated-triple-quote",
-         "line-comments"],
+         "line-comments", "spaces-after-call-name", "spaces-after-parenthesis", "spaces-after-key",
+         "spaces-after-comma"],
 )
 def test_gradle_and_properties_reading_is_linear(text):
     from evaluator.structure.parallel_on import gradle_settings, java_properties
@@ -837,6 +890,15 @@ class OrderIT {{
     assert lines == ([line] if flagged else []), result.stdout
     assert result.data["events"]["event-time"]["declared"] == 1
     assert result.data["events"]["event-api"]["declared"] == (0 if flagged else 1)
+
+
+def test_tag_class_in_the_same_folder_is_not_junits_tag(tmp_path):
+    java(tmp_path, "src/test/java/com/example/Tag.java", "package com.example;\n\npublic @interface Tag { String value(); }\n")
+    java(tmp_path, TEST_FILE, event_test(method_tags='@Tag("event-api")').replace(
+        "import org.junit.jupiter.api.Tag;\nimport org.junit.jupiter.api.Test;", "import org.junit.jupiter.api.*;"))
+    result = run_files(tmp_path, structure_only(tmp_path, "event_declared"), TEST_FILE)
+    assert result.code == 1, result.stdout
+    assert [finding["file"] for finding in rule_findings(result, "event-declared")] == [TEST_FILE]
 
 
 def test_foreign_test_marker_does_not_make_a_test_file(tmp_path):
