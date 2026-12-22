@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from evaluator.findings import Finding
-from evaluator.java_source import JavaFile, Method
+from evaluator.java_source import JavaFile, Method, TypeDecl
 from evaluator.selection import Selection
 
 if TYPE_CHECKING:
@@ -20,7 +20,7 @@ TAG_CHOICES = ", ".join(f'@Tag("{tag}")' for tag in EVENT_TAGS)
 def check(selection: Selection, cwd: Path, config: RuleConfig, command: str | None) -> list[Finding]:
     findings = []
     for java in selection.tests:
-        for method, events in test_methods(java):
+        for _declaration, method, events in test_methods(java):
             if not events:
                 findings.append(Finding(
                     RULE, "block", java.path, method.line,
@@ -30,9 +30,10 @@ def check(selection: Selection, cwd: Path, config: RuleConfig, command: str | No
     return findings
 
 
-def test_methods(java: JavaFile) -> Iterator[tuple[Method, set[str]]]:
-    """Each JUnit 5 test method of the file with the event tags it reaches: its own, its class's, and
-    those of the classes around a `@Nested` class (a static nested class is a test class of its own)."""
+def test_methods(java: JavaFile) -> Iterator[tuple[TypeDecl, Method, set[str]]]:
+    """Each JUnit 5 test method of the file with its type and the event tags it reaches: its own, its
+    class's, and those of the classes around a `@Nested` class (a static nested class is a test class
+    of its own)."""
     by_binary_name = {declaration.binary_name: declaration for declaration in java.types}
     for declaration in java.types:
         class_tags = set(declaration.tags)
@@ -45,14 +46,20 @@ def test_methods(java: JavaFile) -> Iterator[tuple[Method, set[str]]]:
             inner = outer
         for method in declaration.methods:
             if method.is_test:
-                yield method, (class_tags | set(method.tags)).intersection(EVENT_TAGS)
+                yield declaration, method, (class_tags | set(method.tags)).intersection(EVENT_TAGS)
 
 
 def declared_events(selection: Selection | None) -> dict[str, int]:
     """For each event tag, how many test methods reach it."""
     counts = dict.fromkeys(EVENT_TAGS, 0)
     for java in selection.tests if selection else []:
-        for _method, events in test_methods(java):
+        for _declaration, _method, events in test_methods(java):
             for event in events:
                 counts[event] += 1
     return counts
+
+
+def events_by_test(selection: Selection) -> dict[str, set[str]]:
+    """The event tags each test method reaches, by test name `<binary name>#<method>`."""
+    return {f"{declaration.binary_name}#{method.name}": events
+            for java in selection.tests for declaration, method, events in test_methods(java)}

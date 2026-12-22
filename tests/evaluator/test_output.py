@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.evaluator.conftest import commit_all, git, init_repo, java, run_eval
+from tests.evaluator.conftest import commit_all, fake_command, format_off, git, init_repo, java, run_eval
 
 TEST_SOURCE = """
     package com.example;
@@ -118,69 +118,135 @@ def test_zero_test_files_is_not_evaluated_in_both_modes(tmp_path, structure_off)
         ["--command", "true", "--timeout", "0"],
         ["--command", "true", "--fault", "no-equals-sign"],
         ["--command", "true", "--fault", "=value"],
+        ["--command", "true", "--base", "HEAD"],
     ],
     ids=["full-without-command", "zero-repeats", "zero-timeout", "fault-without-value",
-         "fault-without-name"],
+         "fault-without-name", "files-and-base"],
 )
 def test_wrong_full_arguments_are_not_evaluated(tmp_path, structure_off, extra):
     java(tmp_path, "src/test/java/com/example/OrderIT.java", junit_source("OrderIT"))
     result = run_eval(tmp_path, "full", "--files", "src/test/java/com/example/OrderIT.java",
                       "--rules", str(structure_off), *extra)
     assert result.code == 2
+    # The argument error is printed as usual and the JSON result is still written.
+    assert "error:" in result.stderr
+    assert result.data["verdict"] == "not_evaluated"
+    assert result.data["exit_code"] == 2
+    assert result.data["mode"] == "full"
+    assert result.data["runs"] == []
+    [problem] = result.data["problems"]
+    assert "error:" in problem
 
 
 def test_full_accepts_every_contract_flag(tmp_path, structure_off):
-    java(tmp_path, "src/test/java/com/example/OrderIT.java", junit_source("OrderIT"))
+    java(tmp_path, "repo/src/test/java/com/example/OrderIT.java", junit_source("OrderIT"))
+    report = {"target/surefire-reports/TEST-com.example.OrderIT.xml": [["com.example.OrderIT", "works", "passed"]]}
+    command = fake_command(tmp_path, {"runs": [{"reports": report}]})
     result = run_eval(
-        tmp_path, "full", "--files", "src/test/java/com/example/OrderIT.java",
-        "--rules", str(structure_off), "--command", "mvn -q verify", "--repeats", "2",
+        tmp_path / "repo", "full", "--files", "src/test/java/com/example/OrderIT.java",
+        "--rules", str(structure_off), "--command", command, "--repeats", "2",
         "--timeout", "60", "--fault", "PAYMENT_DOWN=true", "--fault", "DELAY=5",
         "--coverage-dir", "cov", "--classes", "app/target/classes", "lib/target/classes",
     )
-    assert result.code == 0, result.stdout
+    # The fault run fails nothing, so the verdict is unmet; every flag was accepted.
+    assert result.code == 1, result.stdout
     assert result.data["mode"] == "full"
+    assert [run["kind"] for run in result.data["runs"]] == ["repeat", "repeat", "fault"]
 
 
-def test_req068_json_and_exit_codes(tmp_path, structure_off):
-    """Partial: the event counts of a format run. The other criteria come with the full mode."""
-    java(tmp_path, "src/test/java/com/example/OrderIT.java", """
-        package com.example;
+ORDER_TAGGED = """
+    package com.example;
 
-        import org.junit.jupiter.api.Tag;
-        import org.junit.jupiter.api.Test;
+    import org.junit.jupiter.api.Disabled;
+    import org.junit.jupiter.api.Tag;
+    import org.junit.jupiter.api.Test;
 
-        @Tag("event-api")
-        class OrderIT {
-            @Test
-            void places() {}
+    @Tag("event-api")
+    class OrderIT {
+        @Test
+        void places() {}
 
-            @Test
-            @Tag("slow")
-            void cancels() {}
+        @Test
+        @Disabled("결제 대역이 아직 없다")
+        void cancels() {}
+    }
+"""
+SETTLEMENT_PARTLY_TAGGED = """
+    package com.example;
 
-            void helper() {}
-        }
-    """)
-    java(tmp_path, "src/test/java/com/example/SettlementIT.java", """
-        package com.example;
+    import org.junit.jupiter.api.Tag;
+    import org.junit.jupiter.api.Test;
 
-        import org.junit.jupiter.api.Tag;
-        import org.junit.jupiter.api.Test;
+    class SettlementIT {
+        @Test
+        @Tag("event-process")
+        void settles() {}
 
-        class SettlementIT {
-            @Test
-            @Tag("event-process")
-            void settles() {}
+        // bbtg-eval:ignore event-declared 정산 마감은 이벤트가 아니라 준비 단계다
+        @Test
+        void closes() {}
 
-            @Test
-            void notTagged() {}
-        }
-    """)
-    result = run_eval(tmp_path, "format", "--files", "src/test/java/**/*.java", "--rules", str(structure_off))
+        @Test
+        void reopens() {}
+    }
+"""
+
+
+def test_req068_json_and_exit_codes(tmp_path):
+    repo = tmp_path / "repo"
+    java(repo, "src/test/java/com/example/OrderIT.java", ORDER_TAGGED)
+    java(repo, "src/test/java/com/example/SettlementIT.java", SETTLEMENT_PARTLY_TAGGED)
+    tests_glob = "src/test/java/**/*.java"
+    rules = format_off(tmp_path, event_declared="warn")
+    order, settlement = "com.example.OrderIT", "com.example.SettlementIT"
+    reports = {
+        "target/surefire-reports/TEST-com.example.OrderIT.xml": [
+            [order, "places", "passed"], [order, "cancels", "skipped"]],
+        "target/surefire-reports/TEST-com.example.SettlementIT.xml": [
+            [settlement, "settles", "passed"], [settlement, "closes", "passed"],
+            [settlement, "reopens", "passed"]],
+    }
+    command = fake_command(tmp_path, {"runs": [{"exit_code": 0, "reports": reports}]})
+
+    # No blocking finding and every validity check passed: exit code 0.
+    result = run_eval(repo, "full", "--files", tests_glob, "--rules", str(rules), "--command", command,
+                      "--repeats", "2")
     assert result.code == 0, result.stdout
-    assert result.data["events"] == {
+    data = result.data
+
+    # The JSON holds findings by rule (file, line, level), per-run results, event counts, ignored, verdict.
+    assert data["verdict"] == "met"
+    assert data["findings"] == [{
+        "rule": "event-declared", "level": "warn", "file": "src/test/java/com/example/SettlementIT.java",
+        "line": 16, "message": data["findings"][0]["message"]}]
+    assert data["ignored"] == 1
+    assert len(data["runs"]) == 2
+    for run in data["runs"]:
+        assert run["exit_code"] == 0
+        assert run["tests"] == 5
+        assert run["skipped"] == 1
+        assert run["failed"] == []
+
+    # Two event-api tests, one disabled with a reason: declared 2, executed 1 (matched to the reports).
+    assert data["events"]["event-api"] == {"declared": 2, "executed": 1}
+    assert data["events"]["event-process"] == {"declared": 1, "executed": 1}
+
+    # Format only: the declared counts per event kind, nothing executed.
+    format_only = run_eval(repo, "format", "--files", tests_glob, "--rules", str(rules))
+    assert format_only.code == 0, format_only.stdout
+    assert format_only.data["events"] == {
         "event-time": {"declared": 0, "executed": 0},
         "event-api": {"declared": 2, "executed": 0},
         "event-process": {"declared": 1, "executed": 0},
         "event-message": {"declared": 0, "executed": 0},
     }
+
+    # A failing run makes the evaluation unmet (exit code 1), still with the full JSON.
+    failing = dict(reports)
+    failing["target/surefire-reports/TEST-com.example.OrderIT.xml"] = [
+        [order, "places", "failed"], [order, "cancels", "skipped"]]
+    unmet = run_eval(repo, "full", "--files", tests_glob, "--rules", str(rules), "--repeats", "1",
+                     "--command", fake_command(tmp_path, {"runs": [{"exit_code": 1, "reports": failing}]}))
+    assert unmet.code == 1, unmet.stdout
+    assert unmet.data["verdict"] == "unmet"
+    assert unmet.data["runs"][0]["failed"] == [f"{order}#places"]

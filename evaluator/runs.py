@@ -1,0 +1,245 @@
+"""The validity half of `full`: the caller's command run repeatedly, judged from the JUnit reports each run wrote."""
+from __future__ import annotations
+
+import os
+import secrets
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from evaluator.procgroup import run_group
+from evaluator.reports import ReportError, fold, new_reports, read_cases, snapshot
+from evaluator.selection import Selection
+from evaluator.structure.event_declared import EVENT_TAGS, events_by_test
+
+RUN_ID_PREFIX = "bbtg-eval-"
+RUN_ID_VARIABLE = "BBTG_EVAL_RUN_ID"
+COMPOSE_VARIABLE = "COMPOSE_PROJECT_NAME"
+COVERAGE_VARIABLE = "BBTG_EVAL_COVERAGE_DIR"
+OUTPUT_FOLDER = Path(".bbtg-eval/output")
+TAIL_CHARACTERS = 20_000
+MAX_LOG_BYTES = 1024 * 1024 * 1024
+"""A run whose output grows beyond this is ended and not evaluated (the disk is not filled without bound)."""
+MAX_NAMED = 10
+FAULT_SKIPPED = "앞선 반복이 모두 통과하지 않아 결함을 켠 실행을 돌리지 않았다"
+
+
+class UnsafeFolder(Exception):
+    """A folder the evaluator writes into would go through a link or is not a folder."""
+
+
+@dataclass
+class RunsResult:
+    runs: list[dict]
+    flaky: list[str]
+    set_mismatch: list[str]
+    fault: dict
+    executed_events: dict[str, int]
+    """For each event tag, the tagged tests the last repeat without problems executed."""
+    unmet: list[str] = field(default_factory=list)
+    """Validity checks that failed: exit code 1 unless something is not evaluated."""
+    not_evaluated: list[str] = field(default_factory=list)
+    """Why the tool cannot be sure: exit code 2."""
+
+
+@dataclass
+class _Run:
+    record: dict
+    executed: set[str]
+    """Target tests that ran (not skipped)."""
+    failed: set[str]
+    """Every test that failed or errored, target or not."""
+    unmet: list[str]
+    not_evaluated: list[str]
+
+
+def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, timeout_s: float,
+                  faults: dict[str, str], coverage_root: Path | None) -> RunsResult:
+    root = cwd.resolve()
+    no_fault = {"ran": False, "reason": "", "failed": []}
+    try:
+        output_folder = owned_folder(root, OUTPUT_FOLDER)
+        coverage_folder = _coverage_folder(root, coverage_root) if coverage_root is not None else None
+    except UnsafeFolder as error:
+        return RunsResult([], [], [], no_fault, dict.fromkeys(EVENT_TAGS, 0), not_evaluated=[str(error)])
+    targets = {declaration.binary_name for java in selection.tests for declaration in java.types
+               if any(method.is_test for method in declaration.methods)}
+
+    def run_once(index: int, kind: str) -> _Run:
+        return _run(index, kind, root, command, timeout_s, faults, targets, output_folder, coverage_folder)
+
+    repeated = [run_once(index, "repeat") for index in range(1, repeats + 1)]
+    result = RunsResult(
+        runs=[run.record for run in repeated],
+        flaky=_flaky(repeated),
+        set_mismatch=_set_mismatch(repeated),
+        fault=no_fault,
+        executed_events=_executed_events(selection, repeated),
+        unmet=[problem for run in repeated for problem in run.unmet],
+        not_evaluated=[problem for run in repeated for problem in run.not_evaluated],
+    )
+    if result.set_mismatch:
+        result.unmet.append(f"반복 사이에 실행된 평가 대상 테스트의 집합이 다르다: {_names(result.set_mismatch)}")
+    if faults:
+        if result.unmet or result.not_evaluated:
+            result.fault = {"ran": False, "reason": FAULT_SKIPPED, "failed": []}
+        else:
+            fault_run = run_once(repeats + 1, "fault")
+            result.runs.append(fault_run.record)
+            result.fault = {"ran": True, "reason": "", "failed": fault_run.record["failed"]}
+            result.unmet += fault_run.unmet
+            result.not_evaluated += fault_run.not_evaluated
+    return result
+
+
+def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faults: dict[str, str],
+         targets: set[str], output_folder: Path, coverage_folder: Path | None) -> _Run:
+    run_id = RUN_ID_PREFIX + secrets.token_hex(6)
+    label = f"실행 {index}" if kind == "repeat" else "결함을 켠 실행"
+    environment = {name: value for name, value in os.environ.items()
+                   if name not in faults and name != COVERAGE_VARIABLE}
+    environment[RUN_ID_VARIABLE] = run_id
+    environment[COMPOSE_VARIABLE] = run_id
+    if kind == "fault":
+        environment.update(faults)
+    record = {"index": index, "kind": kind, "run_id": run_id, "exit_code": None, "timed_out": False,
+              "tests": 0, "skipped": 0, "failed": [], "failed_outside": [], "missing_classes": [],
+              "coverage_dir": "", "log": (OUTPUT_FOLDER / f"{run_id}.log").as_posix(), "reports": 0,
+              "unreadable_reports": [], "output_tail": ""}
+    if coverage_folder is not None:
+        run_coverage = coverage_folder / run_id
+        os.mkdir(run_coverage)
+        environment[COVERAGE_VARIABLE] = str(run_coverage)
+        record["coverage_dir"] = str(run_coverage)
+    try:
+        before = snapshot(root)
+    except ReportError as error:
+        return _Run(record, set(), set(), [], [f"{label}: {error}"])
+    log = output_folder / f"{run_id}.log"
+    outcome = run_group(command, root, environment, timeout_s, log, max_output_bytes=MAX_LOG_BYTES)
+    record.update(exit_code=outcome.exit_code, timed_out=outcome.timed_out, output_tail=_tail(log))
+    not_evaluated = []
+    if outcome.output_limit_hit:
+        not_evaluated.append(f"{label}: 출력이 {MAX_LOG_BYTES // 1024 ** 3}GB를 넘어 묶음을 끝냈다: {record['log']}")
+    try:
+        paths = new_reports(root, before)
+    except ReportError as error:
+        return _Run(record, set(), set(), [], [*not_evaluated, f"{label}: {error}"])
+    cases, unreadable = read_cases(paths, root=root)
+    record["reports"] = len(paths)
+    record["unreadable_reports"] = [path.relative_to(root).as_posix() for path, _reason in unreadable]
+    not_evaluated += [f"{label}: 결과 보고서를 읽지 못했다: {reason}" for _path, reason in unreadable]
+
+    statuses = fold(cases)
+    target_names = {case.name for case in cases if case.class_name in targets}
+    executed = {name for name in target_names if statuses[name] != "skipped"}
+    failed = {name for name, status in statuses.items() if status in ("failed", "error")}
+    present_classes = {case.class_name for case in cases}
+    record.update(tests=len(target_names), skipped=len(target_names - executed),
+                  failed=sorted(failed & target_names), failed_outside=sorted(failed - target_names),
+                  missing_classes=sorted(targets - present_classes))
+    if not executed:
+        not_evaluated.append(f"{label}: 평가 대상인 테스트 가운데 실행된 것이 0개다 "
+                             f"(이번 실행의 결과 보고서 {len(paths)}개, {_ending(outcome, timeout_s)})")
+    return _Run(record, executed, failed, _unmet(label, kind, record, outcome, timeout_s), not_evaluated)
+
+
+def _unmet(label: str, kind: str, record: dict, outcome, timeout_s: float) -> list[str]:
+    if kind == "fault":
+        if record["tests"] - record["skipped"] and not record["failed"]:
+            return [f"{label}에서 실패한 평가 대상 테스트가 없다: 검증력이 없다"]
+        return []
+    unmet = []
+    if outcome.exit_code != 0 and not outcome.output_limit_hit:
+        unmet.append(f"{label}: {_ending(outcome, timeout_s)}")
+    if record["failed"]:
+        unmet.append(f"{label}: 실패한 평가 대상 테스트 {len(record['failed'])}개: {_names(record['failed'])}")
+    if record["failed_outside"]:
+        unmet.append(f"{label}: 실패한 평가 대상 밖의 테스트 {len(record['failed_outside'])}개: "
+                     f"{_names(record['failed_outside'])}")
+    if record["missing_classes"] and record["tests"]:
+        unmet.append(f"{label}: 결과 보고서에 없는 평가 대상 클래스: {_names(record['missing_classes'])}")
+    return unmet
+
+
+def _ending(outcome, timeout_s: float) -> str:
+    if outcome.timed_out:
+        return f"시간 상한 {timeout_s:g}초를 넘어 묶음을 끝냈다"
+    if outcome.exit_code is None:
+        return "묶음을 끝냈다"
+    return f"실행 명령의 종료 코드 {outcome.exit_code}"
+
+
+def _flaky(runs: list[_Run]) -> list[str]:
+    """Tests that failed in some repeats but not in all of them."""
+    failed_counts: dict[str, int] = {}
+    for run in runs:
+        for name in run.failed:
+            failed_counts[name] = failed_counts.get(name, 0) + 1
+    return sorted(name for name, count in failed_counts.items() if count < len(runs))
+
+
+def _set_mismatch(runs: list[_Run]) -> list[str]:
+    """Target tests executed in some repeats but not in others, among repeats that could be evaluated."""
+    sets = [run.executed for run in runs if not run.not_evaluated]
+    if len(sets) < 2:
+        return []
+    return sorted(set.union(*sets) - set.intersection(*sets))
+
+
+def _executed_events(selection: Selection, runs: list[_Run]) -> dict[str, int]:
+    counts = dict.fromkeys(EVENT_TAGS, 0)
+    last_good = next((run for run in reversed(runs) if not run.not_evaluated), None)
+    if last_good is None:
+        return counts
+    for name, events in events_by_test(selection).items():
+        if name in last_good.executed:
+            for event in events:
+                counts[event] += 1
+    return counts
+
+
+def owned_folder(root: Path, relative: Path) -> Path:
+    """`root / relative`, made folder by folder; refuses a part that is a link or not a folder."""
+    current = root
+    for part in relative.parts:
+        current = current / part
+        shown = current.relative_to(root).as_posix()
+        if current.is_symlink():
+            raise UnsafeFolder(f"링크라서 그 아래에 쓰지 않는다: {shown}")
+        if not current.exists():
+            try:
+                os.mkdir(current)
+            except OSError as error:
+                raise UnsafeFolder(f"폴더를 만들 수 없다: {shown}: {error.strerror}") from error
+        elif not current.is_dir():
+            raise UnsafeFolder(f"폴더가 아니라 그 아래에 쓰지 않는다: {shown}")
+    return current
+
+
+def _coverage_folder(root: Path, coverage_root: Path) -> Path:
+    """Inside the working folder the folder is made without following links; elsewhere it is the caller's."""
+    absolute = Path(os.path.normpath(root / coverage_root))
+    if absolute.is_relative_to(root):
+        return owned_folder(root, absolute.relative_to(root))
+    try:
+        absolute.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise UnsafeFolder(f"커버리지 폴더를 만들 수 없다: {absolute}: {error.strerror}") from error
+    return absolute
+
+
+def _tail(log: Path) -> str:
+    """The last TAIL_CHARACTERS characters of the log, decoded with replacement."""
+    try:
+        descriptor = os.open(log, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return ""
+    with os.fdopen(descriptor, "rb") as handle:
+        size = os.fstat(handle.fileno()).st_size
+        handle.seek(max(0, size - TAIL_CHARACTERS * 4))
+        return handle.read().decode("utf-8", errors="replace")[-TAIL_CHARACTERS:]
+
+
+def _names(names: list[str]) -> str:
+    shown = ", ".join(names[:MAX_NAMED])
+    return shown + (f" 외 {len(names) - MAX_NAMED}개" if len(names) > MAX_NAMED else "")

@@ -27,7 +27,6 @@ import os
 import re
 import shlex
 import xml.etree.ElementTree as ElementTree
-import xml.parsers.expat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -36,6 +35,8 @@ from evaluator.errors import ToolError
 from evaluator.findings import Finding
 from evaluator.java_source import JavaFile
 from evaluator.repo_files import MAX_SETTINGS_BYTES, UnsafePath, read_bounded
+from evaluator.safe_xml import local_name as _local_name
+from evaluator.safe_xml import parse as parse_xml
 from evaluator.selection import Selection
 from evaluator.structure.common import file_finding
 
@@ -199,11 +200,7 @@ def _pom_plugins(root: Path, path: Path) -> dict[str, list[PluginEntry]]:
 
 def pom_settings(content: bytes, label: str) -> dict[str, list[PluginEntry]]:
     """The Surefire and Failsafe entries of the POM's `build/plugins` and `build/pluginManagement`."""
-    _refuse_doctype(content, label)
-    try:
-        document = ElementTree.fromstring(content)
-    except ElementTree.ParseError as error:
-        raise ToolError(f"XML로 읽을 수 없다: {label}: {error}") from error
+    document = parse_xml(content, label)
     entries: dict[str, list[PluginEntry]] = {}
     for section, plugin_path in zip(SECTIONS, PLUGIN_PATHS):
         for plugin in _children_at(document, plugin_path):
@@ -227,25 +224,6 @@ def _plugin_entry(section: str, plugin: ElementTree.Element) -> PluginEntry:
                 variables.setdefault(_local_name(variable.tag), (variable.text or "").strip())
     return PluginEntry(section, java_properties(elements[0].text or "") if elements else None, variables, inherited,
                        doubtful=combined or len(elements) > 1)
-
-
-def _refuse_doctype(content: bytes, label: str) -> None:
-    """Refuses a document type declaration whatever the encoding, so no entity is ever expanded."""
-
-    def refuse(*_arguments) -> None:
-        raise ToolError(f"DOCTYPE이 있는 XML은 읽지 않는다: {label}")
-
-    parser = xml.parsers.expat.ParserCreate()
-    parser.StartDoctypeDeclHandler = refuse
-    parser.EntityDeclHandler = refuse
-    try:
-        parser.Parse(content, True)
-    except xml.parsers.expat.ExpatError as error:
-        raise ToolError(f"XML로 읽을 수 없다: {label}: {error}") from error
-
-
-def _local_name(tag: object) -> str:
-    return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
 
 
 def _child(element: ElementTree.Element, name: str) -> ElementTree.Element | None:

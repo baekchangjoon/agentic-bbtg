@@ -9,17 +9,22 @@ import traceback
 from pathlib import Path
 
 from evaluator import output
-from evaluator.config import ConfigError, list_rules, load_config
+from evaluator.config import ConfigError, list_rules, load_config, pattern_rules
 from evaluator.environment import in_container
 from evaluator.errors import ToolError
 from evaluator.findings import apply_ignores, apply_levels, exit_code_for
 from evaluator.pattern_rules import run_patterns
+from evaluator.procgroup import Terminated
+from evaluator.runs import evaluate_runs
 from evaluator.selection import SelectionError, select
 from evaluator.structure import RULES as STRUCTURE_RULES
 
 DEFAULT_RULES_DIR = Path(__file__).resolve().parent / "rules"
 DEFAULT_REPEATS = 3
 DEFAULT_TIMEOUT_SECONDS = 1800
+DEFAULT_COVERAGE_DIR = Path(".bbtg-eval/coverage")
+COVERAGE_RULE = "coverage-per-test"
+EVALUATING_MODES = ("format", "full")
 IGNORE_COMMENT = "// bbtg-eval:ignore <식별자> <이유>"
 
 
@@ -37,8 +42,20 @@ def fault_setting(value: str) -> tuple[str, str]:
     return name, setting
 
 
+class ArgumentsRejected(Exception):
+    """argparse refused the arguments; the message is argparse's own error line."""
+
+
+class Parser(argparse.ArgumentParser):
+    """Raises ArgumentsRejected instead of exiting, so that the JSON result can still be written."""
+
+    def error(self, message: str):
+        self.print_usage(sys.stderr)
+        raise ArgumentsRejected(f"{self.prog}: error: {message}")
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(prog="bbtg-eval")
+    parser = Parser(prog="bbtg-eval")
     commands = parser.add_subparsers(dest="mode", required=True)
 
     rules = commands.add_parser("rules", help="규칙의 목록과 지금의 수준을 보인다")
@@ -65,18 +82,24 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
     try:
-        args = parse_args(sys.argv[1:] if argv is None else argv)
+        args = parse_args(argv)
     except SystemExit as exit_request:
         return exit_request.code if isinstance(exit_request.code, int) else 2
+    except ArgumentsRejected as rejection:
+        print(rejection, file=sys.stderr)
+        return report_rejected_arguments(argv, str(rejection))
     try:
         if args.mode == "rules":
             return show_rules(args.rules)
         return evaluate(args)
+    except (KeyboardInterrupt, Terminated) as interruption:
+        return report_failure(args, f"평가가 중단되었다: {type(interruption).__name__}")
     except Exception as error:  # noqa: BLE001 - exit code 1 must mean "unmet" and nothing else
         if os.environ.get("BBTG_EVAL_DEBUG") == "1":
             traceback.print_exc(file=sys.stderr)
-        return report_failure(args, error)
+        return report_failure(args, f"평가 중 오류: {type(error).__name__}: {error}")
 
 
 def show_rules(rules_dir: Path) -> int:
@@ -98,24 +121,37 @@ def show_rules(rules_dir: Path) -> int:
 
 
 def evaluate(args: argparse.Namespace) -> int:
+    """Format checks, then for `full` the runs; the exit code follows the contract's order here only."""
     config = None
     selection = None
     findings = []
     ignored = 0
-    problems: list[str] = []
+    setup_problems: list[str] = []
+    not_sure: list[str] = []
+    runs = None
     try:
         config = load_config(args.rules)
         selection = select(Path.cwd(), args.files, args.base)
     except (ConfigError, SelectionError) as error:
-        problems.append(str(error))
+        setup_problems.append(str(error))
     if selection is not None and not selection.tests:
-        problems.append("넘겨진 파일 가운데 테스트 파일(JUnit 5의 테스트 표시가 있는 Java 파일)이 없다")
-    if not problems:
-        findings, ignored, format_problems = check_format(args.rules, config, selection, args.command)
-        problems += format_problems
-        problems += [f"끝까지 읽지 못한 파일이다: {java.path}: {java.unread_reason}"
+        setup_problems.append("넘겨진 파일 가운데 테스트 파일(JUnit 5의 테스트 표시가 있는 Java 파일)이 없다")
+    if not setup_problems:
+        findings, ignored, not_sure = check_format(args.rules, config, selection, args.command)
+        not_sure += [f"끝까지 읽지 못한 파일이다: {java.path}: {java.unread_reason}"
                      for java in [*selection.tests, *selection.helpers] if java.unread_reason is not None]
-    exit_code = 2 if problems else exit_code_for(findings)
+        if args.mode == "full":
+            coverage_root = (None if config.level_of(COVERAGE_RULE) == "off"
+                             else args.coverage_dir or DEFAULT_COVERAGE_DIR)
+            runs = evaluate_runs(selection, Path.cwd(), args.command, args.repeats, args.timeout,
+                                 dict(args.fault), coverage_root)
+            not_sure += runs.not_evaluated
+    if setup_problems or not_sure:
+        exit_code = 2
+    elif exit_code_for(findings) == 1 or (runs is not None and runs.unmet):
+        exit_code = 1
+    else:
+        exit_code = 0
     result = output.build_result(
         mode=args.mode,
         exit_code=exit_code,
@@ -123,8 +159,9 @@ def evaluate(args: argparse.Namespace) -> int:
         selection=selection,
         config=config,
         findings=findings,
-        problems=problems,
+        problems=[*setup_problems, *not_sure, *(runs.unmet if runs else [])],
         ignored=ignored,
+        runs=runs,
     )
     if args.json is not None:
         output.write_json(args.json, result)
@@ -136,15 +173,17 @@ def check_format(rules_dir: Path, config, selection, command: str | None) -> tup
     """The findings of the format rules in report order, the number of ignored ones, and problems.
 
     A rule family or structure rule that cannot run adds a problem and leaves the findings of the others.
-    `command` is never run; the structure rules only read it.
+    Semgrep is not started when every pattern rule is off. `command` is never run; the structure rules
+    only read it.
     """
     chosen = [*selection.tests, *selection.helpers]
     findings: list = []
     problems: list[str] = []
     try:
-        pattern_result = run_patterns(rules_dir, [Path(java.path) for java in chosen], Path.cwd())
-        findings += pattern_result.findings
-        problems += pattern_result.problems
+        if any(config.level_of(rule_id) != "off" for rule_id in pattern_rules(rules_dir)):
+            pattern_result = run_patterns(rules_dir, [Path(java.path) for java in chosen], Path.cwd())
+            findings += pattern_result.findings
+            problems += pattern_result.problems
     except ToolError as error:
         problems.append(str(error))
     for rule_id, (_description, check) in STRUCTURE_RULES.items():
@@ -158,18 +197,32 @@ def check_format(rules_dir: Path, config, selection, command: str | None) -> tup
     return sorted(kept, key=lambda finding: (finding.file, finding.line, finding.rule)), ignored, problems
 
 
-def report_failure(args: argparse.Namespace, error: Exception) -> int:
+def report_failure(args: argparse.Namespace, problem: str) -> int:
     """A failure that escaped evaluation means the tests were not evaluated: exit code 2, never 1."""
-    problem = f"평가 중 오류: {type(error).__name__}: {error}"
     if args.mode == "rules":
         print(problem, file=sys.stderr)
         return 2
-    result = output.build_result(mode=args.mode, exit_code=2, environment=detect_environment(),
+    return write_not_evaluated(args.mode, args.json, problem)
+
+
+def report_rejected_arguments(argv: list[str], problem: str) -> int:
+    """Rejected arguments are exit code 2; the JSON result is written when `--json <file>` is in argv."""
+    mode = argv[0] if argv and argv[0] in EVALUATING_MODES else None
+    json_path = next((Path(value) for flag, value in zip(argv, argv[1:]) if flag == "--json"), None)
+    json_path = next((Path(arg.split("=", 1)[1]) for arg in argv if arg.startswith("--json=")), json_path)
+    if mode is None or json_path is None:
+        return 2
+    return write_not_evaluated(mode, json_path, problem, show_summary=False)
+
+
+def write_not_evaluated(mode: str, json_path: Path | None, problem: str, show_summary: bool = True) -> int:
+    result = output.build_result(mode=mode, exit_code=2, environment=detect_environment(),
                                  selection=None, config=None, findings=[], problems=[problem])
-    print(output.render_summary(result))
-    if args.json is not None:
+    if show_summary:
+        print(output.render_summary(result))
+    if json_path is not None:
         try:
-            output.write_json(args.json, result)
+            output.write_json(json_path, result)
         except OSError as json_error:
             print(f"JSON 결과를 쓰지 못했다: {json_error}", file=sys.stderr)
     return 2

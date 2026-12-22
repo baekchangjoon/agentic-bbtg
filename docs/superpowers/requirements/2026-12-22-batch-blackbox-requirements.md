@@ -605,15 +605,15 @@
 | REQ-057 | 수준과 켬/끔은 설정 | tests/evaluator/test_rules_config.py::test_req057_level_and_switch_from_config, tests/evaluator/test_rules_config.py::test_req057_structure_rule_levels | integration | 🟢 green |
 | REQ-058 | 이유를 붙인 예외만 | tests/evaluator/test_rules_config.py::test_req058_ignore_needs_a_reason, tests/evaluator/test_rules_config.py::test_req058_file_level_ignore, tests/evaluator/test_rules_config.py::test_req058_ignore_above_the_test_annotation_of_a_method_finding | integration | 🟢 green |
 | REQ-059 | 형식 판정의 결정성 | tests/evaluator/test_format_rules.py::test_req059_format_verdict_is_deterministic | integration | 🟢 green |
-| REQ-060 | 반복 실패는 미충족, 불안정 보고 | tests/evaluator/test_validity.py::test_req060_repeats_and_flaky | integration | 🔴 planned |
-| REQ-061 | 테스트 집합 어긋남 | tests/evaluator/test_validity.py::test_req061_test_set_must_match | integration | 🔴 planned |
-| REQ-062 | 돌리지 못하면 종료 코드 2 | tests/evaluator/test_validity.py::test_req062_not_evaluated | integration | 🔴 planned |
-| REQ-063 | 결함 주입 | tests/evaluator/test_validity.py::test_req063_fault_run | integration | 🔴 planned |
+| REQ-060 | 반복 실패는 미충족, 불안정 보고 | tests/evaluator/test_validity.py::test_req060_repeats_and_flaky | integration | 🟢 green |
+| REQ-061 | 테스트 집합 어긋남 | tests/evaluator/test_validity.py::test_req061_test_set_must_match | integration | 🟢 green |
+| REQ-062 | 돌리지 못하면 종료 코드 2 | tests/evaluator/test_validity.py::test_req062_not_evaluated | integration | 🟢 green |
+| REQ-063 | 결함 주입 | tests/evaluator/test_validity.py::test_req063_fault_run | integration | 🟢 green |
 | REQ-064 | 표식 단 Docker 자원 | tests/evaluator/test_leftovers.py::test_req064_marked_docker_leftovers | integration | 🔴 planned |
 | REQ-065 | 컨테이너 안 남은 프로세스 | tests/evaluator/test_leftovers.py::test_req065_leftover_processes_in_container | integration | 🔴 planned |
 | REQ-066 | 시간 초과 시 자식까지 종료 | tests/evaluator/test_leftovers.py::test_req066_timeout_kills_the_group | integration | 🔴 planned |
-| REQ-067 | 형식만 방식, 반복 횟수 | tests/evaluator/test_validity.py::test_req067_format_only_and_repeat_count | integration | 🔴 planned |
-| REQ-068 | JSON과 종료 코드 | tests/evaluator/test_output.py::test_req068_json_and_exit_codes (부분: 형식 방식의 이벤트별 적힌 수만. 나머지는 Task 7) | integration | 🟡 red |
+| REQ-067 | 형식만 방식, 반복 횟수 | tests/evaluator/test_validity.py::test_req067_format_only_and_repeat_count | integration | 🟢 green |
+| REQ-068 | JSON과 종료 코드 | tests/evaluator/test_output.py::test_req068_json_and_exit_codes | integration | 🟢 green |
 | REQ-069 | 이미지 안에서 실제 프로젝트 평가 | tests/evaluator/test_in_sandbox.py::test_req069_maven_project_in_sandbox | E2E | 🟡 red |
 | REQ-070 | 호스트에서 최종 확인 | tests/harness/test_commit.py::test_req070_final_check_on_host | integration | 🔴 planned |
 | REQ-071 | 호스트 확인 거부 | tests/harness/test_commit.py::test_req071_host_check_refused_when_off | integration | 🔴 planned |
@@ -643,7 +643,7 @@
 | REQ-095 | 시험 대상 표 | tests/harness/test_event_runner.py::test_req095_targets_come_from_the_table | integration | 🔴 planned |
 | REQ-096 | 기준 커밋으로 파일 고르기 | tests/evaluator/test_output.py::test_req096_base_selects_changed_files | integration | 🟢 green |
 
-Coverage: 17/48 green (35%) — target 100% (대상: Must 47 + 미연기 Should 1) — 측정만: 1 (REQ-085)
+Coverage: 23/48 green (48%) — target 100% (대상: Must 47 + 미연기 Should 1) — 측정만: 1 (REQ-085)
 
 ## 설계 문서와의 대응
 
@@ -691,6 +691,8 @@ Coverage: 17/48 green (35%) — target 100% (대상: Must 47 + 미연기 Should 
 - **파서가 읽지 못하는 Java 소스는 평가하지 못한 것이 된다.** 문법 오류가 있는 파일, 파서가 모르는 새 문법, 리터럴 밖에 유니코드 이스케이프(`\u0041`)를 쓴 파일이 그렇다. 일부만 읽은 채 통과시키지 않기 위해서다.
 - **`parallel-on`은 빌드 설정을 다 따라가지 못한다.** Maven의 프로필, 실행(execution)별 설정, 속성 치환(`${...}`), Gradle의 조건문과 다른 테스트 태스크는 읽지 않는다. 그런 곳에서만 켠 프로젝트는 지적이 나고, 이유를 붙인 예외로 둘 수 있다.
 - **`--base`는 저장소의 `.gitignore`를 믿는다.** 추적되지 않고 무시 목록에 든 새 파일은 고르지 않는다. 심볼릭 링크인 폴더도 따라가지 않는다. 하위 폴더에 따로 둔 git 저장소에 Java 파일이 있으면 평가하지 못한 것이 된다.
+- **결과 보고서가 실제로 돈 테스트의 것인지는 가리지 못한다.** 보고서는 실행 명령이 쓴다. 평가 대상의 클래스와 메서드 이름으로 통과를 적어 둔 보고서는 통과로 읽힌다. 평가 도구는 보고서의 이름을 문자열로만 견주고, 경로나 명령을 만드는 데 쓰지 않는다.
+- **테스트 메서드를 가진 추상 클래스는 보고서에 없다고 보고된다.** 소스에서 클래스의 `abstract`를 읽지 않기 때문이다. 그런 클래스를 평가 대상 파일에 두면 `missing_classes`로 미충족이 된다. 상위 클래스는 테스트 표시가 없는 도우미 파일로 둔다.
 - **호스트 포트의 사전 확인과 실행 전후의 컨테이너 비교는 다른 작업과 겹치면 틀릴 수 있다.** 에이전트가 실행 중에 띄우는 것에는 평가 도구의 표식을 강제할 수 없기 때문이다. 호스트를 쓰는 맥락은 다른 작업이 없는 때에 순차로 돌린다.
 
 ## 리뷰 기록 (2026-12-22)

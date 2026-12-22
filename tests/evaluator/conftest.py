@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -27,14 +29,18 @@ class EvalRun:
     stderr: str = ""
 
 
-def run_eval(cwd: Path, *args: str) -> EvalRun:
-    """Run the installed `bbtg-eval` in `cwd`; for format/full the JSON result is read back."""
+def run_eval(cwd: Path, *args: str, env: dict[str, str] | None = None) -> EvalRun:
+    """Run the installed `bbtg-eval` in `cwd`; for format/full the JSON result is read back.
+
+    `env` adds variables to the inherited environment.
+    """
     with tempfile.TemporaryDirectory() as scratch:
         json_path = Path(scratch) / "result.json"
         command = [str(BBTG_EVAL), *args]
         if args and args[0] in COMMANDS_WITH_JSON and "--json" not in args:
             command += ["--json", str(json_path)]
-        completed = subprocess.run(command, cwd=cwd, capture_output=True, text=True)
+        completed = subprocess.run(command, cwd=cwd, capture_output=True, text=True,
+                                   env={**os.environ, **(env or {})})
         data = json.loads(json_path.read_text(encoding="utf-8")) if json_path.exists() else None
     return EvalRun(code=completed.returncode, stdout=completed.stdout, data=data, stderr=completed.stderr)
 
@@ -85,6 +91,28 @@ def coverage_off(tmp_path: Path) -> Path:
 def structure_off(tmp_path: Path) -> Path:
     """For tests about choosing files and the result frame, where no rule should decide the verdict."""
     return patterns_only(tmp_path)
+
+
+FORMAT_RULE_NAMES = (*STRUCTURE_RULE_NAMES, "no_in_process_boot", "no_fixed_wait", "no_unexplained_skip")
+
+
+def format_off(tmp_path: Path, **levels: str) -> Path:
+    """A rules folder copy with every rule off except the named ones, so Semgrep is not even started."""
+    return rules_dir(tmp_path, **{**dict.fromkeys(FORMAT_RULE_NAMES, "off"), **levels})
+
+
+FAKE_RUNNER = Path(__file__).resolve().parent / "fake_runner.py"
+
+
+def fake_command(tmp_path: Path, plan: dict) -> str:
+    """Writes `plan` (see fake_runner.py) to a fresh folder `fake-<n>` and returns the command running it."""
+    index = 0
+    while (folder := tmp_path / f"fake-{index}").exists():
+        index += 1
+    folder.mkdir()
+    plan_path = folder / "plan.json"
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+    return f"python3 {shlex.quote(str(FAKE_RUNNER))} {shlex.quote(str(plan_path))}"
 
 
 def java(tmp_path: Path, relative: str, source: str) -> Path:

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from evaluator.config import RuleConfig
 from evaluator.findings import Finding
+from evaluator.runs import RunsResult
 from evaluator.selection import Selection
 from evaluator.structure.event_declared import declared_events
 
@@ -24,6 +25,7 @@ def build_result(
     findings: list[Finding],
     problems: list[str],
     ignored: int = 0,
+    runs: RunsResult | None = None,
 ) -> dict:
     tests = [java.path for java in selection.tests] if selection else []
     helpers = [java.path for java in selection.helpers] if selection else []
@@ -35,12 +37,12 @@ def build_result(
         "files": {"tests": tests, "helpers": helpers},
         "findings": [finding.to_json() for finding in findings],
         "ignored": ignored,
-        "events": {event: {"declared": declared, "executed": 0}
+        "events": {event: {"declared": declared, "executed": runs.executed_events.get(event, 0) if runs else 0}
                    for event, declared in declared_events(selection).items()},
-        "runs": [],
-        "flaky": [],
-        "set_mismatch": [],
-        "fault": {"ran": False, "reason": "", "failed": []},
+        "runs": runs.runs if runs else [],
+        "flaky": runs.flaky if runs else [],
+        "set_mismatch": runs.set_mismatch if runs else [],
+        "fault": runs.fault if runs else {"ran": False, "reason": "", "failed": []},
         "coverage": _coverage(config),
         "problems": problems,
     }
@@ -62,6 +64,14 @@ def render_summary(result: dict) -> str:
     for finding in result["findings"]:
         lines.append(f"[{finding['level']}] {finding['rule']} {finding['file']}:{finding['line']} "
                      f"{finding['message']}")
+    for run in result["runs"]:
+        lines.append(f"실행 {run['index']} ({run['kind']}, {run['run_id']}): 종료 코드 {run['exit_code']}, "
+                     f"평가 대상 테스트 {run['tests']}개, 건너뜀 {run['skipped']}개, 실패 {len(run['failed'])}개, "
+                     f"출력 {run['log']}")
+    if result["flaky"]:
+        lines.append(f"불안정한 테스트: {', '.join(result['flaky'])}")
+    if result["fault"]["reason"]:
+        lines.append(f"결함 실행: {result['fault']['reason']}")
     for problem in result["problems"]:
         lines.append(f"문제: {problem}")
     return "\n".join(lines)
