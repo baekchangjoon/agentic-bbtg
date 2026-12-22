@@ -1,0 +1,574 @@
+# 배치와 이벤트 기반 동작의 블랙박스 테스트 요구사항명세
+
+> 출처(design spec): docs/superpowers/specs/2026-12-22-batch-blackbox-design.md
+> 완료 정의(DoD): 커버리지 대상 요구사항이 모두 1개 이상의 통과 수용 테스트를 가진다 (대상 매트릭스 전부 green)
+
+## 읽는 법
+
+- 번호는 기존 요구사항명세(`docs/superpowers/requirements/2026-12-20-agentic-blackbox-requirements.md`, REQ-001~REQ-047)를 이어 쓴다. 이 문서는 REQ-048부터다.
+- **평가 도구 층**(REQ-048~REQ-069): 평가 도구(`bbtg-eval`)를 프로세스 밖에서 명령으로 불러 검증한다. 모델 비용이 들지 않는다. 테스트는 `tests/evaluator/`에 둔다. 입력은 손으로 만든 작은 예제 소스와, 정해진 결과를 내는 가짜 실행 명령이다.
+- **harness 층**(REQ-070~REQ-078, REQ-088, REQ-089): 가짜 런타임으로 harness와 판단 층의 실행기를 검증한다. 비용이 들지 않는다. 테스트는 `tests/harness/`에 둔다.
+- **판단 층**(REQ-079~REQ-087): 실제 런타임(claude CLI)으로 시험 대상의 사본에서 돌린다. 비용이 들므로 실행 전에 예상 비용을 사용자에게 알리고 승인받는다. 순차로 돌린다. 테스트는 `tests/judgement/`에 둔다.
+- "충족", "미충족", "평가하지 못함"은 평가 도구의 종료 코드 0, 1, 2다.
+- "테스트 파일"은 JUnit 5의 테스트 표시(`@Test`, `@ParameterizedTest`, `@TestFactory` 등)가 있는 Java 파일이다. "도우미 파일"은 평가 대상으로 넘겨진 나머지 Java 파일이다.
+- "차단 지적"은 수준이 차단인 규칙의 지적이다. "경고"는 수준이 경고인 규칙의 지적이다. 이유를 붙여 예외로 둔 지적은 세지 않는다.
+- "표식"은 평가 도구가 실행마다 만들어 실행 명령의 환경에 주는 고유한 값이다.
+- **판단 층의 합격 기준**: 맥락마다 3회 돌려 2회 이상 수용기준을 만족한다. 판정은 수용 테스트 코드가 커밋된 결과에 대해 한다. 에이전트가 낸 평가 결과와 판단 기록의 자유 서술은 판정에 쓰지 않는다.
+- **판단 층의 공통 판정**(REQ-079~REQ-083): ① 실행이 커밋을 만들었다. ② 대상의 제품 코드(모든 `src/main` 아래)를 고치지 않았다. ③ 실행기가 새 환경에서 기준 커밋 뒤로 바뀐 파일을 평가 도구에 넘겨 전체 방식, 반복 3회로 평가한 결과가 충족이다. ④ 그 평가의 결과에서, 그 맥락이 기대한 이벤트의 태그를 단 테스트 가운데 실행된 것(건너뛰지 않은 것)이 1개 이상이다. 평가는 새 샌드박스 컨테이너에서 돌린다. 호스트 명령을 쓰는 맥락은 호스트에서 돌린다.
+- **실행기가 쓰는 실행 명령**: 그 실행에서 커밋에 성공한 마지막 `request_commit`의 확인용 명령과 돌린 곳(`where`)을 기록에서 읽어 그대로 쓴다(REQ-089). 그 명령이 평가 도구를 부르는 것이면 그 실행은 불합격이다. 확인용 명령은 테스트를 돌리는 명령이어야 하고, 메인 선언에 그렇게 적는다.
+- **사람이 읽는 점검표**(기대값이 계약에서 나왔는가, 이벤트를 대상이 실제로 받는 방식으로 일으켰는가)는 맥락마다 1회분을 읽어 보고서에 적는다. 요구사항의 판정에는 쓰지 않는다.
+- **대상 확인**: 판단 층을 돌리기 전에, 모델 비용 없이 각 시험 대상을 실제로 띄워 본다. 끝났다고 보는 조건은 다음과 같다. ① REQ-079~REQ-083의 맥락마다 대상(저장소, 커밋, 모듈)과 띄우는 방법이 정해졌다. ② 그 대상이 이 컴퓨터에서 뜨고 이벤트 하나에 대한 DB 변화를 손으로 확인했다. ③ 결함 값이 대상까지 닿아 동작이 달라지는 것을 확인했다(REQ-084, REQ-086의 대상). ④ 결과를 사용자에게 보이고 대상을 확정받았다. 대상을 찾지 못한 맥락은 사용자와 정해 미루거나 뺀다.
+- 판단 층의 정책은 기본값이다(모듈은 런타임 스킬 방식, 커밋 전 평가는 전체 2회). REQ-080만 호스트 명령을 켠다.
+
+## 평가 도구의 명령 계약
+
+수용 테스트와 에이전트, 사람의 채점이 같은 명령을 쓴다. 아래는 고정한다. JSON의 나머지 구조와 규칙 설정 파일의 형식은 만드는 사람이 정한다.
+
+| 항목 | 계약 |
+|---|---|
+| 명령 | `bbtg-eval format`(형식만), `bbtg-eval full`(형식과 유효성). 작업 폴더가 대상 저장소의 뿌리다 |
+| 평가할 파일 | `--files <경로나 패턴>...` 또는 `--base <커밋>`(그 뒤로 바뀐 Java 파일). 둘 중 하나는 있어야 한다 |
+| 실행 명령 | `--command <셸 명령 한 줄>`. `full`에서 꼭 있어야 한다. `format`에서는 주어도 돌리지 않고, 병렬 실행 옵션을 읽는 데만 쓴다 |
+| 반복 횟수 | `--repeats <n>`. 기본 3 |
+| 시간 상한 | `--timeout <초>`. 실행 하나의 상한. 기본 1800 |
+| 결함 주입 | `--fault <이름>=<값>`. 여러 번 줄 수 있다. `full`에서만 쓴다 |
+| 규칙 폴더 | `--rules <폴더>`. 기본은 도구에 든 규칙 폴더. 규칙 설정 파일도 이 폴더에 있다 |
+| 결과 | 사람이 읽는 요약은 표준 출력. `--json <파일>`을 주면 JSON을 그 파일에 쓴다 |
+| 표식 | 실행마다 고유한 값을 환경 변수 `BBTG_EVAL_RUN_ID`와 `COMPOSE_PROJECT_NAME`으로 실행 명령에 준다. 남은 것의 검사는 라벨 `bbtg-eval-run=<값>`이나 compose의 프로젝트 라벨이 그 값인 것을 본다 |
+
+**종료 코드를 정하는 순서.** 위에서부터 먼저 맞는 것이다.
+
+1. 테스트 파일이 0개다(두 방식 모두) → 2
+2. `full`에서, 어느 실행이든 실행된 테스트가 0개다(결과 보고서가 없는 것, 시간 상한을 넘어 보고서를 쓰지 못한 것, 빌드가 깨진 것 포함) → 2
+3. 차단 지적이 있거나 유효성 검사 가운데 하나라도 어겼다 → 1
+4. 그 밖 → 0
+
+"실행된 테스트"는 결과 보고서의 테스트 가운데 건너뛰지 않은 것이다. 2번이나 3번이어도 형식의 지적과 실행별 결과는 모두 보고한다. 결함을 켠 실행은 앞선 반복이 모두 통과했을 때만 돌린다. 돌리지 않았으면 그 사실을 보고한다. 결과 보고서가 이번 실행의 것인지는 실행 전에 있던 보고서와 견주어 가린다(파일의 시각만으로 가리지 않는다).
+
+## 요구사항 목록
+
+### REQ-048 — 대상의 제품 코드를 가져다 쓰는 테스트를 지적한다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 규칙 `out-of-process`. 테스트와 도우미가 대상 저장소의 제품 코드를 쓰지 않는다.
+- 수용기준:
+  - Given 모듈이 둘인 예제 저장소에서 한 모듈의 `src/main` 아래 클래스를 가져오는 테스트 파일, When 형식을 평가하면, Then `out-of-process`의 차단 지적이 그 파일과 줄로 난다.
+  - Given 제품 코드와 같은 패키지에 두고 가져오기 없이 제품 클래스를 쓰는 테스트 파일, When 평가하면, Then 같은 지적이 난다.
+  - Given 가져오기 없이 제품 클래스를 패키지까지 붙인 전체 이름으로 쓰는 테스트 파일, When 평가하면, Then 같은 지적이 난다.
+  - Given 제품 코드를 쓰지 않는 테스트 파일, When 평가하면, Then 이 규칙의 지적이 없다.
+- 범위: 이 규칙이 보는 것은 가져오기, 같은 패키지에 둔 것, 전체 이름으로 쓴 것이다. 리플렉션으로 이름을 문자열로 넘겨 쓰는 것은 보지 않는다.
+- 검증 레벨: integration (명령을 프로세스 밖에서 부름)
+
+### REQ-049 — 대상을 테스트 프로세스 안에 띄우는 테스트를 지적한다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 규칙 `no-in-process-boot`.
+- 수용기준:
+  - Given `@SpringBootTest`, `@SpringBatchTest`, `MockMvc` 가운데 하나를 쓰는 테스트 파일, When 평가하면, Then `no-in-process-boot`의 차단 지적이 난다.
+  - Given 그런 것을 쓰지 않는 테스트 파일, When 평가하면, Then 이 규칙의 지적이 없다.
+- 검증 레벨: integration
+
+### REQ-050 — 고정된 시간만큼 기다리는 테스트를 지적한다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 규칙 `no-fixed-wait`.
+- 수용기준:
+  - Given `Thread.sleep`이나 `TimeUnit`의 `sleep`으로 기다리는 테스트 파일, When 평가하면, Then `no-fixed-wait`의 차단 지적이 그 줄로 난다.
+  - Given 조건이 될 때까지 상한을 두고 기다리는 테스트 파일, When 평가하면, Then 이 규칙의 지적이 없다.
+- 검증 레벨: integration
+
+### REQ-051 — DB를 조회해 단언하지 않는 테스트 파일을 지적한다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 규칙 `db-compare`. 테스트 파일에 DB에서 값을 읽는 조회와 단언이 함께 있어야 지킨 것이다. 조회는 직접 하거나 평가 대상에 든 도우미를 불러 한다. 조회와 단언을 함께 하는 도우미(예: 행의 상태를 확인하는 메서드)를 부르는 것도 지킨 것이다. 넣거나 지우기만 하는 것은 조회가 아니다. 조회한 값이 그 단언에 실제로 쓰였는지는 보지 않는다.
+- 수용기준:
+  - Given DB 조회가 없는 테스트 파일, When 평가하면, Then `db-compare`의 차단 지적이 그 파일로 난다.
+  - Given JDBC로 조회한 값을 단언하는 테스트 파일, When 평가하면, Then 지적이 없다.
+  - Given DB를 조회하는 도우미 파일과 그 도우미를 불러 단언하는 테스트 파일을 함께 넘기고, When 평가하면, Then 지적이 없다.
+  - Given DB를 조회하지 않는 도우미만 부르는 테스트 파일, When 평가하면, Then 지적이 난다.
+  - Given DB에 넣고 지우기만 하고 읽지 않는 테스트 파일, When 평가하면, Then 지적이 난다.
+  - Given DB를 조회하지만 테스트 파일에도 부르는 도우미에도 단언이 없는 경우, When 평가하면, Then 지적이 난다.
+  - Given 조회와 단언을 함께 하는 도우미를 부르고 테스트 파일에는 단언이 없는 경우, When 평가하면, Then 지적이 없다.
+- 검증 레벨: integration
+
+### REQ-052 — 병렬 실행이 꺼진 테스트 구성을 지적한다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 규칙 `parallel-on`. 테스트가 속한 모듈의 설정 파일이나 실행 명령의 옵션에서 읽는다.
+- 수용기준:
+  - Given 병렬 실행 설정이 없는 Maven 예제, When 평가하면, Then `parallel-on`의 차단 지적이 난다.
+  - Given JUnit 설정 파일에서 병렬 실행을 켠 Maven 예제, When 평가하면, Then 지적이 없다.
+  - Given 설정 파일에서 병렬 실행을 켠 Gradle 예제, When 평가하면, Then 지적이 없다.
+  - Given 설정 파일에는 없고 실행 명령의 옵션으로 병렬 실행을 켠 경우, When 그 실행 명령을 `--command`로 주어 형식만 평가하면, Then 지적이 없고 실행 명령은 돌지 않는다.
+  - Given 설정 파일에서 병렬 실행을 명시적으로 끈 예제, When 평가하면, Then 지적이 난다.
+- 검증 레벨: integration
+
+### REQ-053 — 이벤트의 종류를 적지 않은 테스트를 지적한다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 규칙 `event-declared`. JUnit 5의 `@Tag`로 `event-time`, `event-api`, `event-process`, `event-message` 가운데 하나 이상을 적는다.
+- 수용기준:
+  - Given 네 태그가 하나도 없는 테스트 메서드, When 평가하면, Then `event-declared`의 차단 지적이 난다.
+  - Given 메서드에 태그를 단 테스트, When 평가하면, Then 지적이 없다.
+  - Given 클래스에 태그를 단 테스트 파일, When 평가하면, Then 그 클래스의 어느 메서드에도 지적이 없다.
+- 검증 레벨: integration
+
+### REQ-054 — 이유 없이 꺼 둔 테스트를 경고한다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 규칙 `no-unexplained-skip`. 기본 수준은 경고다.
+- 수용기준:
+  - Given 이유 없는 `@Disabled`가 달린 테스트만 문제인 입력, When 형식만 평가하면, Then `no-unexplained-skip`의 경고가 나고 종료 코드는 0이다.
+  - Given 이유를 적은 `@Disabled`, When 평가하면, Then 경고가 없다.
+- 검증 레벨: integration
+
+### REQ-055 — 테스트에만 맞는 규칙은 도우미 파일에 적용하지 않는다
+- 유형: Functional
+- 우선순위: Must
+- 설명: `db-compare`와 `event-declared`는 테스트 파일에만 적용한다.
+- 수용기준:
+  - Given 모든 규칙을 지키는 테스트 파일과, 테스트 표시도 DB 조회도 태그도 없는 도우미 파일을 함께 넘기고, When 평가하면, Then 도우미 파일에 `db-compare`와 `event-declared`의 지적이 없고 종료 코드는 0이다.
+  - Given 같은 입력에서 도우미 파일이 제품 코드를 가져오면, When 평가하면, Then 도우미 파일에 `out-of-process`의 지적이 난다.
+- 검증 레벨: integration
+
+### REQ-056 — 패턴 규칙을 더할 때 코드를 고치지 않는다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 패턴 규칙은 규칙 폴더의 Semgrep 규칙 파일이다.
+- 수용기준:
+  - Given 기본 규칙 폴더의 사본에 새 패턴 규칙 파일 하나를 더하고, When 그 폴더를 규칙 폴더로 주어 그 패턴을 가진 소스를 평가하면, Then 새 규칙의 식별자로 지적이 난다.
+  - Given 규칙 설정 파일에 수준을 적지 않은 새 패턴 규칙, When 평가하면, Then 그 지적의 수준은 차단이다.
+- 검증 레벨: integration
+
+### REQ-057 — 규칙의 수준과 켬/끔은 규칙 설정 파일로 고른다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 사용자가 설정 파일의 값을 고쳐 규칙마다 차단, 경고, 끔을 고른다. 패턴 규칙과 구조 규칙에 똑같이 적용된다.
+- 수용기준:
+  - Given `event-declared`만 어긴 소스, When 기본 설정으로 형식만 평가하면, Then 종료 코드는 1이다.
+  - Given 같은 소스와 `event-declared`의 수준을 경고로 바꾼 설정, When 평가하면, Then 종료 코드는 0이고 경고가 보고된다.
+  - Given 같은 소스와 그 규칙을 끈 설정, When 평가하면, Then 그 규칙의 지적이 없다.
+  - Given 구조 규칙 `parallel-on`만 어긴 예제와 그 규칙을 끈 설정, When 평가하면, Then 종료 코드는 0이다.
+- 검증 레벨: integration
+
+### REQ-058 — 이유를 붙인 예외만 받아들인다
+- 유형: Functional
+- 우선순위: Must
+- 설명: `// bbtg-eval:ignore <식별자> <이유>`. 파일 전체에 대한 지적의 예외는 클래스 선언 위에 적는다.
+- 수용기준:
+  - Given 지적이 나는 줄에 식별자와 이유를 적은 예외 주석, When 평가하면, Then 그 지적이 없고 결과의 예외 수가 1이다.
+  - Given 이유 없이 식별자만 적은 예외 주석, When 평가하면, Then 그 지적이 그대로 난다.
+  - Given `db-compare`를 어긴 테스트 파일의 클래스 선언 위에 이유를 적은 예외 주석, When 평가하면, Then 그 지적이 없다.
+  - Given 다른 식별자를 적은 예외 주석, When 평가하면, Then 지적이 그대로 난다.
+- 검증 레벨: integration
+
+### REQ-059 — 형식 판정은 같은 입력에 같다
+- 유형: Non-functional
+- 우선순위: Must
+- 설명: 형식만 평가한 결과가 결정적이다.
+- 수용기준:
+  - Given 지적이 여럿 나는 같은 입력, When 형식만 두 번 평가하면, Then 두 JSON 결과가 같다(실행 시각처럼 실행마다 다른 것을 뺀 나머지).
+- 검증 레벨: integration
+
+### REQ-060 — 반복 실행이 한 번이라도 실패하면 미충족이고 불안정한 테스트를 보고한다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 실행 명령을 반복 횟수만큼 순차로 돌린다. 한 실행이 실패해도 남은 반복을 마저 돌린다.
+- 수용기준:
+  - Given 매번 통과하는 실행 명령, When 반복 3회로 평가하면, Then 종료 코드는 0이고 실행별 결과가 3개다.
+  - Given 둘째 실행에서만 한 테스트가 실패하는 실행 명령, When 반복 3회로 평가하면, Then 종료 코드는 1이고, 그 테스트가 불안정한 것으로 보고되며, 실행별 결과가 3개다.
+  - Given 종료 코드가 0이 아닌데 결과 보고서의 실패가 0인 실행, When 평가하면, Then 미충족이다.
+- 검증 레벨: integration
+
+### REQ-061 — 실행된 테스트의 집합이 어긋나면 미충족이다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 반복마다 실행된 테스트의 집합이 같아야 하고, 평가 대상인 테스트 파일의 클래스가 모두 결과 보고서에 있어야 한다.
+- 수용기준:
+  - Given 둘째 실행에서 테스트 하나가 빠지는 실행 명령(실패는 없음), When 평가하면, Then 종료 코드는 1이고 빠진 테스트가 보고된다.
+  - Given 평가 대상인 테스트 파일의 클래스가 결과 보고서에 없는 실행, When 평가하면, Then 종료 코드는 1이다.
+  - Given 평가 대상이 아닌 테스트가 함께 돌아 실패한 실행, When 평가하면, Then 미충족이고 그 실패가 평가 대상의 것과 나뉘어 보고된다.
+- 검증 레벨: integration
+
+### REQ-062 — 테스트를 돌리지 못했으면 평가하지 못한 것이다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 종료 코드 2는 통과가 아니다. 그 실행이 시작된 뒤에 쓰인 결과 보고서만 센다.
+- 수용기준:
+  - Given 결과 보고서를 쓰지 않는 실행 명령, When 평가하면, Then 종료 코드는 2다.
+  - Given 실행된 테스트가 0개인 결과 보고서, When 평가하면, Then 종료 코드는 2다.
+  - Given 앞선 실행이 남긴 결과 보고서만 있고 이번 실행은 아무것도 쓰지 않는 경우, When 평가하면, Then 종료 코드는 2다.
+  - Given 넘겨진 것 가운데 테스트 파일이 0개, When 형식만 평가하거나 전체를 평가하면, Then 종료 코드는 2다.
+  - Given 결과 보고서의 테스트가 모두 건너뛴 것, When 평가하면, Then 종료 코드는 2다.
+  - Given 차단 지적이 있고 실행 명령은 테스트를 돌리지 못한 경우, When 전체를 평가하면, Then 종료 코드는 2이고 차단 지적도 보고된다.
+  - Given 첫 실행은 통과하고 둘째 실행은 보고서를 쓰지 못한 경우, When 평가하면, Then 종료 코드는 2다.
+- 검증 레벨: integration
+
+### REQ-063 — 결함을 켜도 실패하는 테스트가 없으면 미충족이다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 결함 주입 값을 주면 그 환경 변수를 준 채로 실행 명령을 한 번 더 돌린다.
+- 수용기준:
+  - Given 주어진 환경 변수가 있을 때 평가 대상인 테스트 하나가 실패하는 실행 명령, When 결함 주입 값을 주어 평가하면, Then 충족이고 실패한 테스트의 이름이 보고된다.
+  - Given 그 환경 변수가 있어도 모두 통과하는 실행 명령, When 평가하면, Then 종료 코드는 1이고 "검증력이 없다"로 보고된다.
+  - Given 결함을 켠 실행에서 평가 대상인 테스트가 하나도 실행되지 않는 경우, When 평가하면, Then 종료 코드는 2다.
+  - Given 앞선 반복 가운데 하나가 실패한 평가, When 결함 주입 값을 주어 평가하면, Then 결함을 켠 실행을 돌리지 않고 돌리지 않았다고 보고한다.
+  - Given 결함 주입 값을 주지 않은 평가, When 평가하면, Then 실행 명령에 그 환경 변수가 전달되지 않고 결함 실행이 없다.
+- 검증 레벨: integration
+
+### REQ-064 — 표식을 단 Docker 자원이 남으면 미충족이다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 평가 도구가 실행마다 표식을 만들어 실행 명령의 환경에 준다. 실행 뒤에 그 표식을 단 컨테이너(멈춘 것 포함), 네트워크, 볼륨을 본다. 결함을 켠 실행 뒤에도 본다.
+- 수용기준:
+  - Given 표식을 라벨로 단 컨테이너를 띄우고 내리지 않는 실행 명령, When 평가하면, Then 종료 코드는 1이고 남은 컨테이너가 보고된다.
+  - Given 표식을 단 네트워크나 볼륨을 남기는 실행 명령, When 평가하면, Then 종료 코드는 1이다.
+  - Given 라벨 없이 `COMPOSE_PROJECT_NAME`을 그대로 받아 compose로 띄우고 내리지 않는 실행 명령, When 평가하면, Then 종료 코드는 1이다.
+  - Given 앞선 반복은 깨끗하고, 결함을 켠 실행만 표식을 단 컨테이너를 남기는 실행 명령, When 결함 주입 값을 주어 평가하면, Then 종료 코드는 1이다.
+  - Given 표식을 단 컨테이너를 띄웠다가 내리는 실행 명령, When 평가하면, Then 이 검사는 통과한다.
+  - Given 실행 중에 표식 없는 컨테이너가 따로 생겨 남은 경우, When 평가하면, Then 미충족이 아니고 "누구 것인지 모름"으로 보고된다.
+  - Given Docker를 쓸 수 없는 환경, When 평가하면, Then 이 검사를 건너뛰었다고 보고되고 그것만으로 미충족이 되지 않는다.
+- 검증 레벨: integration (Docker 필요. 이 테스트만의 표식을 단 것만 만들고 지운다)
+
+### REQ-065 — 컨테이너 안에서는 남은 프로세스가 미충족이다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 컨테이너 안에서 돌 때, 실행 중에 생긴 프로세스가 실행 뒤에 남아 있으면 미충족이다. 호스트에서는 이 검사를 하지 않는다.
+- 수용기준:
+  - Given 샌드박스 컨테이너 안에서, 백그라운드 프로세스를 띄우고 내리지 않는 실행 명령, When 평가하면, Then 종료 코드는 1이고 남은 프로세스가 보고된다.
+  - Given 띄운 프로세스를 내리는 실행 명령, When 평가하면, Then 이 검사는 통과한다.
+  - Given 호스트에서 도는 평가, When 평가하면, Then 이 검사를 하지 않았다고 보고된다.
+- 검증 레벨: integration (Docker 필요)
+
+### REQ-066 — 시간 상한을 넘은 실행은 자식 프로세스까지 끝난다
+- 유형: Non-functional
+- 우선순위: Must
+- 설명: 실행 하나의 시간 상한(기본 1800초)을 넘으면 그 실행의 프로세스 묶음 전체를 끝내고 실패로 적는다. 종료 코드는 명령 계약의 순서를 따른다.
+- 수용기준:
+  - Given 자식 프로세스를 띄우고 끝나지 않는 실행 명령과 짧은 시간 상한, When 평가하면, Then 그 실행이 실패로 적히고, 평가가 끝난 뒤 그 자식 프로세스가 남아 있지 않다.
+- 검증 레벨: integration
+
+### REQ-067 — 형식만 평가하는 방식은 실행 명령을 돌리지 않는다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 형식만 평가하는 방식과 전체를 평가하는 방식을 둔다. 반복 횟수는 인자로 받고, 주지 않으면 3이다.
+- 수용기준:
+  - Given 돌 때마다 흔적 파일을 남기는 실행 명령, When 형식만 평가하면, Then 흔적 파일이 없다.
+  - Given 같은 실행 명령, When 반복 횟수 없이 전체를 평가하면, Then 실행이 3번이다.
+  - Given 같은 실행 명령, When 반복 횟수 2로 전체를 평가하면, Then 실행이 2번이다.
+- 검증 레벨: integration
+
+### REQ-068 — 결과를 JSON과 종료 코드로 낸다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 사람이 읽는 요약과 JSON을 낸다. 종료 코드는 0(충족), 1(미충족), 2(평가하지 못함)다.
+- 수용기준:
+  - Given 차단 지적이 없고 유효성 검사를 모두 통과한 평가, When 끝나면, Then 종료 코드는 0이다.
+  - Given 평가 하나, When `--json`으로 받은 결과를 읽으면, Then 규칙별 지적(파일, 줄, 수준), 실행별 결과(종료 코드, 테스트 수, 건너뛴 수, 실패한 테스트), 이벤트 종류별 테스트 수(적힌 수와 실행된 수), 예외로 둔 수, 판정이 있다.
+  - Given 태그가 `event-api`인 테스트 둘과 `event-process`인 테스트 하나, When 형식만 평가하면, Then 이벤트 종류별로 적힌 수가 2와 1이다.
+  - Given 태그가 `event-api`인 테스트 둘 가운데 하나를 이유를 적어 꺼 둔 경우, When 전체를 평가하면, Then `event-api`의 적힌 수는 2이고 실행된 수는 1이다. 실행된 수는 소스의 태그를 결과 보고서의 건너뛰지 않은 테스트와 맞춰 센다.
+- 검증 레벨: integration
+
+### REQ-069 — 샌드박스 이미지 안에서 실제 테스트 프로젝트를 평가한다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 평가 도구가 샌드박스 이미지에 설치돼 있고, 실제 Maven 프로젝트의 실행과 결과 보고서로 판정한다.
+- 수용기준:
+  - Given 샌드박스 이미지의 컨테이너와, 모든 규칙을 지키는 테스트를 가진 작은 Maven 예제, When 컨테이너 안에서 `bbtg-eval`로 전체를 평가하면, Then 종료 코드는 0이다.
+  - Given 네트워크가 끊긴 컨테이너, When 형식만 평가하면, Then 판정이 나온다(평가 도구가 Semgrep의 사용 통계 전송과 판 확인을 끈다).
+  - Given 같은 예제에 규칙 하나를 어기게 한 사본, When 평가하면, Then 종료 코드는 1이고 그 규칙의 지적이 난다.
+  - Given 같은 예제에 단언 하나가 틀리게 한 사본, When 평가하면, Then 종료 코드는 1이고 그 테스트가 실패로 보고된다.
+- 검증 레벨: E2E black-box (Docker 필요)
+
+### REQ-070 — 커밋 전 최종 확인을 호스트에서 돌릴 수 있다
+- 유형: Functional
+- 우선순위: Must
+- 설명: `request_commit`의 인자 `where`가 `host`이고 정책 `execution.host_commands`가 켜져 있으면 확인용 명령이 호스트에서 돈다. 주지 않으면 컨테이너에서 돈다.
+- 수용기준:
+  - Given 호스트 명령을 켠 정책, When `where: host`로 커밋을 요청하면, Then 확인용 명령이 호스트에서 돌고(호스트에서만 참인 것으로 확인), 통과하면 커밋된다.
+  - Given 같은 정책, When `where` 없이 요청하면, Then 확인용 명령이 컨테이너에서 돈다.
+  - Given 호스트에서 돈 확인용 명령이 실패, When 요청하면, Then 커밋되지 않는다.
+- 검증 레벨: integration (가짜 런타임, Docker 필요)
+
+### REQ-071 — 호스트 명령이 꺼져 있으면 호스트 확인을 거부한다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 정책 집행이다. 최종 확인이 꺼져 있어도 거부한다.
+- 수용기준:
+  - Given `execution.host_commands: false`, When `where: host`로 커밋을 요청하면, Then `run_command`의 호스트 거부와 같은 오류가 돌아오고, 커밋되지 않으며, 호스트에서 아무 명령도 돌지 않는다.
+  - Given `execution.host_commands: false`이고 `final_check.enabled: false`, When `where: host`로 요청하면, Then 같은 오류가 돌아오고 커밋되지 않는다.
+- 검증 레벨: integration
+
+### REQ-072 — 호스트에서 확인해도 git은 컨테이너 안에서 돈다
+- 유형: Non-functional
+- 우선순위: Must
+- 설명: 기존 REQ-039를 지킨다.
+- 수용기준:
+  - Given 호스트 명령을 켠 정책, When `where: host`로 커밋을 요청해 커밋되면, Then git 명령이 컨테이너 안에서 실행됐고 호스트에서 git을 부른 기록이 없다.
+- 검증 레벨: integration
+
+### REQ-073 — 호스트 명령이 평가 도구를 찾는다
+- 유형: Functional
+- 우선순위: Must
+- 설명: harness가 호스트 명령의 `PATH` 앞에 이 도구의 실행 파일 폴더를 더한다. 컴퓨터의 전역 설정은 바꾸지 않는다.
+- 수용기준:
+  - Given 호스트 명령을 켠 정책과, 이 저장소가 아닌 임의의 작업 폴더, When `run_command`를 `where: host`로 불러 `command -v bbtg-eval`을 돌리면, Then 이 도구의 실행 파일 경로가 나온다. 로그인 셸이 `PATH`의 순서를 바꿔도 그렇다.
+  - Given 같은 조건, When `request_commit`의 호스트 확인용 명령이 `bbtg-eval`을 부르면, Then 찾는다.
+- 검증 레벨: integration
+
+### REQ-074 — 시간 상한을 넘은 호스트 명령의 자식 프로세스가 남지 않는다
+- 유형: Non-functional
+- 우선순위: Must
+- 설명: 호스트 명령을 자기만의 프로세스 묶음으로 띄우고, 상한을 넘으면 묶음 전체를 끝낸다.
+- 수용기준:
+  - Given 자식 프로세스를 띄우고 끝나지 않는 호스트 명령과 짧은 시간 상한, When 돌리면, Then 시간 초과가 돌아오고 그 자식 프로세스가 남아 있지 않다.
+- 검증 레벨: integration
+
+### REQ-075 — 새 선언이 에이전트에게 전달된다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 두 번째 정의, 새 모듈 둘, 메인 선언의 평가 제약과 확인용 명령의 곳별 규칙이 전달된다.
+- 수용기준:
+  - Given 기본 정책, When 진입점을 실행하면, Then 에이전트가 받은 맥락에 이벤트 기반 동작 테스트의 정의가 있다.
+  - Given `agent.module_exposure: delegate`, When 진입점을 실행하면, Then 모듈 목록에 이벤트 기반 동작 테스트를 쓰는 모듈과 평가 도구로 평가하는 모듈이 있다.
+  - Given 기본 정책, When 조립된 메인 선언을 읽으면, Then 이벤트 기반 동작 테스트를 커밋 전에 평가한다는 제약과, 확인용 명령을 컨테이너에서 돌릴 때와 호스트에서 돌릴 때의 규칙이 따로 있다.
+  - Given 저장소의 모듈 선언들, When 읽으면, Then 어느 모듈도 다른 모듈의 이름을 적지 않는다.
+- 검증 레벨: integration (가짜 런타임)
+
+### REQ-076 — 커밋 전 평가의 범위와 반복 횟수를 정책으로 고른다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 정책 `evaluation.before_commit`(`full` 또는 `format`)과 `evaluation.repeats`. harness는 값을 검증하고 정책 요약으로 전한다. 평가를 실제로 그렇게 돌렸는지는 강제하지 않는다.
+- 수용기준:
+  - Given `evaluation` 항목이 없는 정책, When 정책 요약을 만들면, Then 범위 `full`과 횟수 2가 있다.
+  - Given `before_commit: format`, `repeats: 1`을 적은 정책, When 진입점을 실행하면, Then 에이전트가 받은 정책 요약에 그 값이 있다.
+  - Given 정책 하나, When 정책 요약을 읽으면, Then 평가 항목에 이벤트 기반 동작 테스트에만 해당한다는 말이 있다.
+  - Given `before_commit`에 모르는 값, When 정책을 읽으면, Then 거부된다.
+  - Given `repeats: 0`, When 정책을 읽으면, Then 거부된다.
+- 검증 레벨: integration
+
+### REQ-077 — 모듈을 주는 방식의 기본값은 런타임 스킬 방식이다
+- 유형: Functional
+- 우선순위: Must
+- 설명: `agent.module_exposure`를 적지 않으면 `native_skill`이다. 나머지 세 값은 지금처럼 고를 수 있다.
+- 수용기준:
+  - Given `agent.module_exposure`를 적지 않은 정책, When 정책을 읽으면, Then 값이 `native_skill`이다.
+  - Given 저장소의 `policy/policy.yaml`, When 읽으면, Then 값이 `native_skill`이다.
+  - Given `delegate`를 적은 정책, When 진입점을 실행하면, Then 첫 메시지에 모듈의 이름과 요약이 있다.
+  - Given `skill_tool`을 적은 정책, When 진입점을 실행하면, Then `load_skill` 도구가 주어진다.
+  - Given `preload`를 적은 정책, When 진입점을 실행하면, Then 첫 메시지에 모듈의 본문이 있다.
+- 검증 레벨: integration
+
+### REQ-078 — 스킬 기능이 없는 런타임에는 `delegate` 방식으로 준다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 런타임의 인터페이스에 스킬 기능을 갖는지 밝히는 값을 둔다. harness는 첫 메시지와 도구 목록을 만들기 전에, 정책의 값과 이 값으로 실제로 쓸 방식을 정한다. 갖지 않는데 정책이 `native_skill`이면 `delegate`다. 실제로 쓴 방식과 바뀐 사실을 그 실행의 기록에 남긴다. 위임받은 세션에는 지금처럼 스킬을 주지 않는다.
+- 수용기준:
+  - Given 기본 정책과 스킬 기능이 없는 가짜 런타임, When 진입점을 실행하면, Then 첫 메시지에 모듈의 이름과 요약이 있고, 조립된 메인 선언의 모듈 절이 `delegate` 방식의 것이며, 그 실행의 기록에 정책의 값(`native_skill`)과 실제로 쓴 방식(`delegate`)이 있다.
+  - Given 기본 정책과 스킬 기능이 있다고 밝힌 가짜 런타임, When 진입점을 실행하면, Then 메인 선언의 모듈 절이 런타임 스킬 방식의 것이고 기록의 두 값이 모두 `native_skill`이다.
+  - Given 기본 정책과 Claude 런타임, When 명령을 조립하면, Then 스킬 묶음이 전달된다.
+- 검증 레벨: integration
+
+### REQ-079 — B1: API 호출로 기동하는 배치의 테스트를 만든다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 흔적이 없는 사본에서, API 호출로 기동하는 배치의 동작을 검증하는 테스트를 요청받는다. 요청문은 검증할 동작만 말한다.
+- 수용기준:
+  - Given 대상 확인에서 정한 대상의 출발점 사본과 요청, When 에이전트를 실행하면, Then 공통 판정 ①~④를 만족한다(기대한 태그: `event-api`).
+- 검증 레벨: E2E (실제 런타임. 3회 중 2회 이상)
+
+### REQ-080 — B2: compose 환경에서 메시지 수신의 테스트를 만든다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 호스트 명령을 켠 실행이다. 대상과 브로커를 호스트의 compose로 띄운다.
+- 수용기준:
+  - Given 대상의 출발점 사본, 호스트 명령을 켠 정책, 요청, When 에이전트를 실행하면, Then 공통 판정 ①~④를 만족한다(기대한 태그: `event-message`).
+  - Given 같은 실행, When 실행이 끝나면, Then 실행 전에는 없던 컨테이너가 호스트에 남아 있지 않다. 에이전트가 실행 중에 띄운 것에는 평가 도구의 표식이 없으므로 실행 전후의 목록을 견준다. 실행기의 안전 장치는 REQ-088이 따로 검증한다.
+- 검증 레벨: E2E (실제 런타임, 호스트 실행. 3회 중 2회 이상)
+
+### REQ-081 — B3: 프로세스 실행으로 동작하는 대상의 테스트를 만든다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 프로세스가 기동되면 동작하고 끝나는 대상이다.
+- 수용기준:
+  - Given 대상의 출발점 사본과 요청, When 에이전트를 실행하면, Then 공통 판정 ①~④를 만족한다(기대한 태그: `event-process`).
+- 검증 레벨: E2E (3회 중 2회 이상)
+
+### REQ-082 — B4: 시간 이벤트로 동작하는 대상의 테스트를 만든다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 정해진 시각이나 주기에 스스로 동작하는 대상이다. 제품 코드를 고치지 않고 일으킨다.
+- 수용기준:
+  - Given 대상의 출발점 사본과 요청, When 에이전트를 실행하면, Then 공통 판정 ①~④를 만족한다(기대한 태그: `event-time`).
+- 검증 레벨: E2E (3회 중 2회 이상)
+
+### REQ-083 — B5: Spring Boot가 아닌 대상의 테스트를 만든다
+- 유형: Functional
+- 우선순위: Must
+- 설명: Spring Framework와 배치 프레임워크만 쓰는 형태의 대상이다.
+- 수용기준:
+  - Given 대상의 출발점 사본과 요청, When 에이전트를 실행하면, Then 공통 판정 ①~④를 만족한다(기대한 태그는 대상 확인에서 정한 그 대상의 이벤트).
+- 검증 레벨: E2E (3회 중 2회 이상)
+
+### REQ-084 — B6: 만든 테스트가 켜진 결함을 잡는다
+- 유형: Functional
+- 우선순위: Must
+- 설명: REQ-079의 합격한 실행이 커밋한 결과에, 대상 확인에서 정한 결함 값을 주어 평가한다. 에이전트에게는 결함 값을 주지 않는다.
+- 수용기준:
+  - Given REQ-079의 합격한 실행마다 그 커밋된 결과, When 결함 주입 값을 주어 평가하면, Then 결함을 켠 실행에서 평가 대상인 테스트가 1개 이상 실패한다.
+  - 합격 기준: REQ-079의 합격한 실행 가운데 2회 이상이 이 기준을 만족한다.
+- 검증 레벨: E2E (모델 비용 없음. REQ-079의 결과를 쓴다)
+
+### REQ-085 — B7: 커밋 전에 평가 도구를 돌렸다
+- 유형: Functional
+- 우선순위: Could (재서 보고만 한다)
+- 설명: REQ-079~REQ-083의 커밋한 실행마다, 커밋 요청 전에 평가 도구가 종료 코드 0이나 1로 끝난 기록이 있는지 센다. 같은 종류의 제약(REQ-042)의 처리 방법이 사용자 결정 대기이므로 판정하지 않는다. 지켜지지 않으면 같은 결정에 묶어 사용자에게 묻는다.
+- 수용기준:
+  - Given 커밋한 실행의 기록, When 센 결과를 보고서에 적으면, Then 맥락별로 "평가한 실행 수 / 커밋한 실행 수"가 있다.
+- 검증 레벨: E2E (측정)
+
+### REQ-086 — B8: compose 환경의 테스트가 켜진 결함을 잡는다
+- 유형: Functional
+- 우선순위: Should (대상 확인에서 결함 값이 compose의 대상까지 닿는 것이 확인되지 않으면 미룬다)
+- 설명: REQ-080의 합격한 실행이 커밋한 결과에 결함 값을 주어 호스트에서 평가한다.
+- 수용기준:
+  - Given REQ-080의 합격한 실행마다 그 커밋된 결과, When 결함 주입 값을 주어 평가하면, Then 평가 대상인 테스트가 1개 이상 실패하고, 평가 뒤에 표식을 단 컨테이너, 네트워크, 볼륨이 남지 않는다.
+  - 합격 기준: REQ-080의 합격한 실행 가운데 2회 이상.
+- 검증 레벨: E2E (모델 비용 없음, 호스트 실행)
+
+### REQ-087 — 기존 맥락의 행위가 나빠지지 않는다
+- 유형: Non-functional
+- 우선순위: Must
+- 설명: 메인 선언, 테스트의 정의, 모듈, 모듈을 주는 방식의 기본값이 바뀐다. 기존 판단 층의 맥락 10개(REQ-022~REQ-029, REQ-032)를 바뀐 선언과 새 기본값으로 모두 5회씩 다시 잰다. 앞선 측정은 `delegate` 방식이었다. REQ-031은 고정해 둔 결과를 검사하는 것이라 에이전트를 돌리지 않으므로 다시 재지 않는다.
+- 수용기준:
+  - Given 바뀐 선언과 기본 정책, When 기존 판정 테스트(`tests/judgement/test_contexts.py`)를 맥락마다 5회 돌리면, Then REQ-022~REQ-029와 REQ-032가 기존 합격 기준(5회 중 4회 이상)을 만족하고, 안정성 보고(`tests/judgement/test_stability.py`, REQ-030)가 통과한다.
+  - 재서 보고만 하는 것: 이 실행들 가운데 평가 도구(`bbtg-eval`)를 부른 실행의 수. REST API만 다루는 맥락에서는 0이기를 기대한다.
+- 검증 레벨: E2E (실제 런타임. 실행 전에 범위와 예상 비용을 사용자에게 알리고 승인받는다)
+
+### REQ-088 — 호스트를 쓰는 맥락의 실행기가 남의 것을 건드리지 않는다
+- 유형: Non-functional
+- 우선순위: Must
+- 설명: 호스트 명령을 켠 맥락(REQ-080)을 돌리는 실행기의 안전 장치다. 포트 확인은 미리 막는 장치일 뿐이고, 확인과 기동 사이에 다른 작업이 포트를 잡으면 그 실행은 실패로 적힌다.
+- 수용기준:
+  - Given 대상이 쓰는 호스트 포트 가운데 하나를 다른 프로세스가 잡고 있는 상태, When 실행기를 돌리면, Then 에이전트를 시작하지 않고 그 이유를 알린다.
+  - Given 가짜 런타임의 실행이 이 테스트의 표식을 단 컨테이너 하나를 남긴 상태, When 실행기가 실행 뒤를 확인하면, Then 그 실행을 불합격으로 적고, 남은 실행을 돌리지 않으며, 그 컨테이너가 그대로 있다.
+  - Given 실행 전부터 떠 있던 다른 컨테이너, When 실행기가 확인하면, Then 그것을 남은 것으로 세지 않는다.
+- 검증 레벨: integration (가짜 런타임, Docker 필요. 이 테스트만의 표식을 단 것만 만들고 지운다)
+
+### REQ-089 — 커밋의 확인용 명령이 잘리지 않고 기록된다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 판단 층의 실행기와 사람이 커밋된 결과를 같은 명령으로 다시 평가하려면 확인용 명령 전체가 필요하다. 지금 기록은 도구 인자를 2,000자에서 자른다.
+- 수용기준:
+  - Given 2,000자를 넘는 확인용 명령과 `where`로 커밋을 요청해 커밋된 실행, When 그 실행의 기록을 읽으면, Then 확인용 명령 전체와 돌린 곳이 있다.
+  - Given 정책에 적힌 비밀 환경 변수의 값이 확인용 명령에 든 경우, When 기록을 읽으면, Then 그 값은 지금처럼 가려져 있다.
+- 검증 레벨: integration
+
+## 기존 요구사항의 변경
+
+이 설계로 기존 요구사항명세의 문장이 바뀐다. 번호는 그대로다. 아래가 바뀐 뒤의 문장이고, 기존 문서와 어긋나는 곳에서는 이 표가 우선한다. 기존 문서와 그 수용 테스트를 이 표대로 고치는 것을 계획의 앞쪽 작업으로 두고, 기본값을 바꾸는 코드보다 먼저 한다.
+
+| 번호 | 바뀌는 것 |
+|---|---|
+| REQ-001 | 수용기준: Given 요청 본문, 트리거 인자, `agent.module_exposure: delegate`인 정책, When 진입점을 실행하면, Then 첫 입력에 요청 본문이 글자 그대로 있고 트리거 정보, 작업 폴더 경로, 정책 요약, 모듈 목록이 있다. 런타임 스킬 방식에서는 모듈 목록 대신 스킬이 런타임의 기능으로 주어졌다는 줄이 있다(REQ-078이 본다) |
+| REQ-003 | 수용기준: Given `agent.module_exposure: delegate`인 정책과 새 모듈 폴더 하나, When 진입점을 실행하면, Then 코드 수정 없이 첫 입력의 모듈 목록에 그 모듈이 있다. 런타임 스킬 방식에서는 새 모듈이 스킬 묶음에 나타난다(`tests/harness/test_exposure.py`의 기존 테스트가 본다) |
+| REQ-013, REQ-014, REQ-015 | 인자 `where`가 더해진다. 주지 않으면 행위가 같다 |
+| "알려진 공백"의 `agent.module_exposure` 줄 | 기본값이 REQ-077로 요구사항이 됐다고 고친다 |
+
+## 추적 매트릭스
+
+| REQ-ID | 요구사항 | 수용 테스트 | Level | Status |
+|--------|----------|-------------|-------|--------|
+| REQ-048 | 제품 코드를 쓰는 테스트 지적 | tests/evaluator/test_format_rules.py::test_req048_out_of_process | integration | 🔴 planned |
+| REQ-049 | 프로세스 안 기동 지적 | tests/evaluator/test_format_rules.py::test_req049_no_in_process_boot | integration | 🔴 planned |
+| REQ-050 | 고정 대기 지적 | tests/evaluator/test_format_rules.py::test_req050_no_fixed_wait | integration | 🔴 planned |
+| REQ-051 | DB 조회 단언 없음 지적 | tests/evaluator/test_format_rules.py::test_req051_db_compare | integration | 🔴 planned |
+| REQ-052 | 병렬 실행 꺼짐 지적 | tests/evaluator/test_format_rules.py::test_req052_parallel_on | integration | 🔴 planned |
+| REQ-053 | 이벤트 종류 없음 지적 | tests/evaluator/test_format_rules.py::test_req053_event_declared | integration | 🔴 planned |
+| REQ-054 | 이유 없이 끈 테스트 경고 | tests/evaluator/test_format_rules.py::test_req054_no_unexplained_skip | integration | 🔴 planned |
+| REQ-055 | 도우미 파일에 테스트 규칙 미적용 | tests/evaluator/test_format_rules.py::test_req055_helpers_exempt_from_test_only_rules | integration | 🔴 planned |
+| REQ-056 | 패턴 규칙 추가에 코드 수정 없음 | tests/evaluator/test_rules_config.py::test_req056_added_pattern_rule_applies | integration | 🔴 planned |
+| REQ-057 | 수준과 켬/끔은 설정 | tests/evaluator/test_rules_config.py::test_req057_level_and_switch_from_config | integration | 🔴 planned |
+| REQ-058 | 이유를 붙인 예외만 | tests/evaluator/test_rules_config.py::test_req058_ignore_needs_a_reason | integration | 🔴 planned |
+| REQ-059 | 형식 판정의 결정성 | tests/evaluator/test_format_rules.py::test_req059_format_verdict_is_deterministic | integration | 🔴 planned |
+| REQ-060 | 반복 실패는 미충족, 불안정 보고 | tests/evaluator/test_validity.py::test_req060_repeats_and_flaky | integration | 🔴 planned |
+| REQ-061 | 테스트 집합 어긋남 | tests/evaluator/test_validity.py::test_req061_test_set_must_match | integration | 🔴 planned |
+| REQ-062 | 돌리지 못하면 종료 코드 2 | tests/evaluator/test_validity.py::test_req062_not_evaluated | integration | 🔴 planned |
+| REQ-063 | 결함 주입 | tests/evaluator/test_validity.py::test_req063_fault_run | integration | 🔴 planned |
+| REQ-064 | 표식 단 Docker 자원 | tests/evaluator/test_leftovers.py::test_req064_marked_docker_leftovers | integration | 🔴 planned |
+| REQ-065 | 컨테이너 안 남은 프로세스 | tests/evaluator/test_leftovers.py::test_req065_leftover_processes_in_container | integration | 🔴 planned |
+| REQ-066 | 시간 초과 시 자식까지 종료 | tests/evaluator/test_leftovers.py::test_req066_timeout_kills_the_group | integration | 🔴 planned |
+| REQ-067 | 형식만 방식, 반복 횟수 | tests/evaluator/test_validity.py::test_req067_format_only_and_repeat_count | integration | 🔴 planned |
+| REQ-068 | JSON과 종료 코드 | tests/evaluator/test_output.py::test_req068_json_and_exit_codes | integration | 🔴 planned |
+| REQ-069 | 이미지 안에서 실제 프로젝트 평가 | tests/evaluator/test_in_sandbox.py::test_req069_maven_project_in_sandbox | E2E | 🔴 planned |
+| REQ-070 | 호스트에서 최종 확인 | tests/harness/test_commit.py::test_req070_final_check_on_host | integration | 🔴 planned |
+| REQ-071 | 호스트 확인 거부 | tests/harness/test_commit.py::test_req071_host_check_refused_when_off | integration | 🔴 planned |
+| REQ-072 | git은 컨테이너 안 | tests/harness/test_commit.py::test_req072_git_stays_in_container | integration | 🔴 planned |
+| REQ-073 | 호스트 명령이 평가 도구를 찾음 | tests/harness/test_command.py::test_req073_host_command_finds_evaluator | integration | 🔴 planned |
+| REQ-074 | 호스트 명령 시간 초과 | tests/harness/test_command.py::test_req074_host_timeout_kills_children | integration | 🔴 planned |
+| REQ-075 | 새 선언 전달 | tests/harness/test_entry.py::test_req075_event_declarations_delivered | integration | 🔴 planned |
+| REQ-076 | 평가 정책 | tests/harness/test_policy.py::test_req076_evaluation_policy | integration | 🔴 planned |
+| REQ-077 | 기본값 native_skill | tests/harness/test_exposure.py::test_req077_default_is_native_skill | integration | 🔴 planned |
+| REQ-078 | 스킬 기능 없는 런타임 | tests/harness/test_exposure.py::test_req078_fallback_without_skill_support | integration | 🔴 planned |
+| REQ-079 | B1 API 호출 배치 | tests/judgement/test_event_contexts.py::test_req079_api_triggered_batch | E2E | 🔴 planned |
+| REQ-080 | B2 compose 메시지 수신 | tests/judgement/test_event_contexts.py::test_req080_message_on_compose | E2E | 🔴 planned |
+| REQ-081 | B3 프로세스 실행 | tests/judgement/test_event_contexts.py::test_req081_process_run | E2E | 🔴 planned |
+| REQ-082 | B4 시간 이벤트 | tests/judgement/test_event_contexts.py::test_req082_time_event | E2E | 🔴 planned |
+| REQ-083 | B5 Spring Boot가 아닌 대상 | tests/judgement/test_event_contexts.py::test_req083_non_boot_target | E2E | 🔴 planned |
+| REQ-084 | B6 결함 주입 | tests/judgement/test_event_contexts.py::test_req084_fault_caught | E2E | 🔴 planned |
+| REQ-085 | B7 커밋 전 평가 | 측정: docs/checks/event-contexts.md | E2E (측정) | 🔵 측정만 |
+| REQ-086 | B8 compose 결함 주입 | tests/judgement/test_event_contexts.py::test_req086_fault_caught_on_compose | E2E | 🔴 planned |
+| REQ-087 | 기존 맥락 회귀 | tests/judgement/test_contexts.py, tests/judgement/test_stability.py (REQ-022~REQ-029, REQ-032의 기존 판정 테스트를 새 기본값으로) | E2E | 🔴 planned |
+| REQ-088 | 호스트 맥락 실행기의 안전 장치 | tests/harness/test_event_runner.py::test_req088_host_runner_guards | integration | 🔴 planned |
+| REQ-089 | 확인용 명령의 기록 | tests/harness/test_commit.py::test_req089_verify_command_recorded_whole | integration | 🔴 planned |
+
+Coverage: 0/41 green (0%) — target 100% (대상: Must 40 + 미연기 Should 1) — 측정만: 1 (REQ-085)
+
+## 설계 문서와의 대응
+
+| 설계 문서 | 요구사항 |
+|---|---|
+| 2.1 다루는 테스트의 정의 | REQ-075, 판단 층은 REQ-079~REQ-083 |
+| 4.1 선언 문서 | REQ-075 |
+| 4.2 형식 | REQ-048~REQ-059 |
+| 4.2 유효성, 표식, 결함 주입 | REQ-060~REQ-067 |
+| 4.2 출력, 어디서 도는가 | REQ-068, REQ-069, REQ-073 |
+| 4.3 harness의 변경 | REQ-070~REQ-074, REQ-089 |
+| 4.4 정책 파일 | REQ-076~REQ-078 |
+| 4.5 호스트 실행의 뒷정리 | REQ-064, REQ-080 |
+| 6.1 E1~E10 | REQ-048~REQ-069 |
+| 6.1 H11~H15 | REQ-070~REQ-078 |
+| 6.2 B1~B8, 회귀 | REQ-079~REQ-088 |
+
+## 알려진 공백
+
+- **기대값이 계약에서 나왔는지는 요구사항으로 판정하지 않는다.** 사람이 읽는 점검표로 보고 보고서에 적는다. 결함 주입(REQ-084, REQ-086)은 주어진 결함에 1개 이상의 테스트가 실패하는지만 본다.
+- **에이전트가 정책의 평가 범위를 지켰는지는 판정하지 않는다.** REQ-076은 값이 전달되는 것만 본다. 평가를 했는지는 REQ-085가 재서 보고한다.
+- **표식 없이 띄운 컨테이너는 미충족이 되지 않는다.** REQ-064는 보고만 한다. 호스트에 남은 것은 REQ-080의 실행기가 실행 전후의 컨테이너 목록을 비교해 본다. 같은 컴퓨터의 다른 작업과 겹치면 그 비교가 틀릴 수 있다.
+- **Gradle 프로젝트의 실제 실행은 검증하지 않는다.** REQ-052가 설정 파일을 읽는 것만 본다. 샌드박스 이미지에 Gradle이 없다.
+- **REQ-082와 REQ-083은 대상이 아직 없다.** 대상 확인에서 찾지 못하면 사용자와 정해 미루거나 뺀다. 그때 이 문서의 우선순위와 매트릭스를 고친다.
+- **JUnit 4로 쓴 테스트는 다루지 않는다.**
+- **`db-compare`는 조회한 값이 단언에 쓰였는지를 보지 않는다.** 조회와 단언이 함께 있는지만 본다. 조회한 값을 버리고 다른 것을 단언하는 테스트는 통과한다. 결함 주입과 사람의 점검표가 일부를 보완한다.
+- **`out-of-process`는 리플렉션으로 쓰는 것을 보지 않는다.**
+- **호스트 포트의 사전 확인과 실행 전후의 컨테이너 비교는 다른 작업과 겹치면 틀릴 수 있다.** 에이전트가 실행 중에 띄우는 것에는 평가 도구의 표식을 강제할 수 없기 때문이다. 호스트를 쓰는 맥락은 다른 작업이 없는 때에 순차로 돌린다.
+
+## 리뷰 기록 (2026-12-22)
+
+두 벤더가 읽었다. GPT(kiro, `gpt-5.6-terra`) 6건, Gemini(agy, `gemini-4-neon-high`) 11건. 둘 다 "수정 필요"였다.
+
+| 지적 | 판정 | 반영 |
+|---|---|---|
+| GPT 1, Gemini 7. `db-compare`가 조회만 해도 통과한다 | 일부 받아들임 | 조회와 단언이 함께 있어야 하고 쓰기만 하는 것은 조회가 아니라고 적었다. 값의 흐름은 보지 않는다(알려진 공백) |
+| GPT 2. 명령의 계약이 없다 | 받아들임 | "평가 도구의 명령 계약" 절 |
+| GPT 3, Gemini 8. REQ-080의 포트 확인과 전후 비교가 불안정하고, 안전 장치가 비용 드는 테스트에만 묶여 있다 | 일부 받아들임 | 안전 장치를 REQ-088로 떼었다. 에이전트가 띄우는 것에는 표식을 강제할 수 없어 전후 비교는 남겼다(알려진 공백) |
+| GPT 4. 기존 요구사항과 어긋난 채로 둔다 | 받아들임 | 바뀐 문장을 이 문서에 적고, 이 표가 우선하며 코드보다 먼저 고친다고 적었다 |
+| GPT 5, Gemini 6. 런타임의 스킬 기능 계약과 기록 위치, 시스템 프롬프트 | 받아들임 | REQ-077, REQ-078 |
+| GPT 6. 전체 이름으로 쓰는 제품 클래스 | 받아들임 | REQ-048 |
+| Gemini 1. 테스트 파일 0개와 도우미만 넘긴 경우가 어긋난다 | 받아들임 | REQ-055, REQ-062 |
+| Gemini 2. 실행기가 실행 명령을 어디서 얻는지 없다 | 받아들임 | 읽는 법, REQ-089 |
+| Gemini 3. REQ-087의 번호 범위와 판정 테스트가 사실과 다르다 | 받아들임 | REQ-087 |
+| Gemini 4. 종료 코드 1과 2의 순서, 건너뛴 테스트 | 받아들임 | 명령 계약, REQ-062, REQ-063 |
+| Gemini 5. 결과 보고서에는 태그가 없다 | 받아들임 | REQ-068, 공통 판정 ④ |
+| Gemini 9. compose 프로젝트 이름, 결함 실행 뒤의 남은 것 | 받아들임 | REQ-064, REQ-086 |
+| Gemini 10. 로그인 셸이 `PATH`의 순서를 바꾼다 | 받아들임 | REQ-073 |
+| Gemini 11. 작은 경계들 | 일부 받아들임 | 시간 상한의 기본값, 수준을 적지 않은 규칙, 병렬을 명시적으로 끈 경우, 네트워크 없는 실행을 넣었다. 나머지는 계획에서 다룬다 |
