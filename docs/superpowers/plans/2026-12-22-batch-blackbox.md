@@ -45,7 +45,8 @@
 evaluator/
   __init__.py
   cli.py              인자 해석, 종료 코드의 순서, 세 명령(format, full, rules)
-  selection.py        --files와 --base로 평가할 Java 파일을 고르고 테스트 파일과 도우미 파일로 나눈다
+  environment.py      컨테이너 안인지 알아낸다
+  selection.py        --files와 --base로 평가할 Java 파일을 고르고 테스트 파일과 도우미 파일로 나눈다 (호스트에서는 git을 일회용 컨테이너에서 돌린다)
   java_source.py      tree-sitter로 Java 파일 하나를 읽어 JavaFile을 만든다
   findings.py         Finding, 수준, 예외 주석의 적용
   config.py           규칙 설정 파일 읽기와 검증, 규칙 목록
@@ -461,7 +462,7 @@ git commit -am "feat: per-test coverage files are required; record or threshold 
 
 **Interfaces:**
 - Produces:
-  - `evaluator.leftovers.in_container() -> bool`. `/.dockerenv`가 있거나 `/proc/1/cgroup`에 `docker`나 `kubepods`가 있으면 참. 결과를 `environment.in_container`에 적는다. 호스트면 `skipped_checks`에 `"process-leftovers"`.
+  - 컨테이너 안인지는 Task 4가 만든 `evaluator.environment.in_container() -> bool`로 안다(`/.dockerenv`가 있거나 `/proc/1/cgroup`에 `docker`나 `kubepods`가 있으면 참. `--base`의 git도 이것으로 가른다). 결과를 `environment.in_container`에 적는다. 호스트면 `skipped_checks`에 `"process-leftovers"`.
   - `evaluator.leftovers.processes() -> dict[int, tuple[int, str]]`. `/proc/<pid>/stat`에서 (시작 시각, 상태). 실행 전후를 견줘, 전에 없던 (pid, 시작 시각) 가운데 상태가 `Z`가 아니고 평가 도구 자신과 그 조상이 아닌 것을 `leftovers.processes`에 넣는다. 하나라도 있으면 `unmet`이다.
   - `conftest.py`: `sandbox` 고정 설비. `docker run -d --label bbtg-eval-test=<값> -v <tmp 사본>:/work`로 컨테이너를 띄우고 `exec(command) -> (code, output)`를 준다. 끝날 때 그 라벨의 것만 지운다. `tests/evaluator/`의 `fake_runner.py`와 예제를 사본에 넣는다.
 - 예제 프로젝트(REQ-069): 모듈 둘의 Maven 프로젝트다. `app/`은 `src/main`에 `main`을 가진 클래스 하나로, 실행되면 H2 파일 DB(`AUTO_SERVER=TRUE`)의 표에 행 하나를 넣고 끝난다. `blackbox-tests/`는 `src/test`만 갖고, 테스트 둘이 `app`의 jar를 `ProcessBuilder`로 띄워 끝나기를 상한을 두고 기다린 뒤 JDBC로 조회해 단언한다(`@Tag("event-process")`, 병렬 실행 켬, 제품 클래스를 가져오지 않음, 테스트마다 다른 DB 파일). 대상 프로세스에 `-javaagent:/opt/jacoco/jacocoagent.jar=destfile=$BBTG_EVAL_COVERAGE_DIR/<클래스>#<메서드>.exec`를 붙인다. 실행 명령은 `mvn -q -B -f pom.xml verify` 하나다. 어기는 사본 둘은 테스트가 파일 하나를 고쳐 만든다(`Thread.sleep` 추가, 기대값 변경).
