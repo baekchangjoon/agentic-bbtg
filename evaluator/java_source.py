@@ -411,18 +411,23 @@ def _interfaces(node: Node) -> list[str]:
     type_list = next((child for child in clause.named_children if child.type == "type_list"), None) if clause else None
     if type_list is None:
         return []
-    return [_text(item.named_children[0] if item.type == "generic_type" and item.named_children else item)
-            for item in type_list.named_children]
+    return [_type_name(item) for item in type_list.named_children]
+
+
+def _type_name(node: Node) -> str:
+    """The name of a written type without its type annotations and type arguments."""
+    if node.type == "annotated_type" and node.named_children:
+        return _type_name(node.named_children[-1])
+    if node.type == "generic_type" and node.named_children:
+        return _text(node.named_children[0])
+    return _text(node)
 
 
 def _superclass(node: Node) -> str | None:
     clause = node.child_by_field_name("superclass")
     if clause is None or not clause.named_children:
         return None
-    type_node = clause.named_children[0]
-    if type_node.type == "generic_type":
-        type_node = type_node.named_children[0]
-    return _text(type_node)
+    return _type_name(clause.named_children[0])
 
 
 def _method(node: Node, code: bytes, resolver: _Resolver) -> Method:

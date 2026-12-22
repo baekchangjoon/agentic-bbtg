@@ -262,6 +262,55 @@ def test_req061_abstract_types_need_an_executed_class(repo, tmp_path, name, sour
     assert carried.data["runs"][0]["missing_classes"] == []
 
 
+def test_req061_unrelated_selected_class_does_not_carry_an_abstract_type(repo, tmp_path):
+    java(repo, "src/test/java/com/example/BaseIT.java", """
+        package com.example;
+
+        import org.junit.jupiter.api.Tag;
+        import org.junit.jupiter.api.Test;
+
+        @Tag("event-api")
+        abstract class BaseIT {
+            @Test
+            void places() {}
+        }
+    """)
+    # OrderIT is selected, reported and has a places() case, but does not extend BaseIT.
+    unrelated = full(repo, tmp_path, {"runs": [run()]}, "--repeats", "1")
+    assert unrelated.code == 1, unrelated.stdout
+    assert unrelated.data["runs"][0]["not_carried"] == ["com.example.BaseIT"]
+
+    # A class outside the selection that holds the method names still carries it.
+    elsewhere = run()
+    elsewhere["reports"]["target/surefire-reports/TEST-com.example.ElsewhereIT.xml"] = [
+        ["com.example.ElsewhereIT", "places()", "passed"]]
+    carried = full(repo, tmp_path, {"runs": [elsewhere]}, "--repeats", "1")
+    assert carried.code == 0, carried.stdout
+
+
+def test_req061_only_factory_and_template_methods_never_count_as_carried(repo, tmp_path):
+    java(repo, "src/test/java/com/example/FactoryIT.java", """
+        package com.example;
+
+        import java.util.stream.Stream;
+        import org.junit.jupiter.api.DynamicTest;
+        import org.junit.jupiter.api.Tag;
+        import org.junit.jupiter.api.TestFactory;
+
+        @Tag("event-api")
+        abstract class FactoryIT {
+            @TestFactory
+            Stream<DynamicTest> refunds() { return Stream.empty(); }
+        }
+    """)
+    elsewhere = run()
+    elsewhere["reports"]["target/surefire-reports/TEST-com.example.ElsewhereIT.xml"] = [
+        ["com.example.ElsewhereIT", "refunds()", "passed"], ["com.example.ElsewhereIT", "[1] first", "passed"]]
+    result = full(repo, tmp_path, {"runs": [elsewhere]}, "--repeats", "1")
+    assert result.code == 1, result.stdout
+    assert result.data["runs"][0]["not_carried"] == ["com.example.FactoryIT"]
+
+
 def test_req062_not_evaluated(repo, tmp_path):
     no_reports = full(repo, tmp_path, {"runs": [{"exit_code": 0}]}, "--repeats", "1")
     assert no_reports.code == 2, no_reports.stdout

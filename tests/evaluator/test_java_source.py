@@ -472,3 +472,30 @@ def test_unreadable_file_is_not_evaluated(tmp_path):
     assert result.data["verdict"] == "not_evaluated"
     assert "Latin1IT.java" in result.stdout
     assert "Traceback" not in result.stdout + result.stderr
+
+
+INTERFACE_LISTS = """
+    package a;
+
+    class Plain implements IIT, java.io.Serializable, Generic<String>, a.b.Qualified<Other> {}
+    class Several implements First, Second, Third {}
+    interface Wide extends Left, Right<Item>, p.Far {}
+    record Point(int x) implements Shape, Marker {}
+    enum Level implements Shape { LOW }
+    class Annotated implements @Deprecated IIT, @Nullable Generic<String>, @p.Mark(1) q.Far {}
+    class Nothing {}
+"""
+
+
+def test_declared_interfaces_are_plain_type_names(tmp_path):
+    path = java(tmp_path, "A.java", INTERFACE_LISTS)
+    interfaces = {declaration.name: declaration.interfaces for declaration in parse_java(path, tmp_path).types}
+    assert interfaces == {
+        "Plain": ["IIT", "java.io.Serializable", "Generic", "a.b.Qualified"],
+        "Several": ["First", "Second", "Third"],
+        "Wide": ["Left", "Right", "p.Far"],
+        "Point": ["Shape", "Marker"],
+        "Level": ["Shape"],
+        "Annotated": ["IIT", "Generic", "q.Far"],
+        "Nothing": [],
+    }

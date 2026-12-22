@@ -101,10 +101,21 @@ class _Targets:
     class: each must be in the report. Abstract classes and interfaces report their methods under the
     concrete subclass, and @TestFactory / @TestTemplate cases carry other names: those are checked by
     class only."""
-    uncarried: dict[str, set[str]]
+    uncarried: dict[str, _Uncarried]
     """Abstract classes and interfaces with test methods that no selected concrete class extends or
-    implements, by binary name, with their test method names: each run's report must hold all those
-    names under one class, or nothing ran them."""
+    implements, by binary name: each run's report must hold all their required method names under
+    one eligible class, or nothing ran them."""
+
+
+@dataclass(frozen=True)
+class _Uncarried:
+    method_names: frozenset[str]
+    """Names of the @Test, @ParameterizedTest and @RepeatedTest methods. Empty: only a selected concrete
+    subclass can carry the type, so it never counts as carried."""
+    selected_classes: frozenset[str]
+    """Binary names of every selected type; one of them is eligible only if it inherits from the type."""
+    inheritors: frozenset[str]
+    """Binary names of the selected types that inherit from the type."""
 
 
 def _targets(selection: Selection) -> _Targets:
@@ -128,7 +139,13 @@ def _targets(selection: Selection) -> _Targets:
     expected_tests = {f"{declaration.binary_name}#{method.name}" for declaration in concrete
                       for method in declaration.methods
                       if method.is_test and METHOD_MARKERS.intersection(method.annotations)}
-    uncarried = {declaration.binary_name: {method.name for method in declaration.methods if method.is_test}
+    selected = frozenset(declaration.binary_name for declaration in declarations)
+    uncarried = {declaration.binary_name: _Uncarried(
+                     frozenset(method.name for method in declaration.methods
+                               if method.is_test and METHOD_MARKERS.intersection(method.annotations)),
+                     selected,
+                     frozenset(other.binary_name for other in declarations
+                               if declaration.name in _ancestors(other.name, parents)))
                  for declaration in declarations
                  if id(declaration) not in concrete_ids and declaration.name in with_tests
                  and declaration.name not in carried}
@@ -197,8 +214,8 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
     methods_by_class: dict[str, set[str]] = {}
     for case in cases:
         methods_by_class.setdefault(case.class_name, set()).add(case.method)
-    not_carried = sorted(name for name, methods in targets.uncarried.items()
-                         if not any(methods <= reported for reported in methods_by_class.values()))
+    not_carried = sorted(name for name, type_info in targets.uncarried.items()
+                         if not _carried_by_report(type_info, methods_by_class))
     record.update(tests=len(target_names), skipped=len(target_names - executed),
                   failed=sorted(failed & target_names), failed_outside=sorted(failed - target_names),
                   missing_classes=sorted((targets.expected_classes - present_classes) | set(not_carried)),
@@ -208,6 +225,14 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
         not_evaluated.append(f"{label}: 평가 대상인 테스트 가운데 실행된 것이 0개다 "
                              f"(이번 실행의 결과 보고서 {len(paths)}개, {_ending(outcome, timeout_s)})")
     return _Run(record, executed, failed, _unmet(label, kind, record, outcome, timeout_s), not_evaluated)
+
+
+def _carried_by_report(type_info: _Uncarried, methods_by_class: dict[str, set[str]]) -> bool:
+    """One reported class holds every required method name and is not a selected class unrelated to the type."""
+    if not type_info.method_names:
+        return False
+    return any(type_info.method_names <= reported for class_name, reported in methods_by_class.items()
+               if class_name not in type_info.selected_classes or class_name in type_info.inheritors)
 
 
 def _unmet(label: str, kind: str, record: dict, outcome, timeout_s: float) -> list[str]:
