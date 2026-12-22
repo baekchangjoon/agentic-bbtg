@@ -1,0 +1,144 @@
+"""만들어진 테스트를 모델 없이 다시 확인한다.
+
+대상마다 에이전트가 커밋한 결과를 새로 받아, 새 컨테이너에서 에이전트가 알려 준 확인 명령을 돌린다.
+  1. 그대로 두 번 돌린다. 둘 다 통과해야 한다.
+  2. 서비스 코드에 결함을 하나씩 넣고 돌린다. 테스트가 실패해야 결함을 잡은 것이다.
+실행마다 컨테이너를 새로 띄운다. 떠 있는 서비스를 다시 쓰는 실행 스크립트가 있어, 한 컨테이너에서
+이어 돌리면 결함을 넣기 전의 서비스로 테스트하게 되기 때문이다. 빌드 도구의 내려받기 캐시만 볼륨으로 나눠 쓴다.
+
+사용법: uv run python eval/verify_results.py [대상 이름 ...]
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+WORK = Path(__file__).resolve().parent / "work"
+LABEL = "bbtg-eval-verify"
+VOLUMES = {"bbtg-eval-m2": "/root/.m2", "bbtg-eval-gradle": "/root/.gradle"}
+GIT = ["git", "-c", "core.hooksPath=/dev/null"]
+
+# 대상별: 확인 명령과 넣을 결함. 결함은 (이름, 파일, 원래 글, 바꾼 글)이고 원래 글의 첫 번째 것만 바꾼다.
+PETCLINIC_DEFECTS = [
+        ("숙박일 상한 30을 31로", "src/main/java/org/springframework/samples/petclinic/boarding/ReservationService.java",
+         "req.nights() < 1 || req.nights() > 30", "req.nights() < 1 || req.nights() > 31"),
+        ("VIP 포인트 경계 (< 500 을 <= 500 으로)", "src/main/java/org/springframework/samples/petclinic/boarding/ReservationService.java",
+         "req.loyaltyPoints() < 500", "req.loyaltyPoints() <= 500"),
+        ("방 정원 경계 (>= 를 > 로)", "src/main/java/org/springframework/samples/petclinic/boarding/ReservationService.java",
+         "ReservationStatus.CONFIRMED) >= ROOM_CAPACITY", "ReservationStatus.CONFIRMED) > ROOM_CAPACITY"),
+        ("생성 응답 201을 200으로", "src/main/java/org/springframework/samples/petclinic/boarding/ReservationRestController.java",
+         "ResponseEntity.status(HttpStatus.CREATED)", "ResponseEntity.status(HttpStatus.OK)"),
+        ("프로모션 코드 WELCOME10을 WELCOME20으로", "src/main/java/org/springframework/samples/petclinic/boarding/ReservationService.java",
+         '"WELCOME10".equals(req.promoCode())', '"WELCOME20".equals(req.promoCode())'),
+]
+TARGETS = {
+    "error-envelope-service": ("cd /work && ./run-blackbox.sh", [
+        ("없는 항목의 오류 코드 404를 500으로", "src/main/java/io/graphrag/sample/envelope/ItemController.java",
+         'new BizException("404", "Item not found: " + id)', 'new BizException("500", "Item not found: " + id)'),
+        ("가격에 1을 더함", "src/main/java/io/graphrag/sample/envelope/ItemController.java",
+         "return p.amount();", "return p.amount() + 1;"),
+        ("상류의 오류 상세를 버림", "src/main/java/io/graphrag/sample/envelope/ItemController.java",
+         'p.errorDetail() == null ? "" : p.errorDetail()', '""'),
+    ]),
+    "gateway-service": ("cd /work && ./gradlew test --no-daemon -q", [
+        ("응답 헤더 값 forwarded를 proxied로", "src/main/resources/application.yml",
+         "AddResponseHeader=X-Downstream, forwarded", "AddResponseHeader=X-Downstream, proxied"),
+        ("경로 조건을 한 단계까지만 (/** 를 /* 로)", "src/main/resources/application.yml",
+         "Path=/api/v1/orders/**", "Path=/api/v1/orders/*"),
+        ("downstream의 상태 코드를 200으로 덮음", "src/main/resources/application.yml",
+         "                - AddResponseHeader=X-Downstream, forwarded",
+         "                - AddResponseHeader=X-Downstream, forwarded\n                - SetStatus=200"),
+    ]),
+    "legacy-tram": ("bash /work/api-tests/run-tests.sh", [
+        ("응답 상태 202를 200으로", "order-web/src/main/java/sample/order/OrderController.java",
+         "ResponseEntity.accepted()", "ResponseEntity.ok()"),
+        ("reservation에 보내는 금액에 1을 더함", "order-web/src/main/java/sample/order/OrderController.java",
+         'req.put("amount", amount);', 'req.put("amount", amount + 1);'),
+        ("트랜잭션을 없앰 (reservation 실패 때 주문이 남음)", "order-web/src/main/java/sample/order/OrderController.java",
+         "    @Transactional\n", ""),
+    ]),
+    "order-service": ("cd /work && ./scripts/run-bb-tests.sh", [
+        ("금액 0을 받아들임 (<= 0 을 < 0 으로)", "src/main/java/io/graphrag/sample/orders/OrderController.java",
+         "request.amount() <= 0", "request.amount() < 0"),
+        ("재고와 금액이 같으면 거절 (< 를 <= 로)", "src/main/java/io/graphrag/sample/orders/OrderController.java",
+         "stock.available() < request.amount()", "stock.available() <= request.amount()"),
+        ("새 주문의 상태 PENDING을 CREATED로", "src/main/java/io/graphrag/sample/orders/OrderController.java",
+         'request.type(), "PENDING")', 'request.type(), "CREATED")'),
+        ("없는 사용자에 404 대신 400", "src/main/java/io/graphrag/sample/orders/OrderController.java",
+         'HttpStatus.NOT_FOUND, "user not found"', 'HttpStatus.BAD_REQUEST, "user not found"'),
+    ]),
+    "spring-petclinic": ("cd /work && bash src/test/blackbox/run-blackbox.sh", PETCLINIC_DEFECTS),
+    # petclinic의 빌드는 저장소의 모든 파일에서 http:// 주소를 금지한다(nohttp 검사). 커밋된 판단 기록
+    # (.bbtg/decisions)에 그런 주소가 들어 있어 커밋된 상태 그대로는 빌드가 실패한다. 테스트 자체를 보려고
+    # 그 폴더를 지우고 돌리는 변형이다.
+    "spring-petclinic-without-traces": ("cd /work && rm -rf .bbtg/decisions && bash src/test/blackbox/run-blackbox.sh",
+                                        PETCLINIC_DEFECTS),
+}
+REPO_OF = {"spring-petclinic-without-traces": "spring-petclinic"}
+COUNTS = [re.compile(r"Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)"),
+          re.compile(r"(\d+) tests? completed, (\d+) failed")]
+
+
+def docker(*args: str, timeout: int | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
+
+
+def run_once(target: str, name: str, command: str, change: tuple | None) -> dict:
+    """One fresh clone, one fresh container, one run of the check command."""
+    folder = WORK / "verify" / target / name
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run([*GIT, "clone", "-q", str(WORK / "runs" / REPO_OF.get(target, target) / "01" / "repo"), str(folder)], check=True)
+    shutil.rmtree(folder / ".codegraph", ignore_errors=True)
+    if change:
+        _, path, old, new = change
+        text = (folder / path).read_text(encoding="utf-8")
+        if old not in text:
+            return {"run": name, "error": f"the text to change is not in {path}"}
+        (folder / path).write_text(text.replace(old, new, 1), encoding="utf-8")
+    container = f"bbtg-eval-verify-{target}-{name}-{int(time.time())}"
+    mounts = [arg for volume, path in VOLUMES.items() for arg in ("-v", f"{volume}:{path}")]
+    started = time.time()
+    try:
+        done = docker("run", "--rm", "--name", container, "--label", f"{LABEL}=1", *mounts,
+                      "-v", f"{folder}:/work", "-w", "/work", "bbtg-sandbox:local", "bash", "-lc", command,
+                      timeout=1500)
+        code, output = done.returncode, done.stdout + done.stderr
+    except subprocess.TimeoutExpired:
+        docker("rm", "-f", container)
+        code, output = None, "timed out"
+    (folder.parent / f"{name}.log").write_text(output, encoding="utf-8")
+    counts = [match.groups() for pattern in COUNTS for match in pattern.finditer(output)]
+    shutil.rmtree(folder, ignore_errors=True)   # the log is kept, the build output is not
+    return {"run": name, "change": change[0] if change else None, "exit": code,
+            "seconds": round(time.time() - started), "counts": counts[-3:]}
+
+
+def main() -> None:
+    names = sys.argv[1:] or list(TARGETS)
+    for volume in VOLUMES:
+        docker("volume", "create", "--label", f"{LABEL}=1", volume)
+    try:
+        for target in names:
+            command, changes = TARGETS[target]
+            rows = [run_once(target, f"clean-{n}", command, None) for n in (1, 2)]
+            rows += [run_once(target, f"defect-{n}", command, change) for n, change in enumerate(changes, 1)]
+            (WORK / "verify" / target / "result.json").write_text(json.dumps(rows, ensure_ascii=False, indent=2))
+            for row in rows:
+                print(target, json.dumps(row, ensure_ascii=False), flush=True)
+    finally:
+        left = docker("ps", "-aq", "--filter", f"label={LABEL}").stdout.split()
+        if left:
+            docker("rm", "-f", *left)
+        for volume in VOLUMES:
+            docker("volume", "rm", volume)
+
+
+if __name__ == "__main__":
+    main()
