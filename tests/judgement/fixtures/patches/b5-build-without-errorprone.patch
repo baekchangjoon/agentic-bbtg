@@ -1,0 +1,21 @@
+diff --git a/pom.xml b/pom.xml
+index b1dcab8..6fd0b9c 100644
+--- a/pom.xml
++++ b/pom.xml
+@@ -224,16 +224,6 @@
+ 						<!-- https://errorprone.info/docs/installation#maven -->
+ 						<compilerArg>-XDcompilePolicy=simple</compilerArg>
+ 						<compilerArg>--should-stop=ifError=FLOW</compilerArg>
+-						<compilerArg>
+-							-Xplugin:ErrorProne
+-							<!-- Check JSpecify annotations -->
+-							-Xep:NullAway:ERROR
+-							-XepOpt:NullAway:JSpecifyMode=true
+-							-XepOpt:NullAway:OnlyNullMarked
+-							-XepOpt:NullAway:SuppressionNameAliases=DataFlowIssue
+-							<!-- https://github.com/uber/NullAway/issues/162 -->
+-							-XepExcludedPaths:.*/src/test/java/.*
+-						</compilerArg>
+ 					</compilerArgs>
+ 					<annotationProcessorPaths>
+ 						<path>

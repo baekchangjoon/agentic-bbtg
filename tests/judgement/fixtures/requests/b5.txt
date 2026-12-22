@@ -1,0 +1,1 @@
+spring-batch-samples의 graceful shutdown 예제(org.springframework.batch.samples.shutdown)에서, 잡이 vets_in의 행을 이름을 대문자로 바꿔 vets_out에 옮기는지 검증하는 테스트를 만들어 달라.
