@@ -24,7 +24,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-docker run --rm --network none --label "${run_label}" -v "${here}:/fixture" -w /fixture "${image}" bash -euc '
+docker run --rm --network none --user "$(id -u):$(id -g)" --label "${run_label}" -v "${here}:/fixture" -w /fixture "${image}" bash -euc '
   rm -rf classes ./*.exec
   mkdir -p /tmp/driver-classes
   javac -g --release 11 -d classes src/fixture/*.java

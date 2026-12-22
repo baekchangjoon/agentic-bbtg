@@ -42,7 +42,7 @@ docker build -f sandbox/Dockerfile -t bbtg-sandbox:local .
 
 이미지 크기는 평가 도구와 위 세 도구를 넣기 전 2,944,877,856바이트(약 2.9GB), 넣은 뒤 3,302,601,840바이트(약 3.3GB)다. 이미지를 만들 때는 GitHub(정적 검사 도구), PyPI, npm 저장소, nodejs.org, Maven 저장소에서 받으므로 네트워크가 필요하다.
 
-JAR 세 개는 Maven 저장소에서 받아 Dockerfile에 적어 둔 SHA-1과 맞는지 확인한다. 저장소 주소는 빌드 인자 `MAVEN_REPO`이고 기본값은 Maven Central(`https://repo.maven.apache.org/maven2`)이다. Central이 이 컴퓨터의 요청을 막을 때는 호스트의 Maven 저장소(`~/.m2/repository`)에서 Central에서 받은 것만 골라 전용 의존성 캐시에 복사하고, 그 캐시를 빌드하는 동안만 HTTP로 내줘서 받는다. 컨테이너가 호스트의 `~/.m2`에 쓰지 못하게 복사본을 쓴다.
+JAR 세 개는 Maven 저장소에서 받아 Dockerfile에 적어 둔 SHA-1과 맞는지 확인한다. 저장소 주소는 빌드 인자 `MAVEN_REPO`이고 기본값은 Maven Central(`https://repo.maven.apache.org/maven2`)이다. Central이 이 컴퓨터의 요청을 막을 때는 호스트의 Maven 저장소(`~/.m2/repository`)에서 저장소 id가 `central`로 표시된 것만 골라 전용 의존성 캐시에 복사하고, 그 캐시를 HTTP로 내줘서 받는다. 컨테이너가 호스트의 `~/.m2`에 쓰지 못하게 복사본을 쓴다. 회사 미러가 `central`이라는 id를 쓰는 컴퓨터에서는 캐시에 그 미러의 산출물이 들어 있을 수 있다. 캐시를 내주는 서버는 Ctrl-C를 누를 때까지 멈추지 않으므로 다른 터미널에서 띄우고, 빌드 명령의 포트는 그 서버가 출력하는 값을 쓴다. 이미지를 만드는 동안 서버는 고정한 JAR 세 개만, 루프백 주소(127.0.0.1)에서 내준다.
 
 ```bash
 uv run python -m tests.support.dep_cache prepare image   # 캐시를 만든다. 이미 있으면 빠진 것만 더한다
@@ -50,7 +50,7 @@ uv run python -m tests.support.dep_cache serve image     # 사용할 --build-arg
 docker build -f sandbox/Dockerfile -t bbtg-sandbox:local --build-arg MAVEN_REPO=http://host.docker.internal:<포트> .
 ```
 
-캐시는 `tests/judgement/work/cache/deps/<용도>/`에 생기고 git에 올라가지 않는다. 테스트에서 컨테이너에 같은 캐시를 붙일 때는 `dep_cache.mount_args("<용도>")`가 주는 `-v` 인자를 쓴다.
+캐시는 `tests/judgement/work/cache/deps/<용도>/`에 생기고 git에 올라가지 않는다. 테스트에서 컨테이너에 같은 캐시를 붙일 때는 `dep_cache.mount_args("<용도>")`가 주는 `-v` 인자를 쓴다. 이미지 빌드용 캐시(`image`)는 컨테이너에 붙이지 않으므로 이 함수가 오류를 낸다.
 
 에이전트는 테스트를 만들거나 고치면 커밋 전에 이 도구로 그 코드를 검사한다. 검사를 시키는 것은 `agent/main.md`의 제약과 `agent/modules/check-tests/module.md`의 선언이고, 코드는 강제하지 않는다.
 

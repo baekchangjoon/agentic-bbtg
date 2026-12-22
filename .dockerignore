@@ -5,3 +5,6 @@ tests/judgement/work
 .bbtg-eval
 docs
 **/__pycache__
+.superpowers
+.codegraph
+.pytest_cache

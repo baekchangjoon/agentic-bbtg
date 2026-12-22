@@ -85,9 +85,15 @@ def test_purpose_is_validated(purpose, source):
 
 
 def test_mount_args_exist_only_when_the_cache_does(source, cache_root):
-    assert dep_cache.mount_args("image") == []
+    assert dep_cache.mount_args("evaluator") == []
+    dep_cache.prepare("evaluator", source)
+    assert dep_cache.mount_args("evaluator") == ["-v", f"{(cache_root / 'evaluator').resolve()}/m2:/root/.m2"]
+
+
+def test_the_image_cache_is_never_mounted(source, cache_root):
     dep_cache.prepare("image", source)
-    assert dep_cache.mount_args("image") == ["-v", f"{(cache_root / 'image').resolve()}/m2:/root/.m2"]
+    with pytest.raises(ValueError):
+        dep_cache.mount_args("image")
 
 
 def test_serve_answers_a_get_for_a_copied_file_and_stops_afterwards(source, cache_root):
@@ -114,3 +120,106 @@ def test_serve_stops_when_the_block_fails(source, cache_root):
             raise RuntimeError("build failed")
     with pytest.raises(OSError):
         socket.create_connection(("127.0.0.1", port), timeout=2)
+
+
+def fetch_status(url: str) -> int:
+    try:
+        return urllib.request.urlopen(url, timeout=5).status
+    except urllib.error.HTTPError as error:
+        return error.code
+
+
+def test_serve_with_an_allow_list_answers_only_the_listed_files(source, cache_root):
+    dep_cache.prepare("image", source)
+    listed = "org/example/lib/1.0/lib-1.0.jar"
+    with dep_cache.serve("image", only=[listed]) as port:
+        base = f"http://127.0.0.1:{port}/"
+        assert fetch_status(base + listed) == 200
+        assert fetch_status(base + "org/example/lib/1.0/lib-1.0.pom") == 404
+        assert fetch_status(base + "org/example/lib/1.0/") == 404
+        assert fetch_status(base) == 404
+        assert fetch_status(base + "org/example/lib/1.0/../1.0/lib-1.0.pom") == 404
+
+
+def test_serve_without_an_allow_list_still_lists_no_directories(source, cache_root):
+    dep_cache.prepare("image", source)
+    with dep_cache.serve("image") as port:
+        assert fetch_status(f"http://127.0.0.1:{port}/org/example/lib/1.0/") == 404
+        assert fetch_status(f"http://127.0.0.1:{port}/org/example/lib/1.0/lib-1.0.pom") == 200
+
+
+def test_serve_never_follows_a_symlink_out_of_the_cache(source, cache_root, tmp_path):
+    repository = dep_cache.prepare("image", source)
+    secret = tmp_path / "secret.txt"
+    secret.write_text("outside the cache")
+    (repository / "linked-file.txt").symlink_to(secret)
+    (repository / "linked-folder").symlink_to(tmp_path)
+    with dep_cache.serve("image") as port:
+        assert fetch_status(f"http://127.0.0.1:{port}/linked-file.txt") == 404
+        assert fetch_status(f"http://127.0.0.1:{port}/linked-folder/secret.txt") == 404
+
+
+def non_loopback_address() -> str | None:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))
+            address = probe.getsockname()[0]
+    except OSError:
+        return None
+    return None if address.startswith("127.") else address
+
+
+def test_serve_listens_on_the_loopback_address_only(source, cache_root):
+    address = non_loopback_address()
+    if address is None:
+        pytest.skip("no non-loopback address on this machine")
+    dep_cache.prepare("image", source)
+    with dep_cache.serve("image") as port:
+        assert fetch_status(f"http://127.0.0.1:{port}/org/example/lib/1.0/lib-1.0.jar") == 200
+        with pytest.raises(OSError):
+            socket.create_connection((address, port), timeout=2)
+
+
+def test_prepare_refuses_to_write_through_a_symlinked_destination(source, cache_root, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (cache_root).mkdir()
+    (cache_root / "image").symlink_to(outside)
+    with pytest.raises(ValueError, match="image"):
+        dep_cache.prepare("image", source)
+    assert list(outside.iterdir()) == []
+
+
+def test_prepare_refuses_a_symlinked_folder_below_the_repository(source, cache_root, tmp_path):
+    repository = dep_cache.prepare("image", source)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (repository / "org/example/lib/1.0/lib-1.0.pom").unlink()
+    (repository / "org/example/lib/1.0").rename(repository / "org/example/lib/moved")
+    (repository / "org/example/lib/1.0").symlink_to(outside)
+    with pytest.raises(ValueError, match="1.0"):
+        dep_cache.prepare("image", source)
+    assert list(outside.iterdir()) == []
+
+
+def test_symlinked_source_entries_are_skipped(source, cache_root, tmp_path):
+    real = make_version(tmp_path / "elsewhere", "org/example/real/1.0", "real-1.0.jar>central=\n", "real-1.0")
+    (source / "org/example/linked").mkdir(parents=True)
+    (source / "org/example/linked/1.0").symlink_to(real)
+    other = make_version(source, "org/example/withlink/1.0", "withlink-1.0.jar>central=\n", "withlink-1.0")
+    (other / "withlink-1.0.pom").unlink()
+    (other / "withlink-1.0.pom").symlink_to(real / "real-1.0.pom")
+    repository = dep_cache.prepare("image", source)
+    assert not (repository / "org/example/linked").exists()
+    assert (repository / "org/example/withlink/1.0/withlink-1.0.jar").is_file()
+    assert not (repository / "org/example/withlink/1.0/withlink-1.0.pom").exists()
+
+
+def test_only_the_repository_id_central_counts_as_central(tmp_path, cache_root):
+    root = tmp_path / "host-m2"
+    make_version(root, "org/example/near/1.0", "near-1.0.jar>central-mirror=\nnear-1.0.pom>central=\n", "near-1.0")
+    make_version(root, "org/example/commented/1.0", "# central=\ncommented-1.0.jar>central=\ncommented-1.0.pom>central=\n",
+                 "commented-1.0")
+    repository = dep_cache.prepare("image", root)
+    assert not (repository / "org/example/near").exists()
+    assert (repository / "org/example/commented/1.0/commented-1.0.jar").is_file()

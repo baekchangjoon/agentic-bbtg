@@ -80,7 +80,12 @@ ARG TREE_SITTER_JAVA_VERSION=0.23.5
 RUN /opt/semgrep/bin/pip install --no-cache-dir "pyyaml==${PYYAML_VERSION}" \
       "tree-sitter==${TREE_SITTER_VERSION}" "tree-sitter-java==${TREE_SITTER_JAVA_VERSION}"
 COPY evaluator/ /opt/bbtg-eval/evaluator/
-RUN printf '#!/bin/sh\nPYTHONPATH=/opt/bbtg-eval exec /opt/semgrep/bin/python -m evaluator.cli "$@"\n' > /usr/local/bin/bbtg-eval \
+# 평가할 저장소가 평가 도구나 그 라이브러리를 대신하지 못하게 한다. -P는 현재 폴더(평가할 저장소)를
+# sys.path에 넣지 않고, 파이썬의 동작을 바꾸는 환경 변수는 물려받지 않는다.
+RUN printf '%s\n' '#!/bin/sh' \
+      'exec env -u PYTHONSTARTUP -u PYTHONHOME -u PYTHONUSERBASE -u PYTHONINSPECT \' \
+      '  PYTHONPATH=/opt/bbtg-eval PYTHONSAFEPATH=1 /opt/semgrep/bin/python -P -m evaluator.cli "$@"' \
+      > /usr/local/bin/bbtg-eval \
     && chmod +x /usr/local/bin/bbtg-eval
 ENV BBTG_SANDBOX=1
 

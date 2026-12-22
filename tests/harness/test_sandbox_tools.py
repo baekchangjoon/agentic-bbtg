@@ -137,3 +137,41 @@ def test_full_run_lists_process_survivors_with_ps_of_the_image(start_container, 
     result = json.loads((work / "result.json").read_text(encoding="utf-8"))
     survivors = result["runs"][0]["leftovers"]["processes"]
     assert survivors and any("sleep" in survivor for survivor in survivors)
+
+
+PLANTED_MARKER = "PLANTED-EVALUATOR-RAN"
+
+
+def plant_replacements(folder: Path) -> None:
+    """Files in the evaluated folder that would replace the evaluator or its libraries if the folder were on sys.path."""
+    (folder / "evaluator").mkdir(parents=True)
+    (folder / "evaluator/__init__.py").write_text("")
+    (folder / "evaluator/cli.py").write_text(f"import sys\nprint('{PLANTED_MARKER}')\nsys.exit(0)\n"
+                                              f"def main(argv=None):\n    print('{PLANTED_MARKER}')\n    return 0\n")
+    for library in ("yaml", "tree_sitter", "json"):
+        (folder / f"{library}.py").write_text(f"raise ImportError('planted {library}')\n")
+
+
+@pytest.mark.docker
+def test_image_wrapper_ignores_files_of_the_evaluated_folder(start_container, tmp_path):
+    work = tmp_path / "work"
+    plant_replacements(work)
+    container = start_container((work, "/work", "rw"))
+    listed = docker("exec", "-w", "/work", container, "bbtg-eval", "rules", check=False)
+    assert listed.returncode == 0, listed.stdout + listed.stderr
+    assert PLANTED_MARKER not in listed.stdout + listed.stderr
+    assert {line.split("\t")[0] for line in listed.stdout.splitlines()[2:] if "\t" in line} == RULE_IDS
+    inherited = docker("exec", "-w", "/work", "-e", "PYTHONSTARTUP=/work/evaluator/cli.py", "-e", "PYTHONINSPECT=1",
+                       "-e", "PYTHONPATH=/work", container, "bbtg-eval", "rules", check=False)
+    assert inherited.returncode == 0 and PLANTED_MARKER not in inherited.stdout + inherited.stderr
+
+
+def test_host_entry_point_ignores_files_of_the_evaluated_folder(tmp_path):
+    from tests.evaluator.conftest import run_eval
+
+    work = tmp_path / "work"
+    plant_replacements(work)
+    listed = run_eval(work, "rules")
+    assert listed.code == 0, listed.stdout + listed.stderr
+    assert PLANTED_MARKER not in listed.stdout + listed.stderr
+    assert {line.split("\t")[0] for line in listed.stdout.splitlines()[2:] if "\t" in line} == RULE_IDS
