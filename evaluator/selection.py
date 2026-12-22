@@ -13,22 +13,31 @@ from evaluator.environment import in_sandbox
 from evaluator.java_source import JavaFile, SourceError, parse_java
 
 PRODUCTION_CODE = "src/main/"
-SAFE_GIT_OPTIONS = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
+# Replace refs (`refs/replace/`) would let the repository swap the base commit's tree; both the
+# option and the variable turn them off. Grafts only change parent lists, never a commit's tree,
+# so they cannot change what `ls-tree <base>` reads.
+SAFE_GIT_OPTIONS = ("--no-replace-objects", "-c", "core.fsmonitor=false",
+                    "-c", "core.hooksPath=/dev/null")
 GIT_ENVIRONMENT = {"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat",
-                   "GIT_NO_LAZY_FETCH": "1"}
+                   "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"}
 DEFAULT_SANDBOX_IMAGE = "bbtg-sandbox:local"
 TOOL_LABEL = "bbtg-eval-tool"
 GIT_TIMEOUT_SECONDS = 300
 DOCKER_FAILURES = (125, 126, 127)
 """Exit statuses of `docker run` (or `sh`) meaning the command itself could not run."""
 NO_SUCH_COMMIT = 3
+NOT_A_REPOSITORY = 5
+UNMOUNTABLE_CHARACTERS = (",", '"', "\n", "\r")
+"""Characters that break the CSV value of `docker run --mount`."""
 # Reads what a `--base` selection needs from git in one shell, so that one container serves it.
 # Usage: sh -c BASE_FACTS_SCRIPT sh <base> <git options>... The base and the options are positional
 # arguments only, never part of the script text. None of these commands applies repository filters.
+# Exit 5: git cannot open the repository; exit 3: it has no such commit.
 # Output, NUL-separated: the commit id; `ls-tree -r -z` entries; one empty entry; `ls-files -z`
 # entries (tracked files and untracked files that are not ignored). Entries are never empty.
 BASE_FACTS_SCRIPT = (
     'base="$1"; shift; '
+    'git "$@" rev-parse --git-dir >/dev/null || exit 5; '
     'commit=$(git "$@" rev-parse --verify --quiet --end-of-options "$base^{commit}") || exit 3; '
     "printf '%s\\0' \"$commit\"; "
     'git "$@" ls-tree -r -z "$commit" || exit 4; '
@@ -99,27 +108,74 @@ def _by_patterns(cwd: Path, patterns: list[str]) -> list[str]:
 def _by_base(cwd: Path, base: str) -> list[str]:
     """Java files whose raw bytes differ from the base commit's, or that it does not have."""
     completed = _base_facts(cwd, base)
+    git_error = " ".join(completed.stderr.split())
+    if completed.returncode == NOT_A_REPOSITORY:
+        raise SelectionError(f"git 저장소로 열 수 없어 --base를 쓸 수 없다: {cwd}: {git_error}. "
+                             "--files <경로나 패턴>...은 된다")
     if completed.returncode == NO_SUCH_COMMIT:
         raise SelectionError(f"없는 커밋: {base}")
     if completed.returncode != 0:
-        raise SelectionError(f"git으로 기준 커밋을 읽지 못했다: {cwd}: {' '.join(completed.stderr.split())}")
-    commit, *entries = completed.stdout.split("\0")
-    separator = entries.index("")
-    base_blobs = {}
-    for entry in entries[:separator]:
-        meta, _, path = entry.partition("\t")
-        _mode, kind, object_id = meta.split(" ")
-        if kind == "blob":
-            base_blobs[path] = object_id
+        raise SelectionError(f"git으로 기준 커밋을 읽지 못했다: {cwd}: {git_error}")
+    commit, base_blobs, listed = parse_base_facts(completed.stdout)
     root = cwd.resolve()
     chosen = []
-    for path in sorted({entry for entry in entries[separator + 1:] if entry}):
-        if not path.endswith(".java") or PRODUCTION_CODE in path or not os.path.lexists(root / path):
+    # A base path is compared even when the index no longer lists it and .gitignore hides it.
+    for path in sorted(set(base_blobs) | listed):
+        if PRODUCTION_CODE in path:
+            continue
+        if _is_real_directory(root / path):
+            _refuse_java_in_nested_repository(root, path)
+            continue
+        if not path.endswith(".java") or not os.path.lexists(root / path):
             continue
         _contained(root, path)
         if base_blobs.get(path) != _blob_id(root / path, sha256=len(commit) == SHA256_HEX_LENGTH):
             chosen.append(path)
     return chosen
+
+
+def parse_base_facts(output: str) -> tuple[str, dict[str, str], set[str]]:
+    """The commit id, the base tree's blob ids by path, and the paths `ls-files` listed."""
+    try:
+        commit, *entries = output.split("\0")
+        separator = entries.index("")
+        base_blobs = {}
+        for entry in entries[:separator]:
+            meta, tab, path = entry.partition("\t")
+            _mode, kind, object_id = meta.split(" ")
+            if not commit or not tab or not path:
+                raise ValueError(entry)
+            if kind == "blob":
+                base_blobs[path] = object_id
+    except ValueError as error:
+        raise SelectionError(f"git의 출력을 읽을 수 없다: {error}") from error
+    return commit, base_blobs, {entry for entry in entries[separator + 1:] if entry}
+
+
+def _is_real_directory(path: Path) -> bool:
+    return path.is_dir() and not path.is_symlink()
+
+
+def _refuse_java_in_nested_repository(root: Path, path: str) -> None:
+    """Refuses a nested git repository that holds Java files: git does not list files inside it.
+
+    Without `--directory`, `ls-files --others` expands a wholly untracked plain directory into
+    its files (so their `.java` files are compared as usual) and reports a directory entry
+    (`dir/`) only for a nested repository, which it does not enter. A nested repository that was
+    added to the index is listed as one gitlink path without the slash. Both arrive here as
+    directories; only one that is a git repository (has `.git`) and holds a `*.java` file, found
+    on the host without following links, is refused.
+    """
+    directory = (root / path).resolve()
+    if not directory.is_relative_to(root):
+        raise SelectionError(f"작업 폴더 안의 폴더가 아니라 평가하지 않는다: {path}")
+    if not os.path.lexists(directory / ".git"):
+        return
+    for _folder, subfolders, names in os.walk(directory, followlinks=False):
+        subfolders[:] = [name for name in subfolders if name != ".git"]
+        if any(name.endswith(".java") for name in names):
+            raise SelectionError(f"안쪽 git 저장소의 파일은 --base로 고를 수 없다: {path.rstrip('/')}. "
+                                 "--files <경로나 패턴>...으로 그 파일을 넘기면 된다")
 
 
 def _blob_id(path: Path, sha256: bool) -> str:
@@ -159,8 +215,12 @@ def _base_facts_in_throwaway_container(cwd: Path, base: str) -> subprocess.Compl
     image = os.environ.get("BBTG_SANDBOX_IMAGE", DEFAULT_SANDBOX_IMAGE)
     needs_docker = NEEDS_DOCKER.format(image=image)
     source = cwd.resolve()
-    if "," in str(source):
-        raise SelectionError(f"쉼표가 든 작업 폴더는 컨테이너에 붙일 수 없다: {source}. "
+    if any(character in str(source) for character in UNMOUNTABLE_CHARACTERS):
+        raise SelectionError(f"쉼표, 큰따옴표, 줄바꿈이 든 작업 폴더는 컨테이너에 붙일 수 없다: {source}. "
+                             "--files <경로나 패턴>...은 된다")
+    if (source / ".git").is_file():
+        raise SelectionError(f"작업 폴더의 .git이 파일이다(연결된 worktree나 submodule): {source}. "
+                             "그 git 자료는 작업 폴더 밖에 있어 호스트에서는 --base를 쓸 수 없다. "
                              "--files <경로나 패턴>...은 된다")
     _require_image(image, needs_docker)
     label = f"{TOOL_LABEL}={uuid.uuid4().hex}"

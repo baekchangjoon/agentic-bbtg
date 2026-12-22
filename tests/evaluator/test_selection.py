@@ -271,3 +271,133 @@ def test_unwritable_json_result_is_not_evaluated(tmp_path, coverage_off):
     assert "no-such-folder" in result.stdout
     assert "(met)" not in result.stdout
     assert "Traceback" not in result.stdout + result.stderr
+
+
+AIT = "src/test/java/AIT.java"
+AIT_SOURCE = ORDER_TEST.replace("OrderIT", "AIT")
+
+
+def replaced_base_repo(tmp_path):
+    """The base commit is replaced by a fake whose tree already holds the modified file."""
+    repo = init_repo(tmp_path / "repo")
+    java(repo, AIT, AIT_SOURCE)
+    base = commit_all(repo, "base")
+    java(repo, AIT, AIT_SOURCE.replace("places", "placesAgain"))
+    fake = commit_all(repo, "fake")
+    git(repo, "reset", "-q", "--soft", base)
+    git(repo, "replace", base, fake)
+    assert git(repo, "ls-tree", "-r", base, "--", AIT) == git(repo, "ls-tree", "-r", fake, "--", AIT)
+    return repo, base
+
+
+def in_the_sandbox(monkeypatch):
+    monkeypatch.setenv("BBTG_SANDBOX", "1")
+    monkeypatch.setenv("BBTG_SANDBOX_IMAGE", "bbtg-missing:none")
+
+
+def on_the_host(monkeypatch):
+    monkeypatch.delenv("BBTG_SANDBOX", raising=False)
+
+
+def test_replace_ref_does_not_rewrite_the_base_tree(tmp_path, coverage_off, monkeypatch):
+    in_the_sandbox(monkeypatch)
+    repo, base = replaced_base_repo(tmp_path)
+    result = run_eval(repo, "format", "--base", base, "--rules", str(coverage_off))
+    assert result.code == 0, result.stdout
+    assert result.data["files"]["tests"] == [AIT]
+
+
+@pytest.mark.docker
+def test_replace_ref_does_not_rewrite_the_base_tree_in_the_container(tmp_path, coverage_off, monkeypatch):
+    on_the_host(monkeypatch)
+    repo, base = replaced_base_repo(tmp_path)
+    result = run_eval(repo, "format", "--base", base, "--rules", str(coverage_off))
+    assert result.code == 0, result.stdout
+    assert result.data["files"]["tests"] == [AIT]
+
+
+def test_base_file_removed_from_the_index_and_ignored_is_still_compared(tmp_path, coverage_off, monkeypatch):
+    in_the_sandbox(monkeypatch)
+    repo = init_repo(tmp_path / "repo")
+    java(repo, AIT, AIT_SOURCE)
+    base = commit_all(repo, "base")
+    java(repo, AIT, AIT_SOURCE.replace("places", "placesAgain"))
+    git(repo, "rm", "-q", "--cached", AIT)
+    (repo / ".gitignore").write_text("AIT.java\n")
+    result = run_eval(repo, "format", "--base", base, "--rules", str(coverage_off))
+    assert result.code == 0, result.stdout
+    assert result.data["files"]["tests"] == [AIT]
+
+
+def test_new_java_in_a_nested_repository_is_not_evaluated(tmp_path, coverage_off, monkeypatch):
+    in_the_sandbox(monkeypatch)
+    repo = modified_repo(tmp_path)
+    init_repo(repo / "src/test/java/n")
+    java(repo, "src/test/java/n/NIT.java", ORDER_TEST.replace("OrderIT", "NIT"))
+    result = run_eval(repo, "format", "--base", "HEAD", "--rules", str(coverage_off))
+    assert result.code == 2, result.stdout
+    assert "src/test/java/n" in result.stdout
+    assert "--files" in result.stdout
+    assert "Traceback" not in result.stdout + result.stderr
+
+
+def test_nested_repository_without_java_is_not_refused(tmp_path, coverage_off, monkeypatch):
+    in_the_sandbox(monkeypatch)
+    repo = modified_repo(tmp_path)
+    init_repo(repo / "src/test/java/n")
+    (repo / "src/test/java/n/README.txt").write_text("not java\n")
+    result = run_eval(repo, "format", "--base", "HEAD", "--rules", str(coverage_off))
+    assert result.code == 0, result.stdout
+    assert result.data["files"]["tests"] == ["src/test/java/OrderIT.java"]
+
+
+def test_new_java_in_an_untracked_directory_is_selected(tmp_path, coverage_off, monkeypatch):
+    in_the_sandbox(monkeypatch)
+    repo = modified_repo(tmp_path)
+    java(repo, "src/test/java/plain/PlainIT.java", ORDER_TEST.replace("OrderIT", "PlainIT"))
+    result = run_eval(repo, "format", "--base", "HEAD", "--rules", str(coverage_off))
+    assert result.code == 0, result.stdout
+    assert result.data["files"]["tests"] == ["src/test/java/OrderIT.java",
+                                             "src/test/java/plain/PlainIT.java"]
+
+
+def test_linked_worktree_is_not_evaluated_by_base_on_the_host(tmp_path, coverage_off, monkeypatch):
+    on_the_host(monkeypatch)
+    repo = modified_repo(tmp_path)
+    linked = tmp_path / "linked"
+    git(repo, "worktree", "add", "-q", str(linked))
+    result = run_eval(linked, "format", "--base", "HEAD", "--rules", str(coverage_off))
+    assert result.code == 2
+    assert "worktree" in result.stdout
+    assert "--files" in result.stdout
+    assert "없는 커밋" not in result.stdout
+
+
+@pytest.mark.docker
+def test_folder_that_is_not_a_repository_is_not_evaluated_by_base(tmp_path, coverage_off, monkeypatch):
+    on_the_host(monkeypatch)
+    java(tmp_path / "plain", "src/test/java/OrderIT.java", ORDER_TEST)
+    result = run_eval(tmp_path / "plain", "format", "--base", "HEAD", "--rules", str(coverage_off))
+    assert result.code == 2
+    assert "--files" in result.stdout
+    assert "없는 커밋" not in result.stdout
+
+
+@pytest.mark.parametrize("folder_name", ['repo"x', "repo\nx"])
+def test_working_folder_with_a_quote_or_newline_is_not_evaluated(tmp_path, coverage_off, monkeypatch,
+                                                                  folder_name):
+    on_the_host(monkeypatch)
+    repo = init_repo(tmp_path / folder_name)
+    java(repo, "src/test/java/OrderIT.java", ORDER_TEST)
+    commit_all(repo, "base")
+    result = run_eval(repo, "format", "--base", "HEAD", "--rules", str(coverage_off))
+    assert result.code == 2
+    assert folder_name in result.stdout
+    assert "--files" in result.stdout
+
+
+@pytest.mark.parametrize("output", ["", "abc", "abc\x00100644 blob x\tA.java", "abc\x00garbage\x00\x00A.java"])
+def test_malformed_git_output_is_a_selection_error(output):
+    from evaluator.selection import SelectionError, parse_base_facts
+    with pytest.raises(SelectionError):
+        parse_base_facts(output)
