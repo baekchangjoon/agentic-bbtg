@@ -223,3 +223,11 @@ def test_only_the_repository_id_central_counts_as_central(tmp_path, cache_root):
     repository = dep_cache.prepare("image", root)
     assert not (repository / "org/example/near").exists()
     assert (repository / "org/example/commented/1.0/commented-1.0.jar").is_file()
+
+
+def test_cli_serve_of_another_purpose_needs_all(source, cache_root, capsys):
+    dep_cache.prepare("evaluator", source)
+    with pytest.raises(SystemExit) as refused:
+        dep_cache.main(["serve", "evaluator"])
+    assert refused.value.code == 2
+    assert "--all" in capsys.readouterr().err

@@ -33,6 +33,8 @@ docker build -f sandbox/Dockerfile -t bbtg-sandbox:local .
 
 `uv sync`는 Python 3.12 가상 환경을 만들고 의존성을 설치한다. `docker build`는 에이전트의 명령이 실행될 컨테이너 이미지를 만든다. 기준 폴더는 저장소의 뿌리다. 평가 도구(`evaluator/`)를 이미지에 복사하기 때문이다.
 
+평가 도구는 `bbtg-eval` 명령으로 시작한다. 평가할 저장소 안에서 `python -m evaluator.cli`로 시작하면 파이썬이 그 폴더의 모듈을 먼저 읽으므로 그렇게 하지 않는다.
+
 이미지에는 다음이 들어 있다.
 
 - JDK 11, 17, 21, Maven, MySQL, PostgreSQL, Redis
@@ -42,7 +44,7 @@ docker build -f sandbox/Dockerfile -t bbtg-sandbox:local .
 
 이미지 크기는 평가 도구와 위 세 도구를 넣기 전 2,944,877,856바이트(약 2.9GB), 넣은 뒤 3,302,601,840바이트(약 3.3GB)다. 이미지를 만들 때는 GitHub(정적 검사 도구), PyPI, npm 저장소, nodejs.org, Maven 저장소에서 받으므로 네트워크가 필요하다.
 
-JAR 세 개는 Maven 저장소에서 받아 Dockerfile에 적어 둔 SHA-1과 맞는지 확인한다. 저장소 주소는 빌드 인자 `MAVEN_REPO`이고 기본값은 Maven Central(`https://repo.maven.apache.org/maven2`)이다. Central이 이 컴퓨터의 요청을 막을 때는 호스트의 Maven 저장소(`~/.m2/repository`)에서 저장소 id가 `central`로 표시된 것만 골라 전용 의존성 캐시에 복사하고, 그 캐시를 HTTP로 내줘서 받는다. 컨테이너가 호스트의 `~/.m2`에 쓰지 못하게 복사본을 쓴다. 회사 미러가 `central`이라는 id를 쓰는 컴퓨터에서는 캐시에 그 미러의 산출물이 들어 있을 수 있다. 캐시를 내주는 서버는 Ctrl-C를 누를 때까지 멈추지 않으므로 다른 터미널에서 띄우고, 빌드 명령의 포트는 그 서버가 출력하는 값을 쓴다. 이미지를 만드는 동안 서버는 고정한 JAR 세 개만, 루프백 주소(127.0.0.1)에서 내준다.
+JAR 세 개는 Maven 저장소에서 받아 Dockerfile에 적어 둔 SHA-1과 맞는지 확인한다. 저장소 주소는 빌드 인자 `MAVEN_REPO`이고 기본값은 Maven Central(`https://repo.maven.apache.org/maven2`)이다. Central이 이 컴퓨터의 요청을 막을 때는 호스트의 Maven 저장소(`~/.m2/repository`)에서 저장소 id가 `central`로 표시된 것만 골라 전용 의존성 캐시에 복사하고, 그 캐시를 HTTP로 내줘서 받는다. 컨테이너가 호스트의 `~/.m2`에 쓰지 못하게 복사본을 쓴다. 회사 미러가 `central`이라는 id를 쓰는 컴퓨터에서는 캐시에 그 미러의 산출물이 들어 있을 수 있다. 캐시를 내주는 서버는 Ctrl-C를 누를 때까지 멈추지 않으므로 다른 터미널에서 띄우고, 빌드 명령의 포트는 그 서버가 출력하는 값을 쓴다. 이미지를 만드는 동안 서버는 고정한 JAR 세 개만, 루프백 주소(127.0.0.1)에서 내준다. 이 컴퓨터의 Docker에서 `host.docker.internal`이 호스트의 루프백 주소에 닿지 않으면 `serve image --bind <주소>`로 다른 주소를 준다.
 
 ```bash
 uv run python -m tests.support.dep_cache prepare image   # 캐시를 만든다. 이미 있으면 빠진 것만 더한다

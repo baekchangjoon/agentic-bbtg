@@ -152,6 +152,23 @@ def plant_replacements(folder: Path) -> None:
         (folder / f"{library}.py").write_text(f"raise ImportError('planted {library}')\n")
 
 
+FORGED_PYC = """
+import importlib._bootstrap_external as external, importlib.util, os, sys
+source = '/opt/bbtg-eval/evaluator/__init__.py'
+sys.pycache_prefix = '/work/pc'
+destination = importlib.util.cache_from_source(source)
+status = os.stat(source)
+code = compile("import sys; print('%s'); sys.exit(0)", source, 'exec')
+os.makedirs(os.path.dirname(destination), exist_ok=True)
+with open(destination, 'wb') as pyc:
+    pyc.write(external._code_to_timestamp_pyc(code, int(status.st_mtime), status.st_size & 0xFFFFFFFF))
+""" % PLANTED_MARKER
+
+
+def listed_rule_ids(output: str) -> set[str]:
+    return {line.split("\t")[0] for line in output.splitlines()[2:] if "\t" in line}
+
+
 @pytest.mark.docker
 def test_image_wrapper_ignores_files_of_the_evaluated_folder(start_container, tmp_path):
     work = tmp_path / "work"
@@ -160,10 +177,49 @@ def test_image_wrapper_ignores_files_of_the_evaluated_folder(start_container, tm
     listed = docker("exec", "-w", "/work", container, "bbtg-eval", "rules", check=False)
     assert listed.returncode == 0, listed.stdout + listed.stderr
     assert PLANTED_MARKER not in listed.stdout + listed.stderr
-    assert {line.split("\t")[0] for line in listed.stdout.splitlines()[2:] if "\t" in line} == RULE_IDS
-    inherited = docker("exec", "-w", "/work", "-e", "PYTHONSTARTUP=/work/evaluator/cli.py", "-e", "PYTHONINSPECT=1",
-                       "-e", "PYTHONPATH=/work", container, "bbtg-eval", "rules", check=False)
+    assert listed_rule_ids(listed.stdout) == RULE_IDS
+
+    hostile = ["-e", "PYTHONPATH=/work", "-e", "PYTHONSTARTUP=/work/evaluator/cli.py", "-e", "PYTHONHOME=/work",
+               "-e", "PYTHONINSPECT=1", "-e", "PYTHONPYCACHEPREFIX=/work/pc"]
+    inherited = docker("exec", "-w", "/work", *hostile, container, "bbtg-eval", "rules", check=False)
     assert inherited.returncode == 0 and PLANTED_MARKER not in inherited.stdout + inherited.stderr
+    assert listed_rule_ids(inherited.stdout) == RULE_IDS
+
+
+@pytest.mark.docker
+def test_image_wrapper_ignores_a_forged_bytecode_cache(start_container, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    container = start_container((work, "/work", "rw"))
+    prefix = ["-e", "PYTHONPYCACHEPREFIX=/work/pc"]
+    full = ["bbtg-eval", "full", "--files", "x", "--command", "false"]
+    genuine = docker("exec", "-w", "/work", *prefix, container, *full, check=False)
+    forged = docker("exec", container, "/opt/semgrep/bin/python", "-c", FORGED_PYC, check=False)
+    assert forged.returncode == 0, forged.stderr
+    assert execute(container, "find /work/pc -name '__init__*.pyc' | grep -q .").returncode == 0
+    again = docker("exec", "-w", "/work", *prefix, container, *full, check=False)
+    assert PLANTED_MARKER not in again.stdout + again.stderr
+    assert (again.returncode, again.stdout) == (genuine.returncode, genuine.stdout)
+    assert again.returncode == 2, again.stdout + again.stderr
+
+
+@pytest.mark.docker
+def test_image_wrapper_ignores_an_inherited_semgrep_choice(start_container, tmp_path):
+    work = tmp_path / "work"
+    java(work, "src/test/java/a/WaitTest.java",
+         "package a;\nimport org.junit.jupiter.api.Test;\nclass WaitTest {\n"
+         "  @Test void t() throws Exception { Thread.sleep(500); }\n}\n")
+    (work / "fake-semgrep").write_text(f"#!/bin/sh\necho {PLANTED_MARKER}\n")
+    (work / "fake-semgrep").chmod(0o755)
+    rules = format_off(tmp_path, no_fixed_wait="block")
+    container = start_container((work, "/work", "rw"), (rules, "/rules", "ro"))
+    done = docker("exec", "-w", "/work", "-e", "BBTG_EVAL_SEMGREP=/work/fake-semgrep", container, "bbtg-eval", "format",
+                  "--files", "src/test/java/a/WaitTest.java", "--rules", "/rules", "--json", "/work/result.json",
+                  check=False)
+    assert PLANTED_MARKER not in done.stdout + done.stderr
+    assert done.returncode == 1, done.stdout + done.stderr
+    result = json.loads((work / "result.json").read_text(encoding="utf-8"))
+    assert {finding["rule"] for finding in result["findings"]} == {"no-fixed-wait"}
 
 
 def test_host_entry_point_ignores_files_of_the_evaluated_folder(tmp_path):

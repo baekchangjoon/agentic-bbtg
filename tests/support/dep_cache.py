@@ -7,8 +7,9 @@ that holds only what came from Maven Central:
     uv run python -m tests.support.dep_cache prepare image
     uv run python -m tests.support.dep_cache serve image     # prints the --build-arg to use
 
-The cache of purpose "image" feeds image builds: it is served over HTTP (only the pinned JARs by default,
-on the loopback address) and is never mounted into a container, so a container cannot rewrite what a
+The cache of purpose "image" feeds image builds: it is served over HTTP on the loopback address (the CLI command
+``serve image`` serves only the pinned JARs; the function ``serve()`` serves the whole cache unless it is
+given ``only``) and is never mounted into a container, so a container cannot rewrite what a
 later build downloads (`mount_args("image")` raises). The caches of other purposes are mounted read-write
 as the container's ``/root/.m2``, because Maven has to be able to add what is missing.
 
@@ -238,6 +239,8 @@ def main(argv: list[str] | None = None) -> int:
     serving.add_argument("--all", action="store_true", help="serve the whole cache, not only the pinned image JARs")
     serving.add_argument("--bind", default=DEFAULT_BIND, help="address to listen on (default: %(default)s)")
     args = parser.parse_args(argv)
+    if args.command == "serve" and args.purpose != IMAGE_PURPOSE and not args.all:
+        parser.error(f"serve {args.purpose} needs --all: only the cache of {IMAGE_PURPOSE!r} has a list of pinned files")
     if args.command == "prepare":
         prepare(args.purpose)
         return 0

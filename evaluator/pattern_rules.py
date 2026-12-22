@@ -131,7 +131,9 @@ def _relative(root: Path, path: Path) -> str:
 
 def _run_semgrep(patterns_dir: Path, targets: list[Path]) -> dict:
     command = [*semgrep_command(), *SEMGREP_OPTIONS, "--config", str(patterns_dir), *map(str, targets)]
-    environment = {**os.environ, **SEMGREP_ENVIRONMENT}
+    # Semgrep is a Python program: nothing in the caller's PYTHON* variables may reach it.
+    inherited = {name: value for name, value in os.environ.items() if not name.startswith("PYTHON")}
+    environment = {**inherited, **SEMGREP_ENVIRONMENT}
     try:
         with tempfile.TemporaryDirectory(prefix="bbtg-eval-semgrep-") as empty_folder:
             completed = subprocess.run(command, cwd=empty_folder, env=environment, capture_output=True,

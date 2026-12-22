@@ -214,6 +214,21 @@ def test_untrustworthy_semgrep_run_is_not_evaluated_but_keeps_findings(
     assert "Traceback" not in result.stdout + result.stderr
 
 
+def test_semgrep_does_not_inherit_python_variables(tmp_path, monkeypatch):
+    java(tmp_path, TEST_FILE, SLEEPING_TEST)
+    recorded = tmp_path / "semgrep-env.txt"
+    fake = fake_semgrep(tmp_path, semgrep_report(tmp_path))
+    fake.write_text(f"#!/bin/sh\nenv > {recorded}\n" + fake.read_text().split("\n", 1)[1], encoding="utf-8")
+    monkeypatch.setenv("BBTG_EVAL_SEMGREP", str(fake))
+    for name in ("PYTHONPATH", "PYTHONSTARTUP", "PYTHONPYCACHEPREFIX"):
+        monkeypatch.setenv(name, str(tmp_path / "empty-python-setting"))
+    result = run_eval(tmp_path, "format", "--files", TEST_FILE, "--rules", str(patterns_only(tmp_path)))
+    assert result.code == 1, result.stdout
+    names = {line.split("=", 1)[0] for line in recorded.read_text().splitlines()}
+    assert not [name for name in names if name.startswith("PYTHON")]
+    assert {"SEMGREP_SEND_METRICS", "SEMGREP_ENABLE_VERSION_CHECK", "PATH"} <= names
+
+
 @pytest.mark.parametrize(
     "stdout, exit_status, expected_text",
     [

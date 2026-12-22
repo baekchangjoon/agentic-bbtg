@@ -80,11 +80,12 @@ ARG TREE_SITTER_JAVA_VERSION=0.23.5
 RUN /opt/semgrep/bin/pip install --no-cache-dir "pyyaml==${PYYAML_VERSION}" \
       "tree-sitter==${TREE_SITTER_VERSION}" "tree-sitter-java==${TREE_SITTER_JAVA_VERSION}"
 COPY evaluator/ /opt/bbtg-eval/evaluator/
-# 평가할 저장소가 평가 도구나 그 라이브러리를 대신하지 못하게 한다. -P는 현재 폴더(평가할 저장소)를
-# sys.path에 넣지 않고, 파이썬의 동작을 바꾸는 환경 변수는 물려받지 않는다.
-RUN printf '%s\n' '#!/bin/sh' \
-      'exec env -u PYTHONSTARTUP -u PYTHONHOME -u PYTHONUSERBASE -u PYTHONINSPECT \' \
-      '  PYTHONPATH=/opt/bbtg-eval PYTHONSAFEPATH=1 /opt/semgrep/bin/python -P -m evaluator.cli "$@"' \
+# 평가할 저장소가 평가 도구나 그 라이브러리를 대신하지 못하게 한다. -I(격리 모드)는 모든 PYTHON* 환경 변수,
+# 사용자 site, 현재 폴더(평가할 저장소)를 무시한다. -I는 PYTHONPATH도 무시하므로 .pth 파일로 평가 도구의 위치를 알린다.
+# env -i는 쓰지 않는다. 평가가 돌리는 테스트 명령은 호출한 쪽의 환경(JAVA_HOME, DB 설정 등)을 그대로 받아야 한다.
+RUN echo /opt/bbtg-eval > "$(/opt/semgrep/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/bbtg-eval.pth" \
+    && printf '%s\n' '#!/bin/sh' \
+      'exec /usr/bin/env -u BBTG_EVAL_SEMGREP /opt/semgrep/bin/python -I -m evaluator.cli "$@"' \
       > /usr/local/bin/bbtg-eval \
     && chmod +x /usr/local/bin/bbtg-eval
 ENV BBTG_SANDBOX=1
