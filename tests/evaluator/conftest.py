@@ -24,6 +24,7 @@ class EvalRun:
     code: int
     stdout: str
     data: dict | None
+    stderr: str = ""
 
 
 def run_eval(cwd: Path, *args: str) -> EvalRun:
@@ -31,11 +32,11 @@ def run_eval(cwd: Path, *args: str) -> EvalRun:
     with tempfile.TemporaryDirectory() as scratch:
         json_path = Path(scratch) / "result.json"
         command = [str(BBTG_EVAL), *args]
-        if args and args[0] in COMMANDS_WITH_JSON:
+        if args and args[0] in COMMANDS_WITH_JSON and "--json" not in args:
             command += ["--json", str(json_path)]
         completed = subprocess.run(command, cwd=cwd, capture_output=True, text=True)
         data = json.loads(json_path.read_text(encoding="utf-8")) if json_path.exists() else None
-    return EvalRun(code=completed.returncode, stdout=completed.stdout, data=data)
+    return EvalRun(code=completed.returncode, stdout=completed.stdout, data=data, stderr=completed.stderr)
 
 
 def rules_dir(tmp_path: Path, **levels: str) -> Path:
@@ -50,6 +51,16 @@ def rules_dir(tmp_path: Path, **levels: str) -> Path:
         config["rules"].setdefault(name.replace("_", "-"), {})["level"] = level
     config_path.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
     return target
+
+
+@pytest.fixture(autouse=True)
+def no_tool_containers_left(request):
+    """`--base` on the host runs git in throwaway containers labelled bbtg-eval-tool."""
+    yield
+    if request.node.get_closest_marker("docker"):
+        left = subprocess.run(["docker", "ps", "-aq", "--filter", "label=bbtg-eval-tool"],
+                              capture_output=True, text=True).stdout.split()
+        assert left == []
 
 
 @pytest.fixture

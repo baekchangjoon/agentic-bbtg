@@ -32,6 +32,7 @@ def helper_source(name: str) -> str:
     return HELPER_SOURCE.format(name=name)
 
 
+@pytest.mark.docker
 def test_req096_base_selects_changed_files(tmp_path, coverage_off):
     repo = init_repo(tmp_path / "repo")
     java(repo, "src/test/java/com/example/EditedIT.java", junit_source("EditedIT"))

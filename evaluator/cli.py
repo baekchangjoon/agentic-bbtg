@@ -8,12 +8,15 @@ from pathlib import Path
 
 from evaluator import output
 from evaluator.config import ConfigError, list_rules, load_config
+from evaluator.environment import in_container
+from evaluator.java_source import SourceError
 from evaluator.selection import SelectionError, select
 
 DEFAULT_RULES_DIR = Path(__file__).resolve().parent / "rules"
 DEFAULT_REPEATS = 3
 DEFAULT_TIMEOUT_SECONDS = 1800
 IGNORE_COMMENT = "// bbtg-eval:ignore <식별자> <이유>"
+UNEXPECTED_FAILURES = (OSError, RuntimeError, SourceError)
 
 
 def positive_int(value: str) -> int:
@@ -62,9 +65,12 @@ def main(argv: list[str] | None = None) -> int:
         args = parse_args(sys.argv[1:] if argv is None else argv)
     except SystemExit as exit_request:
         return exit_request.code if isinstance(exit_request.code, int) else 2
-    if args.mode == "rules":
-        return show_rules(args.rules)
-    return evaluate(args)
+    try:
+        if args.mode == "rules":
+            return show_rules(args.rules)
+        return evaluate(args)
+    except UNEXPECTED_FAILURES as error:
+        return report_failure(args, error)
 
 
 def show_rules(rules_dir: Path) -> int:
@@ -105,15 +111,32 @@ def evaluate(args: argparse.Namespace) -> int:
         findings=[],
         problems=problems,
     )
-    print(output.render_summary(result))
     if args.json is not None:
         output.write_json(args.json, result)
+    print(output.render_summary(result))
     return result["exit_code"]
+
+
+def report_failure(args: argparse.Namespace, error: Exception) -> int:
+    """A failure that escaped evaluation means the tests were not evaluated: exit code 2, never 1."""
+    problem = f"평가 중 오류: {type(error).__name__}: {error}"
+    if args.mode == "rules":
+        print(problem, file=sys.stderr)
+        return 2
+    result = output.build_result(mode=args.mode, exit_code=2, environment=detect_environment(),
+                                 selection=None, config=None, findings=[], problems=[problem])
+    print(output.render_summary(result))
+    if args.json is not None:
+        try:
+            output.write_json(args.json, result)
+        except OSError as json_error:
+            print(f"JSON 결과를 쓰지 못했다: {json_error}", file=sys.stderr)
+    return 2
 
 
 def detect_environment() -> dict:
     return {
-        "in_container": Path("/.dockerenv").exists(),
+        "in_container": in_container(),
         "docker": shutil.which("docker") is not None,
         "skipped_checks": [],
     }
