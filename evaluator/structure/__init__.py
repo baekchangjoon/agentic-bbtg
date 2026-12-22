@@ -26,13 +26,15 @@ RULES: dict[str, tuple[str, Callable | None]] = {
     ),
     "parallel-on": (
         "JUnit의 병렬 실행을 켠다. 테스트는 서로의 데이터를 건드리지 않아 함께 돌아도 결과가 같다. "
-        "junit-platform.properties, 빌드 파일(pom.xml, build.gradle), --command의 -D 옵션 순으로 읽어 "
-        "enabled=true이고 mode.default나 mode.classes.default가 concurrent여야 한다.",
+        "enabled=true이고 mode.default나 mode.classes.default가 concurrent여야 한다. 값은 JUnit이 따르는 순서로 "
+        "정한다: Maven은 Surefire, Failsafe의 configurationParameters, --command의 -D, systemPropertyVariables, "
+        "Gradle은 빌드 파일의 systemProperty, 마지막으로 junit-platform.properties. 프로필 안의 설정, "
+        "Gradle 명령의 -D, ${...} 값은 켠 것으로 보지 않는다.",
         parallel_on.check,
     ),
     "event-declared": (
-        "테스트마다 어떤 종류의 이벤트로 대상을 자극하는지 @Tag(event-time, event-api, event-process, "
-        "event-message 가운데 하나)로 적는다. 메서드나 감싼 클래스에 문자열로 단다.",
+        "테스트마다 어떤 종류의 이벤트로 대상을 자극하는지 JUnit의 @Tag(event-time, event-api, event-process, "
+        "event-message 가운데 하나)로 적는다. 메서드나 그 클래스(@Nested면 감싼 클래스도)에 문자열 하나로 단다.",
         event_declared.check,
     ),
     "coverage-per-test": (

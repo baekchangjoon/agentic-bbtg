@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from evaluator.findings import Finding
-from evaluator.java_source import TEST_ANNOTATIONS, JavaFile, Method
+from evaluator.java_source import JavaFile, Method
 from evaluator.selection import Selection
 
 if TYPE_CHECKING:
@@ -31,17 +31,20 @@ def check(selection: Selection, cwd: Path, config: RuleConfig, command: str | No
 
 
 def test_methods(java: JavaFile) -> Iterator[tuple[Method, set[str]]]:
-    """Each test method of the file with the event tags it reaches: its own and its enclosing classes'."""
+    """Each JUnit 5 test method of the file with the event tags it reaches: its own, its class's, and
+    those of the classes around a `@Nested` class (a static nested class is a test class of its own)."""
     by_binary_name = {declaration.binary_name: declaration for declaration in java.types}
     for declaration in java.types:
         class_tags = set(declaration.tags)
-        outer = declaration.binary_name
-        while "$" in outer:
-            outer = outer.rsplit("$", 1)[0]
-            if outer in by_binary_name:
-                class_tags.update(by_binary_name[outer].tags)
+        inner = declaration
+        while inner.nested and "$" in inner.binary_name:
+            outer = by_binary_name.get(inner.binary_name.rsplit("$", 1)[0])
+            if outer is None:
+                break
+            class_tags.update(outer.tags)
+            inner = outer
         for method in declaration.methods:
-            if TEST_ANNOTATIONS.intersection(method.annotations):
+            if method.is_test:
                 yield method, (class_tags | set(method.tags)).intersection(EVENT_TAGS)
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import stat
+import time
 import textwrap
 
 import pytest
@@ -334,46 +335,64 @@ class OrderIT {{
 """
 
 
-@pytest.mark.parametrize(
-    "path, source, expected_line",
-    [
-        (IT_FILE, blackbox_test(imports="import com.example.billing.Invoice;", body="Invoice invoice = null;"), 4),
-        (SAME_PACKAGE_FILE, blackbox_test(package="com.example.orders", body="OrderService service = null;"), 9),
-        (IT_FILE, blackbox_test(body="int before = 0;\n        com.example.billing.Invoice invoice = null;"), 10),
-        (IT_FILE, blackbox_test(imports="import static com.example.billing.Invoice.total;", body="total();"), 4),
-        (IT_FILE, blackbox_test(imports="import com.example.billing.*;", body="Ledger ledger = null;"), 4),
-    ],
-    ids=["import-from-other-module", "same-package-without-import", "fully-qualified-name", "static-import",
-         "wildcard-import-of-a-used-kotlin-class"],
-)
-def test_req048_out_of_process(tmp_path, path, source, expected_line):
+CLEAN_BODY = ('String name = "com.example.billing.Invoice"; // com.example.billing.Invoice\n'
+              '        /* OrderService and Invoice */ java.net.http.HttpClient client = null;')
+ORDER_CLIENT_FILE = SAME_PACKAGE_FILE.replace("OrderIT", "OrderClient")
+ORDER_CLIENT = """
+package com.example.orders;
+
+import org.junit.jupiter.api.Order;
+
+class OrderClient {
+    @Order(1) String url() { return "http://localhost"; }
+}
+"""
+ONE_LINE_TEST = """
+package com.example.it;
+import java.util.List; class OrderIT { @org.junit.jupiter.api.Test void a() { Object o = new com.example.billing.Invoice(); } }
+"""
+OUT_OF_PROCESS_CASES = {
+    "import-from-other-module": (
+        {IT_FILE: blackbox_test(imports="import com.example.billing.Invoice;", body="Invoice invoice = null;")},
+        (IT_FILE, 4)),
+    "same-package-without-import": (
+        {SAME_PACKAGE_FILE: blackbox_test(package="com.example.orders", body="OrderService service = null;")},
+        (SAME_PACKAGE_FILE, 9)),
+    "fully-qualified-name": (
+        {IT_FILE: blackbox_test(body="int before = 0;\n        com.example.billing.Invoice invoice = null;")},
+        (IT_FILE, 10)),
+    "no-product-code": ({IT_FILE: blackbox_test(imports="import com.example.billing.*;", body=CLEAN_BODY),
+                         ORDER_CLIENT_FILE: ORDER_CLIENT}, None),
+    "static-import": (
+        {IT_FILE: blackbox_test(imports="import static com.example.billing.Invoice.total;", body="total();")},
+        (IT_FILE, 4)),
+    "wildcard-import-of-a-used-kotlin-class": (
+        {IT_FILE: blackbox_test(imports="import com.example.billing.*;", body="Ledger ledger = null;")}, (IT_FILE, 4)),
+    "qualified-name-split-around-a-dot": (
+        {IT_FILE: blackbox_test(body="Object o = new com.example\n            .billing.Invoice();")}, (IT_FILE, 9)),
+    "class-on-the-line-of-an-import": ({IT_FILE: ONE_LINE_TEST}, (IT_FILE, 2)),
+    "static-import-does-not-hide-a-same-package-class": (
+        {SAME_PACKAGE_FILE: blackbox_test(package="com.example.orders", imports="import static com.acme.Util.Order;",
+                                          body="Order order = null;")},
+        (SAME_PACKAGE_FILE, 9)),
+}
+
+
+@pytest.mark.parametrize("files, expected", OUT_OF_PROCESS_CASES.values(), ids=OUT_OF_PROCESS_CASES.keys())
+def test_req048_out_of_process(tmp_path, files, expected):
     two_module_repository(tmp_path)
-    java(tmp_path, path, source)
-    result = run_files(tmp_path, structure_only(tmp_path, "out_of_process"), path)
+    for relative, source in files.items():
+        java(tmp_path, relative, source)
+    result = run_files(tmp_path, structure_only(tmp_path, "out_of_process"), *files)
+    findings = rule_findings(result, "out-of-process")
+    if expected is None:
+        assert result.code == 0, result.stdout
+        assert findings == []
+        return
     assert result.code == 1, result.stdout
-    [finding] = rule_findings(result, "out-of-process")
-    assert (finding["level"], finding["file"], finding["line"]) == ("block", path, expected_line)
+    [finding] = findings
+    assert (finding["level"], finding["file"], finding["line"]) == ("block", *expected)
     assert finding["message"].strip()
-
-
-def test_req048_test_without_product_code_has_no_finding(tmp_path):
-    two_module_repository(tmp_path)
-    body = ('String name = "com.example.billing.Invoice"; // com.example.billing.Invoice\n'
-            '        /* OrderService and Invoice */ java.net.http.HttpClient client = null;')
-    java(tmp_path, IT_FILE, blackbox_test(imports="import com.example.billing.*;", body=body))
-    java(tmp_path, SAME_PACKAGE_FILE.replace("OrderIT", "OrderClient"), """
-        package com.example.orders;
-
-        import org.junit.jupiter.api.Order;
-
-        class OrderClient {
-            @Order(1) String url() { return "http://localhost"; }
-        }
-    """)
-    result = run_files(tmp_path, structure_only(tmp_path, "out_of_process"),
-                       IT_FILE, SAME_PACKAGE_FILE.replace("OrderIT", "OrderClient"))
-    assert result.code == 0, result.stdout
-    assert rule_findings(result, "out-of-process") == []
 
 
 def test_out_of_process_refuses_a_linked_product_folder(tmp_path):
@@ -387,6 +406,37 @@ def test_out_of_process_refuses_a_linked_product_folder(tmp_path):
     assert result.code == 2, result.stdout
     assert any("orders/src/main/java" in problem for problem in result.data["problems"])
     assert "Traceback" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "link, target",
+    [("orders/src", "../prod/src"), ("orders/src/main", "../../prod/src/main"), ("docs", "../outside")],
+    ids=["src-link", "src-main-link", "link-out-of-the-folder"],
+)
+def test_out_of_process_refuses_links_that_may_hide_product_code(tmp_path, link, target):
+    repository = tmp_path / "repository"
+    java(repository, "prod/src/main/java/com/example/orders/OrderService.java", "")
+    (tmp_path / "outside").mkdir()
+    (repository / link).parent.mkdir(parents=True, exist_ok=True)
+    (repository / link).symlink_to(target, target_is_directory=True)
+    java(repository, IT_FILE, blackbox_test())
+    result = run_files(repository, structure_only(tmp_path, "out_of_process"), IT_FILE)
+    assert result.code == 2, result.stdout
+    assert any(link in problem for problem in result.data["problems"])
+
+
+def test_out_of_process_skips_build_output_folders(tmp_path):
+    two_module_repository(tmp_path)
+    java(tmp_path, IT_FILE, blackbox_test())
+    locked = tmp_path / "orders/target"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        result = run_files(tmp_path, structure_only(tmp_path, "out_of_process"), IT_FILE)
+    finally:
+        locked.chmod(0o755)
+    assert result.code == 0, result.stdout
+    assert result.data["problems"] == []
 
 
 def test_out_of_process_reports_an_unreadable_product_folder(tmp_path):
@@ -500,6 +550,31 @@ def test_db_compare_does_not_count_commented_out_queries(tmp_path):
     assert [finding["file"] for finding in rule_findings(result, "db-compare")] == [DB_TEST_FILE]
 
 
+def test_db_compare_does_not_reach_into_other_test_files(tmp_path):
+    other_test = DB_TEST_FILE.replace("OrderIT", "TableIT")
+    java(tmp_path, other_test, db_test('assertEquals(1, 1);').replace("class OrderIT", "class TableIT") + """
+class Rows {
+    static String statusOf(long id) throws Exception {
+        return OrderIT.connection.createStatement().executeQuery("select status from orders").getString(1);
+    }
+}
+""")
+    java(tmp_path, DB_TEST_FILE, db_test('assertEquals("PAID", Rows.statusOf(1));'))
+    result = run_files(tmp_path, structure_only(tmp_path, "db_compare"), DB_TEST_FILE, other_test)
+    assert [finding["file"] for finding in rule_findings(result, "db-compare")] == [DB_TEST_FILE]
+
+
+def test_db_compare_defaults_match_the_bundled_configuration():
+    import yaml
+
+    from evaluator.structure import db_compare
+    from tests.evaluator.conftest import DEFAULT_RULES_DIR
+
+    bundled = yaml.safe_load((DEFAULT_RULES_DIR / "config.yaml").read_text(encoding="utf-8"))["rules"]["db-compare"]
+    assert list(db_compare.DEFAULT_QUERY_PATTERNS) == bundled["query_patterns"]
+    assert list(db_compare.DEFAULT_ASSERT_PATTERNS) == bundled["assert_patterns"]
+
+
 def test_db_compare_follows_overloaded_helpers_by_name(tmp_path):
     """A known limit: methods are joined by name, so the querying overload stands in for the other one."""
     table = helper_class("OrderTable", """static String statusOf(long id) throws Exception {
@@ -531,6 +606,25 @@ test {{
 """
 
 
+def pom(plugin_xml: str, *, where: str = "plugins", artifact: str = "maven-surefire-plugin") -> str:
+    """A POM whose plugin (in `build/plugins`, `build/pluginManagement` or a profile) has the given configuration."""
+    plugin = f"<plugin><artifactId>{artifact}</artifactId><configuration>{plugin_xml}</configuration></plugin>"
+    placed = {
+        "plugins": f"<build><plugins>{plugin}</plugins></build>",
+        "pluginManagement": f"<build><pluginManagement><plugins>{plugin}</plugins></pluginManagement></build>",
+        "profile": f"<profiles><profile><id>p</id><build><plugins>{plugin}</plugins></build></profile></profiles>",
+    }[where]
+    return f'<project xmlns="http://maven.apache.org/POM/4.0.0">{placed}</project>'
+
+
+def parameters(lines: str) -> str:
+    return f"<properties><configurationParameters>{lines}</configurationParameters></properties>"
+
+
+PARAMETERS_ON = parameters(TURNED_ON)
+MAVEN_COMMAND_ON = f"touch ran && mvn -D{ENABLED}=true -D{MODE}=concurrent verify"
+
+
 @pytest.mark.parametrize(
     "files, command, flagged",
     [
@@ -541,9 +635,25 @@ test {{
         ({"pom.xml": "<project/>", PROPERTIES: f"{ENABLED}=false\n{MODE}=concurrent\n"}, None, True),
         ({"pom.xml": "<project/>", PROPERTIES: f"{ENABLED}=true\n"}, None, True),
         ({"pom.xml": "<project/>", PROPERTIES: TURNED_ON}, f"touch ran && mvn -D{ENABLED}=false verify", True),
+        ({"pom.xml": pom(parameters(f"{ENABLED} = false\n{MODE} = concurrent"))}, MAVEN_COMMAND_ON, True),
+        ({"build.gradle": "test { useJUnitPlatform() }"}, f"touch ran && gradle test -D{ENABLED}=true -D{MODE}=concurrent",
+         True),
+        ({"pom.xml": pom(PARAMETERS_ON, where="profile")}, None, True),
+        ({"pom.xml": pom(PARAMETERS_ON, artifact="maven-compiler-plugin")}, None, True),
+        ({"pom.xml": pom(PARAMETERS_ON, where="pluginManagement")}, None, False),
+        ({"pom.xml": pom(parameters(f"{ENABLED} = ${{parallel}}\n{MODE} = concurrent"))}, None, True),
+        ({"pom.xml": pom(f"<systemPropertyVariables><{ENABLED}>true</{ENABLED}><{MODE}>concurrent</{MODE}>"
+                         "</systemPropertyVariables>")}, None, False),
+        ({"pom.xml": "<project/>", PROPERTIES: f"foo = bar\\\n{ENABLED} = true\n{MODE} = concurrent\n"}, None, True),
+        ({"pom.xml": "<project/>", PROPERTIES: f"{ENABLED} : true\n{MODE}   concurrent\n"}, None, False),
+        ({"build.gradle": f'def note = """\nsystemProperty "{ENABLED}", "true"\nsystemProperty "{MODE}", "concurrent"\n"""'},
+         None, True),
     ],
     ids=["maven-without-settings", "maven-properties-on", "gradle-on", "command-turns-on", "properties-off",
-         "enabled-without-mode", "command-turns-off"],
+         "enabled-without-mode", "command-turns-off", "pom-parameters-beat-the-command", "gradle-command-d-ignored",
+         "only-in-a-profile", "only-in-another-plugin", "plugin-management-on", "placeholder-is-unknown",
+         "system-property-variables-on", "continued-line-is-not-a-key", "colon-and-space-separators",
+         "gradle-triple-quoted-string"],
 )
 def test_req052_parallel_on(tmp_path, files, command, flagged):
     for relative, content in files.items():
@@ -616,6 +726,31 @@ def test_parallel_on_refuses_build_files_it_cannot_trust(tmp_path, build_file, c
     assert "Traceback" not in result.stdout + result.stderr
 
 
+def test_parallel_on_refuses_a_doctype_in_any_encoding(tmp_path):
+    document = '<?xml version="1.0" encoding="UTF-16"?>\n<!DOCTYPE project [<!ENTITY on "true">]>\n<project/>'
+    (tmp_path / "pom.xml").write_bytes(document.encode("utf-16"))
+    java(tmp_path, PARALLEL_TEST_FILE, java_test_source())
+    result = run_files(tmp_path, structure_only(tmp_path, "parallel_on"), PARALLEL_TEST_FILE)
+    assert result.code == 2, result.stdout
+    assert any("DOCTYPE" in problem for problem in result.data["problems"])
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["/* " * 100_000, '"\\' * 150_000, "'" + "\\'" * 150_000, '"""' + "x" * 300_000, "// x\n" * 60_000],
+    ids=["unterminated-block-comments", "escaped-quotes", "escaped-single-quotes", "unterminated-triple-quote",
+         "line-comments"],
+)
+def test_gradle_and_properties_reading_is_linear(text):
+    from evaluator.structure.parallel_on import gradle_settings, java_properties
+
+    started = time.monotonic()
+    assert gradle_settings(text) == {}
+    java_properties(text)
+    java_properties("a\\\n" * 100_000)
+    assert time.monotonic() - started < 2
+
+
 def test_parallel_on_refuses_a_settings_file_linked_outside_the_folder(tmp_path):
     outside = java(tmp_path, "outside/junit-platform.properties", TURNED_ON)
     repository = tmp_path / "repository"
@@ -667,6 +802,82 @@ def test_req053_event_declared(tmp_path, source, flagged):
     else:
         assert result.code == 0, result.stdout
         assert findings == []
+
+
+FOREIGN_TAG_CASES = {
+    "imported-foreign-tag": ("import com.evil.Tag;", '@Tag("event-api")', 13, True),
+    "qualified-foreign-tag": ("", '@com.evil.Tag("event-api")', 13, True),
+    "concatenated-value": ("import org.junit.jupiter.api.Tag;", '@Tag("event-api" + "")', 13, True),
+    "junit-tag-on-a-qualified-parameterized-test": (
+        "import org.junit.jupiter.api.Tag;", '@Tag("event-api")', 13, False),
+}
+
+
+@pytest.mark.parametrize("tag_import, tag, line, flagged", FOREIGN_TAG_CASES.values(), ids=FOREIGN_TAG_CASES.keys())
+def test_event_tags_count_only_junit_tags(tmp_path, tag_import, tag, line, flagged):
+    source = f"""
+package com.example;
+
+{tag_import}
+import org.junit.jupiter.api.Test;
+
+class OrderIT {{
+    @Test
+    @org.junit.jupiter.api.Tag("event-time")
+    void placed() {{}}
+
+    {tag}
+    @org.junit.jupiter.params.ParameterizedTest
+    void refunds(int amount) {{}}
+}}
+"""
+    java(tmp_path, TEST_FILE, source)
+    result = run_files(tmp_path, structure_only(tmp_path, "event_declared"), TEST_FILE)
+    lines = [finding["line"] for finding in rule_findings(result, "event-declared")]
+    assert lines == ([line] if flagged else []), result.stdout
+    assert result.data["events"]["event-time"]["declared"] == 1
+    assert result.data["events"]["event-api"]["declared"] == (0 if flagged else 1)
+
+
+def test_foreign_test_marker_does_not_make_a_test_file(tmp_path):
+    java(tmp_path, TEST_FILE, """
+        package com.example;
+
+        import com.evil.Test;
+
+        class OrderIT {
+            @Test
+            void looksLikeATest() {}
+        }
+    """)
+    result = run_files(tmp_path, structure_only(tmp_path, "event_declared"), TEST_FILE)
+    assert result.code == 2, result.stdout
+    assert result.data["files"] == {"tests": [], "helpers": [TEST_FILE]}
+
+
+def test_static_nested_class_without_nested_does_not_inherit_tags(tmp_path):
+    java(tmp_path, TEST_FILE, """
+        package com.example;
+
+        import org.junit.jupiter.api.*;
+
+        @Tag("event-api")
+        class OrderIT {
+            @Nested
+            class WhenPaid {
+                @Test
+                void ships() {}
+            }
+
+            static class Refunds {
+                @Test
+                void refunds() {}
+            }
+        }
+    """)
+    result = run_files(tmp_path, structure_only(tmp_path, "event_declared"), TEST_FILE)
+    assert result.code == 1, result.stdout
+    assert [finding["line"] for finding in rule_findings(result, "event-declared")] == [15]
 
 
 def test_event_tags_reach_nested_classes_and_must_be_literals(tmp_path):

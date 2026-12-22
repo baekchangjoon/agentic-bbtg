@@ -113,6 +113,8 @@ def evaluate(args: argparse.Namespace) -> int:
     if not problems:
         findings, ignored, format_problems = check_format(args.rules, config, selection, args.command)
         problems += format_problems
+        problems += [f"끝까지 읽지 못한 파일이다: {java.path}: {java.unread_reason}"
+                     for java in [*selection.tests, *selection.helpers] if java.unread_reason is not None]
     exit_code = 2 if problems else exit_code_for(findings)
     result = output.build_result(
         mode=args.mode,

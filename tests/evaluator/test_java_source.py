@@ -87,10 +87,55 @@ def test_method_facts(order_file):
     assert helper.annotations == []
 
 
-@pytest.mark.parametrize("annotation", ["Test", "ParameterizedTest", "RepeatedTest(3)", "TestFactory", "TestTemplate"])
+@pytest.mark.parametrize(
+    "annotation",
+    ["org.junit.jupiter.api.Test", "org.junit.jupiter.params.ParameterizedTest", "org.junit.jupiter.api.RepeatedTest(3)",
+     "org.junit.jupiter.api.TestFactory", "org.junit.jupiter.api.TestTemplate"],
+)
 def test_every_junit_test_marker_makes_a_test_file(tmp_path, annotation):
-    path = java(tmp_path, "A.java", f"class A {{ @{annotation} void a() {{}} }}")
-    assert parse_java(path, tmp_path).is_test
+    package, _, simple = annotation.partition("(")[0].rpartition(".")
+    arguments = annotation.partition("(")[1] + annotation.partition("(")[2]
+    written = {
+        "qualified": f"class A {{ @{annotation} void a() {{}} }}",
+        "single-import": f"import {package}.{simple};\nclass A {{ @{simple}{arguments} void a() {{}} }}",
+        "wildcard-import": f"import {package}.*;\nclass A {{ @{simple}{arguments} void a() {{}} }}",
+    }
+    for name, source in written.items():
+        assert parse_java(java(tmp_path, f"{name}.java", source), tmp_path).is_test, name
+
+
+JUNIT_RESOLUTION_CASES = {
+    "foreign-test-import": ("import com.evil.Test;\nclass A { @Test void a() {} }", False, []),
+    "foreign-test-qualified": ("class A { @com.evil.Test void a() {} }", False, []),
+    "unimported-test": ("class A { @Test void a() {} }", False, []),
+    "wildcard-shadowed-by-single-import": (
+        "import org.junit.jupiter.api.*;\nimport com.evil.Tag;\nclass A { @Test @Tag(\"event-api\") void a() {} }",
+        True, []),
+    "wildcard-shadowed-by-own-type": (
+        "import org.junit.jupiter.api.*;\nclass A { @interface Tag { String value(); }\n"
+        "@Test @Tag(\"event-api\") void a() {} }", True, []),
+    "foreign-tag-qualified": (
+        "import org.junit.jupiter.api.Test;\nclass A { @Test @com.evil.Tag(\"event-api\") void a() {} }", True, []),
+    "junit-tag-qualified": (
+        "import org.junit.jupiter.api.Test;\nclass A { @Test @org.junit.jupiter.api.Tag(\"event-api\") void a() {} }",
+        True, ["event-api"]),
+    "concatenated-value": (
+        "import org.junit.jupiter.api.*;\nclass A { @Test @Tag(\"event-api\" + \"x\") void a() {} }", True, []),
+    "named-value": (
+        "import org.junit.jupiter.api.*;\nclass A { @Test @Tag(value = \"event-api\") void a() {} }",
+        True, ["event-api"]),
+    "foreign-tag-inside-junit-tags": (
+        "import org.junit.jupiter.api.*;\nclass A { @Test @Tags({@com.evil.Tag(\"x\"), @Tag(\"y\")}) void a() {} }",
+        True, ["y"]),
+}
+
+
+@pytest.mark.parametrize("source, is_test, tags", JUNIT_RESOLUTION_CASES.values(), ids=JUNIT_RESOLUTION_CASES.keys())
+def test_test_markers_and_tags_resolve_to_junit(tmp_path, source, is_test, tags):
+    parsed = parse_java(java(tmp_path, "A.java", source), tmp_path)
+    method = parsed.types[0].methods[-1]
+    assert (method.is_test, method.tags) == (is_test, tags)
+    assert parsed.is_test == is_test
 
 
 def test_file_without_test_marker_is_a_helper(tmp_path):
@@ -159,9 +204,44 @@ def test_comments_and_literals_are_blanked_and_line_comments_listed(tmp_path):
     assert code_lines[2].strip() == 'String query = "select 1";'
     assert code_lines[3].strip() == "char quote = '\"';"
     assert len(code_lines) == len(parsed.text.split("\n"))
-    assert "select" not in parsed.bare_code
-    assert "bbtg-eval" not in parsed.bare_code
     assert parsed.identifiers["quote"] == 4
+
+
+def test_qualified_names_are_read_without_whitespace_and_outside_imports(tmp_path):
+    source = """
+        import java.util.List; class OneLineIT { Object a = new com.x.Foo(); }
+        class B {
+            Object b = new com.y
+                .Bar();
+            Object c = com.z.Baz.create();
+        }
+    """
+    parsed = parse_java(java(tmp_path, "A.java", source), tmp_path)
+    assert parsed.qualified_names["com.x.Foo"] == 1
+    assert parsed.qualified_names["com.y.Bar"] == 3
+    assert parsed.qualified_names["com.z.Baz"] == 5
+    assert "java.util.List" not in parsed.qualified_names
+
+
+UNREAD_CASES = {
+    "escape-in-import": ("import com.x.F\\u006fo;\nclass A {}", "구문 오류"),
+    "escape-in-annotation": ("class A { @\\u0054est void hidden() {} }", "구문 오류"),
+    "missing-brace": ("class A { void a() {", "구문 오류"),
+    "escaped-line-break-in-comment": ("class A {} // x \\u000a class B {}", "유니코드 이스케이프"),
+    "escaped-quote-in-string": ('class A { String s = "a\\u0022; String t = \\u0022"; }', "유니코드 이스케이프"),
+}
+
+
+@pytest.mark.parametrize("source, reason", UNREAD_CASES.values(), ids=UNREAD_CASES.keys())
+def test_files_tree_sitter_cannot_read_like_java_are_marked(tmp_path, source, reason):
+    parsed = parse_java(java(tmp_path, "A.java", source), tmp_path)
+    assert parsed.unread_reason is not None
+    assert reason in parsed.unread_reason
+
+
+def test_unicode_escapes_inside_literals_and_comments_are_not_a_reason(tmp_path):
+    source = 'class A { String s = "caf\\u00e9 \\\\u0022"; char c = \'\\u0041\'; /* \\u00e9 */ // \\u00e9\n}'
+    assert parse_java(java(tmp_path, "A.java", source), tmp_path).unread_reason is None
 
 
 def test_syntax_error_does_not_crash(tmp_path):
@@ -169,11 +249,10 @@ def test_syntax_error_does_not_crash(tmp_path):
         package com.example;
 
         class BrokenIT {
-            @Test
-            void a( {
-                int x = ;
+            @org.junit.jupiter.api.Test
+            void a() {
+                int x = 1;
             }
-        }}
     """)
     java(tmp_path, "src/test/java/com/example/OrderIT.java", """
         package com.example;
@@ -188,12 +267,40 @@ def test_syntax_error_does_not_crash(tmp_path):
     result = run_eval(tmp_path, "format", "--files", "src/test/java/com/example/BrokenIT.java",
                       "src/test/java/com/example/OrderIT.java", "--rules", str(rules_dir(tmp_path, coverage_per_test="off")))
     assert "Traceback" not in result.stdout + result.stderr
-    assert result.code in (1, 2), result.stdout
+    assert result.code == 2, result.stdout
+    assert result.data["verdict"] == "not_evaluated"
+    assert any("BrokenIT.java" in problem and "구문 오류" in problem for problem in result.data["problems"])
     on_other_file = {finding["rule"] for finding in result.data["findings"]
                      if finding["file"] == "src/test/java/com/example/OrderIT.java"}
     assert {"no-fixed-wait", "event-declared"} <= on_other_file
-    if result.code == 2:
-        assert result.data["problems"]
+
+
+@pytest.mark.parametrize(
+    "hidden_source",
+    [
+        "package com.example;\nimport com.x.F\\u006fo;\nclass HiddenIT { @org.junit.jupiter.api.Test void a() {} }\n",
+        "package com.example;\nclass HiddenIT { @\\u0054est void hidden() {} }\n",
+    ],
+    ids=["escaped-import", "escaped-test-marker"],
+)
+def test_unicode_escape_in_code_is_not_evaluated(tmp_path, hidden_source):
+    (tmp_path / "src/main/java/com/x").mkdir(parents=True)
+    (tmp_path / "src/main/java/com/x/Foo.java").write_text("", encoding="utf-8")
+    hidden = tmp_path / "src/test/java/com/example/HiddenIT.java"
+    hidden.parent.mkdir(parents=True)
+    hidden.write_text(hidden_source, encoding="utf-8")
+    java(tmp_path, "src/test/java/com/example/OrderIT.java", """
+        package com.example;
+
+        class OrderIT {
+            @org.junit.jupiter.api.Test
+            void places() {}
+        }
+    """)
+    result = run_eval(tmp_path, "format", "--files", "src/test/java/com/example/HiddenIT.java",
+                      "src/test/java/com/example/OrderIT.java", "--rules", str(rules_dir(tmp_path, coverage_per_test="off")))
+    assert result.code == 2, result.stdout
+    assert any("HiddenIT.java" in problem for problem in result.data["problems"])
 
 
 def test_unreadable_file_is_not_evaluated(tmp_path):

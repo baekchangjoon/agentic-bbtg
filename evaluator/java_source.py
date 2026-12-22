@@ -8,7 +8,12 @@ from pathlib import Path
 import tree_sitter_java
 from tree_sitter import Language, Node, Parser
 
-TEST_ANNOTATIONS = frozenset({"Test", "ParameterizedTest", "RepeatedTest", "TestFactory", "TestTemplate"})
+JUPITER = "org.junit.jupiter.api"
+TEST_MARKERS = frozenset({f"{JUPITER}.Test", f"{JUPITER}.RepeatedTest", f"{JUPITER}.TestFactory",
+                          f"{JUPITER}.TestTemplate", "org.junit.jupiter.params.ParameterizedTest"})
+TAG = f"{JUPITER}.Tag"
+TAGS = f"{JUPITER}.Tags"
+NESTED = f"{JUPITER}.Nested"
 TYPE_DECLARATIONS = frozenset({"class_declaration", "interface_declaration", "enum_declaration",
                                "record_declaration", "annotation_type_declaration"})
 ANNOTATIONS = frozenset({"annotation", "marker_annotation"})
@@ -16,7 +21,14 @@ COMMENTS = frozenset({"line_comment", "block_comment"})
 LITERALS = frozenset({"string_literal", "character_literal"})
 """Text blocks are string literals in tree-sitter-java."""
 IDENTIFIERS = frozenset({"identifier", "type_identifier"})
+QUALIFIED_NAMES = frozenset({"scoped_type_identifier", "scoped_identifier", "field_access"})
+OUTSIDE_CODE = frozenset({"package_declaration", "import_declaration"})
 NOT_LINE_BREAK = re.compile(rb"[^\r\n]")
+UNICODE_ESCAPE = re.compile(rb"(?<!\\)(?:\\\\)*\\u+([0-9A-Fa-f]{4})")
+"""An escape Java translates: its backslash is preceded by an even number of backslashes (JLS 3.3)."""
+STRUCTURAL_CHARACTERS = frozenset("\n\r\"'\\*/")
+"""Characters that, written as an escape inside a literal or comment, end it or start another in Java."""
+WHITESPACE = re.compile(r"\s+")
 
 _PARSER = Parser(Language(tree_sitter_java.language()))
 
@@ -43,8 +55,10 @@ class Method:
     """The first line of the declaration, its first annotation included."""
     annotations: list[str]
     """Simple names, in source order."""
+    is_test: bool
+    """Carries a JUnit 5 test marker (`@Test`, `@ParameterizedTest`, ...) that resolves to JUnit's class."""
     tags: list[str]
-    """Values of `@Tag`, including those inside `@Tags`."""
+    """Values of JUnit's `@Tag`, including those inside `@Tags`; only a single string literal is a value."""
     disabled_reason: str | None
     """None when not `@Disabled`; "" when `@Disabled` gives no reason."""
     body: str
@@ -62,6 +76,8 @@ class TypeDecl:
     first_line: int
     superclass: str | None
     tags: list[str]
+    nested: bool
+    """Annotated with JUnit's `@Nested`: it inherits the tags of the class around it."""
     methods: list[Method]
 
 
@@ -77,12 +93,15 @@ class JavaFile:
     text: str
     code: str
     """`text` with comments blanked out; line breaks are kept so line numbers stay."""
-    bare_code: str
-    """`text` with comments and string and character literals blanked out."""
+    qualified_names: dict[str, int]
+    """Each dotted name in code outside the package and import declarations, written without whitespace
+    and comments, mapped to its first line."""
     line_comments: dict[int, str]
     """Line number of each `//` comment mapped to its text."""
     identifiers: dict[str, int]
     """Each simple name used in code outside the package and import declarations, mapped to its first line."""
+    unread_reason: str | None
+    """Why the file was not read completely (the rules judged what could be recovered); None when it was."""
 
 
 def parse_java(path: Path, root: Path) -> JavaFile:
@@ -102,28 +121,69 @@ def parse_java(path: Path, root: Path) -> JavaFile:
     code_bytes = _blank(source, comments)
     package = ""
     imports = []
-    types: list[TypeDecl] = []
     for child in program.named_children:
         if child.type == "package_declaration" and child.named_children:
             package = _text(child.named_children[0])
         elif child.type == "import_declaration":
             imports.extend(_import(child))
-        elif child.type in TYPE_DECLARATIONS:
-            _collect_types(child, package, None, types, code_bytes)
-    is_test = any(TEST_ANNOTATIONS.intersection(method.annotations)
-                  for declaration in types for method in declaration.methods)
+    resolver = _Resolver(imports, {_text(name) for declaration in _descendants(program, TYPE_DECLARATIONS)
+                                   if (name := declaration.child_by_field_name("name")) is not None})
+    types: list[TypeDecl] = []
+    for child in program.named_children:
+        if child.type in TYPE_DECLARATIONS:
+            _collect_types(child, package, None, types, code_bytes, resolver)
     return JavaFile(
         path=resolved.relative_to(root.resolve()).as_posix(),
         package=package,
         imports=imports,
         types=types,
-        is_test=is_test,
+        is_test=any(method.is_test for declaration in types for method in declaration.methods),
         text=text,
         code=code_bytes.decode("utf-8", errors="replace"),
-        bare_code=_blank(code_bytes, _descendants(program, LITERALS)).decode("utf-8", errors="replace"),
         line_comments={_line(comment): _text(comment) for comment in comments if comment.type == "line_comment"},
-        identifiers=_identifiers(program),
+        identifiers=_first_lines(program, IDENTIFIERS, lambda node: _text(node)),
+        qualified_names=_first_lines(program, QUALIFIED_NAMES, lambda node: WHITESPACE.sub(
+            "", code_bytes[node.start_byte:node.end_byte].decode("utf-8", errors="replace"))),
+        unread_reason=_unread_reason(program, source),
     )
+
+
+def _unread_reason(program: Node, source: bytes) -> str | None:
+    """Java translates unicode escapes before reading the source (JLS 3.3) and tree-sitter does not,
+    so an escape in code, or one inside a literal or comment that ends it in Java, makes tree-sitter
+    read something other than Java does."""
+    if program.has_error:
+        return "구문 오류가 있어 tree-sitter가 일부만 읽었다"
+    inside = _descendants(program, LITERALS | COMMENTS)
+    if UNICODE_ESCAPE.search(_blank(source, inside)):
+        return "문자열과 주석 밖에 유니코드 이스케이프(\\uXXXX)가 있어 tree-sitter가 Java와 다르게 읽는다"
+    for node in inside:
+        for match in UNICODE_ESCAPE.finditer(source[node.start_byte:node.end_byte]):
+            if chr(int(match.group(1), 16)) in STRUCTURAL_CHARACTERS:
+                return (f"{_line(node)}번째 줄의 문자열이나 주석 안에 그것을 끝낼 수 있는 유니코드 이스케이프가 있어 "
+                        "tree-sitter가 Java와 다르게 읽는다")
+    return None
+
+
+class _Resolver:
+    """Tells whether an annotation names a given class, from the file's imports and declared types."""
+
+    def __init__(self, imports: list[Import], declared: set[str]) -> None:
+        self.single = {item.name.rsplit(".", 1)[-1]: item.name
+                       for item in imports if not item.is_static and not item.is_wildcard}
+        self.wildcards = {item.name for item in imports if not item.is_static and item.is_wildcard}
+        self.declared = declared
+
+    def names(self, annotation: Node, qualified_name: str) -> bool:
+        written = _annotation_text(annotation)
+        if "." in written:
+            return written == qualified_name
+        package, _, simple = qualified_name.rpartition(".")
+        if written != simple:
+            return False
+        if simple in self.single:
+            return self.single[simple] == qualified_name
+        return package in self.wildcards and simple not in self.declared
 
 
 def _blank(source: bytes, nodes: list[Node]) -> bytes:
@@ -134,14 +194,15 @@ def _blank(source: bytes, nodes: list[Node]) -> bytes:
     return bytes(blanked)
 
 
-def _identifiers(program: Node) -> dict[str, int]:
+def _first_lines(program: Node, node_types: frozenset[str], name_of) -> dict[str, int]:
+    """The name of each node of the types outside the package and import declarations, mapped to its first line."""
     first_lines: dict[str, int] = {}
     for child in program.named_children:
-        if child.type in ("package_declaration", "import_declaration"):
+        if child.type in OUTSIDE_CODE:
             continue
-        for node in [child, *_descendants(child, IDENTIFIERS)]:
-            if node.type in IDENTIFIERS:
-                first_lines.setdefault(_text(node), _line(node))
+        for node in [child, *_descendants(child, node_types)]:
+            if node.type in node_types:
+                first_lines.setdefault(name_of(node), _line(node))
     return first_lines
 
 
@@ -163,7 +224,8 @@ def _import(node: Node) -> list[Import]:
                    is_wildcard="asterisk" in child_types, line=_line(node))]
 
 
-def _collect_types(node: Node, package: str, outer: str | None, types: list[TypeDecl], code: bytes) -> None:
+def _collect_types(node: Node, package: str, outer: str | None, types: list[TypeDecl], code: bytes,
+                   resolver: _Resolver) -> None:
     name_node = node.child_by_field_name("name")
     if name_node is None:
         return
@@ -180,13 +242,14 @@ def _collect_types(node: Node, package: str, outer: str | None, types: list[Type
         line=_line(name_node),
         first_line=_line(node),
         superclass=_superclass(node),
-        tags=_tags(annotations),
-        methods=[_method(member, code) for member in members
+        tags=_tags(annotations, resolver),
+        nested=any(resolver.names(annotation, NESTED) for annotation in annotations),
+        methods=[_method(member, code, resolver) for member in members
                  if member.type == "method_declaration" and member.child_by_field_name("name") is not None],
     ))
     for member in members:
         if member.type in TYPE_DECLARATIONS:
-            _collect_types(member, package, binary_name, types, code)
+            _collect_types(member, package, binary_name, types, code, resolver)
 
 
 def _members(node: Node) -> list[Node]:
@@ -212,7 +275,7 @@ def _superclass(node: Node) -> str | None:
     return _text(type_node)
 
 
-def _method(node: Node, code: bytes) -> Method:
+def _method(node: Node, code: bytes, resolver: _Resolver) -> Method:
     annotations = _annotations(node)
     body = node.child_by_field_name("body")
     return Method(
@@ -220,7 +283,8 @@ def _method(node: Node, code: bytes) -> Method:
         line=_line(node.child_by_field_name("name")),
         first_line=_line(node),
         annotations=[_annotation_name(annotation) for annotation in annotations],
-        tags=_tags(annotations),
+        is_test=any(resolver.names(annotation, marker) for annotation in annotations for marker in TEST_MARKERS),
+        tags=_tags(annotations, resolver),
         disabled_reason=_disabled_reason(annotations),
         body=code[body.start_byte:body.end_byte].decode("utf-8", errors="replace") if body is not None else "",
         calls=_calls(body) if body is not None else [],
@@ -234,21 +298,39 @@ def _annotations(declaration: Node) -> list[Node]:
     return [child for child in modifiers.named_children if child.type in ANNOTATIONS]
 
 
-def _annotation_name(annotation: Node) -> str:
+def _annotation_text(annotation: Node) -> str:
     name = annotation.child_by_field_name("name")
-    return _text(name).rsplit(".", 1)[-1] if name is not None else ""
+    return WHITESPACE.sub("", _text(name)) if name is not None else ""
 
 
-def _tags(annotations: list[Node]) -> list[str]:
+def _annotation_name(annotation: Node) -> str:
+    return _annotation_text(annotation).rsplit(".", 1)[-1]
+
+
+def _tags(annotations: list[Node], resolver: _Resolver) -> list[str]:
     tags = []
     for annotation in annotations:
-        name = _annotation_name(annotation)
-        if name == "Tag":
-            tags.append(_first_string(annotation))
-        elif name == "Tags":
-            tags.extend(_first_string(inner) for inner in _descendants(annotation, ANNOTATIONS)
-                        if _annotation_name(inner) == "Tag")
-    return tags
+        if resolver.names(annotation, TAG):
+            tags.append(_tag_value(annotation))
+        elif resolver.names(annotation, TAGS):
+            tags.extend(_tag_value(inner) for inner in _descendants(annotation, ANNOTATIONS)
+                        if resolver.names(inner, TAG))
+    return [tag for tag in tags if tag is not None]
+
+
+def _tag_value(annotation: Node) -> str | None:
+    """The value when the only argument is one string literal (`"x"` or `value = "x"`); else None."""
+    arguments = annotation.child_by_field_name("arguments")
+    values = arguments.named_children if arguments is not None else []
+    if len(values) == 1 and values[0].type == "element_value_pair":
+        key = values[0].child_by_field_name("key")
+        values = [values[0].child_by_field_name("value")] if key is not None and _text(key) == "value" else []
+    if len(values) != 1 or values[0] is None or values[0].type != "string_literal":
+        return None
+    parts = values[0].named_children
+    if any(part.type != "string_fragment" for part in parts):
+        return None
+    return "".join(_text(part) for part in parts)
 
 
 def _disabled_reason(annotations: list[Node]) -> str | None:

@@ -30,10 +30,9 @@ def check(selection: Selection, cwd: Path, config: RuleConfig, command: str | No
     options = config.options(RULE)
     queries = [re.compile(pattern) for pattern in options.get("query_patterns", DEFAULT_QUERY_PATTERNS)]
     assertions = [re.compile(pattern) for pattern in options.get("assert_patterns", DEFAULT_ASSERT_PATTERNS)]
-    pool = [*selection.tests, *selection.helpers]
     findings = []
     for java in selection.tests:
-        reached = reached_text(java, pool)
+        reached = reached_text(java, selection.tests, selection.helpers)
         has_query = any(pattern.search(reached) for pattern in queries)
         has_assertion = any(pattern.search(reached) for pattern in assertions)
         if not (has_query and has_assertion):
@@ -48,24 +47,21 @@ def _found(present: bool) -> str:
     return "있음" if present else "없음"
 
 
-def reached_text(test_file: JavaFile, pool: list[JavaFile]) -> str:
+def reached_text(test_file: JavaFile, tests: list[JavaFile], helpers: list[JavaFile]) -> str:
     """The test file and the bodies of the evaluated methods it reaches, at most MAX_DEPTH calls away.
 
-    A called method is followed when it is declared in a superclass of a reached class, or in a class
-    whose name the reached code uses, among the evaluated files.
+    A called method is followed when it is declared in a superclass of a reached class (among all the
+    evaluated files), or in a helper class whose name the reached code uses.
     """
-    types_by_name: dict[str, list[TypeDecl]] = defaultdict(list)
-    for java in pool:
-        if java is not test_file:
-            for declaration in java.types:
-                types_by_name[declaration.name].append(declaration)
+    helper_types = _types_by_name(helpers)
+    any_types = _types_by_name([java for java in [*tests, *helpers] if java is not test_file])
     texts = [test_file.code]
     calls = {call for declaration in test_file.types for method in declaration.methods for call in method.calls}
-    names = set(test_file.identifiers) | _superclass_names(test_file.types)
-    followed: set[int] = set()
+    names = set(test_file.identifiers)
+    followed = {id(method) for declaration in test_file.types for method in declaration.methods}
     for _depth in range(MAX_DEPTH):
-        names |= _superclass_names([declaration for name in names for declaration in types_by_name.get(name, [])])
-        classes = [declaration for name in names for declaration in types_by_name.get(name, [])]
+        named = [declaration for name in names for declaration in helper_types.get(name, [])]
+        classes = _with_superclasses([*test_file.types, *named], any_types)
         new_methods = [method for declaration in classes for method in declaration.methods
                        if method.name in calls and id(method) not in followed]
         if not new_methods:
@@ -78,5 +74,26 @@ def reached_text(test_file: JavaFile, pool: list[JavaFile]) -> str:
     return "\n".join(texts)
 
 
-def _superclass_names(declarations: list[TypeDecl]) -> set[str]:
-    return {declaration.superclass.rsplit(".", 1)[-1] for declaration in declarations if declaration.superclass}
+def _types_by_name(files: list[JavaFile]) -> dict[str, list[TypeDecl]]:
+    types: dict[str, list[TypeDecl]] = defaultdict(list)
+    for java in files:
+        for declaration in java.types:
+            types[declaration.name].append(declaration)
+    return types
+
+
+def _with_superclasses(classes: list[TypeDecl], types: dict[str, list[TypeDecl]]) -> list[TypeDecl]:
+    """The classes and, transitively, their superclasses found among the types (by simple name)."""
+    result = list(classes)
+    seen = {id(declaration) for declaration in classes}
+    pending = list(classes)
+    while pending:
+        declaration = pending.pop()
+        if declaration.superclass is None:
+            continue
+        for superclass in types.get(declaration.superclass.rsplit(".", 1)[-1], []):
+            if id(superclass) not in seen:
+                seen.add(id(superclass))
+                result.append(superclass)
+                pending.append(superclass)
+    return result
