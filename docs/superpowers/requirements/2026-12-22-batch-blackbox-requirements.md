@@ -611,9 +611,9 @@
 | REQ-061 | 테스트 집합 어긋남 | tests/evaluator/test_validity.py::test_req061_test_set_must_match | integration | 🟢 green |
 | REQ-062 | 돌리지 못하면 종료 코드 2 | tests/evaluator/test_validity.py::test_req062_not_evaluated | integration | 🟢 green |
 | REQ-063 | 결함 주입 | tests/evaluator/test_validity.py::test_req063_fault_run | integration | 🟢 green |
-| REQ-064 | 표식 단 Docker 자원 | tests/evaluator/test_leftovers.py::test_req064_marked_docker_leftovers | integration | 🔴 planned |
+| REQ-064 | 표식 단 Docker 자원 | tests/evaluator/test_leftovers.py::test_req064_marked_docker_leftovers | integration | 🟢 green |
 | REQ-065 | 컨테이너 안 남은 프로세스 | tests/evaluator/test_leftovers.py::test_req065_leftover_processes_in_container | integration | 🔴 planned |
-| REQ-066 | 시간 초과 시 자식까지 종료 | tests/evaluator/test_leftovers.py::test_req066_timeout_kills_the_group | integration | 🔴 planned |
+| REQ-066 | 시간 초과 시 자식까지 종료 | tests/evaluator/test_leftovers.py::test_req066_timeout_kills_the_group | integration | 🟢 green |
 | REQ-067 | 형식만 방식, 반복 횟수 | tests/evaluator/test_validity.py::test_req067_format_only_and_repeat_count | integration | 🟢 green |
 | REQ-068 | JSON과 종료 코드 | tests/evaluator/test_output.py::test_req068_json_and_exit_codes | integration | 🟢 green |
 | REQ-069 | 이미지 안에서 실제 프로젝트 평가 | tests/evaluator/test_in_sandbox.py::test_req069_maven_project_in_sandbox | E2E | 🟡 red |
@@ -645,7 +645,7 @@
 | REQ-095 | 시험 대상 표 | tests/harness/test_event_runner.py::test_req095_targets_come_from_the_table | integration | 🔴 planned |
 | REQ-096 | 기준 커밋으로 파일 고르기 | tests/evaluator/test_output.py::test_req096_base_selects_changed_files | integration | 🟢 green |
 
-Coverage: 23/48 green (48%) — target 100% (대상: Must 47 + 미연기 Should 1) — 측정만: 1 (REQ-085)
+Coverage: 25/48 green (52%) — target 100% (대상: Must 47 + 미연기 Should 1) — 측정만: 1 (REQ-085)
 
 ## 설계 문서와의 대응
 

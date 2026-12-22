@@ -14,6 +14,9 @@ Plan format:
       "reports": {"<path relative to the working folder>": [["<classname>", "<name>", "<status>"], ...]},
                                    status: passed | failed | error | skipped
       "raw": {"<path>": "<text written as is>"},
+      "shell": "<bash snippet>",   run first, with the runner's environment (so with $BBTG_EVAL_RUN_ID and
+                                   $COMPOSE_PROJECT_NAME), in the working folder; a non-zero status ends
+                                   the runner with exit code 96
       "print_bytes": 0,            filler bytes written to standard output
       "coverage": ["<class>#<method>.exec", ...],
                                    files created in $BBTG_EVAL_COVERAGE_DIR (the run fails with exit code 97
@@ -35,6 +38,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -43,6 +47,7 @@ from xml.sax.saxutils import quoteattr
 CHUNK = b"x" * (1024 * 1024 - 1) + b"\n"
 COVERAGE_PLACEHOLDER = b"fake coverage\n"
 NO_COVERAGE_DIR = 97
+SHELL_FAILED = 96
 STATUS_ELEMENTS = {"failed": '<failure message="planned"/>', "error": '<error message="planned"/>',
                    "skipped": "<skipped/>", "passed": ""}
 
@@ -61,6 +66,8 @@ def main(plan_path: Path) -> int:
     if run is None:
         runs = plan["runs"]
         run = runs[min(number, len(runs)) - 1]
+    if run.get("shell") and subprocess.run(["bash", "-c", run["shell"]]).returncode != 0:
+        return SHELL_FAILED
     for relative, cases in run.get("reports", {}).items():
         write(Path(relative), report_xml(cases))
     for relative, text in run.get("raw", {}).items():

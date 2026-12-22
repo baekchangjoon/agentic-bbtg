@@ -68,6 +68,8 @@ def render_summary(result: dict) -> str:
         lines.append(f"실행 {run['index']} ({run['kind']}, {run['run_id']}): 종료 코드 {run['exit_code']}, "
                      f"평가 대상 테스트 {run['tests']}개, 건너뜀 {run['skipped']}개, 실패 {len(run['failed'])}개, "
                      f"출력 {run['log']}")
+    if result["environment"]["skipped_checks"]:
+        lines.append(f"건너뛴 검사: {', '.join(result['environment']['skipped_checks'])}")
     if result["flaky"]:
         lines.append(f"불안정한 테스트: {', '.join(result['flaky'])}")
     if result["fault"]["reason"]:

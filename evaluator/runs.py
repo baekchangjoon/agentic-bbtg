@@ -6,6 +6,7 @@ import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from evaluator import leftovers
 from evaluator.procgroup import run_group
 from evaluator.reports import ReportError, fold, new_reports, read_cases, snapshot
 from evaluator.selection import Selection
@@ -23,6 +24,7 @@ MAX_NAMED = 10
 CONCRETE_KINDS = ("class_declaration", "record_declaration")
 METHOD_MARKERS = frozenset({"Test", "ParameterizedTest", "RepeatedTest"})
 """Markers whose cases the report names after the method itself."""
+DOCKER_CHECK = "docker-leftovers"
 FAULT_SKIPPED = "앞선 반복이 모두 통과하지 않아 결함을 켠 실행을 돌리지 않았다"
 
 
@@ -42,6 +44,8 @@ class RunsResult:
     """Validity checks that failed: exit code 1 unless something is not evaluated."""
     not_evaluated: list[str] = field(default_factory=list)
     """Why the tool cannot be sure: exit code 2."""
+    skipped_checks: list[str] = field(default_factory=list)
+    """Checks that could not be made (Docker unusable): reported, never a verdict by themselves."""
 
 
 @dataclass
@@ -53,6 +57,7 @@ class _Run:
     """Every test that failed or errored, target or not."""
     unmet: list[str]
     not_evaluated: list[str]
+    skipped_checks: list[str] = field(default_factory=list)
 
 
 def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, timeout_s: float,
@@ -67,6 +72,7 @@ def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, t
     except UnsafeFolder as error:
         result.not_evaluated.append(str(error))
     result.runs = [run.record for run in repeated]
+    result.skipped_checks = sorted({check for run in repeated for check in run.skipped_checks})
     result.flaky = _flaky(repeated)
     result.set_mismatch = _set_mismatch(repeated)
     result.executed_events = _executed_events(selection, repeated)
@@ -84,6 +90,7 @@ def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, t
                 result.not_evaluated.append(str(error))
                 return result
             result.runs.append(fault_run.record)
+            result.skipped_checks = sorted({*result.skipped_checks, *fault_run.skipped_checks})
             result.fault = {"ran": True, "reason": "", "failed": fault_run.record["failed"]}
             result.unmet += fault_run.unmet
             result.not_evaluated += fault_run.not_evaluated
@@ -182,6 +189,8 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
     record = {"index": index, "kind": kind, "run_id": run_id, "exit_code": None, "timed_out": False,
               "tests": 0, "skipped": 0, "failed": [], "failed_outside": [], "missing_classes": [],
               "not_carried": [], "missing_tests": [], "coverage_dir": "",
+              "leftovers": {"containers": [], "networks": [], "volumes": [], "processes": [], "unmarked": [],
+                            "omitted": {}},
               "log": (OUTPUT_FOLDER / f"{run_id}.log").as_posix(),
               "reports": 0, "unreadable_reports": [], "output_tail": ""}
     if run_coverage is not None:
@@ -192,15 +201,18 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
     except ReportError as error:
         return _Run(record, set(), set(), [], [f"{label}: {error}"])
     log = output_folder / f"{run_id}.log"
+    docker_before = _docker_ids_before()
     outcome = run_group(command, root, environment, timeout_s, log, max_output_bytes=MAX_LOG_BYTES)
     record.update(exit_code=outcome.exit_code, timed_out=outcome.timed_out, output_tail=_tail(log))
+    skipped_checks = _record_docker_leftovers(record, run_id, docker_before)
+    leftover_unmet = _leftover_problems(label, record)
     not_evaluated = []
     if outcome.output_limit_hit:
         not_evaluated.append(f"{label}: 출력이 {MAX_LOG_BYTES // 1024 ** 3}GB를 넘어 묶음을 끝냈다: {record['log']}")
     try:
         paths = new_reports(root, before)
     except ReportError as error:
-        return _Run(record, set(), set(), [], [*not_evaluated, f"{label}: {error}"])
+        return _Run(record, set(), set(), leftover_unmet, [*not_evaluated, f"{label}: {error}"], skipped_checks)
     cases, unreadable = read_cases(paths, root=root)
     record["reports"] = len(paths)
     record["unreadable_reports"] = [path.relative_to(root).as_posix() for path, _reason in unreadable]
@@ -224,7 +236,42 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
     if not executed:
         not_evaluated.append(f"{label}: 평가 대상인 테스트 가운데 실행된 것이 0개다 "
                              f"(이번 실행의 결과 보고서 {len(paths)}개, {_ending(outcome, timeout_s)})")
-    return _Run(record, executed, failed, _unmet(label, kind, record, outcome, timeout_s), not_evaluated)
+    return _Run(record, executed, failed, [*_unmet(label, kind, record, outcome, timeout_s), *leftover_unmet],
+                not_evaluated, skipped_checks)
+
+
+def _docker_ids_before() -> set[tuple[str, str]] | None:
+    """None when Docker cannot be used: the leftover check is then skipped for this run."""
+    if not leftovers.docker_available():
+        return None
+    try:
+        return leftovers.docker_ids()
+    except leftovers.DockerUnavailable:
+        return None
+
+
+def _record_docker_leftovers(record: dict, run_id: str, before: set[tuple[str, str]] | None) -> list[str]:
+    """Fills `record["leftovers"]`; returns the checks that could not be made."""
+    if before is None:
+        return [DOCKER_CHECK]
+    try:
+        after = leftovers.after_run(run_id, before)
+    except leftovers.DockerUnavailable:
+        return [DOCKER_CHECK]
+    record["leftovers"].update(after.marked)
+    record["leftovers"]["unmarked"] = after.unmarked
+    record["leftovers"]["omitted"] = after.omitted
+    return []
+
+
+def _leftover_problems(label: str, record: dict) -> list[str]:
+    found = record["leftovers"]
+    parts = [f"{word} {len(found[kind]) + found['omitted'].get(kind, 0)}개 ({_names(found[kind])})"
+             for kind, word in (("containers", "컨테이너"), ("networks", "네트워크"), ("volumes", "볼륨"))
+             if found[kind]]
+    if not parts:
+        return []
+    return [f"{label}: 이 실행의 표식을 단 Docker 자원이 남았다: {', '.join(parts)}"]
 
 
 def _carried_by_report(type_info: _Uncarried, methods_by_class: dict[str, set[str]]) -> bool:

@@ -15,7 +15,7 @@ from evaluator.errors import ToolError
 from evaluator.findings import apply_ignores, apply_levels, exit_code_for
 from evaluator.pattern_rules import run_patterns
 from evaluator.procgroup import Terminated
-from evaluator.runs import evaluate_runs
+from evaluator.runs import DOCKER_CHECK, evaluate_runs
 from evaluator.selection import SelectionError, select
 from evaluator.structure import RULES as STRUCTURE_RULES
 
@@ -162,7 +162,7 @@ def evaluate(args: argparse.Namespace) -> int:
     result = output.build_result(
         mode=args.mode,
         exit_code=exit_code,
-        environment=detect_environment(),
+        environment=detect_environment(runs),
         selection=selection,
         config=config,
         findings=findings,
@@ -235,12 +235,13 @@ def write_not_evaluated(mode: str, json_path: Path | None, problem: str, show_su
     return 2
 
 
-def detect_environment() -> dict:
-    return {
-        "in_container": in_container(),
-        "docker": shutil.which("docker") is not None,
-        "skipped_checks": [],
-    }
+def detect_environment(runs=None) -> dict:
+    """`docker` says whether Docker was usable: after runs, whether the leftover check could be made."""
+    skipped_checks = list(runs.skipped_checks) if runs else []
+    docker = shutil.which("docker") is not None
+    if runs and runs.runs:
+        docker = DOCKER_CHECK not in skipped_checks
+    return {"in_container": in_container(), "docker": docker, "skipped_checks": skipped_checks}
 
 
 if __name__ == "__main__":

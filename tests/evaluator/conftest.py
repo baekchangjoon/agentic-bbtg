@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -67,6 +68,40 @@ def no_tool_containers_left(request):
         left = subprocess.run(["docker", "ps", "-aq", "--filter", "label=bbtg-eval-tool"],
                               capture_output=True, text=True).stdout.split()
         assert left == []
+
+
+TEST_LABEL = "bbtg-eval-test"
+SANDBOX_IMAGE = os.environ.get("BBTG_SANDBOX_IMAGE", "bbtg-sandbox:local")
+"""The image test commands start containers from: it exists locally, so nothing is pulled."""
+
+
+def docker_ids(kind: str, label: str) -> list[str]:
+    """Ids (names for volumes) of the resources carrying exactly `label=<value>`; kind: container, network, volume."""
+    listing = {"container": ["ps", "-aq"], "network": ["network", "ls", "-q"], "volume": ["volume", "ls", "-q"]}
+    return subprocess.run(["docker", *listing[kind], "--filter", f"label={label}"],
+                          capture_output=True, text=True, check=True).stdout.split()
+
+
+@pytest.fixture
+def test_label(request):
+    """A value unique to this test. Every container, network and volume a test command creates carries
+    `bbtg-eval-test=<value>` (use $LABEL in commands as `--label bbtg-eval-test=<value>`); at the end,
+    on every exit path, only those are removed and none may be left."""
+    value = f"{request.node.name[:40]}-{uuid.uuid4().hex[:12]}".replace("[", "-").replace("]", "").replace("_", "-")
+    label = f"{TEST_LABEL}={value}"
+    try:
+        yield value
+    finally:
+        containers = docker_ids("container", label)
+        if containers:
+            subprocess.run(["docker", "rm", "-f", "-v", *containers], capture_output=True)
+        networks = docker_ids("network", label)
+        if networks:
+            subprocess.run(["docker", "network", "rm", *networks], capture_output=True)
+        volumes = docker_ids("volume", label)
+        if volumes:
+            subprocess.run(["docker", "volume", "rm", "-f", *volumes], capture_output=True)
+        assert [docker_ids(kind, label) for kind in ("container", "network", "volume")] == [[], [], []]
 
 
 STRUCTURE_RULE_NAMES = ("out_of_process", "db_compare", "parallel_on", "event_declared", "coverage_per_test")
