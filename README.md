@@ -28,10 +28,29 @@ Java/Spring REST 서비스의 블랙박스 API 테스트를 에이전트가 맡�
 
 ```bash
 uv sync
-docker build -t bbtg-sandbox:local sandbox/
+docker build -f sandbox/Dockerfile -t bbtg-sandbox:local .
 ```
 
-`uv sync`는 Python 3.12 가상 환경을 만들고 의존성을 설치한다. `docker build`는 에이전트의 명령이 실행될 컨테이너 이미지를 만든다. 이미지에는 JDK 11, 17, 21, Maven, MySQL, PostgreSQL, Redis와 테스트 코드의 정적 검사 도구(Semgrep 1.189.0, `quality-skills`의 `restassured-unslop`과 `restassured-semgrep`)가 들어 있고 크기는 약 2.9GB다. 정적 검사 도구는 이미지를 만들 때 GitHub에서 받으므로 네트워크가 필요하다.
+`uv sync`는 Python 3.12 가상 환경을 만들고 의존성을 설치한다. `docker build`는 에이전트의 명령이 실행될 컨테이너 이미지를 만든다. 기준 폴더는 저장소의 뿌리다. 평가 도구(`evaluator/`)를 이미지에 복사하기 때문이다.
+
+이미지에는 다음이 들어 있다.
+
+- JDK 11, 17, 21, Maven, MySQL, PostgreSQL, Redis
+- 테스트 코드의 정적 검사 도구: Semgrep 1.189.0, `quality-skills`의 `restassured-unslop`과 `restassured-semgrep`
+- 평가 도구 `bbtg-eval`(`/usr/local/bin/bbtg-eval`). 저장소의 `evaluator/`를 담고 있고, 이 이미지 안에서는 git을 직접 부른다(`BBTG_SANDBOX=1`)
+- 대역과 커버리지 도구: WireMock 3.13.2(`/opt/wiremock/wiremock-standalone.jar`), Mountebank 2.10.0(`mb`)과 Node 22.24.0, JaCoCo 0.8.12의 명령줄 도구와 agent(`/opt/jacoco/`)
+
+이미지 크기는 평가 도구와 위 세 도구를 넣기 전 2,944,877,856바이트(약 2.9GB), 넣은 뒤 3,302,601,840바이트(약 3.3GB)다. 이미지를 만들 때는 GitHub(정적 검사 도구), PyPI, npm 저장소, nodejs.org, Maven 저장소에서 받으므로 네트워크가 필요하다.
+
+JAR 세 개는 Maven 저장소에서 받아 Dockerfile에 적어 둔 SHA-1과 맞는지 확인한다. 저장소 주소는 빌드 인자 `MAVEN_REPO`이고 기본값은 Maven Central(`https://repo.maven.apache.org/maven2`)이다. Central이 이 컴퓨터의 요청을 막을 때는 호스트의 Maven 저장소(`~/.m2/repository`)에서 Central에서 받은 것만 골라 전용 의존성 캐시에 복사하고, 그 캐시를 빌드하는 동안만 HTTP로 내줘서 받는다. 컨테이너가 호스트의 `~/.m2`에 쓰지 못하게 복사본을 쓴다.
+
+```bash
+uv run python -m tests.support.dep_cache prepare image   # 캐시를 만든다. 이미 있으면 빠진 것만 더한다
+uv run python -m tests.support.dep_cache serve image     # 사용할 --build-arg를 출력하고 Ctrl-C까지 기다린다
+docker build -f sandbox/Dockerfile -t bbtg-sandbox:local --build-arg MAVEN_REPO=http://host.docker.internal:<포트> .
+```
+
+캐시는 `tests/judgement/work/cache/deps/<용도>/`에 생기고 git에 올라가지 않는다. 테스트에서 컨테이너에 같은 캐시를 붙일 때는 `dep_cache.mount_args("<용도>")`가 주는 `-v` 인자를 쓴다.
 
 에이전트는 테스트를 만들거나 고치면 커밋 전에 이 도구로 그 코드를 검사한다. 검사를 시키는 것은 `agent/main.md`의 제약과 `agent/modules/check-tests/module.md`의 선언이고, 코드는 강제하지 않는다.
 

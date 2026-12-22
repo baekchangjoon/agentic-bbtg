@@ -1,0 +1,7 @@
+.git
+.venv
+tests/judgement/work
+.run-state
+.bbtg-eval
+docs
+**/__pycache__

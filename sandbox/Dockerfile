@@ -33,5 +33,56 @@ RUN git clone -q https://github.com/baekchangjoon/quality-skills.git /tmp/qualit
 # 검사 도구가 밖으로 사용 통계를 보내거나 새 버전을 확인하지 않게 한다.
 ENV SEMGREP_SEND_METRICS=off SEMGREP_ENABLE_VERSION_CHECK=0
 
+# 대역과 커버리지 도구. 컨테이너 안에는 Docker가 없어 대역을 이미지로 띄울 수 없으므로 이미지에 넣는다.
+# JAR는 Maven 저장소에서 받아 고정한 SHA-1로 확인한다. Central이 막혔을 때는 호스트가 전용 캐시를 내준다.
+#   uv run python -m tests.support.dep_cache serve image   (README의 빌드 절 참고)
+ARG MAVEN_REPO=https://repo.maven.apache.org/maven2
+ARG JACOCO_VERSION=0.8.12
+ARG JACOCO_CLI_SHA1=4b92df4f57d37f7d262ce15f4600d4593f9f1a58
+ARG JACOCO_AGENT_SHA1=2bec6efe140e3a38a81607181476a4016ef2c613
+ARG WIREMOCK_VERSION=3.13.2
+ARG WIREMOCK_SHA1=8bfbad28c85f7b4927694491f2c8030c898c72a9
+RUN mkdir -p /opt/jacoco /opt/wiremock \
+    && curl -fsSL "${MAVEN_REPO}/org/jacoco/org.jacoco.cli/${JACOCO_VERSION}/org.jacoco.cli-${JACOCO_VERSION}-nodeps.jar" \
+         -o /opt/jacoco/jacococli.jar \
+    && curl -fsSL "${MAVEN_REPO}/org/jacoco/org.jacoco.agent/${JACOCO_VERSION}/org.jacoco.agent-${JACOCO_VERSION}-runtime.jar" \
+         -o /opt/jacoco/jacocoagent.jar \
+    && curl -fsSL "${MAVEN_REPO}/org/wiremock/wiremock-standalone/${WIREMOCK_VERSION}/wiremock-standalone-${WIREMOCK_VERSION}.jar" \
+         -o /opt/wiremock/wiremock-standalone.jar \
+    && printf '%s  %s\n' "${JACOCO_CLI_SHA1}" /opt/jacoco/jacococli.jar \
+         "${JACOCO_AGENT_SHA1}" /opt/jacoco/jacocoagent.jar \
+         "${WIREMOCK_SHA1}" /opt/wiremock/wiremock-standalone.jar | sha1sum -c -
+
+# Mountebank(TCP 같은 프로토콜의 대역)와 그것이 요구하는 Node(22 LTS).
+ARG NODE_VERSION=22.24.0
+ARG NODE_SHA256_ARM64=2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152
+ARG NODE_SHA256_X64=d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2
+ARG MOUNTEBANK_VERSION=2.10.0
+RUN apt-get update && apt-get install -y --no-install-recommends xz-utils \
+    && case "$(dpkg --print-architecture)" in \
+         arm64) node_arch=arm64; node_sha256="${NODE_SHA256_ARM64}" ;; \
+         amd64) node_arch=x64; node_sha256="${NODE_SHA256_X64}" ;; \
+         *) echo "unsupported architecture" >&2; exit 1 ;; \
+       esac \
+    && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" -o /tmp/node.tar.xz \
+    && echo "${node_sha256}  /tmp/node.tar.xz" | sha256sum -c - \
+    && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner \
+    && rm -f /tmp/node.tar.xz /usr/local/CHANGELOG.md /usr/local/LICENSE /usr/local/README.md \
+    && npm install -g --omit=dev "@mbtest/mountebank@${MOUNTEBANK_VERSION}" \
+    && npm cache clean --force \
+    && rm -rf /var/lib/apt/lists/*
+
+# 평가 도구. /opt/semgrep의 Python으로 돌리므로 그 환경에 의존성을 uv.lock과 같은 판으로 넣는다.
+# 이 이미지 안에서만 평가 도구가 git을 직접 부른다(BBTG_SANDBOX=1).
+ARG PYYAML_VERSION=6.0.5
+ARG TREE_SITTER_VERSION=0.27.0
+ARG TREE_SITTER_JAVA_VERSION=0.23.5
+RUN /opt/semgrep/bin/pip install --no-cache-dir "pyyaml==${PYYAML_VERSION}" \
+      "tree-sitter==${TREE_SITTER_VERSION}" "tree-sitter-java==${TREE_SITTER_JAVA_VERSION}"
+COPY evaluator/ /opt/bbtg-eval/evaluator/
+RUN printf '#!/bin/sh\nPYTHONPATH=/opt/bbtg-eval exec /opt/semgrep/bin/python -m evaluator.cli "$@"\n' > /usr/local/bin/bbtg-eval \
+    && chmod +x /usr/local/bin/bbtg-eval
+ENV BBTG_SANDBOX=1
+
 WORKDIR /work
 CMD ["sleep", "infinity"]

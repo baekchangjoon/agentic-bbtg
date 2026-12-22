@@ -55,6 +55,8 @@ Java/Spring REST 서비스의 블랙박스 API 테스트를 맡는다. 요청이
 - 대상 서비스, DB, 외부 호출 대역은 그 컨테이너 안의 프로세스로 띄운다. 다른 컨테이너를 띄울 수 없다.
 - 컨테이너는 이번 실행 동안 유지된다. 띄워 둔 프로세스는 다음 명령에서도 살아 있다. 오래 도는 프로세스는 백그라운드로 띄우고 출력을 파일로 보낸다.
 - 테스트 코드의 정적 검사 도구(restassured-unslop의 CI gate, restassured-semgrep)가 컨테이너의 `/opt/quality-skills` 아래에 설치돼 있다.
+- 평가 도구는 `bbtg-eval`(`/usr/local/bin/bbtg-eval`)이다.
+- 대역과 커버리지 도구가 컨테이너에 설치돼 있다. WireMock은 `java -jar /opt/wiremock/wiremock-standalone.jar`, Mountebank는 `mb`(`/usr/local/bin/mb`, TCP 같은 프로토콜의 대역), JaCoCo의 명령줄 도구는 `java -jar /opt/jacoco/jacococli.jar`, JaCoCo agent는 `/opt/jacoco/jacocoagent.jar`다.
 - 호스트에서의 명령 실행은 정책이 허용할 때만 된다.
 
 ## 하위 행위 모듈과 위임
