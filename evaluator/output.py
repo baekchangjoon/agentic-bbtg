@@ -22,6 +22,7 @@ def build_result(
     config: RuleConfig | None,
     findings: list[Finding],
     problems: list[str],
+    ignored: int = 0,
 ) -> dict:
     tests = [java.path for java in selection.tests] if selection else []
     helpers = [java.path for java in selection.helpers] if selection else []
@@ -32,7 +33,7 @@ def build_result(
         "environment": environment,
         "files": {"tests": tests, "helpers": helpers},
         "findings": [finding.to_json() for finding in findings],
-        "ignored": 0,
+        "ignored": ignored,
         "events": {},
         "runs": [],
         "flaky": [],

@@ -4,7 +4,25 @@ rules:
     severity: ERROR
     message: 테스트 안에서 대상 애플리케이션을 띄우지 않는다. 대상은 테스트 밖에서 떠 있는 프로세스로 부른다.
     pattern-either:
-      - pattern: |
-          @SpringBootTest
-          class $CLASS { ... }
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  @SpringBootTest
+                  class $CLASS { ... }
+              - pattern-inside: |
+                  @SpringBootTest(...)
+                  class $CLASS { ... }
+          - pattern-regex: '@SpringBootTest\b'
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  @SpringBatchTest
+                  class $CLASS { ... }
+              - pattern-inside: |
+                  @SpringBatchTest(...)
+                  class $CLASS { ... }
+          - pattern-regex: '@SpringBatchTest\b'
+      - pattern: MockMvc $MOCK
+      - pattern: MockMvc $MOCK = $INIT;
+      - pattern: MockMvcBuilders.$BUILDER(...)
       - pattern: SpringApplication.run(...)

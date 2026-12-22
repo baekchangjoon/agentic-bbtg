@@ -6,3 +6,4 @@ rules:
     pattern-either:
       - pattern: Thread.sleep(...)
       - pattern: TimeUnit.$UNIT.sleep(...)
+      - pattern: java.util.concurrent.TimeUnit.$UNIT.sleep(...)

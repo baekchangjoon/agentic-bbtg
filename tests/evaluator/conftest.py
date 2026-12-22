@@ -63,6 +63,14 @@ def no_tool_containers_left(request):
         assert left == []
 
 
+STRUCTURE_RULE_NAMES = ("out_of_process", "db_compare", "parallel_on", "event_declared", "coverage_per_test")
+
+
+def patterns_only(tmp_path: Path, **levels: str) -> Path:
+    """A rules folder copy with every structure rule off, so only pattern rules decide the verdict."""
+    return rules_dir(tmp_path, **{**dict.fromkeys(STRUCTURE_RULE_NAMES, "off"), **levels})
+
+
 @pytest.fixture
 def coverage_off(tmp_path: Path) -> Path:
     return rules_dir(tmp_path, coverage_per_test="off")

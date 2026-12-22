@@ -3,6 +3,19 @@ rules:
     languages: [java]
     severity: WARNING
     message: 테스트를 끌 때는 @Disabled에 끈 이유를 적는다.
-    pattern: |
-      @Disabled
-      $RETURN $METHOD(...) { ... }
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              @Disabled
+              $RETURN $METHOD(...) { ... }
+          - pattern-inside: |
+              @Disabled(...)
+              $RETURN $METHOD(...) { ... }
+          - pattern-inside: |
+              @Disabled
+              class $CLASS { ... }
+          - pattern-inside: |
+              @Disabled(...)
+              class $CLASS { ... }
+      # `@Disabled` with no argument, or with an empty reason; `@Disabled("why")` does not match.
+      - pattern-regex: '@Disabled\b(?:\s*\(\s*(?:value\s*=\s*)?""\s*\))?(?!\s*\()'

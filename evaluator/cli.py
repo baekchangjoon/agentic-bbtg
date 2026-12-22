@@ -9,7 +9,10 @@ from pathlib import Path
 from evaluator import output
 from evaluator.config import ConfigError, list_rules, load_config
 from evaluator.environment import in_container
+from evaluator.errors import ToolError
+from evaluator.findings import apply_ignores, apply_levels, exit_code_for
 from evaluator.java_source import SourceError
+from evaluator.pattern_rules import run_patterns
 from evaluator.selection import SelectionError, select
 
 DEFAULT_RULES_DIR = Path(__file__).resolve().parent / "rules"
@@ -94,6 +97,8 @@ def show_rules(rules_dir: Path) -> int:
 def evaluate(args: argparse.Namespace) -> int:
     config = None
     selection = None
+    findings = []
+    ignored = 0
     problems: list[str] = []
     try:
         config = load_config(args.rules)
@@ -102,19 +107,34 @@ def evaluate(args: argparse.Namespace) -> int:
         problems.append(str(error))
     if selection is not None and not selection.tests:
         problems.append("넘겨진 파일 가운데 테스트 파일(JUnit 5의 테스트 표시가 있는 Java 파일)이 없다")
+    if not problems:
+        try:
+            findings, ignored = check_format(args.rules, config, selection)
+        except ToolError as error:
+            problems.append(str(error))
+    exit_code = 2 if problems else exit_code_for(findings)
     result = output.build_result(
         mode=args.mode,
-        exit_code=2 if problems else 0,
+        exit_code=exit_code,
         environment=detect_environment(),
         selection=selection,
         config=config,
-        findings=[],
+        findings=findings,
         problems=problems,
+        ignored=ignored,
     )
     if args.json is not None:
         output.write_json(args.json, result)
     print(output.render_summary(result))
     return result["exit_code"]
+
+
+def check_format(rules_dir: Path, config, selection) -> tuple[list, int]:
+    """The findings of the format rules in report order, and the number of ignored ones."""
+    chosen = [*selection.tests, *selection.helpers]
+    findings = run_patterns(rules_dir, [Path(java.path) for java in chosen], Path.cwd())
+    kept, ignored = apply_ignores(apply_levels(findings, config), {java.path: java.text for java in chosen})
+    return sorted(kept, key=lambda finding: (finding.file, finding.line, finding.rule)), ignored
 
 
 def report_failure(args: argparse.Namespace, error: Exception) -> int:

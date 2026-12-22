@@ -13,6 +13,11 @@ PATTERNS_DIR = "patterns"
 RULE_LEVELS = ("block", "warn", "off")
 COVERAGE_MODES = ("record", "threshold")
 DEFAULT_LEVEL = "block"
+ALLOWED_KEYS = {
+    "db-compare": {"query_patterns", "assert_patterns"},
+    "coverage-per-test": {"mode", "threshold"},
+}
+"""Keys a rule's entry may have besides `level`."""
 
 
 class ConfigError(Exception):
@@ -61,12 +66,18 @@ def load_config(rules_dir: Path) -> RuleConfig:
 
 
 def _check_entry(rule_id: str, entry: dict) -> None:
+    allowed = {"level"} | ALLOWED_KEYS.get(rule_id, set())
+    unknown = sorted(str(key) for key in entry if key not in allowed)
+    if unknown:
+        raise ConfigError(f"{rule_id}: 모르는 설정 키 {', '.join(unknown)} (쓸 수 있는 키: {', '.join(sorted(allowed))})")
     level = entry.get("level", DEFAULT_LEVEL)
     if level not in RULE_LEVELS:
         raise ConfigError(f"{rule_id}: 모르는 수준 {level!r} (쓸 수 있는 값: {', '.join(RULE_LEVELS)})")
     mode = entry.get("mode", COVERAGE_MODES[0])
     if mode not in COVERAGE_MODES:
         raise ConfigError(f"{rule_id}: 모르는 방식 {mode!r} (쓸 수 있는 값: {', '.join(COVERAGE_MODES)})")
+    if mode == "threshold" and "threshold" not in entry:
+        raise ConfigError(f"{rule_id}: 방식이 threshold이면 기준값(threshold)을 적어야 한다")
     if "threshold" in entry:
         threshold = entry["threshold"]
         if isinstance(threshold, bool) or not isinstance(threshold, int | float) or not 0 <= threshold <= 100:
