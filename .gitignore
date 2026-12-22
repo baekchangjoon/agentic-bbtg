@@ -7,3 +7,6 @@ __pycache__/
 .remember/
 tests/judgement/work/
 .run-state/
+
+# 평가 대상의 사본과 실행 폴더
+eval/work/
