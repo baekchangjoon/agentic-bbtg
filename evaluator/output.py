@@ -26,6 +26,7 @@ def build_result(
     problems: list[str],
     ignored: int = 0,
     runs: RunsResult | None = None,
+    coverage: dict | None = None,
 ) -> dict:
     tests = [java.path for java in selection.tests] if selection else []
     helpers = [java.path for java in selection.helpers] if selection else []
@@ -43,7 +44,7 @@ def build_result(
         "flaky": runs.flaky if runs else [],
         "set_mismatch": runs.set_mismatch if runs else [],
         "fault": runs.fault if runs else {"ran": False, "reason": "", "failed": []},
-        "coverage": _coverage(config),
+        "coverage": coverage or _coverage(config),
         "problems": problems,
     }
 
@@ -68,6 +69,8 @@ def render_summary(result: dict) -> str:
         lines.append(f"실행 {run['index']} ({run['kind']}, {run['run_id']}): 종료 코드 {run['exit_code']}, "
                      f"평가 대상 테스트 {run['tests']}개, 건너뜀 {run['skipped']}개, 실패 {len(run['failed'])}개, "
                      f"출력 {run['log']}")
+    if result["coverage"]["line_pct"] is not None:
+        lines.append(f"줄 커버리지: {result['coverage']['line_pct']:g}% (방식 {result['coverage']['mode']})")
     if result["environment"]["skipped_checks"]:
         lines.append(f"건너뛴 검사: {', '.join(result['environment']['skipped_checks'])}")
     if result["flaky"]:

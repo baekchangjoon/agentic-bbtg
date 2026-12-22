@@ -1,0 +1,510 @@
+"""The rule `coverage-per-test`: coverage files per executed test case, and recording or requiring a threshold."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import time
+import uuid
+from pathlib import Path
+
+import pytest
+import yaml
+
+from evaluator import coverage
+from evaluator.errors import ToolError
+from tests.evaluator.conftest import (BBTG_EVAL, FAKE_RUNNER, REPO_ROOT, SANDBOX_IMAGE,
+                                      fake_command, format_off, java, run_eval)
+
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "coverage"
+CLASSES = FIXTURE / "classes"
+CASE_CLASS = "fixture.CaseIT"
+ONE = f"{CASE_CLASS}#one"
+TWO = f"{CASE_CLASS}#two"
+ONE_EXEC = f"{ONE}.exec"
+TWO_EXEC = f"{TWO}.exec"
+EMPTY = None
+"""A planned coverage file with no bytes."""
+REPORT = "target/surefire-reports/TEST-fixture.CaseIT.xml"
+TEST_GLOB = "src/test/java/**/*.java"
+RULE = "coverage-per-test"
+CASE_SOURCE = """
+    package fixture;
+
+    import org.junit.jupiter.api.Tag;
+    import org.junit.jupiter.api.Test;
+
+    @Tag("event-api")
+    class CaseIT {
+        @Test
+        void one() {}
+
+    %s    @Test
+        void two() {}
+    }
+"""
+TWO_METHOD_LINE = 12
+ONE_ONLY_SOURCE = """
+    package fixture;
+
+    import org.junit.jupiter.api.Tag;
+    import org.junit.jupiter.api.Test;
+
+    @Tag("event-api")
+    class CaseIT {
+        @Test
+        void one() {}
+    }
+"""
+MERGED_LINE_PCT = 84.62
+"""11 of 13 lines (the header of fixtures/coverage/build.sh)."""
+ONE_LINE_PCT = 23.08
+TWO_LINE_PCT = 69.23
+
+
+def case_source(before_two: str = "") -> str:
+    return CASE_SOURCE % (f"    {before_two}\n    " if before_two else "")
+
+
+def repo_with(tmp_path: Path, source: str = "", name: str = "repo") -> Path:
+    folder = tmp_path / name
+    java(folder, "src/test/java/fixture/CaseIT.java", source or case_source())
+    return folder
+
+
+def passed(*methods: str, class_name: str = CASE_CLASS) -> list[list[str]]:
+    return [[class_name, method, "passed"] for method in methods]
+
+
+def run(files: dict[str, str | None], cases: list[list[str]] | None = None, **extra) -> dict:
+    """A fake run that reports `cases` and writes coverage files: each written name maps to the fixture file
+    whose bytes it gets (EMPTY: a file without bytes)."""
+    return {"exit_code": 0, "reports": {REPORT: cases or passed("one", "two")}, "coverage": list(files),
+            "coverage_source": {name: str(FIXTURE / source) for name, source in files.items() if source},
+            "coverage_empty": [name for name, source in files.items() if source is None], **extra}
+
+
+BOTH = {ONE_EXEC: ONE_EXEC, TWO_EXEC: TWO_EXEC}
+ONLY_ONE = {ONE_EXEC: ONE_EXEC}
+
+
+def rules(tmp_path: Path, level: str = "block", **options) -> Path:
+    """Every other rule off; `options` (mode, threshold) go into the entry of coverage-per-test."""
+    folder = format_off(tmp_path, coverage_per_test=level)
+    if options:
+        config_path = folder / "config.yaml"
+        config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        config["rules"][RULE].update(options)
+        config_path.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+    return folder
+
+
+def evaluate(repo: Path, tmp_path: Path, plan: dict, *extra: str, rules_folder: Path | None = None, env=None):
+    command = fake_command(tmp_path, plan)
+    return run_eval(repo, "full", "--files", TEST_GLOB, "--rules", str(rules_folder or rules(tmp_path)),
+                    "--command", command, "--repeats", "1", *extra, env=env)
+
+
+def plan_folder(tmp_path: Path) -> Path:
+    return max(tmp_path.glob("fake-*"), key=lambda folder: int(folder.name.split("-")[1]))
+
+
+def recorded_env(tmp_path: Path, number: int) -> dict:
+    return json.loads((plan_folder(tmp_path) / f"env-{number}.json").read_text())
+
+
+def coverage_findings(result) -> list[dict]:
+    return [finding for finding in result.data["findings"] if finding["rule"] == RULE]
+
+
+@pytest.mark.docker
+def test_req090_coverage_per_test_case(tmp_path):
+    repo = repo_with(tmp_path)
+
+    both = evaluate(repo, tmp_path, {"runs": [run(BOTH)]})
+    assert both.code == 0, both.stdout
+    assert coverage_findings(both) == []
+    assert both.data["coverage"]["cases"][ONE]["present"] is True
+    assert both.data["coverage"]["cases"][TWO]["present"] is True
+
+    missing = evaluate(repo, tmp_path, {"runs": [run(ONLY_ONE)]})
+    assert missing.code == 1, missing.stdout
+    [finding] = coverage_findings(missing)
+    assert (finding["file"], finding["line"], finding["level"]) == ("src/test/java/fixture/CaseIT.java",
+                                                                    TWO_METHOD_LINE, "block")
+    assert TWO in finding["message"]
+    assert missing.data["coverage"]["cases"][TWO] == {"present": False, "files": 0, "line_pct": None}
+
+    no_records = evaluate(repo, tmp_path, {"runs": [run({ONE_EXEC: ONE_EXEC, TWO_EXEC: EMPTY})]})
+    assert no_records.code == 1, no_records.stdout
+    assert [finding["line"] for finding in coverage_findings(no_records)] == [TWO_METHOD_LINE]
+
+    without_records = evaluate(repo, tmp_path, {"runs": [run({ONE_EXEC: ONE_EXEC, TWO_EXEC: "empty.exec"})]})
+    assert without_records.code == 1, without_records.stdout  # a file that has bytes but no execution record
+
+    only_first = evaluate(repo, tmp_path, {"runs": [run(BOTH), run(BOTH), run({})]}, "--repeats", "3")
+    assert only_first.code == 1, only_first.stdout
+    assert len(coverage_findings(only_first)) == 2
+
+    evaluate(repo, tmp_path, {"runs": [run(BOTH)]}, "--repeats", "2")
+    directories = [recorded_env(tmp_path, number)["BBTG_EVAL_COVERAGE_DIR"] for number in (1, 2)]
+    assert len(set(directories)) == 2
+    default_root = (repo / ".bbtg-eval" / "coverage").resolve()
+    assert all(Path(directory).resolve().parent == default_root for directory in directories)
+
+    single_file = evaluate(
+        repo_with(tmp_path, name="param-repo", source=PARAMETERIZED_SOURCE), tmp_path,
+        {"runs": [run({PARAM_EXEC: ONE_EXEC}, parameterized_cases())]})
+    assert single_file.code == 0, single_file.stdout
+    assert coverage_findings(single_file) == []
+
+    numbered = evaluate(
+        repo_with(tmp_path, name="numbered-repo", source=PARAMETERIZED_SOURCE), tmp_path,
+        {"runs": [run({f"{PARAM}[1].exec": ONE_EXEC, f"{PARAM}[2].exec": ONE_EXEC, f"{PARAM}[3].exec": TWO_EXEC},
+                      parameterized_cases())]})
+    assert numbered.code == 0, numbered.stdout
+    assert coverage_findings(numbered) == []
+    assert numbered.data["coverage"]["cases"][PARAM]["files"] == 3
+
+    one_numbered_empty = evaluate(
+        repo_with(tmp_path, name="numbered-empty", source=PARAMETERIZED_SOURCE), tmp_path,
+        {"runs": [run({f"{PARAM}[1].exec": ONE_EXEC, f"{PARAM}[2].exec": EMPTY, f"{PARAM}[3].exec": ONE_EXEC},
+                      parameterized_cases())]})
+    assert one_numbered_empty.code == 1, one_numbered_empty.stdout
+    assert PARAM in coverage_findings(one_numbered_empty)[0]["message"]
+
+    inner = evaluate(
+        repo_with(tmp_path, name="inner-repo", source=INNER_SOURCE), tmp_path,
+        {"runs": [run({f"{CASE_CLASS}$Inner#works.exec": ONE_EXEC},
+                      passed("works", class_name=f"{CASE_CLASS}$Inner"))]})
+    assert inner.code == 0, inner.stdout
+    assert coverage_findings(inner) == []
+
+    ignored_repo = repo_with(tmp_path, case_source(f"// bbtg-eval:ignore {RULE} 이 케이스는 따로 잰다"), "ignored-repo")
+    ignored = evaluate(ignored_repo, tmp_path, {"runs": [run(ONLY_ONE)]})
+    assert ignored.code == 0, ignored.stdout
+    assert coverage_findings(ignored) == []
+    assert ignored.data["ignored"] == 1
+
+    format_only = run_eval(repo, "format", "--files", TEST_GLOB, "--rules", str(rules(tmp_path)))
+    assert format_only.code == 0, format_only.stdout
+    assert format_only.data["runs"] == []
+    assert coverage_findings(format_only) == []
+
+
+def test_req090_rule_off_does_not_use_coverage(tmp_path):
+    repo = repo_with(tmp_path)
+    result = evaluate(repo, tmp_path, {"runs": [run({})]}, rules_folder=rules(tmp_path, "off"))
+    assert result.code == 0, result.stdout
+    assert coverage_findings(result) == []
+    assert "BBTG_EVAL_COVERAGE_DIR" not in recorded_env(tmp_path, 1)
+    assert not (repo / ".bbtg-eval" / "coverage").exists()
+    assert result.data["runs"][0]["coverage_dir"] == ""
+
+
+@pytest.mark.docker
+def test_req090_warn_level_is_reported_only(tmp_path):
+    result = evaluate(repo_with(tmp_path), tmp_path, {"runs": [run(ONLY_ONE)]}, rules_folder=rules(tmp_path, "warn"))
+    assert result.code == 0, result.stdout
+    [finding] = coverage_findings(result)
+    assert finding["level"] == "warn"
+
+
+@pytest.mark.docker
+def test_req090_files_are_found_by_listing_not_by_following_links(tmp_path):
+    repo = repo_with(tmp_path)
+    secret = tmp_path / "secret.exec"
+    shutil.copy(FIXTURE / TWO_EXEC, secret)
+    plan = {"runs": [run(ONLY_ONE, shell=(
+        'ln -s ' + f'"{secret}" "$BBTG_EVAL_COVERAGE_DIR/{TWO_EXEC}"'))]}
+    linked = evaluate(repo, tmp_path, plan)
+    assert linked.code == 2, linked.stdout
+    assert any(TWO in problem and "링크" in problem for problem in linked.data["problems"])
+    assert [finding["line"] for finding in coverage_findings(linked)] == [TWO_METHOD_LINE]
+
+    folder_plan = {"runs": [run(ONLY_ONE, shell=f'mkdir "$BBTG_EVAL_COVERAGE_DIR/{TWO_EXEC}"')]}
+    folder = evaluate(repo, tmp_path, folder_plan)
+    assert folder.code == 2, folder.stdout
+    assert any(TWO in problem for problem in folder.data["problems"])
+
+
+@pytest.mark.docker
+def test_req090_a_replaced_coverage_folder_is_not_read(tmp_path):
+    repo = repo_with(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    for name in (ONE_EXEC, TWO_EXEC):
+        shutil.copy(FIXTURE / name, outside / name)
+    plan = {"runs": [run({}, shell='rm -rf "$BBTG_EVAL_COVERAGE_DIR" && ln -s ' + f'"{outside}" "$BBTG_EVAL_COVERAGE_DIR"')]}
+    replaced = evaluate(repo, tmp_path, plan)
+    assert replaced.code == 2, replaced.stdout
+    assert any("커버리지 폴더" in problem for problem in replaced.data["problems"])
+
+
+@pytest.mark.docker
+def test_req090_names_with_special_characters_are_passed_as_arguments(tmp_path):
+    method = "does x $HOME 'q' \"d\" `t` #h"
+    repo = repo_with(tmp_path)
+    cases = [*passed("one", "two"), [CASE_CLASS, method, "passed"]]
+    name = f"{CASE_CLASS}#{method}[1].exec"
+    result = evaluate(repo, tmp_path, {"runs": [run({**BOTH, name: ONE_EXEC}, cases)]})
+    assert result.code == 0, result.stdout
+    assert result.data["coverage"]["cases"][f"{CASE_CLASS}#{method}"]["present"] is True
+
+    newline_method = "first\nsecond"
+    newline_name = f"{CASE_CLASS}#{newline_method}.exec"
+    unusable = evaluate(repo, tmp_path, {"runs": [run({**BOTH, newline_name: ONE_EXEC},
+                                                      [*passed("one", "two"), [CASE_CLASS, newline_method, "passed"]])]})
+    assert unusable.code == 1, unusable.stdout
+    [finding] = coverage_findings(unusable)
+    assert "first" in finding["message"]
+    assert "\n" not in finding["message"]
+
+
+@pytest.mark.docker
+def test_req090_a_name_from_a_report_never_leaves_the_coverage_folder(tmp_path):
+    traversing = "../../planted"
+    repo = repo_with(tmp_path)
+    cases = [*passed("one", "two"), [CASE_CLASS, traversing, "passed"]]
+    plan = {"runs": [run(BOTH, cases, shell='cp "' + str(FIXTURE / ONE_EXEC)
+                         + '" "$BBTG_EVAL_COVERAGE_DIR/../../planted.exec"')]}
+    result = evaluate(repo, tmp_path, plan)
+    assert result.code == 1, result.stdout
+    [finding] = coverage_findings(result)
+    assert traversing in finding["message"]
+    assert result.data["coverage"]["cases"][f"{CASE_CLASS}#{traversing}"]["present"] is False
+
+
+@pytest.mark.docker
+def test_req090_jacoco_failing_for_every_file_is_not_evaluated(tmp_path):
+    garbage = tmp_path / "garbage.exec"
+    garbage.write_bytes(b"not a jacoco file")
+    all_garbage = {"runs": [run(BOTH)]}
+    all_garbage["runs"][0]["coverage_source"] = {ONE_EXEC: str(garbage), TWO_EXEC: str(garbage)}
+    result = evaluate(repo_with(tmp_path), tmp_path, all_garbage)
+    assert result.code == 2, result.stdout
+
+    one_bad = {"runs": [run(BOTH)]}
+    one_bad["runs"][0]["coverage_source"][TWO_EXEC] = str(garbage)
+    partly = evaluate(repo_with(tmp_path, name="partly"), tmp_path, one_bad)
+    assert partly.code == 1, partly.stdout
+    assert [finding["line"] for finding in coverage_findings(partly)] == [TWO_METHOD_LINE]
+
+
+def test_req090_listing_is_bounded(tmp_path, monkeypatch):
+    folder = tmp_path / "cov"
+    folder.mkdir()
+    for number in range(5):
+        (folder / f"a#m{number}.exec").write_bytes(b"x")
+    monkeypatch.setattr(coverage, "MAX_ENTRIES", 4)
+    with pytest.raises(ToolError, match="항목"):
+        coverage.list_coverage_folder(folder, tmp_path, {"a#m0"})
+    monkeypatch.setattr(coverage, "MAX_ENTRIES", 10)
+    monkeypatch.setattr(coverage, "MAX_EXEC_BYTES", 0)
+    with pytest.raises(ToolError, match="크다"):
+        coverage.list_coverage_folder(folder, tmp_path, {"a#m0"})
+    listing = coverage.list_coverage_folder(folder, tmp_path, {"other#m"})
+    assert listing.files == {}
+
+
+# ----- REQ-091 -----
+
+THRESHOLD_FINDING_FILE = "src/test/java/fixture/CaseIT.java"
+
+
+@pytest.mark.docker
+def test_req091_record_or_threshold(tmp_path):
+    repo = repo_with(tmp_path)
+    classes = ("--classes", str(CLASSES))
+
+    default_mode = rules(tmp_path)
+    config = yaml.safe_load((default_mode / "config.yaml").read_text(encoding="utf-8"))
+    del config["rules"][RULE]["mode"]
+    (default_mode / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    unspecified = evaluate(repo, tmp_path, {"runs": [run(BOTH)]}, rules_folder=default_mode)
+    assert unspecified.code == 0, unspecified.stdout
+    assert unspecified.data["coverage"]["mode"] == "record"
+
+    recorded = evaluate(repo, tmp_path, {"runs": [run(BOTH)]}, *classes,
+                        rules_folder=rules(tmp_path, mode="record", threshold=99))
+    assert recorded.code == 0, recorded.stdout
+    block = recorded.data["coverage"]
+    assert (block["mode"], block["threshold"], block["line_pct"]) == ("record", None, MERGED_LINE_PCT)
+    assert block["cases"][ONE] == {"present": True, "files": 1, "line_pct": ONE_LINE_PCT}
+    assert block["cases"][TWO] == {"present": True, "files": 1, "line_pct": TWO_LINE_PCT}
+
+    without_classes = evaluate(repo, tmp_path, {"runs": [run(BOTH)]})
+    assert without_classes.code == 0, without_classes.stdout
+    assert without_classes.data["coverage"]["line_pct"] is None
+    assert without_classes.data["coverage"]["cases"][ONE] == {"present": True, "files": 1, "line_pct": None}
+
+    one_repo = repo_with(tmp_path, ONE_ONLY_SOURCE, "one-repo")
+    one_plan = {"runs": [run(ONLY_ONE, passed("one"))]}
+    below = evaluate(one_repo, tmp_path, one_plan, *classes, rules_folder=rules(tmp_path, mode="threshold", threshold=80))
+    assert below.code == 1, below.stdout
+    [finding] = coverage_findings(below)
+    assert finding["file"] == THRESHOLD_FINDING_FILE
+    assert "23.08" in finding["message"] and "80" in finding["message"]
+    assert below.data["coverage"]["threshold"] == 80
+    assert below.data["coverage"]["line_pct"] == ONE_LINE_PCT
+
+    enough = evaluate(one_repo, tmp_path, one_plan, *classes,
+                      rules_folder=rules(tmp_path, mode="threshold", threshold=20))
+    assert enough.code == 0, enough.stdout
+    assert coverage_findings(enough) == []
+
+    plan = {"runs": [run(BOTH)]}
+    missing_classes = evaluate(repo, tmp_path, plan, rules_folder=rules(tmp_path, mode="threshold", threshold=80))
+    assert missing_classes.code == 2, missing_classes.stdout
+    assert "--classes" in "".join(missing_classes.data["problems"])
+    assert not (plan_folder(tmp_path) / "count").exists()  # the command was never run
+
+    for options in ({"mode": "sometimes"}, {"mode": "threshold", "threshold": 101}):
+        for mode_args in (("format", "--files", TEST_GLOB), ("full", "--files", TEST_GLOB, "--command", "true")):
+            bad = run_eval(repo, *mode_args, "--rules", str(rules(tmp_path, **options)))
+            assert bad.code == 2, (options, bad.stdout)
+
+    other_test = {**ONLY_ONE, TWO_EXEC: TWO_EXEC}
+    not_merged = evaluate(one_repo, tmp_path, {"runs": [run(other_test, passed("one"))]}, *classes)
+    assert not_merged.code == 0, not_merged.stdout
+    assert not_merged.data["coverage"]["line_pct"] == ONE_LINE_PCT
+    assert list(not_merged.data["coverage"]["cases"]) == [ONE]
+
+    missing_image = evaluate(repo, tmp_path, {"runs": [run(BOTH)]}, *classes,
+                             env={"BBTG_SANDBOX_IMAGE": "bbtg-missing:none"})
+    assert missing_image.code == 2, missing_image.stdout
+    assert "bbtg-missing:none" in "".join(missing_image.data["problems"])
+
+
+@pytest.mark.docker
+def test_req091_classes_paths_are_checked(tmp_path):
+    repo = repo_with(tmp_path)
+    plan = {"runs": [run(BOTH)]}
+    for bad in (tmp_path / "no-such-folder", FIXTURE / ONE_EXEC):
+        result = evaluate(repo, tmp_path, plan, "--classes", str(bad))
+        assert result.code == 2, result.stdout
+        assert str(bad) in "".join(result.data["problems"])
+    awkward = tmp_path / 'with,comma'
+    awkward.mkdir()
+    refused = evaluate(repo, tmp_path, plan, "--classes", str(awkward))
+    assert refused.code == 2, refused.stdout
+
+
+@pytest.mark.docker
+def test_sigterm_during_jacoco_leaves_no_container(tmp_path):
+    methods = [f"case{number}" for number in range(12)]
+    source = ("package fixture;\n\nimport org.junit.jupiter.api.Tag;\nimport org.junit.jupiter.api.Test;\n\n"
+              '@Tag("event-api")\nclass CaseIT {\n'
+              + "".join(f"    @Test\n    void {method}() {{}}\n\n" for method in methods) + "}\n")
+    repo = repo_with(tmp_path, source)
+    files = {f"{CASE_CLASS}#{method}.exec": ONE_EXEC for method in methods}
+    command = fake_command(tmp_path, {"runs": [run(files, passed(*methods))]})
+    json_path = tmp_path / "result.json"
+    process = subprocess.Popen(
+        [str(BBTG_EVAL), "full", "--files", TEST_GLOB, "--rules", str(rules(tmp_path)), "--command", command,
+         "--repeats", "1", "--json", str(json_path)],
+        cwd=repo, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 60
+        while not tool_containers():
+            assert process.poll() is None, "the evaluation ended before JaCoCo was running"
+            assert time.monotonic() < deadline, "JaCoCo never started"
+            time.sleep(0.05)
+        os.kill(process.pid, signal.SIGTERM)
+        assert process.wait(timeout=30) == 2
+        assert tool_containers() == []
+        assert json.loads(json_path.read_text(encoding="utf-8"))["verdict"] == "not_evaluated"
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        remaining = tool_containers()
+        if remaining:
+            subprocess.run(["docker", "rm", "-f", *remaining], capture_output=True)
+
+
+def tool_containers() -> list[str]:
+    return subprocess.run(["docker", "ps", "-aq", "--filter", "label=bbtg-eval-tool"],
+                          capture_output=True, text=True).stdout.split()
+
+
+@pytest.mark.docker
+def test_req091_in_the_sandbox_image_jacoco_is_called_directly(tmp_path):
+    """`bbtg-eval full` inside the sandbox image: all coverage present, numbers reported, no finding.
+
+    The image holds the evaluator as it was built, so the working tree's evaluator folder is mounted over it."""
+    mount = tmp_path / "mnt"
+    repo = repo_with(mount, name="repo")
+    fake = mount / "fake"
+    fake.mkdir(parents=True)
+    shutil.copy(FAKE_RUNNER, fake / "fake_runner.py")
+    shutil.copytree(FIXTURE, fake / "coverage")
+    shutil.copytree(rules(tmp_path), mount / "rules")
+    plan = run({ONE_EXEC: ONE_EXEC, TWO_EXEC: TWO_EXEC})
+    plan["coverage_source"] = {name: f"/mnt/fake/coverage/{name}" for name in (ONE_EXEC, TWO_EXEC)}
+    (fake / "plan.json").write_text(json.dumps({"runs": [plan]}), encoding="utf-8")
+    label = f"bbtg-eval-test={uuid.uuid4().hex}"
+    container = None
+    try:
+        container = subprocess.run(
+            ["docker", "run", "-d", "--pull", "never", "--network", "none", "--label", label,
+             "-v", f"{mount}:/mnt", "-v", f"{REPO_ROOT / 'evaluator'}:/opt/bbtg-eval/evaluator:ro",
+             "-w", "/mnt/repo", SANDBOX_IMAGE, "sleep", "infinity"],
+            capture_output=True, text=True, check=True).stdout.strip()
+        completed = subprocess.run(
+            ["docker", "exec", container, "bbtg-eval", "full", "--files", TEST_GLOB, "--rules", "/mnt/rules",
+             "--command", "python3 /mnt/fake/fake_runner.py /mnt/fake/plan.json", "--repeats", "1",
+             "--classes", "/mnt/fake/coverage/classes", "--json", "/mnt/result.json"],
+            capture_output=True, text=True)
+        data = json.loads((mount / "result.json").read_text(encoding="utf-8"))
+        assert completed.returncode == 0, completed.stdout + completed.stderr
+        assert data["coverage"]["line_pct"] == MERGED_LINE_PCT
+        assert [finding for finding in data["findings"] if finding["rule"] == RULE] == []
+        assert tool_containers() == []
+    finally:
+        left = subprocess.run(["docker", "ps", "-aq", "--filter", f"label={label}"],
+                              capture_output=True, text=True).stdout.split()
+        if left:
+            subprocess.run(["docker", "rm", "-f", *left], capture_output=True)
+        assert subprocess.run(["docker", "ps", "-aq", "--filter", f"label={label}"],
+                              capture_output=True, text=True).stdout.split() == []
+
+
+# ----- sources used above -----
+
+PARAM = f"{CASE_CLASS}#param"
+PARAM_EXEC = f"{PARAM}.exec"
+PARAMETERIZED_SOURCE = """
+    package fixture;
+
+    import org.junit.jupiter.api.Tag;
+    import org.junit.jupiter.params.ParameterizedTest;
+    import org.junit.jupiter.params.provider.ValueSource;
+
+    @Tag("event-api")
+    class CaseIT {
+        @ParameterizedTest
+        @ValueSource(ints = {1, 2, 3})
+        void param(int value) {}
+    }
+"""
+INNER_SOURCE = """
+    package fixture;
+
+    import org.junit.jupiter.api.Tag;
+    import org.junit.jupiter.api.Test;
+
+    @Tag("event-api")
+    class CaseIT {
+        static class Inner {
+            @Test
+            void works() {}
+        }
+    }
+"""
+
+
+def parameterized_cases() -> list[list[str]]:
+    return [[CASE_CLASS, f"param(int)[{number}]", "passed"] for number in (1, 2, 3)]

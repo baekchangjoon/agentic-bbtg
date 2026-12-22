@@ -46,7 +46,7 @@ def run_group(command: str, cwd: Path, env: dict[str, str], timeout_s: float, ou
     the same way and is raised again (SIGTERM as `Terminated`).
     """
     descriptor = os.open(output_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
-    with os.fdopen(descriptor, "wb") as output, _sigterm_raises():
+    with os.fdopen(descriptor, "wb") as output, sigterm_raises():
         process = subprocess.Popen(["bash", "-lc" if login_shell else "-c", command], cwd=cwd, env=env,
                                    stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
                                    start_new_session=True)
@@ -175,7 +175,7 @@ def _signal_group(process: subprocess.Popen, signal_number: int) -> bool:
     return True
 
 
-class _sigterm_raises:
+class sigterm_raises:
     """While active (main thread only), SIGTERM raises Terminated instead of killing the process outright."""
 
     def __enter__(self):

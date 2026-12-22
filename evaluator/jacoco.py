@@ -1,0 +1,295 @@
+"""Calls JaCoCo's command-line tool on coverage files that the evaluated repository's test command wrote.
+
+Inside the sandbox image the tool is called directly. Anywhere else (the host, a CI job) it runs in a
+throwaway container of the sandbox image: no network, the coverage folder and the class folders mounted
+read-only, a folder the evaluator made outside the evaluated folder as the only place it can write.
+One call handles every file: `inspect` runs `execinfo` on each file and then one `report` per job, in
+one bash script whose text is fixed; folders, file names and job members reach it only as arguments.
+What JaCoCo prints is data derived from repository-controlled files: it is read with size limits and
+validated before any number is used.
+"""
+from __future__ import annotations
+
+import csv
+import io
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import tempfile
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+from evaluator.environment import in_sandbox
+from evaluator.errors import ToolError
+from evaluator.procgroup import sigterm_raises
+from evaluator.selection import (DEFAULT_SANDBOX_IMAGE, DOCKER_FAILURES, TOOL_LABEL, UNMOUNTABLE_CHARACTERS,
+                                 SelectionError, remove_containers, require_image)
+
+JACOCO_JAR = "/opt/jacoco/jacococli.jar"
+BASE_TIMEOUT_SECONDS = 300
+SECONDS_PER_PROCESS = 4
+"""Each `execinfo` and each `report` starts a JVM."""
+MAX_OUTPUT_BYTES = 32 * 1024 * 1024
+"""The most of any one JaCoCo output file that is read."""
+MAX_FILE_BLOCKS_KIB = 65536
+"""`ulimit -f` of the script: no output file grows beyond 64 MiB, whatever the class files make JaCoCo print."""
+MAX_CSV_DIGITS = 12
+JAR_OR_JAVA_MISSING = 90
+CLASS_LINE = re.compile(r"^[0-9a-f]{16}\s+\d+ of\s+\d+\s+\S", re.MULTILINE)
+NUMBER = re.compile(rf"[0-9]{{1,{MAX_CSV_DIGITS}}}")
+PASSED_ENVIRONMENT = ("PATH", "JAVA_HOME", "HOME", "LANG", "LC_ALL")
+# Usage: bash -c SCRIPT bash <coverage folder> <output folder> <class folder count> <class folder>...
+#        <exec file name>... -- <job> -- <job> -- ...
+# A job is a list of positions in the exec file list. Exit 90: the JAR or `java` is missing.
+# Writes info-<position>.{txt,err,rc} per exec file, and report-<job>.{csv,log,rc} per job that has at
+# least one exec file JaCoCo could read (`execinfo` exit 0). The script always exits 0 otherwise.
+SCRIPT = r'''
+jar=/opt/jacoco/jacococli.jar
+coverage_folder=$1; output_folder=$2; class_count=$3; shift 3
+{ [ -f "$jar" ] && command -v java >/dev/null 2>&1; } || exit 90
+ulimit -f 65536
+classes=()
+while [ "$class_count" -gt 0 ]; do classes+=(--classfiles "$1"); shift; class_count=$((class_count - 1)); done
+cd "$coverage_folder" || exit 91
+names=(); readable=(); position=0
+while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
+  names+=("$1")
+  java -jar "$jar" execinfo "./$1" >"$output_folder/info-$position.txt" 2>"$output_folder/info-$position.err"
+  status=$?
+  echo "$status" >"$output_folder/info-$position.rc"
+  if [ "$status" -eq 0 ]; then readable+=(1); else readable+=(0); fi
+  position=$((position + 1)); shift
+done
+[ "$#" -gt 0 ] && shift
+job=0
+while [ "$#" -gt 0 ]; do
+  members=()
+  while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
+    if [ "${readable[$1]}" = 1 ]; then members+=("./${names[$1]}"); fi
+    shift
+  done
+  [ "$#" -gt 0 ] && shift
+  if [ "${#members[@]}" -gt 0 ]; then
+    java -jar "$jar" report "${members[@]}" "${classes[@]}" --csv "$output_folder/report-$job.csv" \
+      >"$output_folder/report-$job.log" 2>&1
+    echo "$?" >"$output_folder/report-$job.rc"
+  fi
+  job=$((job + 1))
+done
+exit 0
+'''
+
+
+@dataclass(frozen=True)
+class LineCounts:
+    covered: int
+    missed: int
+
+    @property
+    def percent(self) -> float:
+        """Rounded to two decimals."""
+        return round(100 * self.covered / (self.covered + self.missed), 2)
+
+
+@dataclass(frozen=True)
+class Inspection:
+    class_entries: list[int | None]
+    """For each exec file, in the order given: the number of classes with execution data, or None when
+    JaCoCo could not read the file."""
+    lines: list[LineCounts | None]
+    """For each job, in the order given: its merged line counts; None when none of its files was readable."""
+
+
+class Jacoco:
+    """How to call JaCoCo here; build it with `Jacoco.prepare()`."""
+
+    def __init__(self, image: str | None, root: Path) -> None:
+        self.image = image
+        """The sandbox image of the throwaway container; None inside the sandbox image."""
+        self.root = root
+
+    @classmethod
+    def prepare(cls, root: Path) -> Jacoco:
+        """Checks that JaCoCo can be called; raises ToolError naming the cause when it cannot."""
+        resolved = root.resolve()
+        if in_sandbox():
+            if not Path(JACOCO_JAR).is_file() or shutil.which("java") is None:
+                raise ToolError(f"JaCoCo의 도구를 부를 수 없다: 샌드박스 이미지 안인데 {JACOCO_JAR}나 java가 없다")
+            return cls(None, resolved)
+        image = os.environ.get("BBTG_SANDBOX_IMAGE", DEFAULT_SANDBOX_IMAGE)
+        needs = f"JaCoCo의 도구를 부를 수 없다: 호스트에서는 Docker와 샌드박스 이미지({image})가 있어야 한다"
+        try:
+            require_image(image, needs)
+        except SelectionError as error:
+            raise ToolError(str(error)) from error
+        return cls(image, resolved)
+
+    def inspect(self, coverage_folder: Path, exec_names: list[str], jobs: list[list[int]],
+                classes: list[Path]) -> Inspection:
+        """`execinfo` of every file, then one `report` per job (positions in `exec_names`) over `classes`.
+
+        `coverage_folder` and `classes` are absolute and exist. A job whose files JaCoCo could not read
+        is not run. Raises ToolError when the tool cannot run or its output cannot be understood.
+        """
+        scratch = Path(tempfile.mkdtemp(prefix="bbtg-eval-jacoco-"))
+        try:
+            output_folder = scratch.resolve()
+            if output_folder.is_relative_to(self.root):
+                raise ToolError(f"JaCoCo의 결과를 둘 임시 폴더가 평가할 폴더 안이다: {output_folder}")
+            arguments = [str(len(classes))]
+            timeout = BASE_TIMEOUT_SECONDS + SECONDS_PER_PROCESS * (len(exec_names) + len(jobs))
+            if self.image is None:
+                arguments = [str(coverage_folder), str(output_folder), *arguments, *map(str, classes)]
+                self._run_directly(arguments, exec_names, jobs, timeout)
+            else:
+                self._run_in_container(coverage_folder, output_folder, classes, exec_names, jobs, timeout)
+            return _read_inspection(output_folder, exec_names, jobs)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+
+    def _run_directly(self, arguments: list[str], exec_names: list[str], jobs: list[list[int]],
+                      timeout: int) -> None:
+        environment = {name: os.environ[name] for name in PASSED_ENVIRONMENT if name in os.environ}
+        argv = ["bash", "-c", SCRIPT, "bash", *arguments, *exec_names, *_job_arguments(jobs)]
+        completed = _run_process(argv, environment, timeout)
+        _require_script_success(completed.returncode, completed.stderr)
+
+    def _run_in_container(self, coverage_folder: Path, output_folder: Path, classes: list[Path],
+                          exec_names: list[str], jobs: list[list[int]], timeout: int) -> None:
+        mounts = [(coverage_folder, "/cov", True), *((path, f"/classes/{number}", True)
+                                                     for number, path in enumerate(classes)),
+                  (output_folder, "/out", False)]
+        for path, _target, _readonly in mounts:
+            require_mountable(path)
+        identifier = uuid.uuid4().hex
+        label = f"{TOOL_LABEL}={identifier}"
+        mount_args = [argument for path, target, readonly in mounts
+                      for argument in ("--mount", f"type=bind,source={path},target={target}"
+                                       + (",readonly" if readonly else ""))]
+        argv = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--label", label,
+                "--name", f"bbtg-eval-jacoco-{identifier}", "--user", f"{os.getuid()}:{os.getgid()}",
+                *mount_args, self.image, "bash", "-c", SCRIPT, "bash", "/cov", "/out", str(len(classes)),
+                *(f"/classes/{number}" for number in range(len(classes))), *exec_names, *_job_arguments(jobs)]
+        try:
+            completed = _run_process(argv, None, timeout)
+        except BaseException:
+            remove_containers(label)
+            raise
+        if completed.returncode in DOCKER_FAILURES:
+            raise ToolError(f"JaCoCo를 부를 컨테이너를 띄우지 못했다 ({' '.join(completed.stderr.split())})")
+        _require_script_success(completed.returncode, completed.stderr)
+
+
+def require_mountable(path: Path) -> None:
+    """Refuses a folder whose path would break the CSV value of `docker run --mount`."""
+    if any(character in str(path) for character in UNMOUNTABLE_CHARACTERS):
+        raise ToolError(f"쉼표, 큰따옴표, 줄바꿈이 든 폴더는 컨테이너에 붙일 수 없다: {path}")
+
+
+def _job_arguments(jobs: list[list[int]]) -> list[str]:
+    arguments = []
+    for job in jobs:
+        arguments += ["--", *map(str, job)]
+    return arguments or ["--"]
+
+
+def _require_script_success(status: int, stderr: str) -> None:
+    if status == JAR_OR_JAVA_MISSING:
+        raise ToolError(f"JaCoCo의 도구를 부를 수 없다: {JACOCO_JAR}나 java가 없다")
+    if status != 0:
+        raise ToolError(f"JaCoCo의 도구를 부르는 스크립트가 종료 코드 {status}로 끝났다: {' '.join(stderr.split())[:300]}")
+
+
+def _run_process(argv: list[str], environment: dict[str, str] | None, timeout: int) -> subprocess.CompletedProcess:
+    """Runs `argv` in its own session; any way out other than a normal end (time limit, Ctrl-C, SIGTERM)
+    ends the whole group first."""
+    with sigterm_raises():
+        try:
+            process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, env=environment, start_new_session=True,
+                                       text=True, errors="replace")
+        except OSError as error:
+            raise ToolError(f"JaCoCo를 부를 프로세스를 시작하지 못했다: {error}") from error
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            _end_group(process)
+            raise ToolError(f"JaCoCo가 {timeout}초 안에 끝나지 않았다") from error
+        except BaseException:
+            _end_group(process)
+            raise
+    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+
+
+def _end_group(process: subprocess.Popen) -> None:
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except OSError:
+        process.kill()
+    process.wait()
+
+
+def _read_inspection(output_folder: Path, exec_names: list[str], jobs: list[list[int]]) -> Inspection:
+    entries: list[int | None] = []
+    for position in range(len(exec_names)):
+        if _read_status(output_folder / f"info-{position}.rc", "execinfo") != 0:
+            entries.append(None)
+            continue
+        text = _read_output(output_folder / f"info-{position}.txt")
+        entries.append(len(CLASS_LINE.findall(text)))
+    lines: list[LineCounts | None] = []
+    for number, members in enumerate(jobs):
+        if all(entries[position] is None for position in members):
+            lines.append(None)
+            continue
+        status = _read_status(output_folder / f"report-{number}.rc", "report")
+        if status != 0:
+            log = " ".join(_read_output(output_folder / f"report-{number}.log").split())
+            raise ToolError(f"JaCoCo의 report가 종료 코드 {status}로 끝났다: {log[:300]}")
+        lines.append(_parse_line_counts(_read_output(output_folder / f"report-{number}.csv")))
+    return Inspection(entries, lines)
+
+
+def _read_status(path: Path, what: str) -> int:
+    text = _read_output(path).strip()
+    if not NUMBER.fullmatch(text):
+        raise ToolError(f"JaCoCo의 {what} 결과를 읽을 수 없다: 종료 코드가 숫자가 아니다")
+    return int(text)
+
+
+def _read_output(path: Path) -> str:
+    """A file the tool script wrote: a regular file (not followed if it is a link), at most MAX_OUTPUT_BYTES."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise ToolError(f"JaCoCo의 결과가 일반 파일이 아니다: {path.name}")
+            content = handle.read(MAX_OUTPUT_BYTES + 1)
+    except OSError as error:
+        raise ToolError(f"JaCoCo의 결과를 읽을 수 없다: {path.name}: {error.strerror}") from error
+    if len(content) > MAX_OUTPUT_BYTES:
+        raise ToolError(f"JaCoCo의 결과가 {MAX_OUTPUT_BYTES // (1024 * 1024)}MB보다 커서 읽지 않는다: {path.name}")
+    return content.decode("utf-8", errors="replace")
+
+
+def _parse_line_counts(text: str) -> LineCounts:
+    """The sums of LINE_COVERED and LINE_MISSED of a `report --csv` file; any deviation is an error."""
+    rows = list(csv.reader(io.StringIO(text)))
+    if not rows or "LINE_COVERED" not in rows[0] or "LINE_MISSED" not in rows[0]:
+        raise ToolError("JaCoCo의 CSV 보고서를 읽을 수 없다: LINE_COVERED, LINE_MISSED 열이 없다")
+    header = rows[0]
+    covered_at, missed_at = header.index("LINE_COVERED"), header.index("LINE_MISSED")
+    covered = missed = 0
+    for row in rows[1:]:
+        if len(row) != len(header) or not NUMBER.fullmatch(row[covered_at]) or not NUMBER.fullmatch(row[missed_at]):
+            raise ToolError("JaCoCo의 CSV 보고서를 읽을 수 없다: 줄 수가 숫자가 아니거나 열의 수가 다르다")
+        covered += int(row[covered_at])
+        missed += int(row[missed_at])
+    if covered + missed == 0:
+        raise ToolError("클래스 폴더에 줄 정보가 있는 클래스가 없어 줄 커버리지를 구할 수 없다 "
+                        "(디버그 정보 없이 컴파일했거나 클래스 폴더가 맞지 않다)")
+    return LineCounts(covered, missed)

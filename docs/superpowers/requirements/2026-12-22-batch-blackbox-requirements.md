@@ -641,15 +641,15 @@
 | REQ-087 | 기존 맥락 회귀 | tests/judgement/test_contexts.py, tests/judgement/test_stability.py (REQ-022~REQ-029, REQ-032의 기존 판정 테스트를 새 기본값으로) | E2E | 🔴 planned |
 | REQ-088 | 호스트 맥락 실행기의 안전 장치 | tests/harness/test_event_runner.py::test_req088_host_runner_guards | integration | 🔴 planned |
 | REQ-089 | 확인용 명령의 기록 | tests/harness/test_commit.py::test_req089_verify_command_recorded_whole | integration | 🔴 planned |
-| REQ-090 | 케이스별 커버리지 결과의 존재 | tests/evaluator/test_coverage.py::test_req090_coverage_per_test_case | integration | 🔴 planned |
-| REQ-091 | 재서 남김과 기준값 | tests/evaluator/test_coverage.py::test_req091_record_or_threshold | integration | 🔴 planned |
+| REQ-090 | 케이스별 커버리지 결과의 존재 | tests/evaluator/test_coverage.py::test_req090_coverage_per_test_case | integration | 🟢 green |
+| REQ-091 | 재서 남김과 기준값 | tests/evaluator/test_coverage.py::test_req091_record_or_threshold | integration | 🟢 green |
 | REQ-092 | 지정한 도구의 전달 | tests/harness/test_entry.py::test_req092_named_tools_declared | integration | 🔴 planned |
 | REQ-093 | 이미지에 든 지정 도구 | tests/harness/test_sandbox_tools.py::test_req093_named_tools_run_in_sandbox, tests/harness/test_sandbox_tools.py::test_req093_declaration_names_the_tool_locations | integration | 🟢 green |
 | REQ-094 | 규칙 목록 명령 | tests/evaluator/test_rules_config.py::test_req094_rules_command | integration | 🟢 green |
 | REQ-095 | 시험 대상 표 | tests/harness/test_event_runner.py::test_req095_targets_come_from_the_table | integration | 🔴 planned |
 | REQ-096 | 기준 커밋으로 파일 고르기 | tests/evaluator/test_output.py::test_req096_base_selects_changed_files | integration | 🟢 green |
 
-Coverage: 26/48 green (54%) — target 100% (대상: Must 47 + 미연기 Should 1) — 측정만: 1 (REQ-085)
+Coverage: 28/48 green (58%) — target 100% (대상: Must 47 + 미연기 Should 1) — 측정만: 1 (REQ-085)
 
 ## 설계 문서와의 대응
 
@@ -685,6 +685,8 @@ Coverage: 26/48 green (54%) — target 100% (대상: Must 47 + 미연기 Should 
 - **JUnit 4로 쓴 테스트는 다루지 않는다.**
 - **커버리지 결과가 그 케이스의 것인지는 보지 않는다.** REQ-090은 이름이 맞는 파일이 있고 비어 있지 않은지만 본다. 다른 케이스의 결과를 베껴 둔 것은 가리지 못한다.
 - **매개변수가 있는 테스트는 메서드 단위로 본다.** pjacoco 3.0은 호출마다 `#메서드[N].exec`를 낸다(대상 확인에서 돌려 보았다). REQ-090은 메서드 하나의 파일과 호출별 파일을 모두 받아들이고, 호출 수만큼 파일이 있는지는 보지 않는다.
+- **커버리지 폴더는 실행 명령이 쓴 자료로 본다.** 케이스의 파일은 폴더의 항목을 나열해 이름을 문자열로 견주어 찾는다. 링크나 일반 파일이 아닌 항목은 열지 않고, 이름이 맞으면 문제(종료 코드 2)로 보고한다. 항목이 10만 개를 넘거나 파일이 200MB를 넘는 폴더는 읽지 않는다. 이름에 줄바꿈이 든 파일은 JaCoCo에 넘기지 않고 그 케이스의 지적으로 본다. JaCoCo가 읽지 못한 파일은 그 케이스의 지적이고, 모든 파일을 읽지 못하면 종료 코드 2다.
+- **케이스별 줄 커버리지는 케이스마다 JaCoCo를 한 번 더 부른다.** 케이스가 아주 많으면 `--classes`를 준 평가가 느려진다(같은 컨테이너 안에서 JVM을 케이스 수만큼 더 띄운다). 호스트의 Docker가 느린 컴퓨터에서는 컨테이너 하나를 띄우는 데만도 수 초가 든다.
 - **시간 이벤트의 테스트는 케이스별 커버리지가 빈다.** 대상 확인에서 스케줄러가 돈 코드는 pjacoco의 케이스별 파일에 들어가지 않았다(실행 기록 0). 그런 테스트는 이유를 붙인 예외 주석으로 `coverage-per-test`에서 뺀다.
 - **묶음을 떠난 프로세스는 끝내지 못한다.** REQ-066과 REQ-074는 프로세스 묶음에 남은 것만 보장한다.
 - **Mountebank는 사실상 한 사람이 유지한다.** 설계 9절에 적었다. 대체 후보는 MockServer다.

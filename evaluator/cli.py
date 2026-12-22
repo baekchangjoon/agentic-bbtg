@@ -8,7 +8,7 @@ import sys
 import traceback
 from pathlib import Path
 
-from evaluator import output
+from evaluator import coverage, output
 from evaluator.config import ConfigError, list_rules, load_config, pattern_rules
 from evaluator.environment import in_container
 from evaluator.errors import ToolError
@@ -136,6 +136,7 @@ def evaluate(args: argparse.Namespace) -> int:
     setup_problems: list[str] = []
     not_sure: list[str] = []
     runs = None
+    coverage_block = None
     try:
         config = load_config(args.rules)
         selection = select(Path.cwd(), args.files, args.base)
@@ -148,11 +149,10 @@ def evaluate(args: argparse.Namespace) -> int:
         not_sure += [f"끝까지 읽지 못한 파일이다: {java.path}: {java.unread_reason}"
                      for java in [*selection.tests, *selection.helpers] if java.unread_reason is not None]
         if args.mode == "full":
-            coverage_root = (None if config.level_of(COVERAGE_RULE) == "off"
-                             else args.coverage_dir or DEFAULT_COVERAGE_DIR)
-            runs = evaluate_runs(selection, Path.cwd(), args.command, args.repeats, args.timeout,
-                                 dict(args.fault), coverage_root)
-            not_sure += runs.not_evaluated
+            runs, coverage_block, coverage_findings, coverage_ignored, full_problems = run_full(args, config, selection)
+            findings = sorted([*findings, *coverage_findings], key=lambda finding: (finding.file, finding.line, finding.rule))
+            ignored += coverage_ignored
+            not_sure += full_problems
     if setup_problems or not_sure:
         exit_code = 2
     elif exit_code_for(findings) == 1 or (runs is not None and runs.unmet):
@@ -169,11 +169,40 @@ def evaluate(args: argparse.Namespace) -> int:
         problems=[*setup_problems, *not_sure, *(runs.unmet if runs else [])],
         ignored=ignored,
         runs=runs,
+        coverage=coverage_block,
     )
     if args.json is not None:
         output.write_json(args.json, result)
     print(output.render_summary(result))
     return result["exit_code"]
+
+
+def run_full(args: argparse.Namespace, config, selection) -> tuple:
+    """The runs, the JSON coverage block (None when the rule is off or did not run), the coverage
+    findings (levels and ignore comments applied), how many were ignored, and what cannot be evaluated.
+
+    With the coverage rule on, JaCoCo and the class folders are checked before the command runs.
+    """
+    coverage_on = config.level_of(COVERAGE_RULE) != "off"
+    tools = None
+    if coverage_on:
+        try:
+            tools = coverage.prepare(config, args.classes, Path.cwd())
+        except ToolError as error:
+            return None, None, [], 0, [str(error)]
+    coverage_root = (args.coverage_dir or DEFAULT_COVERAGE_DIR) if coverage_on else None
+    runs = evaluate_runs(selection, Path.cwd(), args.command, args.repeats, args.timeout,
+                         dict(args.fault), coverage_root)
+    problems = list(runs.not_evaluated)
+    if tools is None:
+        return runs, None, [], 0, problems
+    jacoco, classes = tools
+    try:
+        found, block, coverage_problems = coverage.check(runs, selection, config, classes, jacoco)
+    except ToolError as error:
+        return runs, None, [], 0, [*problems, f"{COVERAGE_RULE}: {error}"]
+    kept, ignored = settle(found, config, selection)
+    return runs, block, kept, ignored, [*problems, *(f"{COVERAGE_RULE}: {problem}" for problem in coverage_problems)]
 
 
 def check_format(rules_dir: Path, config, selection, command: str | None) -> tuple[list, int, list[str]]:
@@ -200,8 +229,14 @@ def check_format(rules_dir: Path, config, selection, command: str | None) -> tup
             findings += check(selection, Path.cwd(), config, command)
         except ToolError as error:
             problems.append(f"{rule_id}: {error}")
-    kept, ignored = apply_ignores(apply_levels(findings, config), {java.path: java.line_comments for java in chosen})
+    kept, ignored = settle(findings, config, selection)
     return sorted(kept, key=lambda finding: (finding.file, finding.line, finding.rule)), ignored, problems
+
+
+def settle(findings: list, config, selection) -> tuple[list, int]:
+    """The findings with the configured levels and without those an ignore comment covers, and the number ignored."""
+    chosen = [*selection.tests, *selection.helpers]
+    return apply_ignores(apply_levels(findings, config), {java.path: java.line_comments for java in chosen})
 
 
 def report_failure(args: argparse.Namespace, problem: str) -> int:

@@ -32,6 +32,15 @@ class UnsafeFolder(Exception):
     """A folder the evaluator writes into would go through a link or is not a folder."""
 
 
+@dataclass(frozen=True)
+class CoverageTarget:
+    """What the coverage rule inspects: the last repeat that could be evaluated."""
+    folder: Path
+    """Its coverage folder, as the evaluator made it (the command may have replaced it since)."""
+    executed: frozenset[str]
+    """`<class>#<method>` of the target tests that ran in it."""
+
+
 @dataclass
 class RunsResult:
     runs: list[dict]
@@ -46,6 +55,8 @@ class RunsResult:
     """Why the tool cannot be sure: exit code 2."""
     skipped_checks: list[str] = field(default_factory=list)
     """Checks that could not be made (Docker unusable): reported, never a verdict by themselves."""
+    coverage_target: CoverageTarget | None = None
+    """None when the coverage rule is off or no repeat could be evaluated."""
 
 
 @dataclass
@@ -65,6 +76,7 @@ class _Run:
     unmet: list[str]
     not_evaluated: list[str]
     skipped_checks: list[str] = field(default_factory=list)
+    coverage_folder: Path | None = None
 
 
 def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, timeout_s: float,
@@ -84,6 +96,7 @@ def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, t
     result.flaky = _flaky(repeated)
     result.set_mismatch = _set_mismatch(repeated)
     result.executed_events = _executed_events(selection, repeated)
+    result.coverage_target = _coverage_target(repeated)
     result.unmet += [problem for run in repeated for problem in run.unmet]
     result.not_evaluated += [problem for run in repeated for problem in run.not_evaluated]
     if result.set_mismatch:
@@ -247,7 +260,7 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
         not_evaluated.append(f"{label}: 평가 대상인 테스트 가운데 실행된 것이 0개다 "
                              f"(이번 실행의 결과 보고서 {len(paths)}개, {_ending(outcome, timeout_s)})")
     return _Run(record, executed, failed, [*_unmet(label, kind, record, outcome, timeout_s), *leftover_unmet],
-                not_evaluated, skipped_checks)
+                not_evaluated, skipped_checks, run_coverage)
 
 
 def _docker_ids_before(docker: _DockerWatch) -> set[tuple[str, str]] | None:
@@ -348,6 +361,13 @@ def _set_mismatch(runs: list[_Run]) -> list[str]:
     if len(sets) < 2:
         return []
     return sorted(set.union(*sets) - set.intersection(*sets))
+
+
+def _coverage_target(runs: list[_Run]) -> CoverageTarget | None:
+    last_good = next((run for run in reversed(runs) if not run.not_evaluated), None)
+    if last_good is None or last_good.coverage_folder is None:
+        return None
+    return CoverageTarget(last_good.coverage_folder, frozenset(last_good.executed))
 
 
 def _executed_events(selection: Selection, runs: list[_Run]) -> dict[str, int]:

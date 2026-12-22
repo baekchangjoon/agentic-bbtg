@@ -221,7 +221,7 @@ def _base_facts_in_throwaway_container(cwd: Path, base: str) -> subprocess.Compl
         raise SelectionError(f"작업 폴더의 .git이 파일이다(연결된 worktree나 submodule): {source}. "
                              "그 git 자료는 작업 폴더 밖에 있어 호스트에서는 --base를 쓸 수 없다. "
                              "--files <경로나 패턴>...은 된다")
-    _require_image(image, needs_docker)
+    require_image(image, needs_docker)
     label = f"{TOOL_LABEL}={uuid.uuid4().hex}"
     environment_args = [arg for key, value in GIT_ENVIRONMENT.items() for arg in ("-e", f"{key}={value}")]
     argv = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--label", label,
@@ -232,7 +232,7 @@ def _base_facts_in_throwaway_container(cwd: Path, base: str) -> subprocess.Compl
         completed = subprocess.run(argv, capture_output=True, encoding="utf-8",
                                    errors="surrogateescape", timeout=GIT_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired as error:
-        _remove_containers(label)
+        remove_containers(label)
         raise SelectionError(f"git이 {GIT_TIMEOUT_SECONDS}초 안에 끝나지 않았다") from error
     except OSError as error:
         raise SelectionError(needs_docker) from error
@@ -241,7 +241,7 @@ def _base_facts_in_throwaway_container(cwd: Path, base: str) -> subprocess.Compl
     return completed
 
 
-def _require_image(image: str, needs_docker: str) -> None:
+def require_image(image: str, needs_docker: str) -> None:
     try:
         inspected = subprocess.run(["docker", "image", "inspect", image], capture_output=True,
                                    text=True, timeout=60)
@@ -251,7 +251,7 @@ def _require_image(image: str, needs_docker: str) -> None:
         raise SelectionError(f"{needs_docker} ({' '.join(inspected.stderr.split())})")
 
 
-def _remove_containers(label: str) -> None:
+def remove_containers(label: str) -> None:
     try:
         listed = subprocess.run(["docker", "ps", "-aq", "--filter", f"label={label}"],
                                 capture_output=True, text=True, timeout=60)
