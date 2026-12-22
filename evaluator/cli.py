@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import sys
+import traceback
 from pathlib import Path
 
 from evaluator import output
@@ -11,7 +13,6 @@ from evaluator.config import ConfigError, list_rules, load_config
 from evaluator.environment import in_container
 from evaluator.errors import ToolError
 from evaluator.findings import apply_ignores, apply_levels, exit_code_for
-from evaluator.java_source import SourceError
 from evaluator.pattern_rules import run_patterns
 from evaluator.selection import SelectionError, select
 
@@ -19,7 +20,6 @@ DEFAULT_RULES_DIR = Path(__file__).resolve().parent / "rules"
 DEFAULT_REPEATS = 3
 DEFAULT_TIMEOUT_SECONDS = 1800
 IGNORE_COMMENT = "// bbtg-eval:ignore <식별자> <이유>"
-UNEXPECTED_FAILURES = (OSError, RuntimeError, SourceError)
 
 
 def positive_int(value: str) -> int:
@@ -72,7 +72,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.mode == "rules":
             return show_rules(args.rules)
         return evaluate(args)
-    except UNEXPECTED_FAILURES as error:
+    except Exception as error:  # noqa: BLE001 - exit code 1 must mean "unmet" and nothing else
+        if os.environ.get("BBTG_EVAL_DEBUG") == "1":
+            traceback.print_exc(file=sys.stderr)
         return report_failure(args, error)
 
 
@@ -108,10 +110,8 @@ def evaluate(args: argparse.Namespace) -> int:
     if selection is not None and not selection.tests:
         problems.append("넘겨진 파일 가운데 테스트 파일(JUnit 5의 테스트 표시가 있는 Java 파일)이 없다")
     if not problems:
-        try:
-            findings, ignored = check_format(args.rules, config, selection)
-        except ToolError as error:
-            problems.append(str(error))
+        findings, ignored, format_problems = check_format(args.rules, config, selection)
+        problems += format_problems
     exit_code = 2 if problems else exit_code_for(findings)
     result = output.build_result(
         mode=args.mode,
@@ -129,12 +129,22 @@ def evaluate(args: argparse.Namespace) -> int:
     return result["exit_code"]
 
 
-def check_format(rules_dir: Path, config, selection) -> tuple[list, int]:
-    """The findings of the format rules in report order, and the number of ignored ones."""
+def check_format(rules_dir: Path, config, selection) -> tuple[list, int, list[str]]:
+    """The findings of the format rules in report order, the number of ignored ones, and problems.
+
+    A rule family that cannot run adds a problem and leaves the findings of the other families.
+    """
     chosen = [*selection.tests, *selection.helpers]
-    findings = run_patterns(rules_dir, [Path(java.path) for java in chosen], Path.cwd())
+    findings: list = []
+    problems: list[str] = []
+    try:
+        pattern_result = run_patterns(rules_dir, [Path(java.path) for java in chosen], Path.cwd())
+        findings += pattern_result.findings
+        problems += pattern_result.problems
+    except ToolError as error:
+        problems.append(str(error))
     kept, ignored = apply_ignores(apply_levels(findings, config), {java.path: java.text for java in chosen})
-    return sorted(kept, key=lambda finding: (finding.file, finding.line, finding.rule)), ignored
+    return sorted(kept, key=lambda finding: (finding.file, finding.line, finding.rule)), ignored, problems
 
 
 def report_failure(args: argparse.Namespace, error: Exception) -> int:

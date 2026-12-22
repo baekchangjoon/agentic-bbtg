@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from evaluator.config import PATTERNS_DIR, pattern_rules
@@ -40,30 +41,88 @@ def semgrep_command() -> list[str]:
                     f"uv나 semgrep=={SEMGREP_VERSION}을 PATH에 둔다")
 
 
-def run_patterns(rules_dir: Path, files: list[Path], cwd: Path) -> list[Finding]:
+@dataclass(frozen=True)
+class PatternResult:
+    findings: list[Finding]
+    problems: list[str]
+    """Why the run is not trustworthy for some files; the findings are still those Semgrep reported."""
+
+
+def run_patterns(rules_dir: Path, files: list[Path], cwd: Path) -> PatternResult:
     """Findings of the pattern rules; paths in `files` are relative to `cwd` (or absolute inside it).
 
     The repository is untrusted, so Semgrep gets the files as explicit absolute targets and runs
     in an empty folder: nothing the repository holds (`.semgrepignore`, `.semgrep/`, `.gitignore`,
     `nosemgrep` comments) can change what is scanned or reported. Afterwards every selected file
-    must appear among the scanned files, or the run is not trusted.
+    must appear among the scanned files and Semgrep must report no error; otherwise the result
+    carries problems (the verdict is then "not evaluated") next to the findings that were made.
+    Raises ToolError when nothing usable came back: Semgrep missing, not startable, or its output
+    not understood.
     """
     if not files:
-        return []
+        return PatternResult([], [])
     root = cwd.resolve()
     selected = {(root / file).resolve(): _relative(root, root / file) for file in files}
     known_rules = set(pattern_rules(rules_dir))
     report = _run_semgrep(rules_dir / PATTERNS_DIR, sorted(selected))
-    _require_trustworthy(report, selected)
+    results, errors, scanned = _read_report(report)
     found: set[Finding] = set()
-    for result in report.get("results", []):
-        rule = _bare_rule_id(result["check_id"], known_rules)
+    for result in results:
         relative = selected.get(Path(result["path"]).resolve())
         if relative is None:
             raise ToolError(f"Semgrep가 고르지 않은 파일의 지적을 냈다: {result['path']}")
-        found.add(Finding(rule=rule, level=DEFAULT_LEVEL, file=relative, line=result["start"]["line"],
-                          message=" ".join(str(result["extra"]["message"]).split())))
-    return sorted(found, key=lambda finding: (finding.file, finding.line, finding.rule))
+        found.add(Finding(rule=_bare_rule_id(result["check_id"], known_rules), level=DEFAULT_LEVEL,
+                          file=relative, line=result["line"], message=result["message"]))
+    findings = sorted(found, key=lambda finding: (finding.file, finding.line, finding.rule))
+    return PatternResult(findings, _problems(errors, scanned, selected))
+
+
+def _problems(errors: list[str], scanned: set[Path], selected: dict[Path, str]) -> list[str]:
+    problems = []
+    if errors:
+        details = "; ".join(errors[:MAX_NAMED_FILES])
+        problems.append(f"Semgrep가 규칙이나 파일을 처리하지 못했다({len(errors)}건): {details}")
+    missing = sorted(relative for real, relative in selected.items() if real not in scanned)
+    if missing:
+        problems.append(f"Semgrep가 다음 파일을 검사하지 않았다: {', '.join(missing[:MAX_NAMED_FILES])}"
+                        + (f" 외 {len(missing) - MAX_NAMED_FILES}개" if len(missing) > MAX_NAMED_FILES else ""))
+    return problems
+
+
+def _read_report(report: dict) -> tuple[list[dict], list[str], set[Path]]:
+    """The results (path, check_id, line, message), error texts and scanned paths of Semgrep's JSON.
+
+    This is the one place that reads the shape of Semgrep's output; a mismatch is a ToolError.
+    """
+    try:
+        results = [{"path": str(result["path"]), "check_id": str(result["check_id"]),
+                    "line": _line_number(result["start"]["line"]),
+                    "message": " ".join(str(result["extra"]["message"]).split())}
+                   for result in _list_of(report["results"])]
+        errors = [_error_text(error) for error in _list_of(report["errors"])]
+        scanned = {Path(str(path)).resolve() for path in _list_of(report["paths"]["scanned"])}
+    except (KeyError, TypeError, AttributeError, ValueError, OSError, RuntimeError) as error:
+        raise ToolError(f"Semgrep의 출력을 이해하지 못했다: {type(error).__name__}: {error}") from error
+    return results, errors, scanned
+
+
+def _list_of(value: object) -> list:
+    if not isinstance(value, list):
+        raise TypeError(f"목록이어야 한다: {type(value).__name__}")
+    return value
+
+
+def _line_number(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"줄 번호가 아니다: {value!r}")
+    return value
+
+
+def _error_text(error: object) -> str:
+    if not isinstance(error, dict):
+        return " ".join(str(error).split())[:200]
+    where = f"{error['path']}: " if isinstance(error.get("path"), str) else ""
+    return (where + " ".join(str(error.get("message", error)).split()))[:300]
 
 
 def _relative(root: Path, path: Path) -> str:
@@ -87,19 +146,6 @@ def _run_semgrep(patterns_dir: Path, targets: list[Path]) -> dict:
     if not isinstance(report, dict):
         raise ToolError("Semgrep의 출력이 JSON 객체가 아니다")
     return report
-
-
-def _require_trustworthy(report: dict, selected: dict[Path, str]) -> None:
-    errors = report.get("errors") or []
-    if errors:
-        details = "; ".join(" ".join(str(error.get("message", error)).split())[:200]
-                            for error in errors[:MAX_NAMED_FILES])
-        raise ToolError(f"Semgrep가 규칙이나 파일을 처리하지 못했다({len(errors)}건): {details}")
-    scanned = {Path(path).resolve() for path in report.get("paths", {}).get("scanned", [])}
-    missing = sorted(relative for real, relative in selected.items() if real not in scanned)
-    if missing:
-        raise ToolError(f"Semgrep가 다음 파일을 검사하지 않았다: {', '.join(missing[:MAX_NAMED_FILES])}"
-                        + (f" 외 {len(missing) - MAX_NAMED_FILES}개" if len(missing) > MAX_NAMED_FILES else ""))
 
 
 def _bare_rule_id(check_id: str, known_rules: set[str]) -> str:

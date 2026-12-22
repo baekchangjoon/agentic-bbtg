@@ -1,6 +1,7 @@
 """The pattern rules (Semgrep) and the format verdict."""
 from __future__ import annotations
 
+import json
 import stat
 import textwrap
 
@@ -177,23 +178,87 @@ def fake_semgrep(tmp_path, stdout: str, exit_status: int = 0):
     return script
 
 
+def semgrep_report(tmp_path, **overrides) -> str:
+    """Semgrep JSON with one `no-fixed-wait` result on the test file and nothing wrong, then overridden."""
+    path = str((tmp_path / TEST_FILE).resolve())
+    report = {
+        "results": [{"check_id": "x.y.patterns.no-fixed-wait", "path": path, "start": {"line": 10},
+                     "extra": {"message": "m"}}],
+        "errors": [],
+        "paths": {"scanned": [path]},
+    }
+    return json.dumps({**report, **overrides})
+
+
+@pytest.mark.parametrize(
+    "overrides, expected_text, expect_finding",
+    [
+        ({"paths": {"scanned": []}}, "OrderIT.java", True),
+        ({"errors": [{"message": "rule could not be parsed", "level": "warn"}]}, "rule could not be parsed", True),
+        ({"errors": ["a plain string error"]}, "a plain string error", True),
+    ],
+    ids=["file-not-scanned", "semgrep-error", "error-is-a-string"],
+)
+def test_untrustworthy_semgrep_run_is_not_evaluated_but_keeps_findings(
+        tmp_path, monkeypatch, overrides, expected_text, expect_finding):
+    java(tmp_path, TEST_FILE, SLEEPING_TEST)
+    fake = fake_semgrep(tmp_path, semgrep_report(tmp_path, **overrides))
+    monkeypatch.setenv("BBTG_EVAL_SEMGREP", str(fake))
+    result = run_eval(tmp_path, "format", "--files", TEST_FILE, "--rules", str(patterns_only(tmp_path)))
+    assert result.code == 2, result.stdout
+    assert result.data["verdict"] == "not_evaluated"
+    assert expected_text in result.stdout
+    assert any(expected_text in problem for problem in result.data["problems"])
+    assert [finding["line"] for finding in rule_findings(result, "no-fixed-wait")] == [10]
+    assert "Traceback" not in result.stdout + result.stderr
+
+
 @pytest.mark.parametrize(
     "stdout, exit_status, expected_text",
     [
-        ('{"results": [], "errors": [], "paths": {"scanned": []}}', 0, "OrderIT.java"),
-        ('{"results": [], "errors": [{"message": "rule could not be parsed"}], "paths": {"scanned": ["x"]}}', 0,
-         "rule could not be parsed"),
         ("this is not json", 2, "Semgrep"),
         ("[]", 0, "Semgrep"),
+        ('{"results": null, "errors": [], "paths": {"scanned": []}}', 0, "이해하지 못했다"),
+        ('{"results": [{"check_id": "a.no-fixed-wait", "path": "/x", "extra": {"message": "m"}}], '
+         '"errors": [], "paths": {"scanned": []}}', 0, "이해하지 못했다"),
+        ('{"results": [], "errors": [], "paths": []}', 0, "이해하지 못했다"),
+        ('{"results": [], "errors": "boom", "paths": {"scanned": []}}', 0, "이해하지 못했다"),
+        ('{"results": [], "errors": []}', 0, "이해하지 못했다"),
     ],
-    ids=["file-not-scanned", "semgrep-errors", "not-json", "not-an-object"],
+    ids=["not-json", "not-an-object", "results-null", "result-without-start", "paths-is-a-list",
+         "errors-is-a-string", "no-paths"],
 )
-def test_untrustworthy_semgrep_run_is_not_evaluated(tmp_path, monkeypatch, stdout, exit_status, expected_text):
+def test_unreadable_semgrep_output_is_not_evaluated(tmp_path, monkeypatch, stdout, exit_status, expected_text):
     monkeypatch.setenv("BBTG_EVAL_SEMGREP", str(fake_semgrep(tmp_path, stdout, exit_status)))
     result = format_run(tmp_path, SLEEPING_TEST)
     assert result.code == 2, result.stdout
     assert result.data["verdict"] == "not_evaluated"
     assert expected_text in result.stdout
+    assert "Traceback" not in result.stdout + result.stderr
+
+
+def test_req_syntax_error_in_one_file_keeps_the_findings_of_the_other(tmp_path):
+    java(tmp_path, "src/test/java/com/example/BrokenIT.java", "class BrokenIT { void a() { int x = ; Thread.sleep(1) } } }}}\n")
+    java(tmp_path, TEST_FILE, SLEEPING_TEST)
+    result = run_eval(tmp_path, "format", "--files", "src/test/java/com/example/BrokenIT.java", TEST_FILE,
+                      "--rules", str(patterns_only(tmp_path)))
+    assert result.code == 2, result.stdout
+    assert result.data["verdict"] == "not_evaluated"
+    assert any("BrokenIT.java" in problem for problem in result.data["problems"])
+    assert [(finding["file"], finding["line"]) for finding in rule_findings(result, "no-fixed-wait")] == [(TEST_FILE, 10)]
+
+
+def test_unexpected_exception_is_exit_2_without_traceback(tmp_path, monkeypatch):
+    from evaluator import cli
+
+    def explode(*arguments):
+        raise KeyError("boom")
+
+    monkeypatch.setattr(cli, "check_format", explode)
+    java(tmp_path, TEST_FILE, SLEEPING_TEST)
+    monkeypatch.chdir(tmp_path)
+    code = cli.main(["format", "--files", TEST_FILE, "--rules", str(patterns_only(tmp_path))])
+    assert code == 2
 
 
 def test_missing_semgrep_is_not_evaluated(tmp_path, monkeypatch):
