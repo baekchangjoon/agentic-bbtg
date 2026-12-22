@@ -1,0 +1,8 @@
+rules:
+  - id: no-fixed-wait
+    languages: [java]
+    severity: ERROR
+    message: 정해진 시간만큼 멈춰 기다리지 않는다. 기대한 상태가 될 때까지 조건을 확인하며 기다린다.
+    pattern-either:
+      - pattern: Thread.sleep(...)
+      - pattern: TimeUnit.$UNIT.sleep(...)

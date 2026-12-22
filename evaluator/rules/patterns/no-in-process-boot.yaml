@@ -1,0 +1,10 @@
+rules:
+  - id: no-in-process-boot
+    languages: [java]
+    severity: ERROR
+    message: 테스트 안에서 대상 애플리케이션을 띄우지 않는다. 대상은 테스트 밖에서 떠 있는 프로세스로 부른다.
+    pattern-either:
+      - pattern: |
+          @SpringBootTest
+          class $CLASS { ... }
+      - pattern: SpringApplication.run(...)

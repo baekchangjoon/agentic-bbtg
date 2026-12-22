@@ -1,0 +1,8 @@
+rules:
+  - id: no-unexplained-skip
+    languages: [java]
+    severity: WARNING
+    message: 테스트를 끌 때는 @Disabled에 끈 이유를 적는다.
+    pattern: |
+      @Disabled
+      $RETURN $METHOD(...) { ... }

@@ -1,0 +1,84 @@
+"""Shared helpers for the evaluator tests. The evaluator is always called out of process."""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_RULES_DIR = REPO_ROOT / "evaluator" / "rules"
+BBTG_EVAL = Path(sys.executable).parent / "bbtg-eval"
+COMMANDS_WITH_JSON = ("format", "full")
+
+
+@dataclass(frozen=True)
+class EvalRun:
+    code: int
+    stdout: str
+    data: dict | None
+
+
+def run_eval(cwd: Path, *args: str) -> EvalRun:
+    """Run the installed `bbtg-eval` in `cwd`; for format/full the JSON result is read back."""
+    with tempfile.TemporaryDirectory() as scratch:
+        json_path = Path(scratch) / "result.json"
+        command = [str(BBTG_EVAL), *args]
+        if args and args[0] in COMMANDS_WITH_JSON:
+            command += ["--json", str(json_path)]
+        completed = subprocess.run(command, cwd=cwd, capture_output=True, text=True)
+        data = json.loads(json_path.read_text(encoding="utf-8")) if json_path.exists() else None
+    return EvalRun(code=completed.returncode, stdout=completed.stdout, data=data)
+
+
+def rules_dir(tmp_path: Path, **levels: str) -> Path:
+    """A copy of the bundled rules folder; keyword names use `_` for `-` (no_fixed_wait="warn")."""
+    index = 0
+    while (target := tmp_path / f"rules-{index}").exists():
+        index += 1
+    shutil.copytree(DEFAULT_RULES_DIR, target)
+    config_path = target / "config.yaml"
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    for name, level in levels.items():
+        config["rules"].setdefault(name.replace("_", "-"), {})["level"] = level
+    config_path.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+    return target
+
+
+@pytest.fixture
+def coverage_off(tmp_path: Path) -> Path:
+    return rules_dir(tmp_path, coverage_per_test="off")
+
+
+def java(tmp_path: Path, relative: str, source: str) -> Path:
+    path = tmp_path / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(textwrap.dedent(source).lstrip(), encoding="utf-8")
+    return path
+
+
+def git(workdir: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(workdir), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def init_repo(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    git(path, "init", "-q")
+    git(path, "config", "user.email", "test@example.invalid")
+    git(path, "config", "user.name", "test")
+    return path
+
+
+def commit_all(path: Path, message: str) -> str:
+    git(path, "add", "-A")
+    git(path, "commit", "-q", "-m", message)
+    return git(path, "rev-parse", "HEAD")

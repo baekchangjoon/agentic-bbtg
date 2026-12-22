@@ -1,0 +1,9 @@
+rules:
+  out-of-process:      {level: block}
+  no-in-process-boot:  {level: block}
+  no-fixed-wait:       {level: block}
+  db-compare:          {level: block, query_patterns: ['(?i)"\s*(select|with)\b', '\bexecuteQuery\s*\('], assert_patterns: ['\bassert\w*\s*\(', '\bthen\s*\(']}
+  parallel-on:         {level: block}
+  event-declared:      {level: block}
+  no-unexplained-skip: {level: warn}
+  coverage-per-test:   {level: block, mode: record, threshold: 80}

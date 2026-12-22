@@ -607,7 +607,7 @@
 | REQ-066 | 시간 초과 시 자식까지 종료 | tests/evaluator/test_leftovers.py::test_req066_timeout_kills_the_group | integration | 🔴 planned |
 | REQ-067 | 형식만 방식, 반복 횟수 | tests/evaluator/test_validity.py::test_req067_format_only_and_repeat_count | integration | 🔴 planned |
 | REQ-068 | JSON과 종료 코드 | tests/evaluator/test_output.py::test_req068_json_and_exit_codes | integration | 🔴 planned |
-| REQ-069 | 이미지 안에서 실제 프로젝트 평가 | tests/evaluator/test_in_sandbox.py::test_req069_maven_project_in_sandbox | E2E | 🔴 planned |
+| REQ-069 | 이미지 안에서 실제 프로젝트 평가 | tests/evaluator/test_in_sandbox.py::test_req069_maven_project_in_sandbox | E2E | 🟡 red |
 | REQ-070 | 호스트에서 최종 확인 | tests/harness/test_commit.py::test_req070_final_check_on_host | integration | 🔴 planned |
 | REQ-071 | 호스트 확인 거부 | tests/harness/test_commit.py::test_req071_host_check_refused_when_off | integration | 🔴 planned |
 | REQ-072 | git은 컨테이너 안 | tests/harness/test_commit.py::test_req072_git_stays_in_container | integration | 🔴 planned |
@@ -632,11 +632,11 @@
 | REQ-091 | 재서 남김과 기준값 | tests/evaluator/test_coverage.py::test_req091_record_or_threshold | integration | 🔴 planned |
 | REQ-092 | 지정한 도구의 전달 | tests/harness/test_entry.py::test_req092_named_tools_declared | integration | 🔴 planned |
 | REQ-093 | 이미지에 든 지정 도구 | tests/harness/test_sandbox_tools.py::test_req093_named_tools_run_in_sandbox | integration | 🔴 planned |
-| REQ-094 | 규칙 목록 명령 | tests/evaluator/test_rules_config.py::test_req094_rules_command | integration | 🔴 planned |
+| REQ-094 | 규칙 목록 명령 | tests/evaluator/test_rules_config.py::test_req094_rules_command | integration | 🟢 green |
 | REQ-095 | 시험 대상 표 | tests/harness/test_event_runner.py::test_req095_targets_come_from_the_table | integration | 🔴 planned |
-| REQ-096 | 기준 커밋으로 파일 고르기 | tests/evaluator/test_output.py::test_req096_base_selects_changed_files | integration | 🔴 planned |
+| REQ-096 | 기준 커밋으로 파일 고르기 | tests/evaluator/test_output.py::test_req096_base_selects_changed_files | integration | 🟢 green |
 
-Coverage: 3/48 green (6%) — target 100% (대상: Must 47 + 미연기 Should 1) — 측정만: 1 (REQ-085)
+Coverage: 5/48 green (10%) — target 100% (대상: Must 47 + 미연기 Should 1) — 측정만: 1 (REQ-085)
 
 ## 설계 문서와의 대응
 
