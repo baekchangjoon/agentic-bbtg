@@ -12,8 +12,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-GRACE_S = float(os.environ.get("BBTG_EVAL_GRACE_S", "10"))
-"""Seconds between SIGTERM and SIGKILL to the group. Read once at import; tests may shorten it."""
+GRACE_S = 10.0
+"""Seconds between SIGTERM and SIGKILL to the group. A constant on purpose (no environment variable)."""
 POLL_S = 0.1
 
 
@@ -54,6 +54,9 @@ def run_group(command: str, cwd: Path, env: dict[str, str], timeout_s: float, ou
                 if time.monotonic() >= deadline:
                     end_group(process)
                     return GroupResult(None, timed_out=True)
+                # The size is judged only while the shell runs. Members of the group that outlive the
+                # shell may go on writing to the file after this returns; they are not ended here (the
+                # leftover check reports them), and the evaluator only ever reads the file's tail.
                 if max_output_bytes is not None and os.fstat(output.fileno()).st_size > max_output_bytes:
                     end_group(process)
                     return GroupResult(None, timed_out=False, output_limit_hit=True)
@@ -63,15 +66,46 @@ def run_group(command: str, cwd: Path, env: dict[str, str], timeout_s: float, ou
 
 
 def end_group(process: subprocess.Popen) -> None:
-    """SIGTERM to the process group, SIGKILL after GRACE_S if any member is still alive; reaps the leader."""
-    group = process.pid
-    if not _signal_group(group, signal.SIGTERM):
-        process.wait()
+    """SIGTERM to the process group, SIGKILL after GRACE_S if any member is still alive; reaps the leader.
+
+    A KeyboardInterrupt or Terminated arriving meanwhile does not cut this short: it sends SIGKILL at
+    once, the group is still waited for, and the first such interruption is raised at the end.
+    """
+    interruption: BaseException | None = None
+    if not _signal_group(process, signal.SIGTERM):
+        _reap(process)
         return
-    if not _group_gone_within(process, GRACE_S):
-        _signal_group(group, signal.SIGKILL)
-        _group_gone_within(process, GRACE_S)
-    process.wait()
+    killed = False
+    deadline = time.monotonic() + GRACE_S
+    while True:
+        try:
+            if _group_gone_within(process, max(0.0, deadline - time.monotonic())) or killed:
+                break
+            _signal_group(process, signal.SIGKILL)
+            killed = True
+            deadline = time.monotonic() + GRACE_S
+        except (KeyboardInterrupt, Terminated) as error:
+            interruption = interruption or error
+            if not killed:
+                _signal_group(process, signal.SIGKILL)
+                killed = True
+                deadline = time.monotonic() + GRACE_S
+    _reap(process)
+    if interruption is not None:
+        raise interruption
+
+
+def _reap(process: subprocess.Popen) -> None:
+    """Waits for the leader; an interruption during the wait is raised only once it is reaped."""
+    interruption: BaseException | None = None
+    while True:
+        try:
+            process.wait()
+            break
+        except (KeyboardInterrupt, Terminated) as error:
+            interruption = interruption or error
+    if interruption is not None:
+        raise interruption
 
 
 def _group_gone_within(process: subprocess.Popen, seconds: float) -> bool:
@@ -79,22 +113,28 @@ def _group_gone_within(process: subprocess.Popen, seconds: float) -> bool:
     deadline = time.monotonic() + seconds
     while True:
         process.poll()
-        if not _signal_group(process.pid, 0):
+        if not _signal_group(process, 0):
             return True
         if time.monotonic() >= deadline:
             return False
         time.sleep(POLL_S)
 
 
-def _signal_group(group: int, signal_number: int) -> bool:
-    """False when no process of the group is left."""
+def _signal_group(process: subprocess.Popen, signal_number: int) -> bool:
+    """False when no process of the group is left.
+
+    EPERM counts as "still present", except in the one case macOS answers EPERM instead of ESRCH: the
+    only member left is the unreaped zombie leader. That case is recognised by reaping the leader and
+    asking once more.
+    """
     try:
-        os.killpg(group, signal_number)
+        os.killpg(process.pid, signal_number)
     except ProcessLookupError:
         return False
     except PermissionError:
-        # macOS answers EPERM (not ESRCH) when the only member left is the unreaped zombie leader.
-        return False
+        if process.returncode is None and process.poll() is not None:
+            return _signal_group(process, signal_number)
+        return True
     return True
 
 

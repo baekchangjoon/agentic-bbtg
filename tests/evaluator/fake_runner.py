@@ -14,7 +14,16 @@ Plan format:
       "reports": {"<path relative to the working folder>": [["<classname>", "<name>", "<status>"], ...]},
                                    status: passed | failed | error | skipped
       "raw": {"<path>": "<text written as is>"},
-      "print_bytes": 0             filler bytes written to standard output
+      "print_bytes": 0,            filler bytes written to standard output
+      "coverage": ["<class>#<method>.exec", ...],
+                                   files created in $BBTG_EVAL_COVERAGE_DIR (the run fails with exit code 97
+                                   when the variable is missing)
+      "coverage_source": {"<name>": "<path of a fixture file>"},
+                                   a listed name gets that file's bytes; otherwise COVERAGE_PLACEHOLDER
+      "coverage_empty": ["<name>", ...],
+                                   listed names are created with zero bytes
+      "symlink": {"<path>": "<target>"}
+                                   after the reports, the path (file or folder) is replaced by a link to target
     }
 
 Next to the plan the runner keeps `count` (how many times it ran) and writes `env-<n>.json` with the
@@ -25,12 +34,15 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
 CHUNK = b"x" * (1024 * 1024 - 1) + b"\n"
+COVERAGE_PLACEHOLDER = b"fake coverage\n"
+NO_COVERAGE_DIR = 97
 STATUS_ELEMENTS = {"failed": '<failure message="planned"/>', "error": '<error message="planned"/>',
                    "skipped": "<skipped/>", "passed": ""}
 
@@ -53,6 +65,13 @@ def main(plan_path: Path) -> int:
         write(Path(relative), report_xml(cases))
     for relative, text in run.get("raw", {}).items():
         write(Path(relative), text)
+    if run.get("coverage"):
+        folder = os.environ.get("BBTG_EVAL_COVERAGE_DIR")
+        if not folder:
+            return NO_COVERAGE_DIR
+        write_coverage(Path(folder), run)
+    for relative, target in run.get("symlink", {}).items():
+        replace_with_link(Path(relative), target)
     remaining = run.get("print_bytes", 0)
     while remaining > 0:
         piece = CHUNK[:remaining]
@@ -69,6 +88,28 @@ def report_xml(cases: list[list[str]]) -> str:
                      f"{STATUS_ELEMENTS[status]}</testcase>")
     lines.append("</testsuite>")
     return "\n".join(lines) + "\n"
+
+
+def write_coverage(folder: Path, run: dict) -> None:
+    sources = run.get("coverage_source", {})
+    empty = set(run.get("coverage_empty", []))
+    for name in run["coverage"]:
+        if name in empty:
+            content = b""
+        elif name in sources:
+            content = Path(sources[name]).read_bytes()
+        else:
+            content = COVERAGE_PLACEHOLDER
+        (folder / name).write_bytes(content)
+
+
+def replace_with_link(path: Path, target: str) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    elif os.path.lexists(path):
+        path.unlink()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.symlink_to(target)
 
 
 def write(path: Path, text: str) -> None:

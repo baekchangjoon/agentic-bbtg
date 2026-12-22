@@ -7,6 +7,7 @@ import time
 
 import pytest
 
+from evaluator import java_source
 from evaluator.java_source import MAX_TYPE_NESTING, MAX_TYPES_PER_FILE, Import, SourceError, parse_java
 from tests.evaluator.conftest import java, rules_dir, run_eval
 
@@ -334,8 +335,9 @@ def test_type_nesting_limit_is_inclusive(tmp_path):
 
 
 def test_long_outer_name_with_many_members_is_refused_before_names_pile_up(tmp_path):
-    members = " class M{}" * 3_000
-    path = java(tmp_path, "Wide.java", f"class {'A' * 500_000} {{{members} }}\n")
+    # Each name stays under the per-name cap; together they pass the 4 MB budget.
+    members = "".join(f" class M{index}{{}}" for index in range(4_500))
+    path = java(tmp_path, "Wide.java", f"class {'A' * 1_000} {{{members} }}\n")
     started = time.monotonic()
     with pytest.raises(SourceError) as refused:
         parse_java(path, tmp_path)
@@ -345,10 +347,37 @@ def test_long_outer_name_with_many_members_is_refused_before_names_pile_up(tmp_p
 
 
 def test_long_package_with_many_types_is_refused_before_names_pile_up(tmp_path):
-    types = "".join(f"class T{index} {{}}\n" for index in range(3_000))
-    path = java(tmp_path, "Pkg.java", f"package {'a' * 500_000};\n{types}")
+    types = "".join(f"class T{index} {{}}\n" for index in range(4_500))
+    path = java(tmp_path, "Pkg.java", f"package {'a' * 1_000};\n{types}")
     with pytest.raises(SourceError, match="합쳐"):
         parse_java(path, tmp_path)
+
+
+def test_single_type_name_is_capped(tmp_path):
+    # The binary name is the package-qualified name: "p." plus the simple name.
+    at_cap = parse_java(java(tmp_path, "Ok.java", f"package p;\nclass {'A' * 1_022} {{}}\n"), tmp_path)
+    assert len(at_cap.types[0].binary_name) == 1_024
+    with pytest.raises(SourceError, match="Long.java") as refused:
+        parse_java(java(tmp_path, "Long.java", f"package p;\nclass {'A' * 1_023} {{}}\n"), tmp_path)
+    assert "1024" in str(refused.value)
+
+
+def test_single_method_name_is_capped(tmp_path):
+    at_cap = parse_java(java(tmp_path, "Ok.java", f"class T {{ void {'m' * 1_024}() {{}} }}\n"), tmp_path)
+    assert len(at_cap.types[0].methods[0].name) == 1_024
+    with pytest.raises(SourceError, match="Long.java"):
+        parse_java(java(tmp_path, "Long.java", f"class T {{ void {'m' * 1_025}() {{}} }}\n"), tmp_path)
+
+
+def test_method_count_per_file_is_capped(tmp_path, monkeypatch):
+    monkeypatch.setattr(java_source, "MAX_METHODS_PER_FILE", 5)
+    def methods(count: int) -> str:
+        return "class A { " + " ".join(f"void a{index}() {{}}" for index in range(3)) + " }\n" + \
+            "class B { " + " ".join(f"void b{index}() {{}}" for index in range(count - 3)) + " }\n"
+    assert sum(len(declaration.methods) for declaration in parse_java(
+        java(tmp_path, "Ok.java", methods(5)), tmp_path).types) == 5
+    with pytest.raises(SourceError, match="Over.java"):
+        parse_java(java(tmp_path, "Over.java", methods(6)), tmp_path)
 
 
 def test_type_count_limit_is_inclusive(tmp_path):

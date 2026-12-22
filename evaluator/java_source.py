@@ -40,6 +40,12 @@ MAX_TYPE_NESTING = 64
 MAX_TYPE_NAME_BYTES_TOTAL = 4 * 1024 * 1024
 """Total length of all `binary_name` strings of one file: a long outer or package name is copied into each type."""
 MAX_TYPES_PER_FILE = 20_000
+MAX_BINARY_NAME_CHARS = 1024
+MAX_METHOD_NAME_CHARS = 1024
+MAX_METHODS_PER_FILE = 50_000
+"""With these, every `<binary name>#<method>` key built from a file is at most ~2 KB, and the keys of one
+file total at most about 50 000 x 2 KB = 100 MB in the very worst case (real code is far below this; the
+JVM itself allows names up to 65 535 bytes)."""
 
 _PARSER = Parser(Language(tree_sitter_java.language()))
 
@@ -90,6 +96,10 @@ class TypeDecl:
     nested: bool
     """Annotated with JUnit's `@Nested`: it inherits the tags of the class around it."""
     methods: list[Method]
+    kind: str
+    """The tree-sitter node type: class_declaration, interface_declaration, enum_declaration, ..."""
+    is_abstract: bool
+    """Declared with the `abstract` modifier."""
 
 
 @dataclass(frozen=True)
@@ -146,10 +156,11 @@ def parse_java(path: Path, root: Path) -> JavaFile:
                     if any(os.path.lexists(resolved.parent / f"{name}{suffix}") for suffix in SAME_PACKAGE_SUFFIXES)}
     resolver = _Resolver(imports, declared | same_package)
     types: list[TypeDecl] = []
-    names_length = 0
+    names_length = methods_count = 0
     for child in program.named_children:
         if child.type in TYPE_DECLARATIONS:
-            names_length = _collect_types(child, package, types, code_bytes, resolver, path, names_length)
+            names_length, methods_count = _collect_types(child, package, types, code_bytes, resolver, path,
+                                                         names_length, methods_count)
     return JavaFile(
         path=resolved.relative_to(root.resolve()).as_posix(),
         package=package,
@@ -321,12 +332,15 @@ def _import(node: Node) -> list[Import]:
 
 
 def _collect_types(top: Node, package: str, types: list[TypeDecl], code: bytes, resolver: _Resolver,
-                   path: Path, names_length: int) -> int:
+                   path: Path, names_length: int, methods_count: int) -> tuple[int, int]:
     """The type and the types nested in it, in source order, without recursion.
 
-    `names_length` is the total length of the binary names built so far for the file; returns it updated.
-    Stops with `SourceError` as soon as types nest deeper than MAX_TYPE_NESTING, the file holds more than
-    MAX_TYPES_PER_FILE types, or their binary names would total more than MAX_TYPE_NAME_BYTES_TOTAL.
+    `names_length` is the total length of the binary names built so far for the file and `methods_count`
+    the number of methods collected so far; returns both updated. Stops with `SourceError` as soon as
+    types nest deeper than MAX_TYPE_NESTING, the file holds more than MAX_TYPES_PER_FILE types or more
+    than MAX_METHODS_PER_FILE methods, a binary name is longer than MAX_BINARY_NAME_CHARS or a method
+    name longer than MAX_METHOD_NAME_CHARS, or the binary names would total more than
+    MAX_TYPE_NAME_BYTES_TOTAL.
     """
     pending: list[tuple[Node, str | None, int]] = [(top, None, 1)]
     while pending:
@@ -343,12 +357,22 @@ def _collect_types(top: Node, package: str, types: list[TypeDecl], code: bytes, 
             prefix_length, separator = len(outer), "$"
         else:
             prefix_length, separator = len(package), "." if package else ""
-        names_length += prefix_length + len(separator) + len(name)
+        name_length = prefix_length + len(separator) + len(name)
+        if name_length > MAX_BINARY_NAME_CHARS:
+            raise SourceError(f"타입 이름이 {MAX_BINARY_NAME_CHARS}자보다 길어 읽지 않는다: {path}")
+        names_length += name_length
         if names_length > MAX_TYPE_NAME_BYTES_TOTAL:
             raise SourceError(f"타입 이름의 길이가 모두 합쳐 너무 길어 읽지 않는다: {path}")
         binary_name = f"{outer if outer is not None else package}{separator}{name}"
         annotations = _annotations(node)
         members = _members(node)
+        method_nodes = [member for member in members
+                        if member.type == "method_declaration" and member.child_by_field_name("name") is not None]
+        methods_count += len(method_nodes)
+        if methods_count > MAX_METHODS_PER_FILE:
+            raise SourceError(f"메서드가 {MAX_METHODS_PER_FILE}개보다 많아 읽지 않는다: {path}")
+        if any(len(_text(member.child_by_field_name("name"))) > MAX_METHOD_NAME_CHARS for member in method_nodes):
+            raise SourceError(f"메서드 이름이 {MAX_METHOD_NAME_CHARS}자보다 길어 읽지 않는다: {path}")
         types.append(TypeDecl(
             name=name,
             binary_name=binary_name,
@@ -357,11 +381,12 @@ def _collect_types(top: Node, package: str, types: list[TypeDecl], code: bytes, 
             superclass=_superclass(node),
             tags=_tags(annotations, resolver),
             nested=any(resolver.is_junit(annotation, NESTED) for annotation in annotations),
-            methods=[_method(member, code, resolver) for member in members
-                     if member.type == "method_declaration" and member.child_by_field_name("name") is not None],
+            methods=[_method(member, code, resolver) for member in method_nodes],
+            kind=node.type,
+            is_abstract=_has_modifier(node, "abstract"),
         ))
         pending.extend((member, binary_name, depth + 1) for member in reversed(members) if member.type in TYPE_DECLARATIONS)
-    return names_length
+    return names_length, methods_count
 
 
 def _members(node: Node) -> list[Node]:
@@ -401,6 +426,11 @@ def _method(node: Node, code: bytes, resolver: _Resolver) -> Method:
         body=code[body.start_byte:body.end_byte].decode("utf-8", errors="replace") if body is not None else "",
         calls=_calls(body) if body is not None else [],
     )
+
+
+def _has_modifier(declaration: Node, keyword: str) -> bool:
+    modifiers = next((child for child in declaration.children if child.type == "modifiers"), None)
+    return modifiers is not None and any(child.type == keyword for child in modifiers.children)
 
 
 def _annotations(declaration: Node) -> list[Node]:

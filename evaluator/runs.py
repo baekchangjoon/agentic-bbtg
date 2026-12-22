@@ -20,6 +20,9 @@ TAIL_CHARACTERS = 20_000
 MAX_LOG_BYTES = 1024 * 1024 * 1024
 """A run whose output grows beyond this is ended and not evaluated (the disk is not filled without bound)."""
 MAX_NAMED = 10
+CONCRETE_KINDS = ("class_declaration", "record_declaration")
+METHOD_MARKERS = frozenset({"Test", "ParameterizedTest", "RepeatedTest"})
+"""Markers whose cases the report names after the method itself."""
 FAULT_SKIPPED = "앞선 반복이 모두 통과하지 않아 결함을 켠 실행을 돌리지 않았다"
 
 
@@ -55,35 +58,31 @@ class _Run:
 def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, timeout_s: float,
                   faults: dict[str, str], coverage_root: Path | None) -> RunsResult:
     root = cwd.resolve()
-    no_fault = {"ran": False, "reason": "", "failed": []}
+    targets = _targets(selection)
+    result = RunsResult([], [], [], {"ran": False, "reason": "", "failed": []}, dict.fromkeys(EVENT_TAGS, 0))
+    repeated: list[_Run] = []
     try:
-        output_folder = owned_folder(root, OUTPUT_FOLDER)
-        coverage_folder = _coverage_folder(root, coverage_root) if coverage_root is not None else None
+        for index in range(1, repeats + 1):
+            repeated.append(_run(index, "repeat", root, command, timeout_s, faults, targets, coverage_root))
     except UnsafeFolder as error:
-        return RunsResult([], [], [], no_fault, dict.fromkeys(EVENT_TAGS, 0), not_evaluated=[str(error)])
-    targets = {declaration.binary_name for java in selection.tests for declaration in java.types
-               if any(method.is_test for method in declaration.methods)}
-
-    def run_once(index: int, kind: str) -> _Run:
-        return _run(index, kind, root, command, timeout_s, faults, targets, output_folder, coverage_folder)
-
-    repeated = [run_once(index, "repeat") for index in range(1, repeats + 1)]
-    result = RunsResult(
-        runs=[run.record for run in repeated],
-        flaky=_flaky(repeated),
-        set_mismatch=_set_mismatch(repeated),
-        fault=no_fault,
-        executed_events=_executed_events(selection, repeated),
-        unmet=[problem for run in repeated for problem in run.unmet],
-        not_evaluated=[problem for run in repeated for problem in run.not_evaluated],
-    )
+        result.not_evaluated.append(str(error))
+    result.runs = [run.record for run in repeated]
+    result.flaky = _flaky(repeated)
+    result.set_mismatch = _set_mismatch(repeated)
+    result.executed_events = _executed_events(selection, repeated)
+    result.unmet += [problem for run in repeated for problem in run.unmet]
+    result.not_evaluated += [problem for run in repeated for problem in run.not_evaluated]
     if result.set_mismatch:
         result.unmet.append(f"반복 사이에 실행된 평가 대상 테스트의 집합이 다르다: {_names(result.set_mismatch)}")
     if faults:
         if result.unmet or result.not_evaluated:
             result.fault = {"ran": False, "reason": FAULT_SKIPPED, "failed": []}
         else:
-            fault_run = run_once(repeats + 1, "fault")
+            try:
+                fault_run = _run(repeats + 1, "fault", root, command, timeout_s, faults, targets, coverage_root)
+            except UnsafeFolder as error:
+                result.not_evaluated.append(str(error))
+                return result
             result.runs.append(fault_run.record)
             result.fault = {"ran": True, "reason": "", "failed": fault_run.record["failed"]}
             result.unmet += fault_run.unmet
@@ -91,9 +90,41 @@ def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, t
     return result
 
 
+@dataclass(frozen=True)
+class _Targets:
+    classes: set[str]
+    """Every type of the selected test files: their report cases are the evaluated ones."""
+    expected_classes: set[str]
+    """Concrete classes that run tests (their own or an abstract parent's): each must be in the report."""
+    expected_tests: set[str]
+    """`<binary name>#<method>` of each @Test, @ParameterizedTest or @RepeatedTest method of a concrete
+    class: each must be in the report. Abstract classes and interfaces report their methods under the
+    concrete subclass, and @TestFactory / @TestTemplate cases carry other names: those are checked by
+    class only."""
+
+
+def _targets(selection: Selection) -> _Targets:
+    declarations = [declaration for java in selection.tests for declaration in java.types]
+    with_tests = {declaration.name for declaration in declarations
+                  if any(method.is_test for method in declaration.methods)}
+    concrete = [declaration for declaration in declarations
+                if declaration.kind in CONCRETE_KINDS and not declaration.is_abstract]
+    expected_classes = {declaration.binary_name for declaration in concrete
+                        if declaration.name in with_tests
+                        or (declaration.superclass or "").rsplit(".", 1)[-1] in with_tests}
+    expected_tests = {f"{declaration.binary_name}#{method.name}" for declaration in concrete
+                      for method in declaration.methods
+                      if method.is_test and METHOD_MARKERS.intersection(method.annotations)}
+    return _Targets({declaration.binary_name for declaration in declarations}, expected_classes, expected_tests)
+
+
 def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faults: dict[str, str],
-         targets: set[str], output_folder: Path, coverage_folder: Path | None) -> _Run:
+         targets: _Targets, coverage_root: Path | None) -> _Run:
+    """One run of the command. Raises UnsafeFolder, before running anything, when a folder the
+    evaluator writes into is now a link (the previous run may have planted one)."""
     run_id = RUN_ID_PREFIX + secrets.token_hex(6)
+    output_folder = owned_folder(root, OUTPUT_FOLDER)
+    run_coverage = _coverage_folder(root, coverage_root / run_id) if coverage_root is not None else None
     label = f"실행 {index}" if kind == "repeat" else "결함을 켠 실행"
     environment = {name: value for name, value in os.environ.items()
                    if name not in faults and name != COVERAGE_VARIABLE}
@@ -103,11 +134,9 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
         environment.update(faults)
     record = {"index": index, "kind": kind, "run_id": run_id, "exit_code": None, "timed_out": False,
               "tests": 0, "skipped": 0, "failed": [], "failed_outside": [], "missing_classes": [],
-              "coverage_dir": "", "log": (OUTPUT_FOLDER / f"{run_id}.log").as_posix(), "reports": 0,
-              "unreadable_reports": [], "output_tail": ""}
-    if coverage_folder is not None:
-        run_coverage = coverage_folder / run_id
-        os.mkdir(run_coverage)
+              "missing_tests": [], "coverage_dir": "", "log": (OUTPUT_FOLDER / f"{run_id}.log").as_posix(),
+              "reports": 0, "unreadable_reports": [], "output_tail": ""}
+    if run_coverage is not None:
         environment[COVERAGE_VARIABLE] = str(run_coverage)
         record["coverage_dir"] = str(run_coverage)
     try:
@@ -130,13 +159,14 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
     not_evaluated += [f"{label}: 결과 보고서를 읽지 못했다: {reason}" for _path, reason in unreadable]
 
     statuses = fold(cases)
-    target_names = {case.name for case in cases if case.class_name in targets}
+    target_names = {case.name for case in cases if case.class_name in targets.classes}
     executed = {name for name in target_names if statuses[name] != "skipped"}
     failed = {name for name, status in statuses.items() if status in ("failed", "error")}
     present_classes = {case.class_name for case in cases}
     record.update(tests=len(target_names), skipped=len(target_names - executed),
                   failed=sorted(failed & target_names), failed_outside=sorted(failed - target_names),
-                  missing_classes=sorted(targets - present_classes))
+                  missing_classes=sorted(targets.expected_classes - present_classes),
+                  missing_tests=sorted(targets.expected_tests - set(statuses)))
     if not executed:
         not_evaluated.append(f"{label}: 평가 대상인 테스트 가운데 실행된 것이 0개다 "
                              f"(이번 실행의 결과 보고서 {len(paths)}개, {_ending(outcome, timeout_s)})")
@@ -158,6 +188,8 @@ def _unmet(label: str, kind: str, record: dict, outcome, timeout_s: float) -> li
                      f"{_names(record['failed_outside'])}")
     if record["missing_classes"] and record["tests"]:
         unmet.append(f"{label}: 결과 보고서에 없는 평가 대상 클래스: {_names(record['missing_classes'])}")
+    if record["missing_tests"] and record["tests"]:
+        unmet.append(f"{label}: 결과 보고서에 없는 평가 대상 테스트 메서드: {_names(record['missing_tests'])}")
     return unmet
 
 
@@ -229,7 +261,11 @@ def _coverage_folder(root: Path, coverage_root: Path) -> Path:
 
 
 def _tail(log: Path) -> str:
-    """The last TAIL_CHARACTERS characters of the log, decoded with replacement."""
+    """The last TAIL_CHARACTERS characters of the log, decoded with replacement.
+
+    Reads at most TAIL_CHARACTERS * 4 bytes from the end, whatever the file has grown to: processes the
+    shell left behind may still be appending to it.
+    """
     try:
         descriptor = os.open(log, os.O_RDONLY | os.O_NOFOLLOW)
     except OSError:

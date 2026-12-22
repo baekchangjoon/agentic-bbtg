@@ -122,3 +122,44 @@ def test_too_many_reports_is_an_error(tmp_path, monkeypatch):
         write(tmp_path / f"target/surefire-reports/TEST-{number}.xml", GOOD)
     with pytest.raises(ReportError, match="3"):
         snapshot(tmp_path)
+
+
+def test_reports_are_bounded_in_total(tmp_path, monkeypatch):
+    first = write(tmp_path / "target/surefire-reports/TEST-1.xml", GOOD)
+    second = write(tmp_path / "target/surefire-reports/TEST-2.xml", GOOD)
+    monkeypatch.setattr(reports, "MAX_TOTAL_REPORT_BYTES", len(GOOD) + 1)
+    cases, unreadable = read_cases([first, second], root=tmp_path)
+    assert cases == [Case(ORDER, "places", "passed")]
+    assert [path for path, _reason in unreadable] == [second]
+
+    monkeypatch.setattr(reports, "MAX_TOTAL_REPORT_BYTES", 10 * len(GOOD))
+    monkeypatch.setattr(reports, "MAX_TOTAL_CASES", 1)
+    cases, unreadable = read_cases([first, second], root=tmp_path)
+    assert len(cases) == 1
+    assert [path for path, _reason in unreadable] == [second]
+
+
+def test_snapshot_does_not_hash_a_report_beyond_the_cap(tmp_path, monkeypatch):
+    large = write(tmp_path / "target/surefire-reports/TEST-large.xml", GOOD * 10)
+    monkeypatch.setattr(reports, "MAX_REPORT_BYTES", len(GOOD))
+
+    def refuse_hashing():
+        raise AssertionError("a report beyond the cap was hashed")
+
+    monkeypatch.setattr(reports.hashlib, "sha256", refuse_hashing)
+    [(relative, fingerprint)] = snapshot(tmp_path).items()
+    entry = os.lstat(large)
+    assert fingerprint[:2] == (entry.st_mtime_ns, entry.st_ino)
+    assert "size" in fingerprint[2]
+
+
+def test_long_names_in_a_report_make_it_unreadable(tmp_path):
+    long_class = write(tmp_path / "target/surefire-reports/TEST-1.xml",
+                       f'<testsuite><testcase classname="{"c" * 4_097}" name="m"/></testsuite>')
+    long_name = write(tmp_path / "target/surefire-reports/TEST-2.xml",
+                      f'<testsuite><testcase classname="{ORDER}" name="{"m" * 4_097}"/></testsuite>')
+    at_cap = write(tmp_path / "target/surefire-reports/TEST-3.xml",
+                   f'<testsuite><testcase classname="{"c" * 4_096}" name="{"m" * 4_096}"/></testsuite>')
+    cases, unreadable = read_cases([long_class, long_name, at_cap], root=tmp_path)
+    assert [path for path, _reason in unreadable] == [long_class, long_name]
+    assert len(cases) == 1

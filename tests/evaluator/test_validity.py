@@ -137,6 +137,85 @@ def test_req061_test_set_must_match(repo, tmp_path):
     assert outside.data["runs"][0]["failed"] == []
     assert outside.data["runs"][0]["failed_outside"] == ["com.example.LegacyIT#old"]
 
+    # The build filtered one method out: the report has only the other one and no failure.
+    method_filtered = full(repo, tmp_path, {"runs": [{"reports": {REPORT: [[ORDER, "places", "passed"]]}}]},
+                           "--repeats", "2")
+    assert method_filtered.code == 1, method_filtered.stdout
+    assert [entry["missing_tests"] for entry in method_filtered.data["runs"]] == [[CANCELS], [CANCELS]]
+    assert any(CANCELS in problem for problem in method_filtered.data["problems"])
+
+    # A method disabled with a reason is in the report as skipped, so it is not missing.
+    java(repo, "src/test/java/com/example/OrderIT.java",
+         ORDER_SOURCE.replace("        @Test\n        void cancels", '        @Test\n        @Disabled("대역 없음")\n        void cancels')
+         .replace("import org.junit.jupiter.api.Tag;", "import org.junit.jupiter.api.Disabled;\nimport org.junit.jupiter.api.Tag;"))
+    disabled = full(repo, tmp_path, {"runs": [run({"cancels": "skipped"})]}, "--repeats", "1")
+    assert disabled.code == 0, disabled.stdout
+    assert disabled.data["runs"][0]["missing_tests"] == []
+    java(repo, "src/test/java/com/example/OrderIT.java", ORDER_SOURCE)
+
+
+def test_req061_abstract_bases_and_factories_are_checked_by_class(tmp_path):
+    repo = tmp_path / "repo"
+    java(repo, "src/test/java/com/example/BaseIT.java", """
+        package com.example;
+
+        import org.junit.jupiter.api.Tag;
+        import org.junit.jupiter.api.Test;
+
+        @Tag("event-api")
+        abstract class BaseIT {
+            @Test
+            void inherited() {}
+        }
+    """)
+    java(repo, "src/test/java/com/example/ContractIT.java", """
+        package com.example;
+
+        import org.junit.jupiter.api.Tag;
+        import org.junit.jupiter.api.Test;
+
+        @Tag("event-api")
+        interface ContractIT {
+            @Test
+            default void fromInterface() {}
+        }
+    """)
+    java(repo, "src/test/java/com/example/PaymentIT.java", """
+        package com.example;
+
+        import java.util.stream.Stream;
+        import org.junit.jupiter.api.DynamicTest;
+        import org.junit.jupiter.api.Tag;
+        import org.junit.jupiter.api.Test;
+        import org.junit.jupiter.api.TestFactory;
+
+        @Tag("event-api")
+        class PaymentIT extends BaseIT implements ContractIT {
+            @Test
+            void pays() {}
+
+            @TestFactory
+            Stream<DynamicTest> refunds() { return Stream.empty(); }
+        }
+    """)
+    payment = "com.example.PaymentIT"
+    report = {"target/surefire-reports/TEST-com.example.PaymentIT.xml": [
+        [payment, "pays()", "passed"], [payment, "inherited()", "passed"],
+        [payment, "fromInterface()", "passed"], [payment, "refunds()[1]", "passed"]]}
+    result = full(repo, tmp_path, {"runs": [{"reports": report}]}, "--repeats", "1")
+    assert result.code == 0, result.stdout
+    entry = result.data["runs"][0]
+    assert entry["missing_tests"] == []
+    assert entry["missing_classes"] == []
+    assert entry["failed_outside"] == []
+
+    # The factory's cases carry another name; with the class present it is still not missing.
+    renamed = {"target/surefire-reports/TEST-com.example.PaymentIT.xml": [
+        [payment, "pays()", "passed"], [payment, "[1] first refund", "passed"]]}
+    factory = full(repo, tmp_path, {"runs": [{"reports": renamed}]}, "--repeats", "1")
+    assert factory.code == 0, factory.stdout
+    assert factory.data["runs"][0]["missing_tests"] == []
+
 
 def test_req062_not_evaluated(repo, tmp_path):
     no_reports = full(repo, tmp_path, {"runs": [{"exit_code": 0}]}, "--repeats", "1")
@@ -352,3 +431,79 @@ def test_output_beyond_the_limit_ends_the_group(tmp_path):
                                  max_output_bytes=1024 * 1024)
     assert result.output_limit_hit is True
     assert result.timed_out is False
+
+
+def test_grace_period_is_not_read_from_the_environment(repo, tmp_path):
+    result = run_eval(repo, "format", "--files", TEST_GLOB, "--rules", str(format_off(tmp_path)),
+                      env={"BBTG_EVAL_GRACE_S": "ten"})
+    assert result.code == 0, result.stderr
+    assert result.data["verdict"] == "met"
+
+
+def test_fake_runner_writes_coverage_files(tmp_path):
+    fixture = tmp_path / "fixture.exec"
+    fixture.write_bytes(b"\x01\xc0\xc0")
+    plan = {"runs": [
+        {"coverage": [f"{PLACES}.exec", f"{CANCELS}.exec"], "coverage_source": {f"{PLACES}.exec": str(fixture)},
+         "coverage_empty": [f"{CANCELS}.exec"]},
+        {"coverage": [f"{PLACES}.exec"]},
+    ]}
+    command = fake_command(tmp_path, plan)
+    folders = [tmp_path / "cov-1", tmp_path / "cov-2"]
+    for folder in folders:
+        folder.mkdir()
+        subprocess.run(["bash", "-c", command], cwd=tmp_path, check=True,
+                       env={**os.environ, "BBTG_EVAL_COVERAGE_DIR": str(folder)})
+    assert (folders[0] / f"{PLACES}.exec").read_bytes() == b"\x01\xc0\xc0"
+    assert (folders[0] / f"{CANCELS}.exec").read_bytes() == b""
+    assert sorted(path.name for path in folders[1].iterdir()) == [f"{PLACES}.exec"]
+    assert (folders[1] / f"{PLACES}.exec").stat().st_size > 0
+
+
+def test_abbreviated_options_are_refused(repo, tmp_path):
+    abbreviated = tmp_path / "abbreviated.json"
+    result = run_eval(repo, "format", "--files", TEST_GLOB, "--rules", str(format_off(tmp_path)),
+                      "--js", str(abbreviated))
+    assert result.code == 2
+    assert not abbreviated.exists()
+    assert result.data["verdict"] == "not_evaluated"
+
+
+def test_link_planted_by_a_run_is_refused_before_the_next(repo, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    plan = {"runs": [run(symlink={".bbtg-eval/output": str(outside)}), run()]}
+    result = full(repo, tmp_path, plan, "--repeats", "2")
+    assert result.code == 2, result.stdout
+    assert any(".bbtg-eval/output" in problem for problem in result.data["problems"]), result.data["problems"]
+    assert list(outside.iterdir()) == []
+    assert run_count(tmp_path) == 1
+
+
+def test_second_interrupt_still_ends_the_group(tmp_path, monkeypatch):
+    monkeypatch.setattr(procgroup, "GRACE_S", 30)
+    process = subprocess.Popen(["bash", "-c", "trap '' TERM; sleep 60 & wait"], start_new_session=True)
+    time.sleep(0.3)
+    real_wait = procgroup._group_gone_within
+    calls = []
+
+    def interrupted_once(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        return real_wait(*args)
+
+    monkeypatch.setattr(procgroup, "_group_gone_within", interrupted_once)
+    started = time.monotonic()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            procgroup.end_group(process)
+        assert time.monotonic() - started < 10
+        with pytest.raises(ProcessLookupError):
+            os.killpg(process.pid, 0)
+    finally:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        process.wait()

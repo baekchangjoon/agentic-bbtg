@@ -47,7 +47,14 @@ class ArgumentsRejected(Exception):
 
 
 class Parser(argparse.ArgumentParser):
-    """Raises ArgumentsRejected instead of exiting, so that the JSON result can still be written."""
+    """Raises ArgumentsRejected instead of exiting, so that the JSON result can still be written.
+
+    Abbreviated options are refused (`--js` is not `--json`); subcommand parsers share this class.
+    """
+
+    def __init__(self, *args, **kwargs) -> None:
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
 
     def error(self, message: str):
         self.print_usage(sys.stderr)

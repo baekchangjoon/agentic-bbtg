@@ -19,6 +19,12 @@ from evaluator.safe_xml import local_name, parse
 REPORT_NAME = "TEST-*.xml"
 PRUNED_FOLDERS = frozenset({".git", "node_modules", ".bbtg-eval"})
 MAX_REPORT_BYTES = 50 * 1024 * 1024
+MAX_TOTAL_REPORT_BYTES = 200 * 1024 * 1024
+"""All of one run's reports together; beyond this the remaining reports are not understood."""
+MAX_TOTAL_CASES = 500_000
+MAX_NAME_CHARS = 4096
+"""A testcase's `classname` or `name` longer than this makes its report not understood: names are
+copied into per-test keys, so long ones would multiply memory."""
 MAX_REPORTS = 5000
 """More candidate report files than this in the working folder: the search gives up (not evaluated)."""
 HASH_CHUNK = 1024 * 1024
@@ -58,18 +64,38 @@ def new_reports(cwd: Path, before: dict) -> list[Path]:
 
 
 def read_cases(paths: list[Path], *, root: Path) -> tuple[list[Case], list[tuple[Path, str]]]:
-    """The test cases of the reports in report order, and each report that could not be read with the reason."""
+    """The test cases of the reports in report order, and each report that could not be read with the reason.
+
+    Once the reports read so far exceed MAX_TOTAL_REPORT_BYTES or MAX_TOTAL_CASES, that report and
+    every later one count as not understood.
+    """
     root = root.resolve()
     cases: list[Case] = []
     unreadable: list[tuple[Path, str]] = []
+    total_bytes = 0
+    over_budget: str | None = None
     for path in paths:
         label = _label(root, path)
+        if over_budget is not None:
+            unreadable.append((path, f"{label}: {over_budget}"))
+            continue
         try:
-            document = parse(read_bounded(root, path.relative_to(root), MAX_REPORT_BYTES), label)
+            content = read_bounded(root, path.relative_to(root), MAX_REPORT_BYTES)
+            total_bytes += len(content)
+            if total_bytes > MAX_TOTAL_REPORT_BYTES:
+                over_budget = f"이번 실행의 결과 보고서가 모두 합쳐 {MAX_TOTAL_REPORT_BYTES // (1024 * 1024)}MB를 넘어 더 읽지 않는다"
+                unreadable.append((path, f"{label}: {over_budget}"))
+                continue
+            document = parse(content, label)
+            found = [_case(element, label) for element in document.iter() if local_name(element.tag) == "testcase"]
         except (UnsafePath, ToolError, ValueError) as error:
             unreadable.append((path, str(error)))
             continue
-        cases += [_case(element) for element in document.iter() if local_name(element.tag) == "testcase"]
+        if len(cases) + len(found) > MAX_TOTAL_CASES:
+            over_budget = f"이번 실행의 테스트 케이스가 모두 합쳐 {MAX_TOTAL_CASES}개를 넘어 더 읽지 않는다"
+            unreadable.append((path, f"{label}: {over_budget}"))
+            continue
+        cases += found
     return cases, unreadable
 
 
@@ -91,13 +117,16 @@ def fold(cases: list[Case]) -> dict[str, str]:
     return folded
 
 
-def _case(element) -> Case:
+def _case(element, label: str) -> Case:
     name = element.get("name", "")
+    class_name = element.get("classname", "")
+    if len(name) > MAX_NAME_CHARS or len(class_name) > MAX_NAME_CHARS:
+        raise ToolError(f"{label}: 테스트 케이스의 이름이 {MAX_NAME_CHARS}자보다 길어 읽지 않는다")
     for marker in ("(", "["):
         name = name.split(marker, 1)[0]
     found = {STATUS_CHILDREN.get(local_name(child.tag)) for child in element}
     status = next((status for status in ("failed", "error", "skipped") if status in found), "passed")
-    return Case(element.get("classname", ""), name, status)
+    return Case(class_name, name, status)
 
 
 def _candidates(root: Path) -> list[Path]:
@@ -131,8 +160,9 @@ def _is_report_folder(parts: tuple[str, ...]) -> bool:
 def _fingerprint(root: Path, relative: Path) -> tuple:
     """(mtime_ns, inode, content hash) of the file, never reading anything outside the working folder.
 
-    A report that is not a contained regular file, or is too large to be read, is fingerprinted from
-    its own entry (lstat) and size; read_cases refuses it later if this run produced it.
+    A report that is not a contained regular file, or is larger than MAX_REPORT_BYTES, is never read:
+    it is fingerprinted from its own entry (lstat) and marked; read_cases refuses it later if this run
+    produced it.
     """
     path = root / relative
     try:
@@ -140,7 +170,7 @@ def _fingerprint(root: Path, relative: Path) -> tuple:
         resolved = contained(root, relative)
         status = resolved.stat()
         if status.st_size > MAX_REPORT_BYTES:
-            return status.st_mtime_ns, status.st_ino, f"size:{status.st_size}"
+            return entry.st_mtime_ns, entry.st_ino, f"size:{entry.st_size}:{status.st_size}"
         digest = hashlib.sha256()
         with resolved.open("rb") as handle:
             while chunk := handle.read(HASH_CHUNK):
