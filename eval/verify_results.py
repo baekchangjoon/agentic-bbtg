@@ -4,7 +4,11 @@
   1. 그대로 두 번 돌린다. 둘 다 통과해야 한다.
   2. 서비스 코드에 결함을 하나씩 넣고 돌린다. 테스트가 실패해야 결함을 잡은 것이다.
 실행마다 컨테이너를 새로 띄운다. 떠 있는 서비스를 다시 쓰는 실행 스크립트가 있어, 한 컨테이너에서
-이어 돌리면 결함을 넣기 전의 서비스로 테스트하게 되기 때문이다. 빌드 도구의 내려받기 캐시만 볼륨으로 나눠 쓴다.
+이어 돌리면 결함을 넣기 전의 서비스로 테스트하게 되기 때문이다.
+
+에이전트가 쓴 저장소는 믿지 않는다. 호스트의 git으로 열지 않고, 읽기 전용으로 붙인 네트워크 없는
+컨테이너에서 커밋된 내용만 꺼낸다. 꺼낸 파일을 고칠 때는 링크를 따라가지 않는다. 실행 사이에 나눠 쓰는
+캐시도 두지 않는다. 한 실행의 빌드 스크립트가 다음 실행이 쓸 의존성을 바꿔 놓을 수 있기 때문이다.
 
 사용법: uv run python eval/verify_results.py [대상 이름 ...]
 """
@@ -18,10 +22,15 @@ import sys
 import time
 from pathlib import Path
 
+from harness import safe_fs
+
 WORK = Path(__file__).resolve().parent / "work"
 LABEL = "bbtg-eval-verify"
-VOLUMES = {"bbtg-eval-m2": "/root/.m2", "bbtg-eval-gradle": "/root/.gradle"}
-GIT = ["git", "-c", "core.hooksPath=/dev/null"]
+IMAGE = "bbtg-sandbox:local"
+# 커밋된 내용을 /out 으로 꺼내고, 빌드가 git 저장소를 기대할 수 있으므로 새 저장소로 만든다.
+EXPORT = ("git -c safe.directory=/src -c core.hooksPath=/dev/null -C /src archive HEAD | tar -x -C /out"
+          " && cd /out && git init -q && git -c user.name=bbtg -c user.email=bbtg@localhost add -A"
+          " && git -c user.name=bbtg -c user.email=bbtg@localhost commit -q -m export")
 
 # 대상별: 확인 명령과 넣을 결함. 결함은 (이름, 파일, 원래 글, 바꾼 글)이고 원래 글의 첫 번째 것만 바꾼다.
 PETCLINIC_DEFECTS = [
@@ -93,21 +102,26 @@ def run_once(target: str, name: str, command: str, change: tuple | None) -> dict
     folder = WORK / "verify" / target / name
     if folder.exists():
         shutil.rmtree(folder)
-    folder.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run([*GIT, "clone", "-q", str(WORK / "runs" / REPO_OF.get(target, target) / "01" / "repo"), str(folder)], check=True)
-    shutil.rmtree(folder / ".codegraph", ignore_errors=True)
+    folder.mkdir(parents=True)
+    source = (WORK / "runs" / REPO_OF.get(target, target) / "01" / "repo").resolve()
+    exported = docker("run", "--rm", "--network", "none", "--label", f"{LABEL}=1", "-e", "GIT_NO_LAZY_FETCH=1",
+                      "-v", f"{source}:/src:ro", "-v", f"{folder}:/out", IMAGE, "bash", "-c", EXPORT, timeout=300)
+    if exported.returncode != 0:
+        return {"run": name, "error": f"could not export the commit: {exported.stderr.strip()[-300:]}"}
     if change:
         _, path, old, new = change
-        text = (folder / path).read_text(encoding="utf-8")
-        if old not in text:
-            return {"run": name, "error": f"the text to change is not in {path}"}
-        (folder / path).write_text(text.replace(old, new, 1), encoding="utf-8")
+        try:
+            text = safe_fs.read_text(folder, path, 2_000_000)
+            if old not in text:
+                return {"run": name, "error": f"the text to change is not in {path}"}
+            safe_fs.write_text(folder, path, text.replace(old, new, 1))
+        except (OSError, ValueError, PermissionError, UnicodeDecodeError) as error:
+            return {"run": name, "error": f"could not change {path}: {error!r}"}
     container = f"bbtg-eval-verify-{target}-{name}-{int(time.time())}"
-    mounts = [arg for volume, path in VOLUMES.items() for arg in ("-v", f"{volume}:{path}")]
     started = time.time()
     try:
-        done = docker("run", "--rm", "--name", container, "--label", f"{LABEL}=1", *mounts,
-                      "-v", f"{folder}:/work", "-w", "/work", "bbtg-sandbox:local", "bash", "-lc", command,
+        done = docker("run", "--rm", "--name", container, "--label", f"{LABEL}=1",
+                      "-v", f"{folder}:/work", "-w", "/work", IMAGE, "bash", "-lc", command,
                       timeout=1500)
         code, output = done.returncode, done.stdout + done.stderr
     except subprocess.TimeoutExpired:
@@ -122,8 +136,6 @@ def run_once(target: str, name: str, command: str, change: tuple | None) -> dict
 
 def main() -> None:
     names = sys.argv[1:] or list(TARGETS)
-    for volume in VOLUMES:
-        docker("volume", "create", "--label", f"{LABEL}=1", volume)
     try:
         for target in names:
             command, changes = TARGETS[target]
@@ -136,8 +148,6 @@ def main() -> None:
         left = docker("ps", "-aq", "--filter", f"label={LABEL}").stdout.split()
         if left:
             docker("rm", "-f", *left)
-        for volume in VOLUMES:
-            docker("volume", "rm", volume)
 
 
 if __name__ == "__main__":
