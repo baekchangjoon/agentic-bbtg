@@ -97,7 +97,7 @@
 ### REQ-052 — 병렬 실행이 꺼진 테스트 구성을 지적한다
 - 유형: Functional
 - 우선순위: Must
-- 설명: 규칙 `parallel-on`. 테스트가 속한 모듈의 설정 파일이나 실행 명령의 옵션에서 읽는다. JUnit 5에서 켜졌다는 것은 `junit.jupiter.execution.parallel.enabled`가 `true`이고, `mode.default`나 `mode.classes.default` 가운데 하나가 `concurrent`인 것이다. `enabled`만 켜면 실제로는 차례로 돌기 때문이다. 설정 파일과 실행 명령의 옵션이 다르면 실행 명령의 옵션을 따른다.
+- 설명: 규칙 `parallel-on`. 테스트가 속한 모듈의 설정 파일이나 실행 명령의 옵션에서 읽는다. JUnit 5에서 켜졌다는 것은 `junit.jupiter.execution.parallel.enabled`가 `true`이고, `mode.default`나 `mode.classes.default` 가운데 하나가 `concurrent`인 것이다. `enabled`만 켜면 실제로는 차례로 돌기 때문이다. 값이 여러 곳에 있으면 JUnit이 실제로 따르는 순서로 정한다. 가장 앞서는 것은 Maven의 Surefire나 Failsafe 설정에 적은 `configurationParameters`다. 다음은 시스템 속성이다(Maven 실행 명령의 `-D`, 그다음 POM의 `systemPropertyVariables`, Gradle 빌드 파일의 `systemProperty`). 마지막이 `junit-platform.properties`다. Gradle 실행 명령의 `-D`는 테스트를 돌리는 JVM에 닿지 않으므로 세지 않는다. POM에서는 Surefire와 Failsafe 플러그인의 설정(`build/plugins`와 `build/pluginManagement`)만 읽고, 프로필 안의 설정은 켜졌는지 알 수 없어 세지 않는다. (처음에는 "실행 명령의 옵션이 늘 이긴다"고 적었으나, 구현 리뷰에서 JUnit의 순서와 달라 꺼진 것을 켜졌다고 볼 수 있음이 드러나 2026-12-22에 고쳤다.)
 - 수용기준:
   - Given 병렬 실행 설정이 없는 Maven 예제, When 평가하면, Then `parallel-on`의 차단 지적이 난다.
   - Given JUnit 설정 파일에서 병렬 실행을 켠 Maven 예제, When 평가하면, Then 지적이 없다.
@@ -105,7 +105,10 @@
   - Given 설정 파일에는 없고 실행 명령의 옵션으로 병렬 실행을 켠 경우, When 그 실행 명령을 `--command`로 주어 형식만 평가하면, Then 지적이 없고 실행 명령은 돌지 않는다.
   - Given 설정 파일에서 병렬 실행을 명시적으로 끈 예제, When 평가하면, Then 지적이 난다.
   - Given `enabled`만 `true`이고 방식을 적지 않은 예제, When 평가하면, Then 지적이 난다.
-  - Given 설정 파일은 켰고 실행 명령의 옵션이 끈 경우, When 그 실행 명령을 주어 평가하면, Then 지적이 난다.
+  - Given `junit-platform.properties`는 켰고 Maven 실행 명령의 옵션이 끈 경우, When 그 실행 명령을 주어 평가하면, Then 지적이 난다.
+  - Given POM의 `configurationParameters`가 끄고 Maven 실행 명령의 옵션이 켠 경우, When 평가하면, Then 지적이 난다.
+  - Given 빌드 파일에는 없고 Gradle 실행 명령에만 `-D`로 켠 Gradle 예제, When 평가하면, Then 지적이 난다.
+  - Given 켜는 설정이 POM의 프로필 안이나 Surefire, Failsafe가 아닌 플러그인 안에만 있는 예제, When 평가하면, Then 지적이 난다.
 - 검증 레벨: integration
 
 ### REQ-053 — 이벤트의 종류를 적지 않은 테스트를 지적한다
@@ -683,6 +686,11 @@ Coverage: 17/48 green (35%) — target 100% (대상: Must 47 + 미연기 Should 
 - **pjacoco가 가르지 못하는 경우가 있다.** 스케줄러 같은 배경 스레드와 Kafka의 배치 리스너다. 그런 케이스는 이유를 붙인 예외로 뺀다. 예외가 많아지는지는 판단 층에서 세어 보고한다.
 - **`db-compare`는 조회한 값이 단언에 쓰였는지를 보지 않는다.** 조회와 단언이 함께 있는지만 본다. 조회한 값을 버리고 다른 것을 단언하는 테스트는 통과한다. 결함 주입과 사람의 점검표가 일부를 보완한다.
 - **`out-of-process`는 리플렉션으로 쓰는 것을 보지 않는다.**
+- **`out-of-process`는 제품 클래스를 파일의 경로로만 안다.** 제품 코드를 읽지 않기 때문이다. 그래서 파일 이름과 클래스 이름이 다른 Kotlin 파일, 한 파일에 든 둘째 최상위 클래스, 소스 폴더를 `src/main/java`가 아닌 곳으로 바꾼 프로젝트의 제품 클래스는 알아보지 못한다.
+- **직접 만든 합성 애너테이션으로 표시한 테스트는 테스트로 보지 않는다.** JUnit 5의 다섯 표시가 직접 달린 메서드만 테스트다. `@Tag`도 `org.junit.jupiter.api`의 것이 직접 달린 것만 센다.
+- **파서가 읽지 못하는 Java 소스는 평가하지 못한 것이 된다.** 문법 오류가 있는 파일, 파서가 모르는 새 문법, 리터럴 밖에 유니코드 이스케이프(`\u0041`)를 쓴 파일이 그렇다. 일부만 읽은 채 통과시키지 않기 위해서다.
+- **`parallel-on`은 빌드 설정을 다 따라가지 못한다.** Maven의 프로필, 실행(execution)별 설정, 속성 치환(`${...}`), Gradle의 조건문과 다른 테스트 태스크는 읽지 않는다. 그런 곳에서만 켠 프로젝트는 지적이 나고, 이유를 붙인 예외로 둘 수 있다.
+- **`--base`는 저장소의 `.gitignore`를 믿는다.** 추적되지 않고 무시 목록에 든 새 파일은 고르지 않는다. 심볼릭 링크인 폴더도 따라가지 않는다. 하위 폴더에 따로 둔 git 저장소에 Java 파일이 있으면 평가하지 못한 것이 된다.
 - **호스트 포트의 사전 확인과 실행 전후의 컨테이너 비교는 다른 작업과 겹치면 틀릴 수 있다.** 에이전트가 실행 중에 띄우는 것에는 평가 도구의 표식을 강제할 수 없기 때문이다. 호스트를 쓰는 맥락은 다른 작업이 없는 때에 순차로 돌린다.
 
 ## 리뷰 기록 (2026-12-22)
