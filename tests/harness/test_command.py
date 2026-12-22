@@ -79,3 +79,20 @@ def test_req033_container_removed_after_error_and_after_limit_stop(make_ctx, fak
 def test_command_that_empties_tmp_still_returns_its_result(executor):
     out = executor.call("run_command", {"command": "echo before; rm -rf /tmp/* /tmp/.[!.]* ; exit 3"})
     assert out["ok"] is True and out["exit_code"] == 3
+
+
+@pytest.mark.docker
+def test_req098_policy_mounts_are_attached_to_the_container(executor_with_policy, tmp_path):
+    shared, seed = tmp_path / "shared", tmp_path / "seed"
+    shared.mkdir()
+    seed.mkdir()
+    (seed / "given.txt").write_text("from-host")
+    executor = executor_with_policy(mounts=[
+        {"host": str(shared), "container": "/root/.m2"},
+        {"host": str(seed), "container": "/seed", "read_only": True},
+    ])
+    out = executor.call("run_command", {"command": "echo kept > /root/.m2/made.txt && cat /seed/given.txt"})
+    assert out["exit_code"] == 0 and "from-host" in out["output"]
+    assert (shared / "made.txt").read_text().strip() == "kept"
+    refused = executor.call("run_command", {"command": "echo x > /seed/new.txt"})
+    assert refused["exit_code"] != 0 and not (seed / "new.txt").exists()

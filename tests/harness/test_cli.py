@@ -57,3 +57,15 @@ def test_cli_refuses_a_workdir_that_holds_the_harness_code(project_root):
     with pytest.raises(ValueError, match="harness code"):
         build_context(parse_args(["run", "--workdir", str(code_root), "--project-root", str(project_root),
                                   "--request", "x"]))
+
+
+def test_req098_cli_reports_a_refused_mount_in_one_line(workdir, project_root, tmp_path, capsys, monkeypatch):
+    """Same shape as a refused working folder: one line on stderr, exit code 2, no traceback."""
+    from harness import cli
+    from tests.harness.conftest import write_policy
+
+    write_policy(project_root, mounts=[{"host": str(project_root / "policy"), "container": "/cache"}])
+    monkeypatch.setattr(cli, "make_runtime", lambda name, model: object())
+    code = cli.main(["run", "--workdir", str(workdir), "--request", "r", "--project-root", str(project_root)])
+    assert code == 2
+    assert capsys.readouterr().err.startswith("bbtg: ")

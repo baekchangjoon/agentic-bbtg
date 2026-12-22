@@ -55,3 +55,12 @@ def test_long_arguments_are_cut_in_tool_call_records(executor):
     row = RecordStore(executor.ctx.state_dir, executor.ctx.run_id, []).read_all()[-1]
     assert len(row["args"]["content"]) < 3000 and "50000 chars" in row["args"]["content"]
     assert (executor.ctx.workdir / "big.txt").stat().st_size == 50_000
+
+
+def test_req097_commit_tool_says_what_goes_into_the_commit():
+    from harness.tools.specs import SPEC_BY_NAME
+
+    description = SPEC_BY_NAME["request_commit"].description
+    assert "무시 규칙(.gitignore 등)에 걸리지 않는 것이 모두 들어간다" in description
+    assert "색인에 올려 둔 상태는 쓰지 않는다" in description
+    assert "무시 규칙을 고친다" in description and "git rm --cached" in description

@@ -82,7 +82,12 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as problem:
         print(f"bbtg: {problem}", file=sys.stderr)
         return 2
-    record = run(ctx, make_runtime(args.runtime, args.model))
+    runtime = make_runtime(args.runtime, args.model)
+    try:
+        record = run(ctx, runtime)
+    except ValueError as problem:   # a policy the run refuses before any session starts
+        print(f"bbtg: {problem}", file=sys.stderr)
+        return 2
     print(json.dumps({"run_id": ctx.run_id, "stop_reason": record["stop_reason"],
                       "usage": record["usage"]}, ensure_ascii=False))
     print(record["final_text"])

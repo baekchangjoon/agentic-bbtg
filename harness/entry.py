@@ -6,7 +6,7 @@ from dataclasses import replace
 from harness.limits import read_stop, stop_path, total_usage
 from harness.context import MAIN_AGENT, RunContext, build_first_message, build_system_prompt, effective_exposure
 from harness.modules import list_modules
-from harness.policy import load_policy
+from harness.policy import load_policy, refuse_unsafe_mounts
 from harness.records import RecordStore, now_iso
 from harness.runtime.base import Runtime, SessionSpec
 from harness.sandbox import Sandbox
@@ -16,6 +16,7 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
     policy = load_policy(ctx.policy_path)
     exposure = {"policy": policy.module_exposure, "used": effective_exposure(policy.module_exposure, runtime)}
     policy = replace(policy, module_exposure=exposure["used"])
+    refuse_unsafe_mounts(policy, ctx)   # before any session starts, so that a refusal costs nothing
     records = RecordStore(ctx.state_dir, ctx.run_id, policy.secret_values())
     started_at = now_iso()
     final_text, error, usage = "", None, None

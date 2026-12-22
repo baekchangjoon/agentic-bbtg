@@ -56,6 +56,114 @@ def test_req014_delete_only_commit_allowed(executor):
 
 
 @pytest.mark.docker
+def test_req097_index_touched_before_the_ignore_rule_does_not_reach_the_commit(executor):
+    """What the agent staged is not what is committed: the working folder at commit time is."""
+    workdir = executor.ctx.workdir
+    (workdir / "build").mkdir()
+    (workdir / "build/app.jar").write_text("binary")
+    (workdir / "FooIT.java").write_text("class FooIT {}")
+    # the order seen in two real runs: the index first (to show new files to a checker), the rule later
+    staged = executor.call("run_command", {"command": "cd /work && git add -A -N && git status --short"})
+    assert "build/app.jar" in staged["output"]
+    (workdir / ".gitignore").write_text("build/\n")
+    out = executor.call("request_commit", {"verify_command": "test -f build/app.jar", "message": "m"})
+    assert out["committed"] is True
+    files = committed_files(workdir, out["commit"])
+    assert "FooIT.java" in files and ".gitignore" in files
+    assert "build/app.jar" not in files
+    # the agent is told what went in
+    assert "FooIT.java" in out["files"] and "build/app.jar" not in out["files"]
+    assert out["file_count"] == len(files) and out["files_outside_traces"] == 2
+    assert (workdir / "build/app.jar").exists()   # left in the working folder, only not committed
+
+
+@pytest.mark.docker
+def test_req097_file_removed_from_the_index_only_stays_in_the_commit(executor):
+    workdir = executor.ctx.workdir
+    executor.call("run_command", {"command": "cd /work && git rm -q --cached README.md"})
+    (workdir / "a.txt").write_text("x")
+    out = executor.call("request_commit", {"verify_command": "true", "message": "m"})
+    assert out["committed"] is True
+    assert committed_files(workdir, out["commit"]).count("README.md") == 0   # not deleted by the commit
+    assert "README.md" in git(workdir, "ls-files").split()
+
+
+@pytest.mark.docker
+def test_req097_committed_output_is_dropped_by_taking_it_out_of_the_index_and_ignoring_it(executor):
+    """The way out for a build output an earlier commit already holds."""
+    workdir = executor.ctx.workdir
+    (workdir / "build").mkdir()
+    (workdir / "build/app.jar").write_text("binary")
+    git(workdir, "add", "-A")
+    git(workdir, "commit", "-q", "-m", "an earlier run committed the jar")
+    executor.call("run_command", {"command": "cd /work && git rm -r -q --cached build && echo build/ > .gitignore"})
+    out = executor.call("request_commit", {"verify_command": "test -f build/app.jar", "message": "m"})
+    assert out["committed"] is True
+    assert "build/app.jar" not in git(workdir, "ls-files").split()
+    assert (workdir / "build/app.jar").exists()
+
+
+@pytest.mark.docker
+def test_req097_tracked_file_named_by_an_ignore_rule_is_still_committed_when_changed(executor):
+    workdir = executor.ctx.workdir
+    (workdir / "wrapper.jar").write_text("v1")
+    git(workdir, "add", "-A")
+    git(workdir, "commit", "-q", "-m", "wrapper")
+    (workdir / ".gitignore").write_text("*.jar\n")
+    (workdir / "wrapper.jar").write_text("v2")
+    out = executor.call("request_commit", {"verify_command": "true", "message": "m"})
+    assert out["committed"] is True and "wrapper.jar" in committed_files(workdir, out["commit"])
+
+
+@pytest.mark.docker
+def test_req097_file_forced_into_the_index_is_not_committed(executor):
+    workdir = executor.ctx.workdir
+    (workdir / ".gitignore").write_text("*.log\n")
+    git(workdir, "add", "-A")
+    git(workdir, "commit", "-q", "-m", "ignore logs")
+    (workdir / "run.log").write_text("noise")
+    executor.call("run_command", {"command": "cd /work && git add -f run.log"})
+    out = executor.call("request_commit", {"verify_command": "true", "message": "m"})
+    # the only thing to commit besides the log is the run's own traces
+    files = committed_files(workdir, out["commit"]) if out["committed"] else []
+    assert "run.log" not in files and "run.log" not in git(workdir, "ls-files").split()
+    assert out["committed"] is True and out["files_outside_traces"] == 0   # the agent can see nothing of its own went in
+
+
+@pytest.mark.docker
+def test_req097_traces_taken_out_of_the_index_still_go_in(executor):
+    workdir = executor.ctx.workdir
+    executor.call("record_decision", DECISION)
+    (workdir / ".gitignore").write_text(".bbtg/\n")
+    (workdir / "a.txt").write_text("x")
+    first = executor.call("request_commit", {"verify_command": "true", "message": "one"})
+    assert first["committed"] is True
+    executor.call("run_command", {"command": "cd /work && git rm -r -q --cached .bbtg"})
+    (workdir / "b.txt").write_text("y")
+    out = executor.call("request_commit", {"verify_command": "true", "message": "two"})
+    assert out["committed"] is True
+    assert f".bbtg/decisions/{executor.ctx.run_id}.jsonl" in git(workdir, "ls-files").split()
+
+
+@pytest.mark.docker
+def test_req097_merge_in_progress_is_committed_as_a_merge(executor):
+    workdir = executor.ctx.workdir
+    main_branch = git(workdir, "rev-parse", "--abbrev-ref", "HEAD")
+    git(workdir, "checkout", "-q", "-b", "side")
+    (workdir / "side.txt").write_text("side")
+    git(workdir, "add", "-A")
+    git(workdir, "commit", "-q", "-m", "side")
+    git(workdir, "checkout", "-q", main_branch)
+    (workdir / "main.txt").write_text("main")
+    git(workdir, "add", "-A")
+    git(workdir, "commit", "-q", "-m", "main")
+    git(workdir, "merge", "--no-commit", "--no-ff", "-q", "side")
+    out = executor.call("request_commit", {"verify_command": "test -f side.txt", "message": "merge side"})
+    assert out["committed"] is True
+    assert len(git(workdir, "log", "-1", "--format=%P").split()) == 2
+
+
+@pytest.mark.docker
 def test_req015_disabled_check_commits_directly(executor_with_policy):
     executor = executor_with_policy(final_check_enabled=False)
     workdir = executor.ctx.workdir

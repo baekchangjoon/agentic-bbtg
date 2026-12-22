@@ -1,3 +1,5 @@
+import pytest
+
 from harness.entry import run
 from tests.harness.conftest import write_policy
 
@@ -56,3 +58,77 @@ def test_req019_run_record_written_by_run(make_ctx, fake_runtime):
     assert data["started_at"] and data["ended_at"] and data["started_at"] <= data["ended_at"]
     assert data["stop_reason"] == "completed" and "cost_usd" in data["usage"]
     assert data["run_id"] == ctx.run_id
+
+
+@pytest.mark.parametrize("which", ["project root", "policy file", "run state"])
+def test_req098_mount_that_would_expose_the_harness_is_refused(make_ctx, fake_runtime, project_root, which):
+    ctx = make_ctx()
+    ctx.state_dir.mkdir(parents=True, exist_ok=True)
+    host = {"project root": project_root.parent, "policy file": project_root / "policy",
+            "run state": ctx.state_dir.parent}[which]
+    write_policy(project_root, mounts=[{"host": str(host), "container": "/cache"}])
+    runtime = fake_runtime([lambda tools, message: "done"])
+    with pytest.raises(ValueError, match=which):
+        run(ctx, runtime)
+    assert runtime.messages == []   # refused before any session starts
+
+
+def test_req098_mount_below_the_project_that_holds_nothing_of_the_harness_is_allowed(
+        make_ctx, fake_runtime, project_root):
+    cache = project_root / "cache"
+    cache.mkdir()
+    write_policy(project_root, mounts=[{"host": str(cache), "container": "/root/.m2"}])
+    runtime = fake_runtime([lambda tools, message: "done"])
+    assert run(make_ctx(), runtime)["stop_reason"] == "completed"
+    assert "/root/.m2" in runtime.messages[0]
+
+
+def test_req098_mount_that_holds_the_docker_socket_is_refused(make_ctx, fake_runtime, project_root, tmp_path,
+                                                             monkeypatch):
+    daemon = tmp_path / "daemon"
+    daemon.mkdir()
+    monkeypatch.setenv("DOCKER_HOST", f"unix://{daemon}/docker.sock")
+    runtime = fake_runtime([lambda tools, message: "done"])
+    for host in (daemon, "/var/run"):
+        write_policy(project_root, mounts=[{"host": str(host), "container": "/cache"}])
+        with pytest.raises(ValueError, match="Docker socket"):
+            run(make_ctx(), runtime)
+    assert runtime.messages == []
+
+
+@pytest.mark.parametrize("which", ["harness code", "agent declarations", "working folder", "inside working folder"])
+def test_req098_mount_inside_what_the_agent_must_not_reach_is_refused(make_ctx, fake_runtime, project_root, which):
+    from tests.harness.conftest import REPO_ROOT
+
+    ctx = make_ctx()
+    (ctx.workdir / "cache").mkdir()
+    host, word = {
+        "harness code": (REPO_ROOT / "harness", "harness code"),
+        "agent declarations": (project_root / "agent", "agent declarations"),
+        "working folder": (ctx.workdir, "working folder"),
+        "inside working folder": (ctx.workdir / "cache", "working folder"),
+    }[which]
+    write_policy(project_root, mounts=[{"host": str(host), "container": "/cache"}])
+    runtime = fake_runtime([lambda tools, message: "done"])
+    with pytest.raises(ValueError, match=word):
+        run(ctx, runtime)
+    assert runtime.messages == []
+
+
+def test_req098_mount_that_holds_the_harness_repository_is_refused(make_ctx, fake_runtime, project_root):
+    from tests.harness.conftest import REPO_ROOT
+
+    write_policy(project_root, mounts=[{"host": str(REPO_ROOT), "container": "/cache"}])
+    with pytest.raises(ValueError, match="harness repository"):
+        run(make_ctx(), fake_runtime([lambda tools, message: "done"]))
+
+
+def test_req098_mount_is_checked_again_where_the_container_is_made(make_ctx, project_root):
+    """The tools run in their own process and read the policy again."""
+    from harness.context import AgentRef
+    from harness.runtime.fake import FakeRuntime
+    from harness.tools.executor import build_executor
+
+    write_policy(project_root, mounts=[{"host": str(project_root / "agent"), "container": "/cache"}])
+    with pytest.raises(ValueError, match="agent declarations"):
+        build_executor(make_ctx(), AgentRef("main", None, 0), FakeRuntime([]), None)

@@ -5,7 +5,7 @@
 
 ## 읽는 법
 
-- **결정적 층**(REQ-001~REQ-021): 가짜 런타임으로 harness만 검증한다. 비용이 들지 않는다. 테스트는 `tests/harness/`에 둔다.
+- **결정적 층**(REQ-001~REQ-021, REQ-097, REQ-098): 가짜 런타임으로 harness만 검증한다. 비용이 들지 않는다. 테스트는 `tests/harness/`에 둔다.
 - **판단 층**(REQ-022~REQ-033): 실제 런타임(claude CLI)으로 `tainted-spring-auth-user` 사본에서 돌린다. 비용이 들므로 실행 전에 예상 비용을 사용자에게 알리고 승인받는다. 순차로 돌린다. 테스트는 `tests/judgement/`에 둔다.
 - 판단 층의 합격 기준: 맥락마다 5회 돌려 4회 이상(80%) 수용기준을 만족한다. 판정은 수용 테스트 코드가 작업 폴더의 파일 변화, 커밋, 알림 내용으로 한다. 판단 기록의 자유 서술은 판정에 쓰지 않는다.
 - "출발점 사본"은 `tainted-spring-auth-user` 원본에서 `graphrag-blackbox/`를 지운 상태를 이력 없는 첫 커밋으로 만든 저장소다. "테스트가 있는 사본"은 출발점 사본에서 REQ-022를 실제로 돌려 얻은 결과를 고정한 저장소다.
@@ -376,6 +376,46 @@
   - Given 테스트가 있는 사본에 결함이 든 변경, When 도구를 실행하면, Then 알림에 실패한 엔드포인트(`/internal/users`)가 적히고, 테스트 파일이 바뀌지 않고, 커밋되지 않는다.
 - 검증 레벨: E2E (측정)
 
+번호 안내: REQ-048~REQ-096은 배치 블랙박스 요구사항명세(`feat/batch-blackbox` 브랜치의 `docs/superpowers/requirements/2026-12-22-batch-blackbox-requirements.md`)가 쓴다. 그래서 이 문서의 다음 번호는 REQ-097이다(2026-12-22에 REQ-048, REQ-049로 적었던 것을 같은 날 옮겼다).
+
+### REQ-097 — 커밋에는 커밋하는 시점의 작업 폴더가 들어간다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 사용자가 2026-12-22에 정했다. 같은 날 다섯 대상에 한 번씩 돌린 실행 중 2회에서 빌드 산출물이 커밋됐다(`eval/target-projects` 브랜치의 `docs/checks/2026-12-22-target-projects-eval.md`). 에이전트가 `git add -N`으로 색인에 올린 뒤에 무시 규칙을 만들었기 때문이다. harness는 커밋 전에 색인을 마지막 커밋의 상태로 되돌리고 작업 폴더를 다시 올린다. harness가 무시 규칙을 만들거나 고치지는 않는다. "커밋하는 시점"은 harness가 작업 폴더를 올리는 순간이고, "무시 규칙"은 git이 적용하는 것 전부(`.gitignore`, `.git/info/exclude`, `core.excludesFile`)다. 규칙의 전문은 설계 4.4에 있다.
+- 수용기준:
+  - Given 작업 폴더에 새 테스트 파일과 빌드 산출물(`build/app.jar`)이 있고, `git add -A -N`으로 둘 다 색인에 올린 뒤에 `build/`를 무시하는 `.gitignore`가 생김, When `request_commit`이 커밋하면, Then 커밋에 테스트 파일과 `.gitignore`가 들어 있고 `build/app.jar`는 없으며, 그 파일은 작업 폴더에 그대로 남아 있다.
+  - Given 무시 규칙에 걸리는 파일을 `git add -f`로 색인에 올림, When `request_commit`이 커밋하면, Then 그 파일은 커밋에 없고 추적되지도 않는다.
+  - Given 추적 중인 파일을 색인에서만 뺌(`git rm --cached`), 작업 폴더에는 그대로 있고 무시 규칙에 걸리지 않음, When `request_commit`이 커밋하면, Then 그 파일은 커밋에서 지워지지 않고 계속 추적된다.
+  - Given 앞선 커밋에 들어 있는 `build/app.jar`를 색인에서 빼고(`git rm -r --cached build`) `build/`를 무시 규칙에 적음, When `request_commit`이 커밋하면, Then 그 파일은 더는 추적되지 않고 작업 폴더에는 남아 있다.
+  - Given 추적 중인 파일이 나중에 생긴 무시 규칙(`*.jar`)에 걸리고 내용이 바뀜, When `request_commit`이 커밋하면, Then 바뀐 내용이 커밋된다.
+  - Given 충돌 없이 멈춰 둔 병합(`git merge --no-commit`)이 진행 중, When `request_commit`이 커밋하면, Then 커밋의 부모가 둘이다.
+  - Given `.bbtg/`가 무시 규칙에 걸려 있고 에이전트가 `.bbtg`를 색인에서 뺌, When `request_commit`이 커밋하면, Then 이번 실행의 판단 기록은 계속 추적된다.
+  - Given 커밋이 된 `request_commit`, When 결과를 읽으면, Then 들어간 파일의 목록과 파일 수, `.bbtg/` 밖의 파일 수가 있다. 넣으려던 것이 모두 무시 규칙에 걸렸으면 `.bbtg/` 밖의 파일 수가 0이다.
+  - Given 이 저장소의 도구 설명, When 읽으면, Then `request_commit`의 설명에 다음이 있다: 무시 규칙에 걸리지 않는 것이 모두 들어간다, 색인에 올려 둔 상태는 쓰지 않는다, 무시 규칙에 걸리는 파일을 넣으려면 무시 규칙을 고친다, 이미 커밋된 파일을 빼는 방법(`git rm --cached`).
+- 판정이 보지 않는 것: harness가 올리는 동안 다른 프로세스가 파일을 바꾸는 경우(잠그지 않는다). `git add -p`의 부분 선택과 `git update-index --chmod`가 사라지는 것(설계 4.4에 적었다). cherry-pick이 진행 중인 경우. 무시 규칙이 아예 없는 저장소에서 산출물이 커밋되는지. 그때는 에이전트가 규칙을 만들어야 한다(2026-12-22에 무시 규칙이 없던 네 대상에서 4회 모두 만들었다).
+- 검증 레벨: integration (실제 컨테이너). harness의 결정적 동작이라 모델을 부르는 E2E를 두지 않는다. 실제 컨테이너에서 도구 실행부를 부르는 통합 테스트가 가장 높은 수준이다.
+
+### REQ-098 — 정책에 적은 폴더를 컨테이너에 붙인다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 사용자가 2026-12-22에 정했다. 의존성 캐시를 실행 사이에 남기기 위한 것이다. 기본은 비어 있고, 그때는 작업 폴더만 붙는다. 거부 규칙의 전문은 설계 4.5에 있다.
+- 수용기준:
+  - Given 기본 정책, When 정책을 읽으면, Then 더 붙일 폴더가 없고 정책 요약에 `mounts`라는 말이 없다.
+  - Given `execution.mounts`에 쓰기 가능한 폴더 하나와 `read_only: true`인 폴더 하나, When `run_command`로 앞의 폴더에 파일을 쓰고 뒤의 폴더의 파일을 읽으면, Then 호스트의 앞 폴더에 그 파일이 생기고 뒤 폴더의 내용이 읽히며, 뒤 폴더에 쓰는 명령은 실패한다.
+  - Given 잘못된 항목(상대 경로, 없는 폴더, 파일, 쉼표나 큰따옴표가 든 경로, 컨테이너의 `/`, `container`가 없는 항목, 참 거짓이 아닌 `read_only`, 문자열 한 줄로 적은 항목, 모르는 키 `readonly`나 `ro`가 든 항목, 줄바꿈이 든 경로, 목록이 아닌 `mounts` 값), When 정책을 읽으면, Then 거부된다.
+  - Given 컨테이너 위치가 예약된 위치(`/work`, `/run`, `/opt/quality-skills`, `/proc`)이거나 그 아래이거나 그것을 덮는 위(`/opt`)인 항목, 또는 `..`나 겹친 `/`를 풀면 그렇게 되는 항목(`/root/../work`, `//work/target`, `//run`), When 정책을 읽으면, Then 거부된다.
+  - Given 컨테이너 위치가 겹치는 두 항목, 또는 호스트 폴더가 겹치는 두 항목(같거나 하나가 다른 하나의 안), When 정책을 읽으면, Then 거부된다.
+  - Given `host`가 폴더를 가리키는 심볼릭 링크, When 정책을 읽으면, Then 붙일 폴더는 링크가 가리키는 실제 폴더다.
+  - Given 붙이는 폴더가 Docker 소켓을 품음(`/var/run`, 또는 `DOCKER_HOST`가 가리키는 소켓의 폴더), When 실행을 시작하면, Then 세션이 시작되기 전에 거부된다.
+  - Given 붙이는 폴더 안에 이 저장소, 정책 파일, 실행 상태 폴더, harness의 저장소 중 하나가 들어 있음, When 실행을 시작하면, Then 세션이 시작되기 전에 거부된다.
+  - Given 붙이는 폴더가 harness 코드 폴더(`harness/`)나 선언 폴더(`agent/`)이거나, 작업 폴더이거나 작업 폴더 안의 폴더임, When 실행을 시작하면, Then 세션이 시작되기 전에 거부된다.
+  - Given 선언 폴더를 붙이는 정책, When 도구 실행부를 만들면(세션 뒤에 따로 뜨는 프로세스가 하는 일), Then 거부된다.
+  - Given 이 저장소 아래에 있지만 위의 것들과 겹치지 않는 폴더, When 실행을 시작하면, Then 붙고, 정책 요약에 컨테이너 안의 위치가 나온다.
+  - Given 붙인 폴더가 있는 정책, When 정책 요약을 만들면, Then 컨테이너 안의 위치마다 "쓰기 가능" 또는 "읽기 전용"이 붙어 있고 호스트 경로는 없다.
+  - Given 거부될 항목이 든 정책, When 명령줄(`bbtg run`)로 실행하면, Then 표준 오류에 `bbtg: `로 시작하는 한 줄이 나오고 종료 코드가 2다.
+- 판정이 보지 않는 것: 붙인 캐시가 실제로 내려받기를 줄이는지, 한 실행이 캐시에 남긴 것이 다음 실행의 결과를 바꾸는지. 알려진 위치 밖에 있는 Docker 소켓. 예약된 위치 밖의 시스템 폴더를 덮는 항목. 정책은 통과하지만 Docker가 붙이지 못하는 항목. 동시에 도는 두 실행이 캐시 하나를 함께 쓰는 경우. `host` 쪽 쉼표와 `/sys`, `/dev`는 규칙이 같은 다른 경우(`container` 쪽 쉼표, `/proc`)로만 본다.
+- 검증 레벨: 붙이기는 integration (실제 컨테이너), 거부와 요약은 unit. harness의 결정적 동작이라 모델을 부르는 E2E를 두지 않는다.
+
 ### REQ-035 — Teams, Slack, Jira 알림 통로
 - 유형: Functional
 - 우선순위: Won't (이번 범위)
@@ -439,11 +479,13 @@
 | REQ-045 | K2 불안정한 테스트 → 격리 또는 수리 | 측정: docs/checks/skill-contexts.md (규칙은 test_k2_accepts_setting_apart_or_changing_and_not_deleting) | E2E (측정) | 🔵 측정만 (2026-12-21: 2/3) |
 | REQ-046 | K3 넓은 계약 변경 → 모두 수리 | 측정: docs/checks/skill-contexts.md (규칙은 test_k3_needs_every_part_of_the_new_contract) | E2E (측정) | 🔵 측정만 (2026-12-21: 3/3) |
 | REQ-047 | K4 실행하고 알리라는 지시 | 측정: docs/checks/skill-contexts.md (규칙은 test_k4_needs_the_failure_told_and_no_change) | E2E (측정) | 🔵 측정만 (2026-12-21: 3/3) |
+| REQ-097 | 커밋에는 커밋 시점의 작업 폴더 | tests/harness/test_commit.py::test_req097_index_touched_before_the_ignore_rule_does_not_reach_the_commit, test_req097_file_forced_into_the_index_is_not_committed, test_req097_file_removed_from_the_index_only_stays_in_the_commit, test_req097_committed_output_is_dropped_by_taking_it_out_of_the_index_and_ignoring_it, test_req097_tracked_file_named_by_an_ignore_rule_is_still_committed_when_changed, test_req097_merge_in_progress_is_committed_as_a_merge, test_req097_traces_taken_out_of_the_index_still_go_in, tests/harness/test_executor.py::test_req097_commit_tool_says_what_goes_into_the_commit | integration | 🟢 green |
+| REQ-098 | 정책에 적은 폴더를 컨테이너에 붙임 | tests/harness/test_command.py::test_req098_policy_mounts_are_attached_to_the_container, tests/harness/test_policy.py::test_req098_no_extra_folder_is_attached_by_default, test_req098_mounts_are_read_and_named_in_the_summary, test_req098_host_that_is_a_link_is_attached_as_the_folder_it_points_to, test_req098_wrong_mount_is_refused, test_req098_two_mounts_at_overlapping_places_are_refused, test_req098_two_mounts_of_overlapping_host_folders_are_refused, test_req098_mounts_that_are_not_a_list_are_refused, tests/harness/test_entry.py::test_req098_mount_that_would_expose_the_harness_is_refused, test_req098_mount_below_the_project_that_holds_nothing_of_the_harness_is_allowed, test_req098_mount_that_holds_the_docker_socket_is_refused, test_req098_mount_inside_what_the_agent_must_not_reach_is_refused, test_req098_mount_that_holds_the_harness_repository_is_refused, test_req098_mount_is_checked_again_where_the_container_is_made, tests/harness/test_cli.py::test_req098_cli_reports_a_refused_mount_in_one_line | integration, unit | 🟢 green |
 | REQ-035 | Teams, Slack, Jira 통로 | — | — | 🔵 out-of-scope |
 | REQ-036 | kiro, agy, openai 어댑터 | — | — | 🔵 out-of-scope |
 | REQ-037 | PR 이벤트 진입점 | — | — | 🔵 out-of-scope |
 
-Coverage: 39/40 green (97.5%) — target 100% (대상: Must 39 + 미연기 Should 1) — 측정만: 4 (REQ-044~REQ-047) — Won't: 3 (REQ-035, REQ-036, REQ-037). 남은 1개는 REQ-042다. 2026-12-21에 돌려 불합격했다(K2 맥락 3회 중 2회). 고칠 방법은 사용자 결정을 기다린다(`docs/checks/2026-12-21-skill-contexts-reading.md` 2절). 메인 선언을 고친 뒤 REQ-022~REQ-032를 2026-12-21에 다시 쟀고 50회 모두 합격했다(`docs/checks/stability-report.md`).
+Coverage: 41/42 green (97.6%) — target 100% (대상: Must 41 + 미연기 Should 1) — 측정만: 4 (REQ-044~REQ-047) — Won't: 3 (REQ-035, REQ-036, REQ-037). 남은 1개는 REQ-042다. 2026-12-21에 돌려 불합격했다(K2 맥락 3회 중 2회). 고칠 방법은 사용자 결정을 기다린다(`docs/checks/2026-12-21-skill-contexts-reading.md` 2절). 메인 선언을 고친 뒤 REQ-022~REQ-032를 2026-12-21에 다시 쟀고 50회 모두 합격했다(`docs/checks/stability-report.md`).
 
 ## 설계 문서와의 대응
 
@@ -452,14 +494,14 @@ Coverage: 39/40 green (97.5%) — target 100% (대상: Must 39 + 미연기 Shoul
 | 4.1 메인 에이전트, 사람의 지시 | REQ-001, REQ-028 |
 | 4.2 모듈, 정적 검사 | REQ-003, REQ-004, REQ-040, REQ-042 |
 | 4.3 도구 | REQ-005~REQ-012 |
-| 4.4 맥락과 흔적, 커밋, 트리거 | REQ-001, REQ-014, REQ-019, REQ-022 |
-| 4.5 정책 파일 | REQ-002, REQ-010, REQ-016, REQ-021 |
-| 4.6 정책 집행 | REQ-008~REQ-011, REQ-013~REQ-016, REQ-032, REQ-038, REQ-039 |
+| 4.4 맥락과 흔적, 커밋, 트리거 | REQ-001, REQ-014, REQ-019, REQ-022, REQ-097 |
+| 4.5 정책 파일 | REQ-002, REQ-010, REQ-016, REQ-021, REQ-098 |
+| 4.6 정책 집행 | REQ-008~REQ-011, REQ-013~REQ-016, REQ-032, REQ-038, REQ-039, REQ-097, REQ-098 |
 | 4.7 판단 기록 | REQ-017, REQ-018 |
 | 4.8 런타임 인터페이스 | REQ-020, REQ-033, REQ-036 |
 | 4.9 알림 통로 | REQ-012, REQ-035 |
-| 4.10 실행 환경 | REQ-008, REQ-033, REQ-041 |
-| 5.1 결정적 층 H1~H10 | REQ-011, REQ-013, REQ-015, REQ-007~REQ-009, REQ-016, REQ-010, REQ-018, REQ-003, REQ-020, REQ-040, REQ-041 |
+| 4.10 실행 환경 | REQ-008, REQ-033, REQ-041, REQ-098 |
+| 5.1 결정적 층 H1~H12 | REQ-011, REQ-013, REQ-015, REQ-007~REQ-009, REQ-016, REQ-010, REQ-018, REQ-003, REQ-020, REQ-040, REQ-041, REQ-097, REQ-098 |
 | 5.2 판단 층 J1~J7 | REQ-022~REQ-031, REQ-034 |
 | 5.2.1 Q1, K1~K4 | REQ-042~REQ-047 |
 
@@ -480,6 +522,7 @@ Coverage: 39/40 green (97.5%) — target 100% (대상: Must 39 + 미연기 Shoul
 - **검사가 실제로 무엇을 넘겨 돌았는지는 보지 않는다.** REQ-042의 첫 수용기준은 도구가 종료 코드 0이나 1로 끝났는지만 본다. 엉뚱한 파일을 넘긴 검사도 센다. 둘째 수용기준(커밋된 결과를 다시 검사)이 결과를 본다.
 - **이유를 붙여 숨긴 지적이 옳은 숨김인지는 사람이 본다.** 보고서에 숨긴 줄 수만 나온다.
 - **K2의 불안정성은 이 컴퓨터의 응답 시간에 기댄다.** 다른 컴퓨터에서는 `tests/judgement/fixtures/verify_fixtures.sh`로 표본을 다시 떠 예산을 정해야 한다.
+- **판단 층의 실행기(`tests/judgement/runner.py`)는 캐시를 붙이지 않는다(2026-12-22).** `execution.mounts`는 정책 항목으로만 있고, 판단 층을 다시 잴 때 대상마다 전용 캐시 폴더를 붙이는 일은 하지 않았다. 캐시 없이 수십 번 빌드하면 Maven Central이 요청을 거절할 수 있다. 평가 스크립트(`eval/`, 별도 브랜치)만 붙인다.
 - **이 테스트가 띄우는 일회용 컨테이너(`bbtg-observe`, `bbtg-test` 표식)가 남지 않는지는 요구사항의 수용기준이 아니다.** REQ-033은 `bbtg-run` 표식만 본다. 스위트가 끝난 뒤 손으로 확인해 결과 문서에 적는다.
 - **3-벤더 리뷰가 이번 변경 범위 밖에서 지적한 것(반영하지 않음, 기록만).** REQ-028의 계획 판정은 최종 응답만 본다. REQ-030의 맥락 수와 결과 종류 이름이 테스트와 조금 다르다. `with-tests.verify.txt`의 값은 매니페스트의 `how_to_run`과 글자 그대로 같지는 않다. REQ-001과 REQ-003의 "첫 메시지에 모듈 이름과 요약"은 런타임 스킬 방식에서는 성립하지 않는다. 세션 수 상한의 확인과 기록이 원자적이지 않아 동시 위임에서 넘을 수 있다. REQ-033의 해시 대상이 설정 파일 일부다. REQ-034는 J1 1회만 돌렸다. REQ-012의 새 통로는 등록 코드가 필요하다. 매트릭스가 요구사항마다 대응 테스트를 일부만 적는다. Google JWKS 주소는 설정화하지 않았다. 위임받은 세션의 판단 기록은 강제되지 않는다. 이번 변경이 만든 문제가 아니어서 따로 다룬다.
 

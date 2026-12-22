@@ -33,10 +33,11 @@ def _docker(*args: str, timeout: float | None = None) -> subprocess.CompletedPro
 
 
 class Sandbox:
-    def __init__(self, run_id: str, workdir: Path, image: str):
+    def __init__(self, run_id: str, workdir: Path, image: str, mounts=()):
         self.run_id = run_id
         self.workdir = Path(workdir).resolve()
         self.image = image
+        self.mounts = list(mounts)   # policy.Mount: host folder, place in the container, read_only
         self.name = f"bbtg-{run_id}"
 
     def _running(self) -> bool:
@@ -46,9 +47,13 @@ class Sandbox:
     def ensure(self) -> None:
         if self._running():
             return
+        extra = []
+        for mount in self.mounts:
+            spec = f"type=bind,source={mount.host},target={mount.container}"
+            extra += ["--mount", spec + (",readonly" if mount.read_only else "")]
         started = _docker(
             "run", "-d", "--name", self.name, "--label", f"{LABEL}={self.run_id}",
-            "--cap-drop", "MKNOD",
+            "--cap-drop", "MKNOD", *extra,
             "-v", f"{self.workdir}:/work", "-w", "/work", self.image, "sleep", "infinity",
         )
         # Another session of the same run may have started it between the check and here.
