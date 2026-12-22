@@ -15,6 +15,10 @@ ANNOTATIONS = frozenset({"annotation", "marker_annotation"})
 _PARSER = Parser(Language(tree_sitter_java.language()))
 
 
+class SourceError(ValueError):
+    """The source file cannot be read, or lies outside the folder it must be read from."""
+
+
 @dataclass(frozen=True)
 class Import:
     name: str
@@ -67,7 +71,13 @@ class JavaFile:
 
 
 def parse_java(path: Path, root: Path) -> JavaFile:
-    source = path.read_bytes()
+    resolved = path.resolve()
+    if not resolved.is_relative_to(root.resolve()):
+        raise SourceError(f"평가할 폴더 밖의 파일이다: {path}")
+    try:
+        source = resolved.read_bytes()
+    except OSError as error:
+        raise SourceError(f"파일을 읽을 수 없다: {path}: {error.strerror}") from error
     program = _PARSER.parse(source).root_node
     package = ""
     imports = []
@@ -82,7 +92,7 @@ def parse_java(path: Path, root: Path) -> JavaFile:
     is_test = any(TEST_ANNOTATIONS.intersection(method.annotations)
                   for declaration in types for method in declaration.methods)
     return JavaFile(
-        path=path.resolve().relative_to(root.resolve()).as_posix(),
+        path=resolved.relative_to(root.resolve()).as_posix(),
         package=package,
         imports=imports,
         types=types,
