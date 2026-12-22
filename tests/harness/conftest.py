@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 import uuid
@@ -56,6 +57,13 @@ def write_policy(project_root: Path, **overrides) -> None:
     path.write_text(yaml.safe_dump(data, allow_unicode=True))
 
 
+def write_policy_image(project_root: Path, image: str) -> None:
+    path = project_root / "policy/policy.yaml"
+    data = yaml.safe_load(path.read_text())
+    data["execution"]["image"] = image
+    path.write_text(yaml.safe_dump(data, allow_unicode=True))
+
+
 def add_module(project_root: Path, name: str, summary: str, body: str = "## 목표\n시험용\n",
                use_when: str = "") -> None:
     folder = project_root / "agent/modules" / name
@@ -70,6 +78,9 @@ def project_root(tmp_path: Path) -> Path:
     (root / "agent/context").mkdir(parents=True)
     (root / "policy").mkdir()
     shutil.copy(REPO_ROOT / "policy/policy.yaml", root / "policy/policy.yaml")
+    image = os.environ.get("BBTG_SANDBOX_IMAGE")
+    if image:
+        write_policy_image(root, image)
     definition = REPO_ROOT / "agent/context/test-definition.md"
     (root / "agent/context/test-definition.md").write_text(
         definition.read_text() if definition.exists() else "REST Assured\n"

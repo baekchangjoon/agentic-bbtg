@@ -2,7 +2,8 @@ from harness.entry import run
 from tests.harness.conftest import write_policy
 
 
-def test_req001_request_passed_verbatim(make_ctx, fake_runtime):
+def test_req001_request_passed_verbatim(make_ctx, fake_runtime, project_root):
+    write_policy(project_root, agent={"module_exposure": "delegate"})
     request = "  이 PR을 봐줘.\n테스트는 만들지 마!  "
     ctx = make_ctx(
         request=request,

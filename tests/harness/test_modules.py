@@ -1,9 +1,10 @@
 from harness.entry import run
 from harness.modules import get_module, list_modules
-from tests.harness.conftest import add_module
+from tests.harness.conftest import add_module, write_policy
 
 
 def test_req003_new_module_listed(make_ctx, fake_runtime, project_root):
+    write_policy(project_root, agent={"module_exposure": "delegate"})
     add_module(project_root, "brand-new", "새 모듈의 요약")
     runtime = fake_runtime([lambda tools, message: "done"])
     run(make_ctx(), runtime)

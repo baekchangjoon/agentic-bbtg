@@ -136,7 +136,8 @@ def test_native_skill_passes_a_plugin_and_records_skill_use(make_ctx, project_ro
     assert used[0]["result"] == {"ok": True, "after_tool_calls": 1, "of_tool_calls": 3}
 
 
-def test_other_modes_keep_the_runtime_closed(make_ctx):
+def test_other_modes_keep_the_runtime_closed(make_ctx, project_root):
+    write_policy(project_root, agent={"module_exposure": "delegate"})
     seen = {}
 
     def runner(argv, env, cwd, stdin):

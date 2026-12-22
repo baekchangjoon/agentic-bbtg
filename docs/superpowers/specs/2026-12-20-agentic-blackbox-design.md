@@ -211,12 +211,13 @@ secrets:
 ```
 
 - `format_rules`는 에이전트에게 주는 규칙이다. 코드가 검사하지 않는다.
-- `agent.module_exposure`(2026-12-20 실험에서 추가)는 모듈의 선언을 에이전트에게 주는 방식이다. 지금 기본값은 `delegate`이고, 기본값을 바꿀지는 사용자 결정을 기다리고 있다. 비교 결과는 `docs/checks/2026-12-20-skills-experiment-notes.md`에 있다.
+- `agent.module_exposure`(2026-12-20 실험에서 추가)는 모듈의 선언을 에이전트에게 주는 방식이다. 기본값은 2026-12-22 설계(`docs/superpowers/specs/2026-12-22-batch-blackbox-design.md`)와 그 요구사항명세의 REQ-077로 `native_skill`이 된다(기본값을 바꾸는 코드는 다음 작업에서 들어간다. 이 문서는 목표 상태를 적는다). 비교 결과는 `docs/checks/2026-12-20-skills-experiment-notes.md`에 있다.
   - `delegate`: 이름과 요약을 첫 메시지에 넣고, 본문은 `delegate` 도구로 받는다.
   - `skill_tool`(실험 기록의 S2): 이름과 쓸 때의 설명을 첫 메시지에 넣고, 본문은 `load_skill` 도구로 받는다. 이 방식에서만 `load_skill` 도구가 더해진다.
   - `native_skill`(S1): 런타임의 스킬 기능으로 준다. claude 어댑터만 구현했고, 메인 세션에만 적용된다. 위임받은 세션은 스킬을 받지 않는다. 다른 런타임의 어댑터는 그 런타임의 스킬 방식으로 따로 구현해야 한다.
   - `preload`(S3): 본문을 첫 메시지에 모두 넣는다.
-  - 네 값과 잘못된 값의 거부는 `tests/harness/test_exposure.py`가 검증한다. 실험용 설정이라 요구사항 번호는 아직 없다. 기본값을 정할 때 요구사항으로 올린다.
+  - 네 값과 잘못된 값의 거부는 `tests/harness/test_exposure.py`가 검증한다. 기본값은 2026-12-22 요구사항명세의 REQ-077이 요구사항으로 정한다.
+- 2026-12-22 확장(배치 실행, 이벤트 대상, 평가 도구)은 `docs/superpowers/specs/2026-12-22-batch-blackbox-design.md`에 있다.
 - 키와 토큰의 값은 정책 파일에 적지 않는다. 환경 변수 이름만 적는다.
 
 ### 4.6 정책 집행
