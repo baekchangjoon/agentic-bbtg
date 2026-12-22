@@ -119,6 +119,7 @@ contexts:
     event_tag: event-api
     fault: {SAMPLES_FAULTS: "<값>"}   # 없으면 null
     classes: ["batch-settlement/target/classes"]
+    patches: []                       # 선택. 출발점 사본에 더하는 fixtures/patches/ 아래의 파일 이름 (Task 1에서 더한 항목)
     confirmed_by_user: false          # 사용자가 확정한 뒤에만 true
 ```
 
@@ -338,7 +339,7 @@ git commit -am "feat: structure rules for product-code use, DB comparison, paral
 - Produces:
   - `evaluator.procgroup.run_group(command: str, cwd: Path, env: dict[str, str], timeout_s: float, output_path: Path, login_shell: bool = False) -> GroupResult(exit_code: int | None, timed_out: bool)`. `bash -c`(`login_shell`이면 `bash -lc`)를 새 세션(`start_new_session=True`)으로 띄우고 출력을 `output_path`에 쓴다. 넘으면 묶음에 `SIGTERM`, 10초 뒤에도 살아 있으면 `SIGKILL`. `KeyboardInterrupt`와 `SIGTERM`을 받으면 같은 방식으로 묶음을 끝내고 다시 올린다. 기다리는 시간 10초는 모듈 상수 `GRACE_S`다(테스트가 줄여 쓴다).
   - `evaluator.reports.snapshot(cwd: Path) -> dict[Path, tuple]`와 `evaluator.reports.new_reports(cwd: Path, before: dict) -> list[Path]`. 찾는 곳은 `**/target/surefire-reports/TEST-*.xml`, `**/target/failsafe-reports/TEST-*.xml`, `**/build/test-results/**/TEST-*.xml`이다. 견주는 값은 (수정 시각, inode, 내용의 해시)이고 하나라도 다르면 이번 실행의 것이다.
-  - `evaluator.reports.read_cases(paths: list[Path]) -> tuple[list[Case], list[Path]]`. `Case(class_name: str, method: str, status: str)`에서 `method`는 보고서의 이름에서 첫 `(`와 그 뒤, `[`와 그 뒤를 뗀 것이고 `status`는 `passed|failed|error|skipped`다. 둘째 값은 읽지 못한 보고서다.
+  - `evaluator.reports.read_cases(paths: list[Path]) -> tuple[list[Case], list[Path]]`. `Case(class_name: str, method: str, status: str)`에서 `method`는 보고서의 이름에서 첫 `(`와 그 뒤, `[`와 그 뒤를 뗀 것이고 `status`는 `passed|failed|error|skipped`다. 같은 메서드의 호출 여럿은 케이스 여럿으로 읽되, 테스트의 이름(`클래스#메서드`)으로 묶어 하나로 센다(하나라도 실패면 실패, 모두 건너뛰었으면 건너뜀). 둘째 값은 읽지 못한 보고서다.
   - `evaluator.runs.evaluate_runs(selection, cwd, command, repeats, timeout_s, faults: dict[str, str], coverage_root: Path | None) -> RunsResult`. 실행마다 `BBTG_EVAL_RUN_ID`와 `COMPOSE_PROJECT_NAME`에 `bbtg-eval-<소문자 16진수 12자>`를 준다. `coverage_root`가 있으면 그 아래 `<run_id>/`를 만들어 `BBTG_EVAL_COVERAGE_DIR`로 준다. 결함 값은 결함 실행에만 준다.
   - `tests/evaluator/fake_runner.py`: `python3 fake_runner.py <plan.json>`. 계획 파일은 실행 차례마다 쓸 보고서의 케이스 목록, 종료 코드, 남길 흔적 파일, 쓸 커버리지 파일, 환경 변수가 있을 때 바뀌는 케이스를 적는다. 몇 번째 실행인지는 계획 파일 옆의 셈 파일로 안다. 받은 환경 변수(`BBTG_EVAL_*`, `COMPOSE_PROJECT_NAME`, 결함 값)를 `env-<차례>.json`에 남긴다. `conftest.py`에 `fake_command(tmp_path, plan: dict) -> str`를 더한다.
 - 판정(명령 계약의 순서를 `cli.py` 한 곳에서 정한다): 실행 하나가 "평가 대상 가운데 실행된 것 0개"이면 `not_evaluated`. 종료 코드가 0이 아님, 실패나 오류가 1개 이상(평가 대상 밖의 것은 `failed_outside`), 평가 대상 클래스가 보고서에 없음(`missing_classes`), 반복 사이에 실행된 집합이 다름(`set_mismatch`), 결함 실행에서 실패 0개는 `problems`에 한 줄씩 넣고 `unmet`이다. 한 번이라도 실패한 테스트는 `flaky`에 넣는다(모든 반복에서 실패한 것은 넣지 않는다).
@@ -433,10 +434,11 @@ git commit -m "feat: sandbox image carries bbtg-eval, JaCoCo, WireMock and Mount
 - Produces:
   - `evaluator.coverage.Jacoco.locate() -> Jacoco | None`. 환경 변수 `BBTG_EVAL_JACOCO_CLI`나 `/opt/jacoco/jacococli.jar`가 있고 `java`가 `PATH`에 있으면 직접 부른다. 아니면 `BBTG_SANDBOX_IMAGE`(없으면 `bbtg-sandbox:local`) 이미지가 있을 때 일회용 컨테이너로 부른다. 둘 다 아니면 `None`(종료 코드 2와 이유).
   - `Jacoco.inspect(coverage_dir: Path, exec_names: list[str], classes: list[Path]) -> CoverageData(executions: dict[str, int], line_pct: dict[str, float], merged_line_pct: float | None)`. 컨테이너로 부를 때는 `docker run --rm --label bbtg-eval-tool=<run_id>` 한 번으로 모든 파일을 처리한다(커버리지 폴더와 클래스 폴더는 읽기 전용으로, 결과 폴더만 쓰기로 건다). 실행 기록의 수는 `execinfo`의 클래스 줄 수다. 줄 커버리지는 `report --csv`의 `LINE_MISSED`와 `LINE_COVERED`의 합으로 구한다. 0바이트 파일은 도구를 부르지 않고 실행 기록 0으로 본다.
+  - 케이스의 파일: 테스트(`클래스#메서드`)마다 커버리지 폴더에서 `<클래스>#<메서드>.exec`와 `<클래스>#<메서드>[<숫자>].exec`를 모은다. 하나도 없으면 지적이다. 있는 파일 가운데 실행 기록이 0인 것이 있으면 지적이다. 수치는 그 파일들을 합쳐 낸다(pjacoco 3.0은 매개변수가 있는 테스트를 호출마다 따로 낸다. Task 1에서 확인).
   - `evaluator.coverage.check(runs: RunsResult, selection: Selection, config: RuleConfig, classes: list[Path]) -> tuple[list[Finding], dict]`. 지적은 그 케이스의 테스트 메서드에 대한 것이다(`anchor` 있음. 예외 주석이 적용된다). 둘째 값은 JSON의 `coverage`다.
 - 규칙이 `off`가 아니고 `full`일 때만 `--coverage-dir`(기본 `.bbtg-eval/coverage`)를 쓴다. `threshold`인데 `--classes`가 없으면 실행 명령을 돌리기 전에 종료 코드 2다. 합친 수치가 기준값에 못 미치면 `coverage-per-test`의 지적 하나를 첫 테스트 파일에 단다(수치와 기준값이 메시지에 있다).
 
-- [ ] **Step 1: 수용 테스트를 쓴다.** `test_req090_coverage_per_test_case`(열한 경우. 가짜 실행 명령이 고정 예제의 `.exec`를 `BBTG_EVAL_COVERAGE_DIR`에 이름을 바꿔 복사한다), `test_req091_record_or_threshold`(열 경우. `@pytest.mark.docker`. "샌드박스 이미지가 없는 경우"는 `BBTG_SANDBOX_IMAGE=bbtg-missing:none`으로 부른다. "컨테이너가 남지 않는다"는 라벨 `bbtg-eval-tool`로 본다).
+- [ ] **Step 1: 수용 테스트를 쓴다.** `test_req090_coverage_per_test_case`(열세 경우. 가짜 실행 명령이 고정 예제의 `.exec`를 `BBTG_EVAL_COVERAGE_DIR`에 이름을 바꿔 복사한다), `test_req091_record_or_threshold`(열 경우. `@pytest.mark.docker`. "샌드박스 이미지가 없는 경우"는 `BBTG_SANDBOX_IMAGE=bbtg-missing:none`으로 부른다. "컨테이너가 남지 않는다"는 라벨 `bbtg-eval-tool`로 본다).
 - [ ] **Step 2: 리뷰 중점 5의 테스트를 쓴다.** `::test_sigterm_during_jacoco_leaves_no_container`(JaCoCo를 컨테이너로 부르는 도중 `SIGTERM`: 라벨 `bbtg-eval-tool`의 컨테이너가 0이다. 컨테이너에 이름을 주고 `finally`에서 `docker rm -f <이름>`).
 - [ ] **Step 3: 실패를 확인하고 구현한다.**
 - [ ] **Step 4: 통과와 누수 0을 확인하고 매트릭스를 고쳐 커밋한다.**
@@ -569,7 +571,7 @@ git commit -m "feat: declarations for event-driven tests, their evaluation, and 
 
 **Interfaces:**
 - Produces:
-  - `tests.judgement.event_targets.load_targets(path: Path) -> dict[str, Target]`. `Target(name, req, repo, commit, module, request, start, host_commands, host_ports, event_tag, fault, classes, confirmed_by_user)`. 빠진 항목, `^[0-9a-f]{40}$`에 맞지 않는 `commit`, 네 태그 밖의 `event_tag`에 `TargetError`(빠진 항목의 이름이 메시지에 있다).
+  - `tests.judgement.event_targets.load_targets(path: Path) -> dict[str, Target]`. `Target(name, req, repo, commit, module, request, start, host_commands, host_ports, event_tag, fault, classes, patches, confirmed_by_user)`. `patches`는 없으면 빈 목록이고, 적힌 파일이 `fixtures/patches/`에 없으면 `TargetError`다. 출발점 사본은 `build_event_baseline.sh <대상 폴더> <저장소> <커밋> [패치...]`로 만든다(Task 1의 스크립트는 한 저장소만 다루므로 저장소를 인자로 받게 고친다. B5는 공개 저장소다). 실행기는 `BBTG_SANDBOX_IMAGE`가 있으면 정책의 이미지를 그 값으로 바꾼다. 빠진 항목, `^[0-9a-f]{40}$`에 맞지 않는 `commit`, 네 태그 밖의 `event_tag`에 `TargetError`(빠진 항목의 이름이 메시지에 있다).
   - `tests.judgement.event_runner.run_event_once(name: str, iteration: int, *, targets_path: Path = TARGETS, runtime=None, prepare=None) -> EventRun(status: str, problems: list[str], workdir: Path | None, base: str | None, record: dict | None)`. `status`는 `ran`, `not_started`, `environment_failure`. 순서: 표에서 항목을 읽는다(없거나 확정되지 않았으면 `TargetError`) → `host_commands`면 `host_ports` 가운데 잡힌 것이 있는지 본다(있으면 `not_started`와 이유) → Docker의 컨테이너(멈춘 것 포함), 네트워크, 볼륨의 목록을 적는다 → 출발점 사본을 만든다(`prepare`가 있으면 그것을 쓴다. 테스트용이다) → `harness.entry.run` → 목록을 다시 적어 늘어난 것을 `problems`에 넣는다.
   - `tests.judgement.event_runner.repeat_event(name: str, runs: int = 3, need: int = 2, resume: bool = False, **kwargs) -> list[dict]`. 순차로 돈다. 실행마다 결과 한 줄을 `tests/judgement/work/results/<맥락>.jsonl`에 쓴다(상태, 합격 여부, 작업 폴더, 출발 커밋, 만든 커밋, 비용). `resume`이면 그 파일의 줄을 그대로 두고 모자란 횟수만 돈다. `passed_runs(name: str) -> list[EventRun]`은 그 파일에서 합격한 실행을 읽어 검증해 돌려준다(Task 16이 쓴다). 호스트 맥락에서 실행 뒤에 늘어난 것이 있으면 그 실행을 불합격으로 적고 남은 실행을 돌리지 않으며(`SeriesStopped`), 아무것도 지우지 않는다. `environment_failure`는 합격 계산에서 빼고 한 번 다시 돌린다.
   - 환경 실패로 적는 조건(실행기가 스스로 가릴 수 있는 것만): 호스트 맥락의 실행이 커밋하지 못했고, 그 실행의 도구 호출 기록 가운데 호스트에서 돈 명령의 출력에 `port is already allocated`나 `address already in use`(대소문자 무시)가 표의 `host_ports` 가운데 한 포트 번호와 함께 있다. 이 조건에 맞지 않는 실패는 보통의 불합격이다. 사용자가 "다른 작업의 것"이라고 확인한 실행(REQ-080)은 사람이 결과 파일의 그 줄을 `environment_failure`로 고친 뒤 `repeat_event(resume=True)`로 모자란 횟수만 다시 돌린다.
