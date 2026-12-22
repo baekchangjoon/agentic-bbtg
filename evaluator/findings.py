@@ -32,7 +32,7 @@ class Finding:
 
 
 IGNORE_COMMENT = re.compile(r"//\s*bbtg-eval:ignore\s+(\S+)\s+(\S.*)$")
-"""`// bbtg-eval:ignore <rule id> <reason>`; a comment without a reason does not match."""
+"""`// bbtg-eval:ignore <rule id> <reason>` at the start of a line comment; without a reason it does not match."""
 
 
 def apply_levels(findings: list[Finding], config: RuleConfig) -> list[Finding]:
@@ -45,27 +45,25 @@ def apply_levels(findings: list[Finding], config: RuleConfig) -> list[Finding]:
     return leveled
 
 
-def apply_ignores(findings: list[Finding], sources: dict[str, str]) -> tuple[list[Finding], int]:
+def apply_ignores(findings: list[Finding], line_comments: dict[str, dict[int, str]]) -> tuple[list[Finding], int]:
     """The findings that no ignore comment covers, and how many were ignored.
 
-    A comment covers a finding when it names the finding's rule, has a reason, and sits on the
-    finding's line, the line above it, or (for a finding with an anchor) from the line above the
-    anchor's first line through the anchor's last line.
+    `line_comments` maps a file to its `//` comments by line; only those count, so the same text in a
+    string or a block comment does not. A comment covers a finding when it names the finding's rule,
+    has a reason, and sits on the finding's line, the line above it, or (for a finding with an anchor)
+    from the line above the anchor's first line through the anchor's last line.
     """
-    lines_of = {path: text.split("\n") for path, text in sources.items()}
     remaining = [finding for finding in findings
-                 if not _is_ignored(finding, lines_of.get(finding.file, []))]
+                 if not _is_ignored(finding, line_comments.get(finding.file, {}))]
     return remaining, len(findings) - len(remaining)
 
 
-def _is_ignored(finding: Finding, lines: list[str]) -> bool:
+def _is_ignored(finding: Finding, comments: dict[int, str]) -> bool:
     candidates = {finding.line - 1, finding.line}
     if finding.anchor is not None:
         candidates.update(range(finding.anchor[0] - 1, finding.anchor[1] + 1))
     for number in candidates:
-        if not 1 <= number <= len(lines):
-            continue
-        match = IGNORE_COMMENT.search(lines[number - 1])
+        match = IGNORE_COMMENT.match(comments.get(number, ""))
         if match and match.group(1) == finding.rule and match.group(2).strip():
             return True
     return False

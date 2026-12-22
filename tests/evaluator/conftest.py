@@ -71,9 +71,20 @@ def patterns_only(tmp_path: Path, **levels: str) -> Path:
     return rules_dir(tmp_path, **{**dict.fromkeys(STRUCTURE_RULE_NAMES, "off"), **levels})
 
 
+def structure_only(tmp_path: Path, *names: str) -> Path:
+    """A rules folder copy where of the structure rules only the named ones are on (names use `_`)."""
+    return patterns_only(tmp_path, **dict.fromkeys(names, "block"))
+
+
 @pytest.fixture
 def coverage_off(tmp_path: Path) -> Path:
     return rules_dir(tmp_path, coverage_per_test="off")
+
+
+@pytest.fixture
+def structure_off(tmp_path: Path) -> Path:
+    """For tests about choosing files and the result frame, where no rule should decide the verdict."""
+    return patterns_only(tmp_path)
 
 
 def java(tmp_path: Path, relative: str, source: str) -> Path:

@@ -7,6 +7,7 @@ from pathlib import Path
 from evaluator.config import RuleConfig
 from evaluator.findings import Finding
 from evaluator.selection import Selection
+from evaluator.structure.event_declared import declared_events
 
 COVERAGE_RULE = "coverage-per-test"
 VERDICTS = {0: "met", 1: "unmet", 2: "not_evaluated"}
@@ -34,7 +35,8 @@ def build_result(
         "files": {"tests": tests, "helpers": helpers},
         "findings": [finding.to_json() for finding in findings],
         "ignored": ignored,
-        "events": {},
+        "events": {event: {"declared": declared, "executed": 0}
+                   for event, declared in declared_events(selection).items()},
         "runs": [],
         "flaky": [],
         "set_mismatch": [],

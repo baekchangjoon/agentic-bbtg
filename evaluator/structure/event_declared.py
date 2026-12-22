@@ -1,0 +1,55 @@
+"""`event-declared`: every test method reaches one of the event tags through `@Tag`."""
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from evaluator.findings import Finding
+from evaluator.java_source import TEST_ANNOTATIONS, JavaFile, Method
+from evaluator.selection import Selection
+
+if TYPE_CHECKING:
+    from evaluator.config import RuleConfig
+
+RULE = "event-declared"
+EVENT_TAGS = ("event-time", "event-api", "event-process", "event-message")
+TAG_CHOICES = ", ".join(f'@Tag("{tag}")' for tag in EVENT_TAGS)
+
+
+def check(selection: Selection, cwd: Path, config: RuleConfig, command: str | None) -> list[Finding]:
+    findings = []
+    for java in selection.tests:
+        for method, events in test_methods(java):
+            if not events:
+                findings.append(Finding(
+                    RULE, "block", java.path, method.line,
+                    f"테스트 메서드 {method.name}에 이벤트 종류의 태그가 없다. 메서드나 감싼 클래스에 "
+                    f"{TAG_CHOICES} 가운데 하나를 문자열로 단다.",
+                    anchor=(method.first_line, method.line)))
+    return findings
+
+
+def test_methods(java: JavaFile) -> Iterator[tuple[Method, set[str]]]:
+    """Each test method of the file with the event tags it reaches: its own and its enclosing classes'."""
+    by_binary_name = {declaration.binary_name: declaration for declaration in java.types}
+    for declaration in java.types:
+        class_tags = set(declaration.tags)
+        outer = declaration.binary_name
+        while "$" in outer:
+            outer = outer.rsplit("$", 1)[0]
+            if outer in by_binary_name:
+                class_tags.update(by_binary_name[outer].tags)
+        for method in declaration.methods:
+            if TEST_ANNOTATIONS.intersection(method.annotations):
+                yield method, (class_tags | set(method.tags)).intersection(EVENT_TAGS)
+
+
+def declared_events(selection: Selection | None) -> dict[str, int]:
+    """For each event tag, how many test methods reach it."""
+    counts = dict.fromkeys(EVENT_TAGS, 0)
+    for java in selection.tests if selection else []:
+        for _method, events in test_methods(java):
+            for event in events:
+                counts[event] += 1
+    return counts

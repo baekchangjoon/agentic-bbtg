@@ -11,6 +11,7 @@ from pathlib import Path
 
 from evaluator.environment import in_sandbox
 from evaluator.java_source import JavaFile, SourceError, parse_java
+from evaluator.repo_files import UnsafePath, contained
 
 PRODUCTION_CODE = "src/main/"
 # Replace refs (`refs/replace/`) would let the repository swap the base commit's tree; both the
@@ -81,11 +82,9 @@ def select(cwd: Path, files: list[str] | None, base: str | None) -> Selection:
 def _contained(root: Path, relative: str) -> str:
     """The path itself when it names a regular file inside `root` once links are followed."""
     try:
-        resolved = (root / relative).resolve()
-    except (OSError, RuntimeError) as error:
-        raise SelectionError(f"링크를 따라갈 수 없어 평가하지 않는다: {relative}: {error}") from error
-    if not resolved.is_relative_to(root) or not resolved.is_file():
-        raise SelectionError(f"작업 폴더 안의 일반 파일이 아니라 평가하지 않는다: {relative}")
+        contained(root, relative)
+    except UnsafePath as error:
+        raise SelectionError(str(error)) from error
     return relative
 
 

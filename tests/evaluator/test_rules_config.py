@@ -72,10 +72,16 @@ def test_req094_rules_command(tmp_path):
         {"db-compare": {"level": "block", "mode": "record"}},
         {"coverage-per-test": {"level": "block", "query_patterns": ["x"]}},
         {"coverage-per-test": {"level": "block", "mode": "threshold"}},
+        {"db-compare": {"level": "block", "query_patterns": ["(unclosed"]}},
+        {"db-compare": {"level": "block", "assert_patterns": "assert"}},
+        {"db-compare": {"level": "block", "query_patterns": []}},
+        {"db-compare": {"level": "block", "assert_patterns": [42]}},
     ],
     ids=["unknown-level", "unknown-mode", "threshold-above-100", "threshold-below-0",
          "threshold-not-a-number", "unknown-rule", "misspelled-key", "key-of-another-rule",
-         "mode-on-db-compare", "query-patterns-on-coverage", "threshold-mode-without-threshold"],
+         "mode-on-db-compare", "query-patterns-on-coverage", "threshold-mode-without-threshold",
+         "query-pattern-does-not-compile", "assert-patterns-not-a-list", "query-patterns-empty",
+         "assert-pattern-not-a-string"],
 )
 def test_wrong_config_is_rejected(tmp_path, rules):
     folder = rules_dir(tmp_path)
@@ -264,6 +270,30 @@ def test_req058_file_level_ignore(tmp_path):
     assert result.data["ignored"] == 1
 
 
+def test_req058_ignore_above_the_test_annotation_of_a_method_finding(tmp_path):
+    source = sleeping("// no event tag").replace(
+        "@Test", "// bbtg-eval:ignore event-declared tagged through the base class\n        @Test")
+    result = eval_source(tmp_path, source, patterns_only(tmp_path, event_declared="block"))
+    assert result.code == 0, result.stdout
+    assert result.data["findings"] == []
+    assert result.data["ignored"] == 1
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'Thread.sleep(1); String note = "// bbtg-eval:ignore no-fixed-wait the upstream needs a pause";',
+        'Thread.sleep(1); /* // bbtg-eval:ignore no-fixed-wait the upstream needs a pause */',
+    ],
+    ids=["inside-a-string", "inside-a-block-comment"],
+)
+def test_only_line_comments_are_ignore_comments(tmp_path, body):
+    result = eval_source(tmp_path, sleeping(body), patterns_only(tmp_path))
+    assert result.code == 1, result.stdout
+    assert levels_of(result, "no-fixed-wait") == ["block"]
+    assert result.data["ignored"] == 0
+
+
 def test_ignore_covers_the_lines_from_above_the_anchor_through_the_declaration():
     source = "\n".join([
         "class A {",                                                      # 1
@@ -277,6 +307,6 @@ def test_ignore_covers_the_lines_from_above_the_anchor_through_the_declaration()
     inside = Finding("event-declared", "block", "A.java", 5, "m", anchor=(3, 5))
     elsewhere = Finding("event-declared", "block", "A.java", 6, "m", anchor=(6, 6))
     other_rule = Finding("db-compare", "block", "A.java", 5, "m", anchor=(3, 5))
-    kept, ignored = apply_ignores([inside, elsewhere, other_rule], {"A.java": source})
+    kept, ignored = apply_ignores([inside, elsewhere, other_rule], {"A.java": {2: source.split("\n")[1].strip()}})
     assert kept == [elsewhere, other_rule]
     assert ignored == 1

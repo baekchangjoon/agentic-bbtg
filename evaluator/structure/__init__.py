@@ -1,29 +1,39 @@
-"""Structure rules: checks that need more than one pattern. Their ids and descriptions live here.
+"""Structure rules: checks that need more than one pattern.
 
-Each entry maps a rule id to (description, check function). Check functions are attached by the
-tasks that implement them; until then the entry holds None.
+Each entry maps a rule id to (description, check function). A check function takes
+`(selection, cwd, config, command)` and returns findings, or raises ToolError when it cannot be
+sure. The modules of the rules never import `evaluator.config`, which imports this table.
 """
 from __future__ import annotations
 
 from typing import Callable
 
+from evaluator.structure import db_compare, event_declared, out_of_process, parallel_on
+
 RULES: dict[str, tuple[str, Callable | None]] = {
     "out-of-process": (
         "테스트는 대상을 프로세스 밖에서 부른다. HTTP, 메시지, 파일, DB처럼 대상이 실제로 받는 통로로만 "
-        "자극하고, 대상의 클래스를 직접 만들거나 부르지 않는다.",
-        None,
+        "자극하고, 대상의 클래스를 직접 만들거나 부르지 않는다. 테스트와 도우미가 모든 src/main/java, "
+        "src/main/kotlin 아래의 클래스를 가져오거나, 같은 패키지에서 이름으로 쓰거나, 전체 이름으로 쓰면 지적한다.",
+        out_of_process.check,
     ),
     "db-compare": (
-        "DB를 바꾸는 동작을 검증하는 테스트는 DB를 직접 조회해 그 결과를 기대값과 단언으로 견준다.",
-        None,
+        "DB를 바꾸는 동작을 검증하는 테스트는 DB를 직접 조회해 그 결과를 기대값과 단언으로 견준다. 테스트 파일과, "
+        "그것이 부르는 평가 대상의 도우미와 상위 클래스의 메서드(세 단계까지)에 조회와 단언이 모두 있어야 한다. "
+        "주석은 보지 않는다. 메서드는 이름으로만 이어서 오버로드를 가리지 않는다(같은 이름의 메서드 하나가 "
+        "조회하면 다른 것을 불러도 조회로 본다).",
+        db_compare.check,
     ),
     "parallel-on": (
-        "JUnit의 병렬 실행을 켠다. 테스트는 서로의 데이터를 건드리지 않아 함께 돌아도 결과가 같다.",
-        None,
+        "JUnit의 병렬 실행을 켠다. 테스트는 서로의 데이터를 건드리지 않아 함께 돌아도 결과가 같다. "
+        "junit-platform.properties, 빌드 파일(pom.xml, build.gradle), --command의 -D 옵션 순으로 읽어 "
+        "enabled=true이고 mode.default나 mode.classes.default가 concurrent여야 한다.",
+        parallel_on.check,
     ),
     "event-declared": (
-        "테스트마다 어떤 종류의 이벤트로 대상을 자극하는지 `event-` 로 시작하는 @Tag로 적는다.",
-        None,
+        "테스트마다 어떤 종류의 이벤트로 대상을 자극하는지 @Tag(event-time, event-api, event-process, "
+        "event-message 가운데 하나)로 적는다. 메서드나 감싼 클래스에 문자열로 단다.",
+        event_declared.check,
     ),
     "coverage-per-test": (
         "실행된 테스트 케이스마다 커버리지 결과 파일이 있다. 방식이 threshold면 합친 줄 커버리지가 "

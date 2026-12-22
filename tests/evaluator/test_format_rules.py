@@ -7,7 +7,7 @@ import textwrap
 
 import pytest
 
-from tests.evaluator.conftest import commit_all, init_repo, java, patterns_only, run_eval
+from tests.evaluator.conftest import commit_all, init_repo, java, patterns_only, run_eval, structure_only
 
 TEST_FILE = "src/test/java/com/example/OrderIT.java"
 
@@ -286,3 +286,460 @@ def test_semgrep_command_lookup_order(tmp_path, monkeypatch):
     monkeypatch.setattr(pattern_rules.shutil, "which", lambda name: None)
     with pytest.raises(ToolError):
         pattern_rules.semgrep_command()
+
+
+# Structure rules. Each test turns on only the structure rule it is about.
+
+def run_files(root, rules, *files, command=None):
+    arguments = ["format", "--files", *files, "--rules", str(rules)]
+    if command is not None:
+        arguments += ["--command", command]
+    return run_eval(root, *arguments)
+
+
+PRODUCT_FILES = (
+    "orders/src/main/java/com/example/orders/OrderService.java",
+    "orders/src/main/java/com/example/orders/Order.java",
+    "billing/src/main/java/com/example/billing/Invoice.java",
+    "billing/src/main/kotlin/com/example/billing/Ledger.kt",
+)
+
+
+def two_module_repository(root):
+    """Product files are left unreadable: the rule must get product classes from paths only."""
+    java(root, "pom.xml", "<project/>")
+    for relative in PRODUCT_FILES:
+        product = java(root, relative, "this is not read")
+        product.chmod(0)
+    return root
+
+
+IT_FILE = "blackbox/src/test/java/com/example/it/OrderIT.java"
+SAME_PACKAGE_FILE = "blackbox/src/test/java/com/example/orders/OrderIT.java"
+
+
+def blackbox_test(package: str = "com.example.it", imports: str = "", body: str = "") -> str:
+    return f"""
+package {package};
+
+import org.junit.jupiter.api.Test;
+{imports}
+
+class OrderIT {{
+    @Test
+    void places() {{
+        {body}
+    }}
+}}
+"""
+
+
+@pytest.mark.parametrize(
+    "path, source, expected_line",
+    [
+        (IT_FILE, blackbox_test(imports="import com.example.billing.Invoice;", body="Invoice invoice = null;"), 4),
+        (SAME_PACKAGE_FILE, blackbox_test(package="com.example.orders", body="OrderService service = null;"), 9),
+        (IT_FILE, blackbox_test(body="int before = 0;\n        com.example.billing.Invoice invoice = null;"), 10),
+        (IT_FILE, blackbox_test(imports="import static com.example.billing.Invoice.total;", body="total();"), 4),
+        (IT_FILE, blackbox_test(imports="import com.example.billing.*;", body="Ledger ledger = null;"), 4),
+    ],
+    ids=["import-from-other-module", "same-package-without-import", "fully-qualified-name", "static-import",
+         "wildcard-import-of-a-used-kotlin-class"],
+)
+def test_req048_out_of_process(tmp_path, path, source, expected_line):
+    two_module_repository(tmp_path)
+    java(tmp_path, path, source)
+    result = run_files(tmp_path, structure_only(tmp_path, "out_of_process"), path)
+    assert result.code == 1, result.stdout
+    [finding] = rule_findings(result, "out-of-process")
+    assert (finding["level"], finding["file"], finding["line"]) == ("block", path, expected_line)
+    assert finding["message"].strip()
+
+
+def test_req048_test_without_product_code_has_no_finding(tmp_path):
+    two_module_repository(tmp_path)
+    body = ('String name = "com.example.billing.Invoice"; // com.example.billing.Invoice\n'
+            '        /* OrderService and Invoice */ java.net.http.HttpClient client = null;')
+    java(tmp_path, IT_FILE, blackbox_test(imports="import com.example.billing.*;", body=body))
+    java(tmp_path, SAME_PACKAGE_FILE.replace("OrderIT", "OrderClient"), """
+        package com.example.orders;
+
+        import org.junit.jupiter.api.Order;
+
+        class OrderClient {
+            @Order(1) String url() { return "http://localhost"; }
+        }
+    """)
+    result = run_files(tmp_path, structure_only(tmp_path, "out_of_process"),
+                       IT_FILE, SAME_PACKAGE_FILE.replace("OrderIT", "OrderClient"))
+    assert result.code == 0, result.stdout
+    assert rule_findings(result, "out-of-process") == []
+
+
+def test_out_of_process_refuses_a_linked_product_folder(tmp_path):
+    outside = tmp_path / "outside"
+    java(outside, "com/example/orders/OrderService.java", "")
+    repository = tmp_path / "repository"
+    (repository / "orders/src/main").mkdir(parents=True)
+    (repository / "orders/src/main/java").symlink_to(outside, target_is_directory=True)
+    java(repository, IT_FILE, blackbox_test(imports="import com.example.orders.OrderService;"))
+    result = run_files(repository, structure_only(tmp_path, "out_of_process"), IT_FILE)
+    assert result.code == 2, result.stdout
+    assert any("orders/src/main/java" in problem for problem in result.data["problems"])
+    assert "Traceback" not in result.stdout + result.stderr
+
+
+def test_out_of_process_reports_an_unreadable_product_folder(tmp_path):
+    two_module_repository(tmp_path)
+    java(tmp_path, IT_FILE, blackbox_test())
+    locked = tmp_path / "orders/src/main/java/com/example/orders"
+    locked.chmod(0)
+    try:
+        result = run_files(tmp_path, structure_only(tmp_path, "out_of_process"), IT_FILE)
+    finally:
+        locked.chmod(0o755)
+    assert result.code == 2, result.stdout
+    assert any("orders/src/main/java/com/example/orders" in problem for problem in result.data["problems"])
+
+
+DB_TEST_FILE = "src/test/java/com/example/OrderIT.java"
+ORDER_TABLE_FILE = "src/test/java/com/example/OrderTable.java"
+API_FILE = "src/test/java/com/example/Api.java"
+BASE_FILE = "src/test/java/com/example/BaseIT.java"
+
+
+def db_test(body: str, extends: str = "") -> str:
+    return f"""
+package com.example;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import org.junit.jupiter.api.Test;
+
+class OrderIT {extends}{{
+    java.sql.Connection connection;
+
+    @Test
+    void places() throws Exception {{
+        {body}
+    }}
+}}
+"""
+
+
+def helper_class(name: str, members: str) -> str:
+    return f"""
+package com.example;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+class {name} {{
+    static java.sql.Connection connection;
+
+    {members}
+}}
+"""
+
+
+QUERYING_TABLE = helper_class("OrderTable", """static String statusOf(long id) throws Exception {
+        try (var rows = connection.createStatement().executeQuery("select status from orders where id = " + id)) {
+            rows.next();
+            return rows.getString(1);
+        }
+    }
+
+    static void assertStatus(long id, String expected) throws Exception {
+        assertEquals(expected, statusOf(id));
+    }""")
+PLAIN_API = helper_class("Api", """static int post(String path) { return 200; }""")
+BASE_CLASS = helper_class("BaseIT", """String paidStatus() throws Exception { return OrderTable.statusOf(1); }""")
+
+
+@pytest.mark.parametrize(
+    "files, flagged",
+    [
+        ({DB_TEST_FILE: db_test('assertEquals(200, 200);')}, True),
+        ({DB_TEST_FILE: db_test('var rows = connection.createStatement().executeQuery("SELECT status FROM orders");\n'
+                                '        rows.next();\n        assertEquals("PAID", rows.getString(1));')}, False),
+        ({DB_TEST_FILE: db_test('assertEquals("PAID", OrderTable.statusOf(1));'), ORDER_TABLE_FILE: QUERYING_TABLE},
+         False),
+        ({DB_TEST_FILE: db_test('assertEquals(200, Api.post("/orders"));'), API_FILE: PLAIN_API}, True),
+        ({DB_TEST_FILE: db_test('connection.createStatement().executeUpdate("insert into orders values (1)");\n'
+                                '        int removed = connection.createStatement().executeUpdate("delete from orders");\n'
+                                '        assertEquals(1, removed);')}, True),
+        ({DB_TEST_FILE: db_test('String status = OrderTable.statusOf(1);'),
+          ORDER_TABLE_FILE: QUERYING_TABLE.replace("assertEquals(expected, statusOf(id));", "statusOf(id);")}, True),
+        ({DB_TEST_FILE: db_test('OrderTable.assertStatus(1, "PAID");'), ORDER_TABLE_FILE: QUERYING_TABLE}, False),
+        ({DB_TEST_FILE: db_test('assertEquals("PAID", paidStatus());', extends="extends BaseIT "),
+          BASE_FILE: BASE_CLASS, ORDER_TABLE_FILE: QUERYING_TABLE}, False),
+    ],
+    ids=["no-query", "jdbc-query-and-assertion", "querying-helper", "helper-without-query", "insert-and-delete-only",
+         "query-without-assertion", "helper-queries-and-asserts", "superclass-calls-querying-helper"],
+)
+def test_req051_db_compare(tmp_path, files, flagged):
+    for relative, source in files.items():
+        java(tmp_path, relative, source)
+    result = run_files(tmp_path, structure_only(tmp_path, "db_compare"), *files)
+    findings = rule_findings(result, "db-compare")
+    if flagged:
+        assert result.code == 1, result.stdout
+        [finding] = findings
+        assert (finding["level"], finding["file"], finding["line"]) == ("block", DB_TEST_FILE, 6)
+        assert finding["message"].strip()
+    else:
+        assert result.code == 0, result.stdout
+        assert findings == []
+
+
+def test_db_compare_does_not_count_commented_out_queries(tmp_path):
+    body = ('// var rows = connection.createStatement().executeQuery("select status from orders");\n'
+            '        /* String query = "select status from orders"; */\n'
+            '        assertEquals(200, 200);')
+    java(tmp_path, DB_TEST_FILE, db_test(body))
+    result = run_files(tmp_path, structure_only(tmp_path, "db_compare"), DB_TEST_FILE)
+    assert result.code == 1, result.stdout
+    assert [finding["file"] for finding in rule_findings(result, "db-compare")] == [DB_TEST_FILE]
+
+
+def test_db_compare_follows_overloaded_helpers_by_name(tmp_path):
+    """A known limit: methods are joined by name, so the querying overload stands in for the other one."""
+    table = helper_class("OrderTable", """static String statusOf(long id) throws Exception {
+        return connection.createStatement().executeQuery("select status from orders").getString(1);
+    }
+
+    static String statusOf(String reference) { return "PAID"; }""")
+    java(tmp_path, ORDER_TABLE_FILE, table)
+    java(tmp_path, DB_TEST_FILE, db_test('assertEquals("PAID", OrderTable.statusOf("A-1"));'))
+    result = run_files(tmp_path, structure_only(tmp_path, "db_compare"), DB_TEST_FILE, ORDER_TABLE_FILE)
+    assert result.code == 0, result.stdout
+    assert rule_findings(result, "db-compare") == []
+    listing = run_eval(tmp_path, "rules")
+    assert "오버로드" in listing.stdout
+
+
+PARALLEL_TEST_FILE = "src/test/java/com/example/OrderIT.java"
+PROPERTIES = "src/test/resources/junit-platform.properties"
+ENABLED = "junit.jupiter.execution.parallel.enabled"
+MODE = "junit.jupiter.execution.parallel.mode.default"
+CLASSES_MODE = "junit.jupiter.execution.parallel.mode.classes.default"
+TURNED_ON = f"{ENABLED} = true\n{MODE} = concurrent\n"
+GRADLE_ON = f"""
+test {{
+    useJUnitPlatform()
+    systemProperty "{ENABLED}", "true"
+    systemProperty('{CLASSES_MODE}', 'concurrent')
+}}
+"""
+
+
+@pytest.mark.parametrize(
+    "files, command, flagged",
+    [
+        ({"pom.xml": "<project/>"}, None, True),
+        ({"pom.xml": "<project/>", PROPERTIES: TURNED_ON}, None, False),
+        ({"build.gradle": GRADLE_ON}, None, False),
+        ({"pom.xml": "<project/>"}, f"touch ran && mvn -D{ENABLED}=true -D{MODE}=concurrent verify", False),
+        ({"pom.xml": "<project/>", PROPERTIES: f"{ENABLED}=false\n{MODE}=concurrent\n"}, None, True),
+        ({"pom.xml": "<project/>", PROPERTIES: f"{ENABLED}=true\n"}, None, True),
+        ({"pom.xml": "<project/>", PROPERTIES: TURNED_ON}, f"touch ran && mvn -D{ENABLED}=false verify", True),
+    ],
+    ids=["maven-without-settings", "maven-properties-on", "gradle-on", "command-turns-on", "properties-off",
+         "enabled-without-mode", "command-turns-off"],
+)
+def test_req052_parallel_on(tmp_path, files, command, flagged):
+    for relative, content in files.items():
+        java(tmp_path, relative, content)
+    java(tmp_path, PARALLEL_TEST_FILE, java_test_source())
+    result = run_files(tmp_path, structure_only(tmp_path, "parallel_on"), PARALLEL_TEST_FILE, command=command)
+    findings = rule_findings(result, "parallel-on")
+    if flagged:
+        assert result.code == 1, result.stdout
+        [finding] = findings
+        assert (finding["level"], finding["file"], finding["line"]) == ("block", PARALLEL_TEST_FILE, 7)
+        assert finding["message"].strip()
+    else:
+        assert result.code == 0, result.stdout
+        assert findings == []
+    assert not (tmp_path / "ran").exists()
+
+
+POM_WITH_SUREFIRE = """<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <!-- <systemPropertyVariables><junit.jupiter.execution.parallel.enabled>false</junit.jupiter.execution.parallel.enabled></systemPropertyVariables> -->
+  <build><plugins><plugin>
+    <artifactId>maven-surefire-plugin</artifactId>
+    <configuration>
+      <properties>
+        <configurationParameters>
+          junit.jupiter.execution.parallel.enabled = true
+        </configurationParameters>
+      </properties>
+      <systemPropertyVariables>
+        <junit.jupiter.execution.parallel.mode.classes.default>concurrent</junit.jupiter.execution.parallel.mode.classes.default>
+      </systemPropertyVariables>
+    </configuration>
+  </plugin></plugins></build>
+</project>
+"""
+
+
+def test_parallel_on_reads_the_pom_of_the_module_and_its_parents(tmp_path):
+    java(tmp_path, "pom.xml", POM_WITH_SUREFIRE)
+    java(tmp_path, "blackbox/pom.xml", "<project/>")
+    java(tmp_path, f"blackbox/{PARALLEL_TEST_FILE}", java_test_source())
+    java(tmp_path, f"blackbox/{PARALLEL_TEST_FILE}".replace("OrderIT", "PaymentIT"),
+         java_test_source().replace("OrderIT", "PaymentIT"))
+    rules = structure_only(tmp_path, "parallel_on")
+    files = [f"blackbox/{PARALLEL_TEST_FILE}", f"blackbox/{PARALLEL_TEST_FILE}".replace("OrderIT", "PaymentIT")]
+    assert run_files(tmp_path, rules, *files).code == 0
+
+    java(tmp_path, "blackbox/pom.xml", POM_WITH_SUREFIRE.replace("= true", "= false"))
+    result = run_files(tmp_path, rules, *files)
+    assert result.code == 1, result.stdout
+    assert [finding["file"] for finding in rule_findings(result, "parallel-on")] == [files[0]]
+
+
+@pytest.mark.parametrize(
+    "build_file, content, expected_text",
+    [
+        ("pom.xml", '<?xml version="1.0"?>\n<!DOCTYPE project [<!ENTITY a "aaaa">]>\n<project>&a;</project>', "DOCTYPE"),
+        ("pom.xml", "<project><unclosed></project>", "pom.xml"),
+        ("pom.xml", "<project>" + " " * (5 * 1024 * 1024 + 1) + "</project>", "pom.xml"),
+    ],
+    ids=["doctype", "malformed-xml", "oversized"],
+)
+def test_parallel_on_refuses_build_files_it_cannot_trust(tmp_path, build_file, content, expected_text):
+    java(tmp_path, build_file, content)
+    java(tmp_path, PARALLEL_TEST_FILE, java_test_source())
+    result = run_files(tmp_path, structure_only(tmp_path, "parallel_on"), PARALLEL_TEST_FILE)
+    assert result.code == 2, result.stdout
+    assert any(expected_text in problem for problem in result.data["problems"])
+    assert "Traceback" not in result.stdout + result.stderr
+
+
+def test_parallel_on_refuses_a_settings_file_linked_outside_the_folder(tmp_path):
+    outside = java(tmp_path, "outside/junit-platform.properties", TURNED_ON)
+    repository = tmp_path / "repository"
+    java(repository, "pom.xml", "<project/>")
+    java(repository, PARALLEL_TEST_FILE, java_test_source())
+    (repository / "src/test/resources").mkdir(parents=True)
+    (repository / PROPERTIES).symlink_to(outside)
+    result = run_files(repository, structure_only(tmp_path, "parallel_on"), PARALLEL_TEST_FILE)
+    assert result.code == 2, result.stdout
+    assert any("junit-platform.properties" in problem for problem in result.data["problems"])
+
+
+def event_test(class_tags: str = "", method_tags: str = "") -> str:
+    return f"""
+package com.example;
+
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+
+{class_tags}
+class OrderIT {{
+    @Test
+    {method_tags}
+    void places() {{}}
+
+    void helper() {{}}
+}}
+"""
+
+
+@pytest.mark.parametrize(
+    "source, flagged",
+    [
+        (event_test(method_tags='@Tag("slow")'), True),
+        (event_test(method_tags='@Tag("event-api")'), False),
+        (event_test(class_tags='@Tag("event-message")'), False),
+    ],
+    ids=["no-event-tag", "method-tag", "class-tag"],
+)
+def test_req053_event_declared(tmp_path, source, flagged):
+    java(tmp_path, TEST_FILE, source)
+    result = run_files(tmp_path, structure_only(tmp_path, "event_declared"), TEST_FILE)
+    findings = rule_findings(result, "event-declared")
+    if flagged:
+        assert result.code == 1, result.stdout
+        [finding] = findings
+        assert (finding["level"], finding["file"], finding["line"]) == ("block", TEST_FILE, 10)
+        assert "places" in finding["message"]
+    else:
+        assert result.code == 0, result.stdout
+        assert findings == []
+
+
+def test_event_tags_reach_nested_classes_and_must_be_literals(tmp_path):
+    source = """
+package com.example;
+
+import org.junit.jupiter.api.*;
+
+@Tags({@Tag("event-time")})
+class OrderIT {
+    static final String API = "event-api";
+
+    @Nested
+    class WhenPaid {
+        @Test
+        void ships() {}
+    }
+
+    @Test
+    void places() {}
+}
+
+class RefundIT {
+    @Test
+    @Tag(OrderIT.API)
+    void refunds() {}
+}
+"""
+    java(tmp_path, TEST_FILE, source)
+    result = run_files(tmp_path, structure_only(tmp_path, "event_declared"), TEST_FILE)
+    assert result.code == 1, result.stdout
+    assert [finding["line"] for finding in rule_findings(result, "event-declared")] == [22]
+
+
+COMPLIANT_TEST = """
+package com.example;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+
+class OrderIT {
+    java.sql.Connection connection;
+
+    @Test
+    @Tag("event-api")
+    void places() throws Exception {
+        var rows = connection.createStatement().executeQuery("select status from orders");
+        rows.next();
+        assertEquals("PAID", rows.getString(1));
+    }
+}
+"""
+HELPER_FILE = "src/test/java/com/example/Api.java"
+
+
+@pytest.mark.parametrize("helper_imports_product", [False, True], ids=["plain-helper", "helper-imports-product"])
+def test_req055_helpers_exempt_from_test_only_rules(tmp_path, coverage_off, helper_imports_product):
+    java(tmp_path, "pom.xml", "<project/>")
+    java(tmp_path, PROPERTIES, TURNED_ON)
+    java(tmp_path, "src/main/java/com/example/orders/OrderService.java", "")
+    java(tmp_path, TEST_FILE, COMPLIANT_TEST)
+    imports = "import com.example.orders.OrderService;\n" if helper_imports_product else ""
+    java(tmp_path, HELPER_FILE, f"package com.example;\n\n{imports}\nclass Api {{\n    String url() {{ return \"\"; }}\n}}\n")
+    result = run_files(tmp_path, coverage_off, TEST_FILE, HELPER_FILE)
+    on_helper = [finding["rule"] for finding in result.data["findings"] if finding["file"] == HELPER_FILE]
+    assert "db-compare" not in on_helper
+    assert "event-declared" not in on_helper
+    if helper_imports_product:
+        assert result.code == 1, result.stdout
+        assert on_helper == ["out-of-process"]
+        [finding] = rule_findings(result, "out-of-process")
+        assert finding["line"] == 3
+    else:
+        assert result.code == 0, result.stdout
+        assert result.data["findings"] == []

@@ -590,17 +590,17 @@
 
 | REQ-ID | 요구사항 | 수용 테스트 | Level | Status |
 |--------|----------|-------------|-------|--------|
-| REQ-048 | 제품 코드를 쓰는 테스트 지적 | tests/evaluator/test_format_rules.py::test_req048_out_of_process | integration | 🔴 planned |
+| REQ-048 | 제품 코드를 쓰는 테스트 지적 | tests/evaluator/test_format_rules.py::test_req048_out_of_process | integration | 🟢 green |
 | REQ-049 | 프로세스 안 기동 지적 | tests/evaluator/test_format_rules.py::test_req049_no_in_process_boot | integration | 🟢 green |
 | REQ-050 | 고정 대기 지적 | tests/evaluator/test_format_rules.py::test_req050_no_fixed_wait | integration | 🟢 green |
-| REQ-051 | DB 조회 단언 없음 지적 | tests/evaluator/test_format_rules.py::test_req051_db_compare | integration | 🔴 planned |
-| REQ-052 | 병렬 실행 꺼짐 지적 | tests/evaluator/test_format_rules.py::test_req052_parallel_on | integration | 🔴 planned |
-| REQ-053 | 이벤트 종류 없음 지적 | tests/evaluator/test_format_rules.py::test_req053_event_declared | integration | 🔴 planned |
+| REQ-051 | DB 조회 단언 없음 지적 | tests/evaluator/test_format_rules.py::test_req051_db_compare | integration | 🟢 green |
+| REQ-052 | 병렬 실행 꺼짐 지적 | tests/evaluator/test_format_rules.py::test_req052_parallel_on | integration | 🟢 green |
+| REQ-053 | 이벤트 종류 없음 지적 | tests/evaluator/test_format_rules.py::test_req053_event_declared | integration | 🟢 green |
 | REQ-054 | 이유 없이 끈 테스트 경고 | tests/evaluator/test_format_rules.py::test_req054_no_unexplained_skip | integration | 🟢 green |
-| REQ-055 | 도우미 파일에 테스트 규칙 미적용 | tests/evaluator/test_format_rules.py::test_req055_helpers_exempt_from_test_only_rules | integration | 🔴 planned |
+| REQ-055 | 도우미 파일에 테스트 규칙 미적용 | tests/evaluator/test_format_rules.py::test_req055_helpers_exempt_from_test_only_rules | integration | 🟢 green |
 | REQ-056 | 패턴 규칙 추가에 코드 수정 없음 | tests/evaluator/test_rules_config.py::test_req056_added_pattern_rule_applies | integration | 🟢 green |
-| REQ-057 | 수준과 켬/끔은 설정 | tests/evaluator/test_rules_config.py::test_req057_level_and_switch_from_config, tests/evaluator/test_rules_config.py::test_req057_structure_rule_levels (Task 6까지 red) | integration | 🟡 red |
-| REQ-058 | 이유를 붙인 예외만 | tests/evaluator/test_rules_config.py::test_req058_ignore_needs_a_reason, tests/evaluator/test_rules_config.py::test_req058_file_level_ignore (Task 6까지 red) | integration | 🟡 red |
+| REQ-057 | 수준과 켬/끔은 설정 | tests/evaluator/test_rules_config.py::test_req057_level_and_switch_from_config, tests/evaluator/test_rules_config.py::test_req057_structure_rule_levels | integration | 🟢 green |
+| REQ-058 | 이유를 붙인 예외만 | tests/evaluator/test_rules_config.py::test_req058_ignore_needs_a_reason, tests/evaluator/test_rules_config.py::test_req058_file_level_ignore, tests/evaluator/test_rules_config.py::test_req058_ignore_above_the_test_annotation_of_a_method_finding | integration | 🟢 green |
 | REQ-059 | 형식 판정의 결정성 | tests/evaluator/test_format_rules.py::test_req059_format_verdict_is_deterministic | integration | 🟢 green |
 | REQ-060 | 반복 실패는 미충족, 불안정 보고 | tests/evaluator/test_validity.py::test_req060_repeats_and_flaky | integration | 🔴 planned |
 | REQ-061 | 테스트 집합 어긋남 | tests/evaluator/test_validity.py::test_req061_test_set_must_match | integration | 🔴 planned |
@@ -610,7 +610,7 @@
 | REQ-065 | 컨테이너 안 남은 프로세스 | tests/evaluator/test_leftovers.py::test_req065_leftover_processes_in_container | integration | 🔴 planned |
 | REQ-066 | 시간 초과 시 자식까지 종료 | tests/evaluator/test_leftovers.py::test_req066_timeout_kills_the_group | integration | 🔴 planned |
 | REQ-067 | 형식만 방식, 반복 횟수 | tests/evaluator/test_validity.py::test_req067_format_only_and_repeat_count | integration | 🔴 planned |
-| REQ-068 | JSON과 종료 코드 | tests/evaluator/test_output.py::test_req068_json_and_exit_codes | integration | 🔴 planned |
+| REQ-068 | JSON과 종료 코드 | tests/evaluator/test_output.py::test_req068_json_and_exit_codes (부분: 형식 방식의 이벤트별 적힌 수만. 나머지는 Task 7) | integration | 🟡 red |
 | REQ-069 | 이미지 안에서 실제 프로젝트 평가 | tests/evaluator/test_in_sandbox.py::test_req069_maven_project_in_sandbox | E2E | 🟡 red |
 | REQ-070 | 호스트에서 최종 확인 | tests/harness/test_commit.py::test_req070_final_check_on_host | integration | 🔴 planned |
 | REQ-071 | 호스트 확인 거부 | tests/harness/test_commit.py::test_req071_host_check_refused_when_off | integration | 🔴 planned |
@@ -640,7 +640,7 @@
 | REQ-095 | 시험 대상 표 | tests/harness/test_event_runner.py::test_req095_targets_come_from_the_table | integration | 🔴 planned |
 | REQ-096 | 기준 커밋으로 파일 고르기 | tests/evaluator/test_output.py::test_req096_base_selects_changed_files | integration | 🟢 green |
 
-Coverage: 10/48 green (21%) — target 100% (대상: Must 47 + 미연기 Should 1) — 측정만: 1 (REQ-085)
+Coverage: 17/48 green (35%) — target 100% (대상: Must 47 + 미연기 Should 1) — 측정만: 1 (REQ-085)
 
 ## 설계 문서와의 대응
 

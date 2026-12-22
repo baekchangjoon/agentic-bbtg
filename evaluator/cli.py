@@ -15,6 +15,7 @@ from evaluator.errors import ToolError
 from evaluator.findings import apply_ignores, apply_levels, exit_code_for
 from evaluator.pattern_rules import run_patterns
 from evaluator.selection import SelectionError, select
+from evaluator.structure import RULES as STRUCTURE_RULES
 
 DEFAULT_RULES_DIR = Path(__file__).resolve().parent / "rules"
 DEFAULT_REPEATS = 3
@@ -110,7 +111,7 @@ def evaluate(args: argparse.Namespace) -> int:
     if selection is not None and not selection.tests:
         problems.append("넘겨진 파일 가운데 테스트 파일(JUnit 5의 테스트 표시가 있는 Java 파일)이 없다")
     if not problems:
-        findings, ignored, format_problems = check_format(args.rules, config, selection)
+        findings, ignored, format_problems = check_format(args.rules, config, selection, args.command)
         problems += format_problems
     exit_code = 2 if problems else exit_code_for(findings)
     result = output.build_result(
@@ -129,10 +130,11 @@ def evaluate(args: argparse.Namespace) -> int:
     return result["exit_code"]
 
 
-def check_format(rules_dir: Path, config, selection) -> tuple[list, int, list[str]]:
+def check_format(rules_dir: Path, config, selection, command: str | None) -> tuple[list, int, list[str]]:
     """The findings of the format rules in report order, the number of ignored ones, and problems.
 
-    A rule family that cannot run adds a problem and leaves the findings of the other families.
+    A rule family or structure rule that cannot run adds a problem and leaves the findings of the others.
+    `command` is never run; the structure rules only read it.
     """
     chosen = [*selection.tests, *selection.helpers]
     findings: list = []
@@ -143,7 +145,14 @@ def check_format(rules_dir: Path, config, selection) -> tuple[list, int, list[st
         problems += pattern_result.problems
     except ToolError as error:
         problems.append(str(error))
-    kept, ignored = apply_ignores(apply_levels(findings, config), {java.path: java.text for java in chosen})
+    for rule_id, (_description, check) in STRUCTURE_RULES.items():
+        if check is None or config.level_of(rule_id) == "off":
+            continue
+        try:
+            findings += check(selection, Path.cwd(), config, command)
+        except ToolError as error:
+            problems.append(f"{rule_id}: {error}")
+    kept, ignored = apply_ignores(apply_levels(findings, config), {java.path: java.line_comments for java in chosen})
     return sorted(kept, key=lambda finding: (finding.file, finding.line, finding.rule)), ignored, problems
 
 

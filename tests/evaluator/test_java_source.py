@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from evaluator.java_source import Import, parse_java
-from tests.evaluator.conftest import java
+from tests.evaluator.conftest import java, rules_dir, run_eval
 
 SOURCE = """
     package com.example.orders;
@@ -99,3 +99,110 @@ def test_file_without_test_marker_is_a_helper(tmp_path):
     assert not parsed.is_test
     assert parsed.package == ""
     assert parsed.types[0].binary_name == "Api"
+
+
+MODERN_SOURCE = '''
+package com.example;
+
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+
+sealed interface Event permits Placed, Paid {}
+
+record Placed(long id) implements Event {}
+
+record Paid(long id, String by) implements Event {}
+
+class ModernIT {
+    @Test
+    @Tag("event-message")
+    void readsEvents() {
+        String body = """
+            {"id": 1, "note": "// bbtg-eval:ignore event-declared not a comment"}
+            """;
+        Event event = new Placed(1);
+        String kind = switch (event) {
+            case Placed placed -> "placed";
+            case Paid paid -> "paid";
+        };
+        if (event instanceof Placed placed && placed.id() > 0) {
+            body = body + kind;
+        }
+    }
+}
+'''
+
+
+def test_records_and_text_blocks_are_read(tmp_path):
+    parsed = parse_java(java(tmp_path, "src/test/java/com/example/ModernIT.java", MODERN_SOURCE), tmp_path)
+    assert [declaration.name for declaration in parsed.types] == ["Event", "Placed", "Paid", "ModernIT"]
+    [method] = parsed.types[-1].methods
+    assert (method.name, method.line, method.first_line) == ("readsEvents", 15, 13)
+    assert method.tags == ["event-message"]
+    assert parsed.is_test
+    assert parsed.line_comments == {}
+    assert "switch (event)" in method.body
+    assert method.calls == ["id"]
+
+
+def test_comments_and_literals_are_blanked_and_line_comments_listed(tmp_path):
+    source = """
+        class A {
+            // bbtg-eval:ignore db-compare a reason
+            String query = "select 1"; /* select 2
+            still a comment */ char quote = '"';
+        }
+    """
+    parsed = parse_java(java(tmp_path, "A.java", source), tmp_path)
+    assert parsed.line_comments == {2: "// bbtg-eval:ignore db-compare a reason"}
+    code_lines = parsed.code.split("\n")
+    assert code_lines[2].strip() == 'String query = "select 1";'
+    assert code_lines[3].strip() == "char quote = '\"';"
+    assert len(code_lines) == len(parsed.text.split("\n"))
+    assert "select" not in parsed.bare_code
+    assert "bbtg-eval" not in parsed.bare_code
+    assert parsed.identifiers["quote"] == 4
+
+
+def test_syntax_error_does_not_crash(tmp_path):
+    java(tmp_path, "src/test/java/com/example/BrokenIT.java", """
+        package com.example;
+
+        class BrokenIT {
+            @Test
+            void a( {
+                int x = ;
+            }
+        }}
+    """)
+    java(tmp_path, "src/test/java/com/example/OrderIT.java", """
+        package com.example;
+
+        class OrderIT {
+            @org.junit.jupiter.api.Test
+            void places() {
+                Thread.sleep(1);
+            }
+        }
+    """)
+    result = run_eval(tmp_path, "format", "--files", "src/test/java/com/example/BrokenIT.java",
+                      "src/test/java/com/example/OrderIT.java", "--rules", str(rules_dir(tmp_path, coverage_per_test="off")))
+    assert "Traceback" not in result.stdout + result.stderr
+    assert result.code in (1, 2), result.stdout
+    on_other_file = {finding["rule"] for finding in result.data["findings"]
+                     if finding["file"] == "src/test/java/com/example/OrderIT.java"}
+    assert {"no-fixed-wait", "event-declared"} <= on_other_file
+    if result.code == 2:
+        assert result.data["problems"]
+
+
+def test_unreadable_file_is_not_evaluated(tmp_path):
+    path = tmp_path / "src/test/java/com/example/Latin1IT.java"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"class Latin1IT { @org.junit.jupiter.api.Test void caf\xe9() {} }\n")
+    result = run_eval(tmp_path, "format", "--files", "src/test/java/com/example/Latin1IT.java",
+                      "--rules", str(rules_dir(tmp_path, coverage_per_test="off")))
+    assert result.code == 2, result.stdout
+    assert result.data["verdict"] == "not_evaluated"
+    assert "Latin1IT.java" in result.stdout
+    assert "Traceback" not in result.stdout + result.stderr

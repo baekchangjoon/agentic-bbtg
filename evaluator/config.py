@@ -1,6 +1,7 @@
 """The rule configuration file (`config.yaml` in the rules folder) and the list of rules."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,6 +19,7 @@ ALLOWED_KEYS = {
     "coverage-per-test": {"mode", "threshold"},
 }
 """Keys a rule's entry may have besides `level`."""
+PATTERN_LIST_KEYS = ("query_patterns", "assert_patterns")
 
 
 class ConfigError(Exception):
@@ -78,10 +80,25 @@ def _check_entry(rule_id: str, entry: dict) -> None:
         raise ConfigError(f"{rule_id}: 모르는 방식 {mode!r} (쓸 수 있는 값: {', '.join(COVERAGE_MODES)})")
     if mode == "threshold" and "threshold" not in entry:
         raise ConfigError(f"{rule_id}: 방식이 threshold이면 기준값(threshold)을 적어야 한다")
+    for key in PATTERN_LIST_KEYS:
+        if key in entry:
+            _check_patterns(rule_id, key, entry[key])
     if "threshold" in entry:
         threshold = entry["threshold"]
         if isinstance(threshold, bool) or not isinstance(threshold, int | float) or not 0 <= threshold <= 100:
             raise ConfigError(f"{rule_id}: 기준값은 0~100의 수여야 한다: {threshold!r}")
+
+
+def _check_patterns(rule_id: str, key: str, patterns: object) -> None:
+    if not isinstance(patterns, list) or not patterns:
+        raise ConfigError(f"{rule_id}: {key}는 정규식 문자열이 하나 이상 든 목록이어야 한다: {patterns!r}")
+    for pattern in patterns:
+        if not isinstance(pattern, str):
+            raise ConfigError(f"{rule_id}: {key}의 값은 문자열이어야 한다: {pattern!r}")
+        try:
+            re.compile(pattern)
+        except re.error as error:
+            raise ConfigError(f"{rule_id}: {key}의 정규식을 읽을 수 없다: {pattern!r}: {error}") from error
 
 
 def pattern_rules(rules_dir: Path) -> dict[str, str]:
