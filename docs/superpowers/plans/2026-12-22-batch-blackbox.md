@@ -206,7 +206,7 @@ git commit -am "feat: evaluation policy, native_skill default, fallback for runt
 
 **Files:**
 - Create: `evaluator/{__init__,cli,selection,java_source,findings,config,output}.py`, `evaluator/rules/config.yaml`
-- Modify: `pyproject.toml` (의존성 `semgrep==1.189.0`, `tree-sitter>=0.27`, `tree-sitter-java>=0.23`. `[project.scripts]`에 `bbtg-eval = "evaluator.cli:main"`. wheel의 `packages`에 `evaluator`. `evaluator/rules/**`가 wheel에 들어가게 한다)
+- Modify: `pyproject.toml` (의존성 `tree-sitter>=0.27`, `tree-sitter-java>=0.23`. Semgrep은 넣지 않는다. `mcp`의 판이 harness와 충돌한다(설계 4.2). `[project.scripts]`에 `bbtg-eval = "evaluator.cli:main"`. wheel의 `packages`에 `evaluator`. `evaluator/rules/**`가 wheel에 들어가게 한다)
 - Create: `tests/evaluator/__init__.py`, `tests/evaluator/conftest.py`, `tests/evaluator/test_rules_config.py`, `tests/evaluator/test_output.py`, `tests/evaluator/test_in_sandbox.py`, `tests/evaluator/test_selection.py`
 
 **Interfaces:**
@@ -278,6 +278,7 @@ git commit -m "feat: bbtg-eval skeleton with file selection, rule config and the
 **Interfaces:**
 - Consumes: `Finding`, `RuleConfig`, `Selection`, `run_eval`, `rules_dir`.
 - Produces:
+  - `evaluator.pattern_rules.semgrep_command() -> list[str]`. 찾는 순서: 환경 변수 `BBTG_EVAL_SEMGREP`(실행 파일의 경로) → `/opt/semgrep/bin/semgrep`이 있으면 그것 → `uv`가 `PATH`에 있으면 `["uv", "tool", "run", "--quiet", "--from", "semgrep==1.189.0", "semgrep"]` → `PATH`의 `semgrep`. 없으면 `ToolError`. 판은 모듈 상수 `SEMGREP_VERSION = "1.189.0"`이다.
   - `evaluator.pattern_rules.run_patterns(rules_dir: Path, files: list[Path], cwd: Path) -> list[Finding]`. `semgrep scan --config <rules_dir>/patterns --json --quiet --metrics=off --disable-version-check --disable-nosem --no-git-ignore <files>`를 부르고, 환경에 `SEMGREP_SEND_METRICS=off`, `SEMGREP_ENABLE_VERSION_CHECK=0`을 준다. 규칙의 식별자는 Semgrep이 붙인 경로 접두를 뗀 마지막 마디다. Semgrep이 돌지 못하면 `ToolError`(종료 코드 2).
   - `evaluator.findings.apply_ignores(findings: list[Finding], sources: dict[str, str]) -> tuple[list[Finding], int]`. 남은 지적과 예외로 둔 수.
 - 예외 주석을 받아들이는 자리(코드와 테스트가 같은 뜻을 쓰도록 여기에 정한다): 주석은 `//\s*bbtg-eval:ignore\s+(\S+)\s+(\S.*)$`에 맞아야 한다(이유가 비면 맞지 않는다). 지적의 줄, 그 바로 윗줄, 그리고 `anchor`가 있으면 `anchor[0] - 1`부터 `anchor[1]`까지의 줄 가운데 하나에 있으면 그 지적을 뺀다. 파일 전체에 대한 지적은 그 파일의 첫 최상위 클래스를 `anchor`로 갖는다.
