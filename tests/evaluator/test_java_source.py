@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from evaluator.java_source import MAX_TYPE_NESTING, Import, SourceError, parse_java
+from evaluator.java_source import MAX_TYPE_NESTING, MAX_TYPES_PER_FILE, Import, SourceError, parse_java
 from tests.evaluator.conftest import java, rules_dir, run_eval
 
 SOURCE = """
@@ -331,6 +331,32 @@ def test_type_nesting_limit_is_inclusive(tmp_path):
     assert len(parse_java(java(tmp_path, "Ok.java", nested_types(64)), tmp_path).types) == 64
     with pytest.raises(SourceError, match="중첩"):
         parse_java(java(tmp_path, "Over.java", nested_types(65)), tmp_path)
+
+
+def test_long_outer_name_with_many_members_is_refused_before_names_pile_up(tmp_path):
+    members = " class M{}" * 3_000
+    path = java(tmp_path, "Wide.java", f"class {'A' * 500_000} {{{members} }}\n")
+    started = time.monotonic()
+    with pytest.raises(SourceError) as refused:
+        parse_java(path, tmp_path)
+    assert time.monotonic() - started < 5
+    assert "Wide.java" in str(refused.value)
+    assert "합쳐" in str(refused.value)
+
+
+def test_long_package_with_many_types_is_refused_before_names_pile_up(tmp_path):
+    types = "".join(f"class T{index} {{}}\n" for index in range(3_000))
+    path = java(tmp_path, "Pkg.java", f"package {'a' * 500_000};\n{types}")
+    with pytest.raises(SourceError, match="합쳐"):
+        parse_java(path, tmp_path)
+
+
+def test_type_count_limit_is_inclusive(tmp_path):
+    def many(count: int) -> str:
+        return "".join(f"class T{index} {{}}\n" for index in range(count))
+    assert len(parse_java(java(tmp_path, "Ok.java", many(MAX_TYPES_PER_FILE)), tmp_path).types) == MAX_TYPES_PER_FILE
+    with pytest.raises(SourceError, match="Over.java"):
+        parse_java(java(tmp_path, "Over.java", many(MAX_TYPES_PER_FILE + 1)), tmp_path)
 
 
 def test_oversized_source_is_not_evaluated(tmp_path):

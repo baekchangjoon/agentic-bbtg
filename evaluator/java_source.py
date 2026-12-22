@@ -37,6 +37,9 @@ SAME_PACKAGE_SUFFIXES = (".java", ".kt")
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
 MAX_TYPE_NESTING = 64
 """Types inside types deeper than this are not read: each one stores the `$`-joined names of all enclosing types."""
+MAX_TYPE_NAME_BYTES_TOTAL = 4 * 1024 * 1024
+"""Total length of all `binary_name` strings of one file: a long outer or package name is copied into each type."""
+MAX_TYPES_PER_FILE = 20_000
 
 _PARSER = Parser(Language(tree_sitter_java.language()))
 
@@ -143,9 +146,10 @@ def parse_java(path: Path, root: Path) -> JavaFile:
                     if any(os.path.lexists(resolved.parent / f"{name}{suffix}") for suffix in SAME_PACKAGE_SUFFIXES)}
     resolver = _Resolver(imports, declared | same_package)
     types: list[TypeDecl] = []
+    names_length = 0
     for child in program.named_children:
         if child.type in TYPE_DECLARATIONS:
-            _collect_types(child, package, types, code_bytes, resolver, path)
+            names_length = _collect_types(child, package, types, code_bytes, resolver, path, names_length)
     return JavaFile(
         path=resolved.relative_to(root.resolve()).as_posix(),
         package=package,
@@ -317,10 +321,12 @@ def _import(node: Node) -> list[Import]:
 
 
 def _collect_types(top: Node, package: str, types: list[TypeDecl], code: bytes, resolver: _Resolver,
-                   path: Path) -> None:
+                   path: Path, names_length: int) -> int:
     """The type and the types nested in it, in source order, without recursion.
 
-    Stops with `SourceError` as soon as types nest deeper than MAX_TYPE_NESTING.
+    `names_length` is the total length of the binary names built so far for the file; returns it updated.
+    Stops with `SourceError` as soon as types nest deeper than MAX_TYPE_NESTING, the file holds more than
+    MAX_TYPES_PER_FILE types, or their binary names would total more than MAX_TYPE_NAME_BYTES_TOTAL.
     """
     pending: list[tuple[Node, str | None, int]] = [(top, None, 1)]
     while pending:
@@ -330,11 +336,17 @@ def _collect_types(top: Node, package: str, types: list[TypeDecl], code: bytes, 
         name_node = node.child_by_field_name("name")
         if name_node is None:
             continue
+        if len(types) >= MAX_TYPES_PER_FILE:
+            raise SourceError(f"타입이 {MAX_TYPES_PER_FILE}개보다 많아 읽지 않는다: {path}")
         name = _text(name_node)
         if outer is not None:
-            binary_name = f"{outer}${name}"
+            prefix_length, separator = len(outer), "$"
         else:
-            binary_name = f"{package}.{name}" if package else name
+            prefix_length, separator = len(package), "." if package else ""
+        names_length += prefix_length + len(separator) + len(name)
+        if names_length > MAX_TYPE_NAME_BYTES_TOTAL:
+            raise SourceError(f"타입 이름의 길이가 모두 합쳐 너무 길어 읽지 않는다: {path}")
+        binary_name = f"{outer if outer is not None else package}{separator}{name}"
         annotations = _annotations(node)
         members = _members(node)
         types.append(TypeDecl(
@@ -349,6 +361,7 @@ def _collect_types(top: Node, package: str, types: list[TypeDecl], code: bytes, 
                      if member.type == "method_declaration" and member.child_by_field_name("name") is not None],
         ))
         pending.extend((member, binary_name, depth + 1) for member in reversed(members) if member.type in TYPE_DECLARATIONS)
+    return names_length
 
 
 def _members(node: Node) -> list[Node]:
