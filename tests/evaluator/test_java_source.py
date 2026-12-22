@@ -1,11 +1,13 @@
 """Reading Java sources with tree-sitter."""
 from __future__ import annotations
 
+import resource
+import sys
 import time
 
 import pytest
 
-from evaluator.java_source import Import, parse_java
+from evaluator.java_source import MAX_TYPE_NESTING, Import, SourceError, parse_java
 from tests.evaluator.conftest import java, rules_dir, run_eval
 
 SOURCE = """
@@ -287,12 +289,48 @@ def test_many_long_qualified_names_are_read_quickly(tmp_path):
 
 
 def test_very_deep_qualified_names_and_nesting_do_not_crash(tmp_path):
-    nested = "class A {" + "".join(f" class N{index} {{" for index in range(1500)) + " }" * 1501
+    nested = "class A {" + "".join(f" class N{index} {{" for index in range(MAX_TYPE_NESTING - 2)) + " }" * (MAX_TYPE_NESTING - 1)
     source = f"{nested}\nclass B {{ Object b = {chain(5000)}; Object c = new com.x.Foo(); }}\n"
     parsed = parse_java(java(tmp_path, "A.java", source), tmp_path)
     assert parsed.qualified_names["com.x.Foo"] == 2
     assert chain(5000) in parsed.qualified_names
-    assert len(parsed.types) == 1502
+    assert len(parsed.types) == MAX_TYPE_NESTING
+
+
+def nested_types(depth: int) -> str:
+    """`depth` member classes inside each other, the outermost named A (so `depth` types in all)."""
+    return "class A {" + "".join(f" class N{index} {{" for index in range(depth - 1)) + " }" * depth + "\n"
+
+
+def peak_memory_bytes() -> int:
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak if sys.platform == "darwin" else peak * 1024
+
+
+def test_deeply_nested_types_are_refused_before_their_names_pile_up(tmp_path):
+    path = java(tmp_path, "Deep.java", nested_types(20_000))
+    before = peak_memory_bytes()
+    started = time.monotonic()
+    with pytest.raises(SourceError) as refused:
+        parse_java(path, tmp_path)
+    assert time.monotonic() - started < 5
+    assert peak_memory_bytes() - before < 200 * 1024 * 1024
+    assert "Deep.java" in str(refused.value)
+    assert "중첩" in str(refused.value)
+
+
+def test_deeply_nested_types_exit_with_code_2(tmp_path, structure_off):
+    java(tmp_path, "src/test/java/Deep.java", nested_types(20_000))
+    result = run_eval(tmp_path, "format", "--files", "src/test/java/Deep.java", "--rules", str(structure_off))
+    assert result.code == 2, result.stdout
+    assert any("Deep.java" in problem and "중첩" in problem for problem in result.data["problems"])
+    assert "Traceback" not in result.stdout + result.stderr
+
+
+def test_type_nesting_limit_is_inclusive(tmp_path):
+    assert len(parse_java(java(tmp_path, "Ok.java", nested_types(64)), tmp_path).types) == 64
+    with pytest.raises(SourceError, match="중첩"):
+        parse_java(java(tmp_path, "Over.java", nested_types(65)), tmp_path)
 
 
 def test_oversized_source_is_not_evaluated(tmp_path):

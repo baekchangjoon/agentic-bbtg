@@ -35,6 +35,8 @@ LONE_CARRIAGE_RETURN = re.compile(rb"\r(?!\n)")
 SAME_PACKAGE_SUFFIXES = (".java", ".kt")
 
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
+MAX_TYPE_NESTING = 64
+"""Types inside types deeper than this are not read: each one stores the `$`-joined names of all enclosing types."""
 
 _PARSER = Parser(Language(tree_sitter_java.language()))
 
@@ -143,7 +145,7 @@ def parse_java(path: Path, root: Path) -> JavaFile:
     types: list[TypeDecl] = []
     for child in program.named_children:
         if child.type in TYPE_DECLARATIONS:
-            _collect_types(child, package, types, code_bytes, resolver)
+            _collect_types(child, package, types, code_bytes, resolver, path)
     return JavaFile(
         path=resolved.relative_to(root.resolve()).as_posix(),
         package=package,
@@ -314,11 +316,17 @@ def _import(node: Node) -> list[Import]:
                    is_wildcard="asterisk" in child_types, line=_line(node))]
 
 
-def _collect_types(top: Node, package: str, types: list[TypeDecl], code: bytes, resolver: _Resolver) -> None:
-    """The type and the types nested in it, in source order, without recursion."""
-    pending: list[tuple[Node, str | None]] = [(top, None)]
+def _collect_types(top: Node, package: str, types: list[TypeDecl], code: bytes, resolver: _Resolver,
+                   path: Path) -> None:
+    """The type and the types nested in it, in source order, without recursion.
+
+    Stops with `SourceError` as soon as types nest deeper than MAX_TYPE_NESTING.
+    """
+    pending: list[tuple[Node, str | None, int]] = [(top, None, 1)]
     while pending:
-        node, outer = pending.pop()
+        node, outer, depth = pending.pop()
+        if depth > MAX_TYPE_NESTING:
+            raise SourceError(f"타입이 {MAX_TYPE_NESTING}겹보다 깊게 중첩돼 있어 읽지 않는다: {path}")
         name_node = node.child_by_field_name("name")
         if name_node is None:
             continue
@@ -340,7 +348,7 @@ def _collect_types(top: Node, package: str, types: list[TypeDecl], code: bytes, 
             methods=[_method(member, code, resolver) for member in members
                      if member.type == "method_declaration" and member.child_by_field_name("name") is not None],
         ))
-        pending.extend((member, binary_name) for member in reversed(members) if member.type in TYPE_DECLARATIONS)
+        pending.extend((member, binary_name, depth + 1) for member in reversed(members) if member.type in TYPE_DECLARATIONS)
 
 
 def _members(node: Node) -> list[Node]:
