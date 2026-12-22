@@ -6,7 +6,7 @@
 
 **구조:** 테스트를 만드는 일은 `agent/`의 선언 문서가 맡고 코드는 만들지 않는다. 새 코드는 `evaluator/`(평가 도구, 규칙은 `evaluator/rules/`의 데이터)와 `harness/`의 네 가지 변경(확인을 돌릴 곳, 시간 초과, `PATH`, 확인용 명령의 기록)뿐이다. 평가 도구는 테스트 소스, 실행 명령의 JUnit 결과 보고서, Docker와 프로세스의 상태, 케이스별 커버리지 파일만 본다.
 
-**기술:** Python 3.12(uv), pytest, PyYAML, Semgrep 1.189.0(패턴 규칙), tree-sitter 0.27과 tree-sitter-java 0.23(Java 소스 읽기), Docker, JaCoCo CLI 0.8.16, WireMock 3.13.3, `@mbtest/mountebank` 2.10.0(Node 20.19 이상), claude CLI.
+**기술:** Python 3.12(uv), pytest, PyYAML, Semgrep 1.189.0(패턴 규칙), tree-sitter 0.27과 tree-sitter-java 0.23(Java 소스 읽기), Docker, JaCoCo CLI 0.8.12, WireMock 3.13.2, `@mbtest/mountebank` 2.10.0(Node 20.19 이상), claude CLI. (JaCoCo와 WireMock의 판은 처음에 0.8.16과 3.13.3으로 적었으나, 2026-12-22 저녁에 이 컴퓨터의 주소가 Maven Central에서 429를 받아 내려받을 수 없게 되어, 호스트에 Central에서 받아 둔 판으로 바꿨다.)
 
 **설계:** `docs/superpowers/specs/2026-12-22-batch-blackbox-design.md`
 **요구사항명세:** `docs/superpowers/requirements/2026-12-22-batch-blackbox-requirements.md` (REQ-048~REQ-096. 수용기준의 Given/When/Then은 이 문서에 있고, 이 계획은 되풀이하지 않는다)
@@ -19,6 +19,7 @@
 - 작업은 이 worktree(`/Users/changjoonbaek/agentic-bbtg-fresh-batch`, 브랜치 `feat/batch-blackbox`) 안에서만 한다. `~/agentic-bbtg*`의 다른 폴더, `~/github_bbtg`, 기존 브랜치, `bbtg:*` 스킬을 읽거나 쓰지 않는다. `~/agentic-bbtg-fresh`의 체크아웃을 건드리지 않는다. 예외는 사용자가 따로 정해 둔 둘뿐이다. 문서를 Google Drive의 `Markdown/agentic-bbtg-fresh/`와 Evernote 노트북 `agentic-bbtg-fresh`에 올리는 것, 세션의 인계를 `~/agentic-bbtg-fresh/.remember/remember.md`에 쓰는 것이다(이 파일은 git이 추적하지 않는다).
 - **기존 이미지 `bbtg-sandbox:local`을 다시 만들지 않는다.** 다른 세션이 쓰고 있다. 이 작업의 이미지는 `bbtg-sandbox:batch`로 만들고, 테스트는 환경 변수 `BBTG_SANDBOX_IMAGE=bbtg-sandbox:batch`로 돌린다. 정책 파일과 README의 기본 이름은 `bbtg-sandbox:local`로 둔다.
 - `~/.claude`, `~/.kiro` 등 런타임의 전역 설정과 컴퓨터의 전역 설정(셸 설정, 전역 `PATH`)을 바꾸지 않는다.
+- **의존성은 전용 캐시에서 쓴다.** 깨끗한 컨테이너에서 Maven 빌드를 되풀이하면 Maven Central이 이 컴퓨터의 주소를 막는다(2026-12-22에 429). 그래서 `tests/support/dep_cache.py`가 호스트의 `~/.m2/repository`에서 출처가 Central인 것만 `tests/judgement/work/cache/deps/<용도>/m2`로 복제하고(git이 무시하는 폴더, APFS에서는 복제라 디스크를 거의 쓰지 않는다), 테스트가 띄우는 컨테이너는 그것을 `/root/.m2`에 붙인다. 호스트의 `~/.m2`를 직접 붙이지 않는다(에이전트나 테스트의 빌드가 거기에 쓰게 되고, 공개 저장소 밖의 산출물이 섞여 있다). 용도마다 폴더를 따로 두고 다른 세션의 캐시와 함께 쓰지 않는다. 캐시에 없는 것은 여전히 Central에서 받으므로, 내려받기가 429로 실패하면 코드의 문제가 아니라 환경 실패로 다룬다.
 - 비용이 드는 실행은 실행 전에 범위와 예상 비용을 사용자에게 알리고 승인받는다. 순차로 돌린다. 승인은 대화로 받는다. 판단 층의 테스트는 환경 변수 `BBTG_JUDGEMENT=1`이 없으면 돌지 않으며, 승인받은 뒤에만 그 값을 준다. 이 계획에서 모델 비용이 드는 task는 16과 17이다. Task 1은 모델 비용은 없으나 호스트에서 compose를 띄우므로 시작 전에 알린다.
 - 키와 토큰의 값을 파일, 기록, 로그에 적지 않는다. push는 사용자가 요청할 때만 한다.
 - 문서는 한국어로 쓴다. 코드, 식별자, 커밋 메시지는 영어다. 커밋 메시지 끝에 세션의 attribution 두 줄을 붙인다.
@@ -393,7 +394,7 @@ git commit -am "feat: marked Docker leftovers fail the evaluation; timeouts end 
 
 **Files:**
 - Modify: `sandbox/Dockerfile`, `README.md`(빌드 명령과 이미지의 내용, 크기), `agent/main.md`(실행 환경 절에 세 도구와 평가 도구의 위치만. 나머지 문장은 Task 14)
-- Create: `.dockerignore`, `tests/harness/test_sandbox_tools.py`, `tests/evaluator/fixtures/coverage/`(Task 10이 쓸 고정 예제. 아래 Step 4)
+- Create: `.dockerignore`, `tests/harness/test_sandbox_tools.py`, `tests/evaluator/fixtures/coverage/`(Task 10이 쓸 고정 예제. 아래 Step 4), `tests/support/__init__.py`, `tests/support/dep_cache.py`(전용 의존성 캐시를 만들고, 이미지 빌드용으로 잠깐 내주는 도구), `tests/harness/test_dep_cache.py`
 
 **Interfaces:**
 - Produces: 이미지 안의 위치(메인 선언과 테스트가 같은 값을 쓴다).
@@ -401,12 +402,12 @@ git commit -am "feat: marked Docker leftovers fail the evaluation; timeouts end 
 | 도구 | 위치와 부르는 방법 | 판 |
 |---|---|---|
 | 평가 도구 | `/usr/local/bin/bbtg-eval` (`/opt/semgrep`의 Python으로 `/opt/bbtg-eval/evaluator`를 돌리는 래퍼) | 저장소의 것 |
-| JaCoCo CLI | `java -jar /opt/jacoco/jacococli.jar` | `org.jacoco:org.jacoco.cli:0.8.16:nodeps` |
-| JaCoCo agent | `/opt/jacoco/jacocoagent.jar` | `org.jacoco:org.jacoco.agent:0.8.16:runtime` |
-| WireMock | `java -jar /opt/wiremock/wiremock-standalone.jar` | `org.wiremock:wiremock-standalone:3.13.3` |
+| JaCoCo CLI | `java -jar /opt/jacoco/jacococli.jar` | `org.jacoco:org.jacoco.cli:0.8.12:nodeps` |
+| JaCoCo agent | `/opt/jacoco/jacocoagent.jar` | `org.jacoco:org.jacoco.agent:0.8.12:runtime` |
+| WireMock | `java -jar /opt/wiremock/wiremock-standalone.jar` | `org.wiremock:wiremock-standalone:3.13.2` |
 | Mountebank | `mb` (`/usr/local/bin/mb`) | `@mbtest/mountebank@2.10.0`, Node 22 LTS(20.19 이상. 정확한 판은 Dockerfile의 `ARG NODE_VERSION`에 고정) |
 
-- 빌드: `docker build -f sandbox/Dockerfile -t bbtg-sandbox:batch .` (기준 폴더가 저장소의 뿌리다). `.dockerignore`는 `.git`, `.venv`, `tests/judgement/work`, `.run-state`, `.bbtg-eval`, `docs`, `**/__pycache__`를 뺀다. JAR는 Maven Central에서 받고 SHA-1을 Dockerfile의 `ARG`로 고정해 `sha1sum -c`로 확인한다. Mountebank는 `npm install -g --omit=dev`로 넣는다. `/opt/semgrep`의 venv에 `pyyaml`, `tree-sitter`, `tree-sitter-java`를 `uv.lock`과 같은 판으로 넣는다.
+- 빌드: `docker build -f sandbox/Dockerfile -t bbtg-sandbox:batch .` (기준 폴더가 저장소의 뿌리다). `.dockerignore`는 `.git`, `.venv`, `tests/judgement/work`, `.run-state`, `.bbtg-eval`, `docs`, `**/__pycache__`를 뺀다. JAR는 Maven 저장소 주소(`ARG MAVEN_REPO`, 기본 `https://repo.maven.apache.org/maven2`)에서 받고 SHA-1을 Dockerfile의 `ARG`로 고정해 `sha1sum -c`로 확인한다. Central이 막혀 있을 때는 전용 캐시(`tests/judgement/work/cache/deps/image/m2/repository`)를 호스트에서 잠깐 HTTP로 내주고 `--build-arg MAVEN_REPO=http://host.docker.internal:<포트>`로 빌드한다(`tests/support/dep_cache.py`가 그 서버를 띄우고 내리는 명령을 준다). 이미지는 `ENV BBTG_SANDBOX=1`을 둔다(평가 도구가 이 이미지 안에서만 git을 직접 부른다). Mountebank는 `npm install -g --omit=dev`로 넣는다. `/opt/semgrep`의 venv에 `pyyaml`, `tree-sitter`, `tree-sitter-java`를 `uv.lock`과 같은 판으로 넣는다.
 
 - [ ] **Step 1: 수용 테스트를 쓴다.** `tests/harness/test_sandbox_tools.py::test_req093_named_tools_run_in_sandbox`(`@pytest.mark.docker`). `docker run -d --network none --label bbtg-run=<값>`으로 컨테이너를 띄우고 `docker exec`로 다음을 본다: WireMock을 띄워 `/__admin/mappings`에 stub을 넣고 `curl`로 부르면 넣은 본문이 온다. `mb`를 띄워 `POST :2525/imposters`로 TCP imposter(포트 4545, 응답 `pong`)를 만들고 `printf ping | nc -w 2 localhost 4545`가 `pong`이다. `java -jar /opt/jacoco/jacococli.jar execinfo '/fixture/fixture.CaseIT#one.exec'`(Step 4의 고정 예제를 읽기 전용으로 건다)의 출력에 클래스 이름 `fixture/A`가 있다. 조립된 메인 선언의 실행 환경 절에 세 위치가 있다. 끝에 컨테이너가 0이다.
 - [ ] **Step 2: 실패를 확인한다.**
@@ -464,8 +465,8 @@ git commit -am "feat: per-test coverage files are required; record or threshold 
 - Produces:
   - 컨테이너 안인지는 Task 4가 만든 `evaluator.environment.in_container() -> bool`로 안다(`/.dockerenv`가 있거나 `/proc/1/cgroup`에 `docker`나 `kubepods`가 있으면 참. `--base`의 git도 이것으로 가른다). 결과를 `environment.in_container`에 적는다. 호스트면 `skipped_checks`에 `"process-leftovers"`.
   - `evaluator.leftovers.processes() -> dict[int, tuple[int, str]]`. `/proc/<pid>/stat`에서 (시작 시각, 상태). 실행 전후를 견줘, 전에 없던 (pid, 시작 시각) 가운데 상태가 `Z`가 아니고 평가 도구 자신과 그 조상이 아닌 것을 `leftovers.processes`에 넣는다. 하나라도 있으면 `unmet`이다.
-  - `conftest.py`: `sandbox` 고정 설비. `docker run -d --label bbtg-eval-test=<값> -v <tmp 사본>:/work`로 컨테이너를 띄우고 `exec(command) -> (code, output)`를 준다. 끝날 때 그 라벨의 것만 지운다. `tests/evaluator/`의 `fake_runner.py`와 예제를 사본에 넣는다.
-- 예제 프로젝트(REQ-069): 모듈 둘의 Maven 프로젝트다. `app/`은 `src/main`에 `main`을 가진 클래스 하나로, 실행되면 H2 파일 DB(`AUTO_SERVER=TRUE`)의 표에 행 하나를 넣고 끝난다. `blackbox-tests/`는 `src/test`만 갖고, 테스트 둘이 `app`의 jar를 `ProcessBuilder`로 띄워 끝나기를 상한을 두고 기다린 뒤 JDBC로 조회해 단언한다(`@Tag("event-process")`, 병렬 실행 켬, 제품 클래스를 가져오지 않음, 테스트마다 다른 DB 파일). 대상 프로세스에 `-javaagent:/opt/jacoco/jacocoagent.jar=destfile=$BBTG_EVAL_COVERAGE_DIR/<클래스>#<메서드>.exec`를 붙인다. 실행 명령은 `mvn -q -B -f pom.xml verify` 하나다. 어기는 사본 둘은 테스트가 파일 하나를 고쳐 만든다(`Thread.sleep` 추가, 기대값 변경).
+  - `conftest.py`: `sandbox` 고정 설비. `docker run -d --label bbtg-eval-test=<값> -v <tmp 사본>:/work`(전용 캐시 `tests/judgement/work/cache/deps/evaluator/m2`가 있으면 `/root/.m2`에도 붙인다)로 컨테이너를 띄우고 `exec(command) -> (code, output)`를 준다. 끝날 때 그 라벨의 것만 지운다. `tests/evaluator/`의 `fake_runner.py`와 예제를 사본에 넣는다.
+- 예제 프로젝트(REQ-069): 모듈 둘의 Maven 프로젝트다. `app/`은 `src/main`에 `main`을 가진 클래스 하나로, 실행되면 H2 파일 DB(`AUTO_SERVER=TRUE`)의 표에 행 하나를 넣고 끝난다. `blackbox-tests/`는 `src/test`만 갖고, 테스트 둘이 `app`의 jar를 `ProcessBuilder`로 띄워 끝나기를 상한을 두고 기다린 뒤 JDBC로 조회해 단언한다(`@Tag("event-process")`, 병렬 실행 켬, 제품 클래스를 가져오지 않음, 테스트마다 다른 DB 파일). 대상 프로세스에 `-javaagent:/opt/jacoco/jacocoagent.jar=destfile=$BBTG_EVAL_COVERAGE_DIR/<클래스>#<메서드>.exec`를 붙인다. 실행 명령은 `mvn -q -B -f pom.xml verify` 하나다. 어기는 사본 둘은 테스트가 파일 하나를 고쳐 만든다(`Thread.sleep` 추가, 기대값 변경). 예제의 의존성과 플러그인의 판은 전용 캐시에 있는 것으로 고정한다(캐시를 만든 뒤 `find`로 확인해 고른다). 그래야 Central에 닿지 않고 돈다.
 
 - [ ] **Step 1: 수용 테스트를 쓴다.** `test_req065_leftover_processes_in_container`(다섯 경우. 컨테이너 안에서 `bbtg-eval full`을 가짜 실행 명령으로 부른다. "호스트에서 도는 평가" 경우만 호스트에서 부른다), `test_req069_maven_project_in_sandbox`(네 경우. "네트워크가 끊긴 컨테이너"는 `--network none`으로 띄운 둘째 컨테이너에서 `format`만 부른다).
 - [ ] **Step 2: 실패를 확인하고 구현한다.**

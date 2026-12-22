@@ -259,7 +259,7 @@ sandbox/Dockerfile                  평가 도구를 이미지에 넣는다. JaC
 
 - 이 저장소의 패키지에 `evaluator`를 더하고 명령을 등록한다(`pyproject.toml`). Semgrep은 샌드박스 이미지와 같은 판(지금 1.189.0)으로 고정한다. 이 저장소의 의존성에는 넣지 않는다. Semgrep 1.189.0이 `mcp`를 1.29.0으로 묶는데 harness는 `mcp` 2.x를 쓰고 있어, 함께 넣으면 harness의 테스트가 깨지기 때문이다(구현 중 2026-12-22에 확인). 그래서 평가 도구는 Semgrep을 따로 떨어진 실행 파일로 부른다. 찾는 순서는 환경 변수 `BBTG_EVAL_SEMGREP`, 이미지의 `/opt/semgrep/bin/semgrep`, `uv tool run --from semgrep==1.189.0 semgrep`(uv가 자기 캐시에 따로 설치한다. 처음 한 번은 네트워크가 필요하다), `PATH`의 `semgrep`이다. 어느 것도 없으면 평가하지 못한 것이다. 평가 도구는 Semgrep을 부를 때 사용 통계 전송과 판 확인을 끈다.
 - 샌드박스 이미지에는 같은 패키지를 설치한다. 지금 이미지는 `sandbox/` 폴더만 보고 빌드하므로, 저장소의 평가 도구를 이미지에 넣는 방법(빌드의 기준 폴더를 바꾸거나 묶음 파일을 넘기는 것)은 만드는 사람이 정한다. 기준 폴더를 저장소의 뿌리로 바꾸면 README의 빌드 명령을 고치고, 빌드에 넘어가지 않을 것(`.git`, 가상 환경, 실행 기록, 판단 층의 작업 폴더)을 `.dockerignore`에 적는다.
-- 이미지에 넣는 도구: WireMock의 단독 실행 JAR, Mountebank(npm의 `@mbtest/mountebank`와 그것이 요구하는 Node), JaCoCo의 명령줄 도구 JAR. 지금 이미지에는 셋 다 없고 Node도 없다. 판은 Dockerfile에 고정한다. 컨테이너 안에는 Docker가 없으므로 대역을 이미지로 띄울 수 없어 이미지에 넣는다. 위치와 부르는 방법은 메인 선언의 실행 환경에 적는다. 넣은 뒤 이미지의 크기가 얼마나 느는지 재서 적는다.
+- 이미지에 넣는 도구: WireMock의 단독 실행 JAR, Mountebank(npm의 `@mbtest/mountebank`와 그것이 요구하는 Node), JaCoCo의 명령줄 도구 JAR. 지금 이미지에는 셋 다 없고 Node도 없다. 판은 Dockerfile에 고정한다(구현 때 JaCoCo 0.8.12, WireMock 3.13.2, Mountebank 2.10.0으로 정했다. JaCoCo와 WireMock은 Maven Central이 이 컴퓨터의 주소를 막은 동안 호스트에 받아 둔 판을 골랐다). 컨테이너 안에는 Docker가 없으므로 대역을 이미지로 띄울 수 없어 이미지에 넣는다. 위치와 부르는 방법은 메인 선언의 실행 환경에 적는다. 넣은 뒤 이미지의 크기가 얼마나 느는지 재서 적는다.
 - 호스트 명령은 대상 저장소의 사본을 작업 폴더로 삼아 돈다. harness는 호스트 명령을 돌릴 때 이 도구의 실행 파일이 있는 폴더를 그 명령의 `PATH` 앞에 더한다. 지금 호스트 명령은 로그인 셸로 돌고, macOS의 로그인 셸은 시작할 때 `PATH`의 순서를 다시 짠다. 그래서 환경에만 넣지 않고, 셸이 시작된 뒤 명령 앞에서 더한다. 컴퓨터의 전역 설정은 바꾸지 않는다.
 - 사람은 이 저장소에서 `uv run bbtg-eval`로 돌린다.
 
