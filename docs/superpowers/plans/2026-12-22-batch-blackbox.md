@@ -16,10 +16,10 @@
 
 - 평가 도구의 코드는 테스트를 만들지 않고, 요청이나 대상을 해석해 분기하지 않는다. 넘겨받은 파일과 실행 결과를 판정할 뿐이다. harness의 코드가 하는 일은 지금처럼 진입점, 도구 실행부, 정책 집행, 기록 저장 넷이다. 이 밖의 코드가 필요해 보이면 멈추고 사용자에게 한 문장으로 확인받는다.
 - `agent/main.md`와 `agent/modules/*/module.md`에 번호가 매겨진 단계나 순서를 적지 않는다. 목표, 제약, 조건, 규칙만 적는다. 모듈은 다른 모듈의 이름을 적지 않는다.
-- 작업은 이 worktree(`/Users/changjoonbaek/agentic-bbtg-fresh-batch`, 브랜치 `feat/batch-blackbox`) 안에서만 한다. `~/agentic-bbtg*`의 다른 폴더, `~/github_bbtg`, 기존 브랜치, `bbtg:*` 스킬을 읽거나 쓰지 않는다. `~/agentic-bbtg-fresh`의 체크아웃을 건드리지 않는다.
+- 작업은 이 worktree(`/Users/changjoonbaek/agentic-bbtg-fresh-batch`, 브랜치 `feat/batch-blackbox`) 안에서만 한다. `~/agentic-bbtg*`의 다른 폴더, `~/github_bbtg`, 기존 브랜치, `bbtg:*` 스킬을 읽거나 쓰지 않는다. `~/agentic-bbtg-fresh`의 체크아웃을 건드리지 않는다. 예외는 사용자가 따로 정해 둔 둘뿐이다. 문서를 Google Drive의 `Markdown/agentic-bbtg-fresh/`와 Evernote 노트북 `agentic-bbtg-fresh`에 올리는 것, 세션의 인계를 `~/agentic-bbtg-fresh/.remember/remember.md`에 쓰는 것이다(이 파일은 git이 추적하지 않는다).
 - **기존 이미지 `bbtg-sandbox:local`을 다시 만들지 않는다.** 다른 세션이 쓰고 있다. 이 작업의 이미지는 `bbtg-sandbox:batch`로 만들고, 테스트는 환경 변수 `BBTG_SANDBOX_IMAGE=bbtg-sandbox:batch`로 돌린다. 정책 파일과 README의 기본 이름은 `bbtg-sandbox:local`로 둔다.
 - `~/.claude`, `~/.kiro` 등 런타임의 전역 설정과 컴퓨터의 전역 설정(셸 설정, 전역 `PATH`)을 바꾸지 않는다.
-- 비용이 드는 실행은 실행 전에 범위와 예상 비용을 사용자에게 알리고 승인받는다. 순차로 돌린다. 이 계획에서 모델 비용이 드는 task는 16과 17이다. Task 1은 모델 비용은 없으나 호스트에서 compose를 띄우므로 시작 전에 알린다.
+- 비용이 드는 실행은 실행 전에 범위와 예상 비용을 사용자에게 알리고 승인받는다. 순차로 돌린다. 승인은 대화로 받는다. 판단 층의 테스트는 환경 변수 `BBTG_JUDGEMENT=1`이 없으면 돌지 않으며, 승인받은 뒤에만 그 값을 준다. 이 계획에서 모델 비용이 드는 task는 16과 17이다. Task 1은 모델 비용은 없으나 호스트에서 compose를 띄우므로 시작 전에 알린다.
 - 키와 토큰의 값을 파일, 기록, 로그에 적지 않는다. push는 사용자가 요청할 때만 한다.
 - 문서는 한국어로 쓴다. 코드, 식별자, 커밋 메시지는 영어다. 커밋 메시지 끝에 세션의 attribution 두 줄을 붙인다.
 - 테스트가 띄운 컨테이너, 네트워크, 볼륨, 프로세스는 모든 종료 경로에서 지운다. 표식은 harness 테스트가 `bbtg-run=<run_id>`, 평가 도구 테스트가 `bbtg-eval-test=<테스트마다 고유한 값>`이다. 표식 없는 `docker rm`, `docker system prune`, 넓은 `pkill`을 쓰지 않는다.
@@ -86,6 +86,8 @@ docs/checks/event-targets.md   대상 확인의 결과 (Task 1)
 docs/checks/event-contexts.md  판단 층의 결과와 REQ-085의 측정 (Task 16)
 ```
 
+`evaluator/` 안의 의존 방향은 한쪽이다. `findings`, `java_source`, `procgroup`은 다른 모듈을 가져오지 않는다. `config`, `selection`, `reports`, `leftovers`는 그것들만 쓴다. `pattern_rules`, `structure/*`, `runs`, `coverage`가 그 위에 있고, `cli`와 `output`만 모두를 안다. 만드는 순서도 이 순서다(Task 4~11).
+
 만드는 사람의 결정으로 이 계획이 정한 것: Java 소스는 tree-sitter로 읽는다(`javalang`은 Java 8 문법에서 멈췄다). 프로세스 묶음 처리는 `evaluator/procgroup.py` 하나에 두고 harness가 가져다 쓴다. 이미지에는 `harness`를 넣지 않고 `evaluator/` 폴더만 복사한다.
 
 ---
@@ -125,7 +127,7 @@ contexts:
 - [ ] **Step 3: 결함 값이 닿는지 본다.** `SAMPLES_FAULTS`를 준 채로 같은 일을 해 DB의 결과가 달라지는 값을 하나 고른다. 달라지지 않으면 그 사실을 적는다.
 - [ ] **Step 4: B3(같은 모듈을 jar로 한 번 실행)을 손으로 돌린다.** 웹을 끄고 잡을 한 번 돌리고 끝나는 실행 옵션을 찾는다. 안 되면 "대상 없음"으로 적는다.
 - [ ] **Step 5: B2(`kafka-order`, compose)를 호스트에서 띄운다.** `docker compose -p bbtg-check-<값> up -d`로 띄우고, 메시지 하나를 보내 DB의 변화를 확인하고, `down -v --remove-orphans`로 내린 뒤 그 프로젝트 이름의 컨테이너, 네트워크, 볼륨이 0인지 확인한다. 쓰는 호스트 포트를 표에 적는다. 결함 값이 compose의 대상까지 닿는지도 본다(REQ-086을 둘지 정하는 근거).
-- [ ] **Step 6: pjacoco 3.0을 돌려 본다.** B1의 대상에 `dev.testseam.pjacoco:pjacoco-agent:3.0.0`을 붙이고, `pjacoco-testkit-junit5`로 테스트 둘을 병렬로 돌려 결과 파일의 이름을 본다. 매개변수가 있는 테스트 하나도 넣어 파일이 호출마다 나오는지 메서드마다 나오는지 본다. REQ-090의 이름(`<클래스 전체 이름>#<메서드>.exec`)과 다르면 멈추고 요구사항명세를 먼저 고친다.
+- [ ] **Step 6: pjacoco 3.0을 돌려 본다.** B1의 대상에 `dev.testseam.pjacoco:pjacoco-agent:3.0.0`을 붙이고, `pjacoco-testkit-junit5`로 테스트 둘을 병렬로 돌려 결과 파일의 이름을 본다. 매개변수가 있는 테스트 하나도 넣어 파일이 호출마다 나오는지 메서드마다 나오는지 본다. REQ-090의 이름(`<클래스 전체 이름>#<메서드>.exec`)과 다르면 멈추고 요구사항명세를 먼저 고친다. 이름만 다른 것이 아니라 케이스별 파일을 아예 내지 못하면(설정으로도 안 되면) 고치지 않고 멈춰 사용자에게 묻는다. pjacoco는 사용자가 지정한 도구다.
 - [ ] **Step 7: Mountebank의 TCP 대역을 돌려 본다.** `bbyars/mountebank` 이미지로 TCP imposter 하나를 만들고 `nc`로 바이트를 보내 응답을 확인한다. 시험 대상에 TCP 통신이 없으면 "대상 없음, 도구만 확인"으로 적는다.
 - [ ] **Step 8: 빈 두 칸(B4 시간 이벤트, B5 Spring Boot가 아닌 대상)의 후보를 읽고 제안을 적는다.** 설계 5절의 후보(`spring-batch-samples`, `batch-settlement`에 스케줄러 패치)를 실제로 읽어, 뜨는지와 DB 변화를 확인한다. 못 찾으면 "미루거나 뺀다"를 제안으로 적는다.
 - [ ] **Step 9: 요청문 b1~b5를 쓴다.** 검증할 동작만 말하고 이벤트를 어떻게 일으킬지는 말하지 않는다.
@@ -249,7 +251,7 @@ rules:
 
   테스트의 이름은 어디서나 `<클래스의 binary_name>#<메서드 이름>`이다.
 
-- [ ] **Step 1: 바깥 고리의 수용 테스트를 먼저 쓴다.** `tests/evaluator/test_in_sandbox.py::test_req069_maven_project_in_sandbox`. 예제 프로젝트와 이미지가 아직 없어 실패한다. Task 11까지 빨간 채로 둔다. 건너뛰게 하지 않는다.
+- [ ] **Step 1: 바깥 고리의 수용 테스트를 먼저 쓴다.** `tests/evaluator/test_in_sandbox.py::test_req069_maven_project_in_sandbox`. 예제 프로젝트와 이미지가 아직 없어 실패한다. Task 11까지 빨간 채로 둔다. 건너뛰게 하지 않는다. 그래서 Task 4~10에서 "`tests/evaluator` 통과"는 `uv run pytest tests/evaluator -q --deselect tests/evaluator/test_in_sandbox.py::test_req069_maven_project_in_sandbox`가 통과하고, 뺀 그 테스트는 따로 돌려 실패하는 것을 뜻한다. 빼지 않은 `uv run pytest tests/evaluator -q`의 통과는 Task 11부터 요구한다.
 - [ ] **Step 2: 이 task의 수용 테스트를 쓴다.** `test_req094_rules_command`(식별자 8개, 종류, 수준, 설명, 예외 주석의 형식이 출력에 있다. 수준을 바꾼 폴더, 틀린 설정의 종료 코드 2), `test_req096_base_selects_changed_files`(다섯 경우. 임시 git 저장소를 만든다).
 - [ ] **Step 3: 리뷰 중점 1의 테스트를 쓴다.** `tests/evaluator/test_selection.py::test_pattern_that_matches_nothing_is_not_evaluated`(종료 코드 2, 출력에 패턴이 있다), `::test_paths_with_spaces_and_korean_are_evaluated`(`src/test/java/주문 배치/OrderIT.java`가 `files.tests`에 있다).
 - [ ] **Step 4: 실패를 확인한다.** `uv sync && uv run pytest tests/evaluator -q`
@@ -312,8 +314,8 @@ git commit -am "feat: pattern rules through Semgrep, rule levels from config, re
   - `db-compare`와 `event-declared`는 `selection.tests`에만 적용한다.
 - JSON의 `events`: 테스트 메서드마다 그 메서드에 닿는 이벤트 태그별로 `declared`를 센다(Task 7이 `executed`를 채운다).
 
-- [ ] **Step 1: 수용 테스트를 쓴다.** `test_req048_out_of_process`(네 경우), `test_req051_db_compare`(여덟 경우), `test_req052_parallel_on`(일곱 경우. Maven 예제와 Gradle 예제는 `pom.xml`/`build.gradle`과 테스트 파일 하나만 가진 작은 폴더다), `test_req053_event_declared`(세 경우), `test_req055_helpers_exempt_from_test_only_rules`(두 경우). REQ-068의 셋째 경우(이벤트 종류별 적힌 수 2와 1)도 `tests/evaluator/test_output.py::test_req068_json_and_exit_codes`에 쓴다(나머지 경우는 Task 7).
-- [ ] **Step 2: 리뷰 중점 2의 테스트를 쓴다.** `tests/evaluator/test_java_source.py::test_records_and_text_blocks_are_read`(record와 텍스트 블록을 쓴 테스트 파일에서 메서드와 태그가 읽힌다), `::test_syntax_error_does_not_crash`(괄호가 빠진 파일을 넘겨도 `format`이 끝나고 다른 파일의 지적이 나온다), `::test_unreadable_file_is_not_evaluated`(UTF-8이 아닌 바이트의 파일은 종료 코드 2와 파일 이름).
+- [ ] **Step 1: 수용 테스트를 쓴다.** `test_req048_out_of_process`(네 경우), `test_req051_db_compare`(여덟 경우), `test_req052_parallel_on`(일곱 경우. Maven 예제와 Gradle 예제는 `pom.xml`/`build.gradle`과 테스트 파일 하나만 가진 작은 폴더다), `test_req053_event_declared`(세 경우), `test_req055_helpers_exempt_from_test_only_rules`(두 경우). 단위 테스트 하나를 더한다: `tests/evaluator/test_format_rules.py::test_db_compare_follows_overloaded_helpers_by_name`(도우미에 같은 이름의 메서드가 둘이고 하나만 DB를 조회한다. 이름으로 잇기 때문에 지적이 없다. 이 한계를 `bbtg-eval rules`의 설명에 적는다). REQ-068의 셋째 경우(이벤트 종류별 적힌 수 2와 1)도 `tests/evaluator/test_output.py::test_req068_json_and_exit_codes`에 쓴다(나머지 경우는 Task 7).
+- [ ] **Step 2: 리뷰 중점 2의 테스트를 쓴다.** `tests/evaluator/test_java_source.py::test_records_and_text_blocks_are_read`(record, sealed 인터페이스, 텍스트 블록, switch 식, `instanceof` 패턴을 쓴 테스트 파일에서 메서드와 태그가 읽힌다. tree-sitter-java 0.23이 이 문법을 읽는지를 이 테스트가 확인한다. 읽지 못하는 문법이 있으면 그 문법을 README의 알려진 한계에 적는다), `::test_syntax_error_does_not_crash`(괄호가 빠진 파일을 넘겨도 `format`이 끝나고 다른 파일의 지적이 나온다), `::test_unreadable_file_is_not_evaluated`(UTF-8이 아닌 바이트의 파일은 종료 코드 2와 파일 이름).
 - [ ] **Step 3: 실패를 확인하고 구현한다.**
 - [ ] **Step 4: `uv run pytest tests/evaluator -q`에서 Task 5가 남긴 빨간 경우까지 통과하는지 확인하고, 매트릭스를 고쳐 커밋한다.**
 
@@ -523,7 +525,7 @@ git commit -am "feat: host commands find bbtg-eval and end their whole process g
 
 **REQ-IDs:** REQ-075, REQ-092
 
-실제 모듈을 여기서 쓴다. 커밋되지 않은 초안은 참고만 하고 본문은 설계 2.1과 4.1, 그리고 Task 1에서 확인한 사실(pjacoco가 내는 파일 이름, Mountebank를 받는 곳)에 맞춰 새로 쓴다.
+실제 모듈을 여기서 쓴다. 사용자가 초안을 예시로 본다고 했다(2026-12-22). 초안과의 차이를 따지지 않으며, 기준은 아래 표와 수용 테스트다. 커밋되지 않은 초안은 참고만 하고 본문은 설계 2.1과 4.1, 그리고 Task 1에서 확인한 사실(pjacoco가 내는 파일 이름, Mountebank를 받는 곳)에 맞춰 새로 쓴다.
 
 **Files:**
 - Modify: `agent/context/test-definition.md`, `agent/main.md`, `agent/modules/analyze-target/module.md`, `agent/modules/check-tests/module.md`, `agent/modules/run-tests/module.md`
@@ -569,11 +571,12 @@ git commit -m "feat: declarations for event-driven tests, their evaluation, and 
 - Produces:
   - `tests.judgement.event_targets.load_targets(path: Path) -> dict[str, Target]`. `Target(name, req, repo, commit, module, request, start, host_commands, host_ports, event_tag, fault, classes, confirmed_by_user)`. 빠진 항목, `^[0-9a-f]{40}$`에 맞지 않는 `commit`, 네 태그 밖의 `event_tag`에 `TargetError`(빠진 항목의 이름이 메시지에 있다).
   - `tests.judgement.event_runner.run_event_once(name: str, iteration: int, *, targets_path: Path = TARGETS, runtime=None, prepare=None) -> EventRun(status: str, problems: list[str], workdir: Path | None, base: str | None, record: dict | None)`. `status`는 `ran`, `not_started`, `environment_failure`. 순서: 표에서 항목을 읽는다(없거나 확정되지 않았으면 `TargetError`) → `host_commands`면 `host_ports` 가운데 잡힌 것이 있는지 본다(있으면 `not_started`와 이유) → Docker의 컨테이너(멈춘 것 포함), 네트워크, 볼륨의 목록을 적는다 → 출발점 사본을 만든다(`prepare`가 있으면 그것을 쓴다. 테스트용이다) → `harness.entry.run` → 목록을 다시 적어 늘어난 것을 `problems`에 넣는다.
-  - `tests.judgement.event_runner.repeat_event(name: str, runs: int = 3, need: int = 2, **kwargs) -> list[dict]`. 순차로 돈다. 호스트 맥락에서 실행 뒤에 늘어난 것이 있으면 그 실행을 불합격으로 적고 남은 실행을 돌리지 않으며(`SeriesStopped`), 아무것도 지우지 않는다. `environment_failure`는 합격 계산에서 빼고 한 번 다시 돌린다.
+  - `tests.judgement.event_runner.repeat_event(name: str, runs: int = 3, need: int = 2, resume: bool = False, **kwargs) -> list[dict]`. 순차로 돈다. 실행마다 결과 한 줄을 `tests/judgement/work/results/<맥락>.jsonl`에 쓴다(상태, 합격 여부, 작업 폴더, 출발 커밋, 만든 커밋, 비용). `resume`이면 그 파일의 줄을 그대로 두고 모자란 횟수만 돈다. `passed_runs(name: str) -> list[EventRun]`은 그 파일에서 합격한 실행을 읽어 검증해 돌려준다(Task 16이 쓴다). 호스트 맥락에서 실행 뒤에 늘어난 것이 있으면 그 실행을 불합격으로 적고 남은 실행을 돌리지 않으며(`SeriesStopped`), 아무것도 지우지 않는다. `environment_failure`는 합격 계산에서 빼고 한 번 다시 돌린다.
+  - 환경 실패로 적는 조건(실행기가 스스로 가릴 수 있는 것만): 호스트 맥락의 실행이 커밋하지 못했고, 그 실행의 도구 호출 기록 가운데 호스트에서 돈 명령의 출력에 `port is already allocated`나 `address already in use`(대소문자 무시)가 표의 `host_ports` 가운데 한 포트 번호와 함께 있다. 이 조건에 맞지 않는 실패는 보통의 불합격이다. 사용자가 "다른 작업의 것"이라고 확인한 실행(REQ-080)은 사람이 결과 파일의 그 줄을 `environment_failure`로 고친 뒤 `repeat_event(resume=True)`로 모자란 횟수만 다시 돌린다.
   - `tests.judgement.event_runner.grade(run: EventRun, target: Target, fault: bool = False) -> dict`. 판단 기록에서 `kind == "commit"`인 마지막 줄의 `verify_command`와 `where`를 읽는다. 명령에 `bbtg-eval`이 들어 있으면 불합격이다. `where`가 `container`면 새 샌드박스 컨테이너(라벨 `bbtg-run=<grade-값>`, 끝나면 지움)에서, `host`면 호스트에서 `bbtg-eval full --base <base> --command <명령> --repeats 3 --json <파일>`을 돌린다(`fault`면 `--fault`를 더한다). 공통 판정 ①~④와 평가의 JSON을 돌려준다.
 - 실행기는 시험 대상 표만 읽는다. 대상의 저장소, 커밋, 요청문을 코드에 적지 않는다.
 
-- [ ] **Step 1: 수용 테스트를 쓴다.** `test_req095_targets_come_from_the_table`(네 경우. 넷째는 가짜 런타임과 `prepare`로 임시 git 저장소를 주고, 가짜 런타임이 받은 첫 메시지에 표의 요청문이 있는 것과 작업 폴더의 HEAD가 그 커밋인 것을 본다), `test_req088_host_runner_guards`(세 경우. `@pytest.mark.docker`. 포트는 테스트가 `socket`으로 잡는다. 남기는 컨테이너는 가짜 런타임의 스크립트가 `run_command(where="host")`로 `docker run -d --label bbtg-eval-test=<값>`을 불러 만든다. 실행기가 지우지 않은 것을 확인한 뒤 테스트가 그 라벨로 지운다).
+- [ ] **Step 1: 수용 테스트를 쓴다.** `test_req095_targets_come_from_the_table`(네 경우. 넷째는 가짜 런타임과 `prepare`로 임시 git 저장소를 주고, 가짜 런타임이 받은 첫 메시지에 표의 요청문이 있는 것과 작업 폴더의 HEAD가 그 커밋인 것을 본다), `test_req088_host_runner_guards`(세 경우. `@pytest.mark.docker`. 포트는 테스트가 `socket`으로 잡는다. 남기는 컨테이너는 가짜 런타임의 스크립트가 `run_command(where="host")`로 `docker run -d --label bbtg-eval-test=<값>`을 불러 만든다. 실행기가 지우지 않은 것을 확인한 뒤 테스트가 그 라벨로 지운다). 단위 테스트 하나를 더한다: `::test_port_taken_after_the_check_is_an_environment_failure`(가짜 런타임의 첫 실행이 호스트 명령으로 `Bind for 0.0.0.0:<표의 포트> failed: port is already allocated`를 내고 커밋하지 않는다. 그 실행이 `environment_failure`로 적히고, 합격 계산에 들지 않으며, 대신하는 실행이 정확히 한 번 더 돈다).
 - [ ] **Step 2: 실패를 확인하고 구현한다.**
 - [ ] **Step 3: `uv run pytest tests/harness -q` 통과와 누수 0을 확인하고 매트릭스를 고쳐 커밋한다.** harness 층(REQ-070~078, 088, 089, 092, 093, 095)이 모두 🟢인지 본다.
 
@@ -595,7 +598,7 @@ git commit -am "test: event-context runner reads the targets table and guards ho
 **Interfaces:**
 - Consumes: `repeat_event`, `grade`, 시험 대상 표.
 
-- [ ] **Step 1: 수용 테스트를 쓴다.** `test_req079_api_triggered_batch`, `test_req080_message_on_compose`, `test_req081_process_run`, `test_req082_time_event`, `test_req083_non_boot_target`은 `repeat_event(<맥락>)` 뒤에 실행마다 `grade`를 불러 공통 판정 ①~④를 보고 3회 중 2회 이상을 단언한다. `test_req084_fault_caught`와 `test_req086_fault_caught_on_compose`는 앞선 테스트가 남긴 합격한 실행의 작업 폴더(`tests/judgement/work/<맥락>/`)를 읽어 `grade(fault=True)`를 부른다(모델 비용 없음). 모두 `pytest.mark.judgement`다.
+- [ ] **Step 1: 수용 테스트를 쓴다.** `test_req079_api_triggered_batch`, `test_req080_message_on_compose`, `test_req081_process_run`, `test_req082_time_event`, `test_req083_non_boot_target`은 `repeat_event(<맥락>)` 뒤에 실행마다 `grade`를 불러 공통 판정 ①~④를 보고 3회 중 2회 이상을 단언한다. `test_req084_fault_caught`와 `test_req086_fault_caught_on_compose`는 `event_runner.passed_runs(<맥락>) -> list[EventRun]`으로 합격한 실행을 얻어 `grade(fault=True)`를 부른다(모델 비용 없음). `passed_runs`는 결과 파일(`tests/judgement/work/results/<맥락>.jsonl`)에서 합격한 줄을 읽고, 줄마다 작업 폴더가 있는지, 그 폴더의 출발 커밋이 지금의 시험 대상 표의 커밋과 같은지, 실행이 만든 커밋이 HEAD인지를 확인한다. 맞는 실행이 2개에 못 미치면 에이전트를 돌리지 않고, 먼저 돌려야 할 테스트의 이름을 적어 실패한다. 테스트의 순서에 기대지 않는다. 모두 `pytest.mark.judgement`다.
 - [ ] **Step 2: B1을 1회 돌려 사용량을 잰다.** 시작 전에 사용자에게 알리고 승인받는다. `BBTG_JUDGEMENT=1 BBTG_REPEAT=1`로 한 번 돌린 비용과 시간을 재서, 전체(맥락 수 × 3회)의 예상 비용을 사용자에게 알리고 승인받는다.
 - [ ] **Step 3: B1, B3, B4, B5를 순차로 돌린다.**
 - [ ] **Step 4: B2를 돌린다.** 호스트 명령을 켠 실행이므로 시작 전에 사용자에게 다시 알린다. 다른 작업이 없는 때에 돌린다.
@@ -635,7 +638,29 @@ git commit -m "test: event contexts judged on a real runtime; results and measur
 
 ## 완료의 정의
 
-- 요구사항명세의 추적 매트릭스에서 대상 48개(Must 47, 미연기 Should 1)가 모두 🟢이고, 각각이 그 이름의 통과한 테스트와 맞는다. 사용자와 정해 미루거나 뺀 맥락은 요구사항명세에 그렇게 적혀 있다.
+- 요구사항명세의 추적 매트릭스에서 미루지 않은 대상 요구사항이 모두 🟢이고, 각각이 그 이름의 통과한 테스트와 맞는다. 지금은 48개(Must 47, 미연기 Should 1)다. Task 1에서 사용자와 정해 미루거나 뺀 맥락(REQ-082, REQ-083, REQ-086이 그럴 수 있다)은 요구사항명세에 그렇게 적고 Coverage 줄의 분모를 고친다.
 - 기존 harness 테스트가 모두 통과한다.
 - 이 작업의 테스트가 띄운 컨테이너, 네트워크, 볼륨, 프로세스가 남아 있지 않다.
 - README, 두 설계 문서, 두 요구사항명세가 바뀐 동작과 맞다.
+
+## 리뷰 기록 (2026-12-22)
+
+두 벤더가 읽었다. GPT(kiro, `gpt-5.6-terra`) 4건, Gemini(agy, `gemini-4-neon-high`) 11건. 둘 다 "조건부 승인"이었다.
+
+| 지적 | 판정 | 반영 |
+|---|---|---|
+| GPT 1. REQ-069의 테스트를 Task 11까지 빨갛게 두면서 Task 5~10이 "통과"를 요구한다 | 받아들임 | Task 4 Step 1에 그 테스트를 빼고 돌리는 명령과 뜻을 적었다 |
+| GPT 2. 확인과 기동 사이에 포트를 빼앗긴 실행을 환경 실패로 적는 방법이 없다 | 받아들임 | Task 15에 조건과 단위 테스트를 더했다. 실행기가 가리지 못하는 경우는 사람이 고쳐 이어 돌린다 |
+| GPT 3. 결함 주입 테스트가 앞선 테스트의 순서에 기댄다 | 일부 받아들임 | `passed_runs`가 기록을 읽고 검증한다. 없으면 분명한 말로 실패한다. 모자란 실행을 스스로 돌리지는 않는다(비용이 드는 실행은 승인 뒤에만 돌린다) |
+| GPT 4. Drive, Evernote 업로드와 인계 파일이 "worktree 안에서만"과 어긋난다 | 일부 받아들임 | 지우지 않았다. 둘 다 사용자가 따로 정해 둔 것이다. 전역 제약에 예외로 적었다 |
+| Gemini 1. `request_commit`에 지금은 `where`가 없다 | 거절 | Task 12가 그 인자를 더하는 작업이고 그렇게 적혀 있다. 주지 않으면 행위가 같아 기존 호출이 깨지지 않는다 |
+| Gemini 2. 초안과 최종본의 차이가 적혀 있지 않다 | 일부 받아들임 | 초안은 기준이 아니라고 Task 14에 적었다. 기준은 그 task의 표와 수용 테스트다 |
+| Gemini 3. 기본값을 바꾸는 시점 | 거절 | Task 2(테스트가 `delegate`를 명시)가 Task 3(기본값 변경)보다 먼저인 것은 요구사항명세가 정한 순서다. Task 1과 2는 지금의 기본값으로 돈다 |
+| Gemini 4. `evaluator/` 모듈 사이의 의존 | 받아들임 | 파일 구조에 의존 방향을 적었다 |
+| Gemini 5. 이미지 크기와 `.dockerignore` | 거절 | Task 9에 이미 있다(README와 설계 4.2에 크기를 적고 `.dockerignore`를 만든다) |
+| Gemini 6. tree-sitter-java가 새 문법을 읽는지 | 받아들임 | Task 6의 테스트가 record, sealed, 텍스트 블록, switch 식, 패턴을 본다 |
+| Gemini 7. pjacoco가 케이스별 파일을 아예 내지 못하는 경우 | 받아들임 | Task 1 Step 6: 멈추고 사용자에게 묻는다 |
+| Gemini 8. 오버로드된 도우미 | 받아들임 | Task 6에 단위 테스트를 더하고 한계를 규칙 설명에 적는다 |
+| Gemini 9. 대상 48개가 줄 수 있다 | 받아들임 | 완료의 정의 |
+| Gemini 10. 승인을 받는 방법 | 일부 받아들임 | 대화로 받고 `BBTG_JUDGEMENT=1`로 막혀 있다고 적었다. 표준 입력으로 묻는 코드는 두지 않는다 |
+| Gemini 11. JaCoCo CLI의 확인 | 거절 | Task 9 Step 1의 수용 테스트가 이미지 안에서 `execinfo`를 부른다 |
