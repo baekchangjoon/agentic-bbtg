@@ -7,8 +7,12 @@
 이어 돌리면 결함을 넣기 전의 서비스로 테스트하게 되기 때문이다.
 
 에이전트가 쓴 저장소는 믿지 않는다. 호스트의 git으로 열지 않고, 읽기 전용으로 붙인 네트워크 없는
-컨테이너에서 커밋된 내용만 꺼낸다. 꺼낸 파일을 고칠 때는 링크를 따라가지 않는다. 실행 사이에 나눠 쓰는
-캐시도 두지 않는다. 한 실행의 빌드 스크립트가 다음 실행이 쓸 의존성을 바꿔 놓을 수 있기 때문이다.
+컨테이너에서 커밋된 내용만 꺼낸다. 꺼낸 파일을 고칠 때는 링크를 따라가지 않는다. 실행이 쓰는 캐시를
+다음 실행에 넘기지도 않는다. 한 실행의 빌드 스크립트가 다음 실행이 쓸 의존성을 바꿔 놓을 수 있기 때문이다.
+
+다만 실행마다 모든 의존성을 새로 받으면 Maven Central이 요청을 거절(429)한다. 그래서 에이전트가 손대기
+전의 캐시(eval/work/seed/<대상>, precheck_builds.sh가 남긴다)를 실행마다 따로 복제해 그 실행의 컨테이너에만
+붙인다. 실행이 쓴 것은 그 복제본과 함께 지운다.
 
 사용법: uv run python eval/verify_results.py [대상 이름 ...]
 """
@@ -23,6 +27,7 @@ import time
 from pathlib import Path
 
 from harness import safe_fs
+from prepare_cache import clone
 
 WORK = Path(__file__).resolve().parent / "work"
 LABEL = "bbtg-eval-verify"
@@ -118,9 +123,16 @@ def run_once(target: str, name: str, command: str, change: tuple | None) -> dict
         except (OSError, ValueError, PermissionError, UnicodeDecodeError) as error:
             return {"run": name, "error": f"could not change {path}: {error!r}"}
     container = f"bbtg-eval-verify-{target}-{name}-{int(time.time())}"
+    seed = WORK / "seed" / REPO_OF.get(target, target)
+    cache = folder.parent / f"{name}-cache"   # this run's own copy; what it writes reaches no other run
+    shutil.rmtree(cache, ignore_errors=True)
+    mounts = []
+    if seed.is_dir():
+        clone(seed, cache)
+        mounts = ["-v", f"{cache / 'm2'}:/root/.m2", "-v", f"{cache / 'gradle'}:/root/.gradle"]
     started = time.time()
     try:
-        done = docker("run", "--rm", "--name", container, "--label", f"{LABEL}=1",
+        done = docker("run", "--rm", "--name", container, "--label", f"{LABEL}=1", *mounts,
                       "-v", f"{folder}:/work", "-w", "/work", IMAGE, "bash", "-lc", command,
                       timeout=1500)
         code, output = done.returncode, done.stdout + done.stderr
@@ -130,6 +142,7 @@ def run_once(target: str, name: str, command: str, change: tuple | None) -> dict
     (folder.parent / f"{name}.log").write_text(output, encoding="utf-8")
     counts = [match.groups() for pattern in COUNTS for match in pattern.finditer(output)]
     shutil.rmtree(folder, ignore_errors=True)   # the log is kept, the build output is not
+    shutil.rmtree(cache, ignore_errors=True)
     return {"run": name, "change": change[0] if change else None, "exit": code,
             "seconds": round(time.time() - started), "counts": counts[-3:]}
 

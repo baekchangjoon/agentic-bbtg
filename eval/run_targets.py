@@ -1,6 +1,7 @@
 """평가 대상의 출발점 사본마다 도구를 한 번 돌리고, 관측한 것을 실행 폴더에 남긴다.
 
 실제 런타임을 부르므로 실행마다 비용이 든다. 실행은 하나씩 차례로 한다.
+eval/work/cache/<대상>/ 이 있으면(eval/prepare_cache.py가 만든다) 컨테이너의 ~/.m2 와 ~/.gradle 에 붙인다.
 
 사용법:
     uv run python eval/run_targets.py <대상 이름> [<대상 이름> ...]
@@ -10,6 +11,8 @@
     BBTG_MAX_COST     실행당 비용 상한(달러). 기본 5
     BBTG_MAX_MINUTES  실행당 시간 상한(분). 기본 60
     BBTG_EVAL_RUN     실행 번호. 기본 1 (같은 번호의 폴더가 있으면 건너뛴다)
+    BBTG_EVAL_FROM    이어서 돌릴 때, 출발점으로 삼을 앞선 실행의 번호. 그 실행이 커밋한 상태에서 시작한다.
+                      비우면 출발점 사본에서 시작한다. 요청은 두 경우 모두 같다.
 """
 from __future__ import annotations
 
@@ -33,10 +36,24 @@ EVAL_WORK = Path(__file__).resolve().parent / "work"
 REQUEST = "이 저장소의 변경을 봐 달라."
 
 
-def run_target(name: str, iteration: int) -> dict | None:
-    baseline = EVAL_WORK / "baseline" / name
+def cache_mounts(name: str) -> dict | None:
+    """The target's own dependency cache (eval/prepare_cache.py), attached where Maven and Gradle look."""
+    cache = EVAL_WORK / "cache" / name
+    if not (cache / "m2").is_dir() or not (cache / "gradle").is_dir():
+        return None
+    return {"execution": {"mounts": [{"host": str(cache / "m2"), "container": "/root/.m2"},
+                                     {"host": str(cache / "gradle"), "container": "/root/.gradle"}]}}
+
+
+def run_target(name: str, iteration: int, start_from: int | None = None) -> dict | None:
+    if start_from is None:
+        baseline = EVAL_WORK / "baseline" / name
+        missing = f"{baseline} is missing: run eval/build_targets.sh first"
+    else:   # 앞선 실행이 커밋한 상태. 커밋되지 않은 것은 복제에 따라오지 않는다
+        baseline = EVAL_WORK / "runs" / name / f"{start_from:02d}" / "repo"
+        missing = f"{baseline} is missing: run #{start_from} of {name} first"
     if not baseline.exists():
-        raise FileNotFoundError(f"{baseline} is missing: run eval/build_targets.sh first")
+        raise FileNotFoundError(missing)
     folder = EVAL_WORK / "runs" / name / f"{iteration:02d}"
     if (folder / "observation.json").exists():
         print(f"{name} #{iteration}: already run, skipped")
@@ -52,12 +69,12 @@ def run_target(name: str, iteration: int) -> dict | None:
         handle.write(".codegraph/\n")
     head = subprocess.run([*SAFE_GIT, "-C", str(workdir), "rev-parse", "HEAD"], check=True,
                           capture_output=True, text=True).stdout.strip()
-    (folder / "start.json").write_text(json.dumps({"before": None, "head": head}))
+    (folder / "start.json").write_text(json.dumps({"before": None, "head": head, "from_run": start_from}))
 
     run_id = f"eval-{name}-{iteration:02d}-{datetime.now().strftime('%H%M%S')}"
     ctx = RunContext(
         run_id=run_id, workdir=workdir, project_root=REPO_ROOT,
-        policy_path=_policy_file(folder, None), runtime_name="claude",
+        policy_path=_policy_file(folder, cache_mounts(name)), runtime_name="claude",
         request=REQUEST, state_dir=folder / "state",
         trigger={"kind": "manual", "base": None, "head": head, "pr": None, "repo": None},
     )
@@ -72,7 +89,10 @@ def run_target(name: str, iteration: int) -> dict | None:
     java_added = [path for path in obs.test_files_added if path.endswith(".java")]
     gates = gate_results(workdir, head) if obs.committed and java_added else {}
     summary = {
-        "target": name, "iteration": iteration, "run_id": run_id, "model": model(),
+        "target": name, "iteration": iteration, "from_run": start_from, "run_id": run_id, "model": model(),
+        "dependency_cache": cache_mounts(name) is not None,
+        "upper_decisions": [{key: row.get(key) for key in ("subject", "chosen", "rationale")}
+                            for row in rows if row.get("kind") == "decision" and row.get("level") == "upper"],
         "stop_reason": obs.stop_reason, "cost_usd": obs.cost_usd, "sessions": obs.sessions,
         "minutes": round(minutes, 1), "kinds": obs.outcome_kinds(),
         "generated_and_committed": passed, "problems": problems,
@@ -97,9 +117,10 @@ def main() -> None:
     if not names:
         raise SystemExit(__doc__)
     iteration = int(os.environ.get("BBTG_EVAL_RUN", "1"))
+    start_from = int(os.environ["BBTG_EVAL_FROM"]) if os.environ.get("BBTG_EVAL_FROM") else None
     for name in names:
         try:
-            run_target(name, iteration)
+            run_target(name, iteration, start_from)
         except Exception as error:   # one target failing must not stop the others
             print(json.dumps({"target": name, "error": repr(error)}, ensure_ascii=False), flush=True)
 
