@@ -106,6 +106,7 @@ final_check:
 execution:
   host_commands: false # 호스트에서의 명령 실행
   image: bbtg-sandbox:local
+  mounts: []           # 컨테이너에 더 붙일 호스트 폴더 (의존성 캐시 등)
 limits:                # 비우면 제한 없음
   max_cost: null
   max_sessions: null
@@ -121,7 +122,9 @@ secrets:
 | `actions` | 에이전트는 테스트 삭제, 격리, 결함 보고 같은 행위 전에 허가를 구한다. `notify_only`면 허가하지 않고 알림을 보낸다. |
 | `notify.channel` | `github_comment`(PR 댓글) 또는 `jsonl_file`(파일에 한 줄씩 기록). `jsonl_file`은 `options.path`에 파일 경로를 준다. |
 | `final_check.enabled` | 켜면 에이전트가 통과했다고 해도, 에이전트가 알려 준 확인용 명령을 다시 돌려 종료 코드가 0일 때만 커밋한다. |
+| 커밋에 들어가는 것 | 커밋하는 시점의 작업 폴더다. 추적되지 않는 파일은 git의 무시 규칙(`.gitignore`, `.git/info/exclude` 등)에 걸리지 않을 때만 들어가고, 이미 커밋된 파일은 무시 규칙에 걸려도 바뀐 대로 들어간다. 에이전트가 `git add`로 색인에 올려 둔 상태는 쓰지 않는다. 다만 색인에서 뺀(`git rm --cached`) 파일이 무시 규칙에 걸리면 커밋에서도 빠진다. |
 | `execution.host_commands` | 기본은 꺼짐이다. 명령은 컨테이너 안에서만 실행된다. |
+| `execution.mounts` | 기본은 비어 있다. 항목은 `{host: 호스트의 폴더, container: 컨테이너 안의 위치, read_only: true 또는 false}`이고 다른 키는 받지 않는다. 예: `{host: /var/cache/bbtg/m2, container: /root/.m2}`. 쓰기 가능으로 붙인 폴더에는 에이전트가 돌린 명령이 쓰므로, 다른 일에 쓰는 폴더(개인의 `~/.m2` 등)는 붙이지 않는다. 동시에 도는 실행끼리 쓰기 가능한 폴더 하나를 함께 쓰지 않는다. 거부되는 것: 정책 파일, 이 저장소, harness 코드, 작업 폴더, Docker 소켓과 겹치는 호스트 폴더. 컨테이너 안의 `/work`, `/run`, `/opt/quality-skills`, `/proc`, `/sys`, `/dev`와 겹치는 위치. 서로 겹치는 항목. |
 | `limits` | 비용(런타임이 보고하는 달러), 세션 수, 위임 깊이, 시간(분)의 상한이다. 닿으면 실행이 멈추고 종료 사유에 기록된다. 비용 상한은 세션마다 걸리므로, 위임된 세션이 도는 동안에는 합계가 상한을 넘을 수 있다. 최악의 경우 상한의 (위임 깊이 + 1)배다. 합계를 묶으려면 `max_delegate_depth`나 `max_sessions`를 함께 건다. |
 | `format_rules` | 에이전트에게 맥락으로 전달된다. 코드는 검사하지 않는다. |
 
@@ -218,7 +221,7 @@ BBTG_JUDGEMENT=1 BBTG_MODEL=claude-sonnet-5-5 BBTG_REPEAT=1 BBTG_MAX_COST=20 \
 
 ## 안전에 관해 알아 둘 것
 
-- 에이전트의 명령은 실행마다 새로 뜨는 컨테이너 안에서 돈다. 작업 폴더만 컨테이너에 붙고 Docker 소켓은 붙지 않는다. 실행이 끝나면 컨테이너는 지워진다.
+- 에이전트의 명령은 실행마다 새로 뜨는 컨테이너 안에서 돈다. 기본 정책에서는 작업 폴더만 컨테이너에 붙고 Docker 소켓은 붙지 않는다. `execution.mounts`에 적은 폴더가 있으면 함께 붙는다. 실행이 끝나면 컨테이너는 지워진다.
 - 파일 도구는 작업 폴더 밖을 거부하고 심볼릭 링크를 따라가지 않는다.
 - 작업 폴더는 이 저장소(`agent/`, `policy/`, `harness/`가 있는 폴더)와 정책 파일을 품을 수 없다. 에이전트가 정책과 코드를 고칠 수 있게 되기 때문이다. 그런 `--workdir`는 거부된다.
 - 커밋은 컨테이너 안에서 하고 git 훅은 돌리지 않는다. 대상 저장소에 설정해 둔 훅과 호스트의 git 서명 설정은 적용되지 않는다.

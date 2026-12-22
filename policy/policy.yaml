@@ -27,6 +27,10 @@ final_check:
 execution:
   host_commands: false      # 호스트에서의 명령 실행. 명시적으로 켜야 한다
   image: bbtg-sandbox:local
+  # 컨테이너에 작업 폴더 말고 더 붙일 호스트 폴더. 기본은 없음. 의존성 캐시처럼 실행 사이에 남길 것에 쓴다.
+  # 항목: {host: 호스트의 폴더(절대 경로, 있어야 함), container: 컨테이너 안의 위치, read_only: true|false}
+  # 쓰기 가능으로 붙인 폴더에는 에이전트가 돌린 명령이 쓴다. 다른 일에 쓰는 폴더를 붙이지 않는다.
+  mounts: []
 
 # 실행당 상한. 비우면(null) 제한 없음.
 limits:

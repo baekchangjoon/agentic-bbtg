@@ -15,7 +15,7 @@ from harness.context import AgentRef, RunContext, build_sub_prompt
 from harness.limits import check_limits, read_stop, write_stop, remaining_wall_seconds
 from harness.modules import get_module, list_modules
 from harness.notify.base import get_notifier
-from harness.policy import Policy, load_policy
+from harness.policy import Policy, load_policy, refuse_unsafe_mounts
 from harness.records import RecordStore
 from harness.runtime.base import SessionSpec
 from harness.sandbox import Sandbox, run_on_host
@@ -30,6 +30,7 @@ GIT_BASE = (
     "-c", "user.email=bbtg@localhost",
 )
 READ_LIMIT = 200_000
+COMMIT_FILES_SHOWN = 200
 LIST_LIMIT = 2000
 
 
@@ -42,7 +43,7 @@ class ToolExecutor:
         self.notifier = notifier
         self.records = records
         self.policy = policy
-        self.sandbox = Sandbox(ctx.run_id, ctx.workdir, policy.image)
+        self.sandbox = Sandbox(ctx.run_id, ctx.workdir, policy.image, policy.mounts)
 
     def call(self, name: str, args: dict) -> dict:
         """Runs one tool. Always returns a dict with "ok"; never raises."""
@@ -125,6 +126,39 @@ class ToolExecutor:
         done = self.sandbox.exec(command, 120)
         return done.exit_code, done.output
 
+    def _stage_working_folder(self) -> tuple[int | None, str]:
+        """Builds the commit from the working folder as it is now, not from the index the agent left.
+
+        A file staged before its ignore rule existed (git add -N, to show new files to a checker)
+        would otherwise be committed. The index is read back from the last commit and the working
+        folder is added again, so untracked files go in only when no ignore rule names them.
+        read-tree is used, not reset: reset would also end a merge or cherry-pick in progress.
+        One thing the agent did to the index is kept: a file it took out of the index (git rm
+        --cached) that an ignore rule names stays out, which is how a committed build output is
+        dropped from the repository while the file stays in the working folder.
+        """
+        git = " ".join(shlex.quote(part) for part in GIT_BASE)
+        taken_out = f"/run/.bbtg-taken-out-{uuid.uuid4().hex[:8]}"
+        noted = self.sandbox.exec(
+            f"{git} diff --cached --name-only --diff-filter=D -z -- . ':(exclude).bbtg' > {taken_out}", 120)
+        if noted.exit_code != 0:
+            return noted.exit_code, noted.output
+        code, output = self._git("rev-parse", "-q", "--verify", "HEAD")
+        code, output = self._git("read-tree", "HEAD") if code == 0 else self._git("read-tree", "--empty")
+        if code == 0:
+            code, output = self._git("add", "-A")
+        if code == 0 and self._has_traces_folder():   # the traces go in even when .bbtg is ignored
+            code, output = self._git("add", "-f", "--", ".bbtg")
+        if code == 0:
+            again = self.sandbox.exec(
+                # check-ignore ends with 1 when nothing is ignored; only its own failure (128) counts
+                f"{git} check-ignore --no-index -z --stdin < {taken_out} > {taken_out}.ignored; code=$?; "
+                f"if [ $code -le 1 ]; then xargs -0 -r {git} rm --cached -q --ignore-unmatch -- "
+                f"< {taken_out}.ignored; code=$?; fi; rm -f {taken_out} {taken_out}.ignored; exit $code",
+                120)
+            code, output = again.exit_code, again.output
+        return code, output
+
     def _has_traces_folder(self) -> bool:
         try:
             return stat.S_ISDIR(os.lstat(Path(self.ctx.workdir) / ".bbtg").st_mode)
@@ -145,18 +179,24 @@ class ToolExecutor:
         if not self.records.publish(self.ctx.workdir):
             return {"ok": False, "error": "could not place the run records under .bbtg/ "
                                           "(is .bbtg a symbolic link?)"}
-        code, output = self._git("add", "-A")
-        if code == 0 and self._has_traces_folder():   # the traces go in even when .bbtg is ignored
-            code, output = self._git("add", "-f", "--", ".bbtg")
+        code, output = self._stage_working_folder()
         if code != 0:
             return {"ok": True, "committed": False, "verified": verified,
                     "error": f"git add failed: {output.strip()[-500:]}"}
         code, output = self._git("commit", "-m", args["message"])
         if code != 0:
             return {"ok": True, "committed": False, "verified": verified,
-                    "error": f"git commit failed: {output.strip()[-500:]}"}
+                    "error": f"git commit failed: {output.strip()[-500:]} "
+                             "(the commit is built from the working folder and the ignore rules; "
+                             "what was staged with git add is not used)"}
         _, sha = self._git("rev-parse", "HEAD")
-        return {"ok": True, "committed": True, "commit": sha.strip(), "verified": verified}
+        # Told back so that the agent sees what went in: a commit can hold the run's traces only,
+        # when an ignore rule names everything else it meant to commit.
+        _, listed = self._git("show", "--name-only", "--format=", "HEAD")
+        files = [line for line in listed.splitlines() if line.strip()]
+        return {"ok": True, "committed": True, "commit": sha.strip(), "verified": verified,
+                "files": files[:COMMIT_FILES_SHOWN], "file_count": len(files),
+                "files_outside_traces": sum(1 for path in files if not path.startswith(".bbtg/"))}
 
     # --- irreversible actions and notifications ----------------------------------
 
@@ -256,5 +296,6 @@ def _brief(result: dict, limit: int = 2000) -> dict:
 
 def build_executor(ctx: RunContext, agent: AgentRef, runtime, notifier=None) -> ToolExecutor:
     policy = load_policy(ctx.policy_path)
+    refuse_unsafe_mounts(policy, ctx)   # again here: this is the process that makes the container
     records = RecordStore(ctx.state_dir, ctx.run_id, policy.secret_values())
     return ToolExecutor(ctx, agent, runtime, notifier, records, policy)
