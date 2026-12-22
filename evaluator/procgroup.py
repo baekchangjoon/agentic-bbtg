@@ -66,8 +66,8 @@ def run_group(command: str, cwd: Path, env: dict[str, str], timeout_s: float, ou
                     end_group(process)
                     return GroupResult(None, timed_out=True)
                 # The size is judged only while the shell runs. Members of the group that outlive the
-                # shell may go on writing to the file after this returns; they are not ended here (the
-                # leftover check reports them), and the evaluator only ever reads the file's tail.
+                # shell are listed and ended once the shell has returned (the branch above), and the
+                # evaluator only ever reads the file's tail.
                 if max_output_bytes is not None and os.fstat(output.fileno()).st_size > max_output_bytes:
                     end_group(process)
                     return GroupResult(None, timed_out=False, output_limit_hit=True)
@@ -91,7 +91,7 @@ def _survivors(group_id: int) -> tuple[str, ...]:
         pass
     try:
         table = subprocess.run(["ps", "-ax", "-o", "pid=,pgid=,state=,comm="], capture_output=True, text=True,
-                               stdin=subprocess.DEVNULL, timeout=PS_TIMEOUT_S, check=True).stdout
+                               errors="replace", stdin=subprocess.DEVNULL, timeout=PS_TIMEOUT_S, check=True).stdout
     except (OSError, subprocess.SubprocessError):
         return ("? (process table unreadable)",)
     members = []

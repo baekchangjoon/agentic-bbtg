@@ -37,7 +37,7 @@ def start_container(test_label: str, *labels: str, running: bool = False) -> str
     return f"docker create --pull never {options} {SANDBOX_IMAGE} true >/dev/null"
 
 
-def docker_names(kind: str, label: str) -> list[str]:
+def container_names(label: str) -> list[str]:
     """Names of the containers carrying `label`."""
     return subprocess.run(["docker", "ps", "-a", "--filter", f"label={label}", "--format", "{{.Names}}"],
                           capture_output=True, text=True, check=True).stdout.split()
@@ -114,7 +114,7 @@ def test_req064_marked_docker_leftovers(repo, tmp_path, test_label):
     assert result.code == 0, result.stdout
     leaked = leftovers_of(result.data)
     assert leaked["containers"] == []
-    own = docker_names("container", f"{TEST_LABEL}={test_label}")
+    own = container_names(f"{TEST_LABEL}={test_label}")
     assert any(entry == f"container:{name}" for entry in leaked["unmarked"] for name in own)  # others may be there too
     assert not any("Docker 자원" in problem for problem in result.data["problems"])
 
@@ -200,14 +200,14 @@ def test_one_listing_has_an_overall_time_budget(tmp_path, monkeypatch):
     assert len((tmp_path / "args.log").read_text().splitlines()) < 6
 
 
-def docker_breaking_after_the_command(tmp_path: Path) -> dict:
+def docker_breaking_after_the_command(tmp_path: Path) -> tuple[dict, str]:
     """PATH with a `docker` that lists nothing until the file `broken` exists, then fails."""
     flag = tmp_path / "broken"
     folder = fake_docker(tmp_path, f"[ -e {shlex.quote(str(flag))} ] && {{ echo daemon gone >&2; exit 1; }}; exit 0")
     return {"PATH": f"{folder}:{os.environ['PATH']}"}, f"touch {shlex.quote(str(flag))}"
 
 
-def test_docker_that_breaks_during_the_evaluation_is_not_a_skipped_check(repo, tmp_path):
+def test_req064_docker_that_breaks_during_the_evaluation_is_not_a_skipped_check(repo, tmp_path):
     env, command = docker_breaking_after_the_command(tmp_path)
     result = full(repo, tmp_path, {"runs": [run_with(command)]}, "--repeats", "2", env=env)
     assert result.code == 2, result.stdout
@@ -255,7 +255,7 @@ def kill_if_still_sleeping(pid_file: Path) -> None:
         os.kill(pid, signal.SIGKILL)
 
 
-def test_survivors_of_the_command_group_are_ended_and_make_the_run_unmet(repo, tmp_path):
+def test_req066_survivors_of_the_command_group_are_ended_and_make_the_run_unmet(repo, tmp_path):
     pid_file = repo / "child.pid"
     try:
         result = full(repo, tmp_path, {"runs": [run_with("sleep 600 >/dev/null 2>&1 & echo $! > child.pid")]},
@@ -273,7 +273,7 @@ def test_survivors_of_the_command_group_are_ended_and_make_the_run_unmet(repo, t
         kill_if_still_sleeping(pid_file)
 
 
-def test_background_process_that_is_ended_before_the_command_returns_is_fine(repo, tmp_path):
+def test_req066_background_process_ended_before_the_command_returns_is_fine(repo, tmp_path):
     shell = "sleep 600 & child=$!; kill $child; wait $child; true"
     result = full(repo, tmp_path, {"runs": [run_with(shell)]}, "--repeats", "1")
     assert result.code == 0, result.stdout
@@ -281,7 +281,7 @@ def test_background_process_that_is_ended_before_the_command_returns_is_fine(rep
 
 
 @pytest.mark.docker
-def test_survivor_creating_a_marked_container_after_the_command_returned_is_stopped(repo, tmp_path, test_label):
+def test_req066_survivor_creating_a_marked_container_after_the_command_returned_is_stopped(repo, tmp_path, test_label):
     late = (f"( sleep 3; {start_container(test_label, f'{RUN_LABEL}=$BBTG_EVAL_RUN_ID')} ) >/dev/null 2>&1 &")
     result = full(repo, tmp_path, {"runs": [run_with(late)]}, "--repeats", "1")
     assert result.code == 1, result.stdout
