@@ -8,6 +8,7 @@ from pathlib import Path
 import yaml
 
 ACTION_MODES = ("execute", "notify_only")
+EVALUATION_SCOPES = ("full", "format")
 MODULE_EXPOSURES = ("delegate", "skill_tool", "native_skill", "preload")
 
 
@@ -30,7 +31,9 @@ class Policy:
     limits: Limits
     format_rules: list[str] = field(default_factory=list)
     secret_env_names: list[str] = field(default_factory=list)
-    module_exposure: str = "delegate"
+    module_exposure: str = "native_skill"
+    evaluation_before_commit: str = "full"
+    evaluation_repeats: int = 2
 
     def action_mode(self, kind: str) -> str:
         return self.actions.get(kind, self.actions.get("default", "execute"))
@@ -46,6 +49,8 @@ class Policy:
             f"알림 통로 (notify.channel): {self.notify_channel}",
             f"커밋 전 최종 확인 (final_check.enabled): {self.final_check_enabled}",
             f"호스트 명령 실행 (execution.host_commands): {self.host_commands}",
+            "커밋 전 평가 (evaluation, 이벤트 기반 동작 테스트에만 해당한다): "
+            f"before_commit={self.evaluation_before_commit}, repeats={self.evaluation_repeats}",
             "상한 (limits, 비어 있으면 제한 없음): "
             f"max_cost={self.limits.max_cost}, max_sessions={self.limits.max_sessions}, "
             f"max_delegate_depth={self.limits.max_delegate_depth}, "
@@ -62,9 +67,16 @@ def load_policy(path: Path) -> Policy:
         if mode not in ACTION_MODES:
             raise ValueError(f"actions.{kind} must be one of {ACTION_MODES}, got {mode!r}")
     notify = data.get("notify") or {}
-    exposure = (data.get("agent") or {}).get("module_exposure", "delegate")
+    exposure = (data.get("agent") or {}).get("module_exposure", "native_skill")
     if exposure not in MODULE_EXPOSURES:
         raise ValueError(f"agent.module_exposure must be one of {MODULE_EXPOSURES}, got {exposure!r}")
+    evaluation = data.get("evaluation") or {}
+    before_commit = evaluation.get("before_commit", "full")
+    if before_commit not in EVALUATION_SCOPES:
+        raise ValueError(f"evaluation.before_commit must be one of {EVALUATION_SCOPES}, got {before_commit!r}")
+    repeats = evaluation.get("repeats", 2)
+    if isinstance(repeats, bool) or not isinstance(repeats, int) or repeats < 1:
+        raise ValueError(f"evaluation.repeats must be an integer of at least 1, got {repeats!r}")
     execution = data.get("execution") or {}
     return Policy(
         actions=actions,
@@ -76,5 +88,7 @@ def load_policy(path: Path) -> Policy:
         limits=Limits(**(data.get("limits") or {})),
         format_rules=list(data.get("format_rules") or []),
         module_exposure=exposure,
+        evaluation_before_commit=before_commit,
+        evaluation_repeats=repeats,
         secret_env_names=list((data.get("secrets") or {}).get("env_names") or []),
     )

@@ -14,9 +14,11 @@ Script = Callable[[ToolExecutor, str], str]
 
 
 class FakeRuntime:
-    def __init__(self, scripts: list[Script], notifier=None, costs: list[float] | None = None):
+    def __init__(self, scripts: list[Script], notifier=None, costs: list[float] | None = None,
+                 supports_native_skills: bool = False):
         self.scripts = list(scripts)
         self.notifier = notifier
+        self.supports_native_skills = supports_native_skills
         self.costs = list(costs or [])
         self.specs: list[SessionSpec] = []
         self.messages: list[str] = []

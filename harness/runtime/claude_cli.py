@@ -39,6 +39,7 @@ def _run(argv: list[str], env: dict, cwd: Path, stdin: str, timeout: float | Non
 
 class ClaudeCliRuntime:
     name = "claude"
+    supports_native_skills = True
 
     def __init__(self, model: str | None = None, runner: Runner | None = None):
         self.model = model

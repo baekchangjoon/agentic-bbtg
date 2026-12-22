@@ -46,6 +46,8 @@ def write_policy(project_root: Path, **overrides) -> None:
             data["agent"] = value
         elif key == "notify":
             data["notify"] = value
+        elif key == "evaluation":
+            data["evaluation"] = value
         elif key == "notify_channel":
             data["notify"]["channel"] = value
         elif key == "final_check_enabled":

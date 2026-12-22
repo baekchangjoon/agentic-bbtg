@@ -20,16 +20,65 @@ def expose(project_root, mode):
     return load_policy(project_root / "policy/policy.yaml")
 
 
-def test_default_is_delegate_and_unchanged(make_ctx, project_root):
+def test_req077_default_is_native_skill(make_ctx, project_root, fake_runtime):
+    from harness.entry import run
+
     add_module(project_root, "write-tests", "테스트를 쓴다", "## 목표\nBODY-OF-WRITE-TESTS")
-    policy = load_policy(project_root / "policy/policy.yaml")
+    data = yaml.safe_load((project_root / "policy/policy.yaml").read_text())
+    data.pop("agent", None)
+    (project_root / "policy/policy.yaml").write_text(yaml.safe_dump(data, allow_unicode=True))
+    assert load_policy(project_root / "policy/policy.yaml").module_exposure == "native_skill"
+    assert load_policy(REPO_ROOT / "policy/policy.yaml").module_exposure == "native_skill"
+
+    delegate = expose(project_root, "delegate")
+    message = build_first_message(make_ctx(), delegate, list_modules(project_root))
+    assert "- write-tests: 테스트를 쓴다" in message and "BODY-OF-WRITE-TESTS" not in message
+    assert "load_skill" not in [spec.name for spec in tool_specs(delegate)]
+    assert len(tool_specs(delegate)) == 9
+    assert "load_skill" in [spec.name for spec in tool_specs(expose(project_root, "skill_tool"))]
+    preload = expose(project_root, "preload")
+    assert "BODY-OF-WRITE-TESTS" in build_first_message(make_ctx(), preload, list_modules(project_root))
+
+    write_policy(project_root, agent={"module_exposure": "preload"})
+    runtime = fake_runtime([lambda tools, message: "done"], supports_native_skills=True)
+    record = run(make_ctx(), runtime)
+    assert "BODY-OF-WRITE-TESTS" in runtime.messages[0]
+    assert record["module_exposure"] == {"policy": "preload", "used": "preload"}
+
+
+def test_req078_fallback_without_skill_support(make_ctx, project_root, fake_runtime):
+    from harness.entry import run
+
+    (project_root / "agent/main.md").write_text("# 메인\n\n## 하위 행위 모듈과 위임\nDELEGATE-SECTION\n\n## 역할\n끝\n")
+    (project_root / "agent/context/modules-native-skill.md").write_text("## 스킬과 위임\nNATIVE-SECTION\n")
+
+    runtime = fake_runtime([lambda tools, message: "done"])
     ctx = make_ctx()
-    assert policy.module_exposure == "delegate"
-    message = build_first_message(ctx, policy, list_modules(project_root))
-    assert "# 하위 행위 모듈" in message and "- write-tests: 테스트를 쓴다" in message
-    assert "BODY-OF-WRITE-TESTS" not in message
-    assert "load_skill" not in [spec.name for spec in tool_specs(policy)]
-    assert len(tool_specs(policy)) == 9
+    record = run(ctx, runtime)
+    assert "# 하위 행위 모듈" in runtime.messages[0] and "- sample-module: 시험용 모듈" in runtime.messages[0]
+    assert "DELEGATE-SECTION" in runtime.specs[0].system_prompt
+    assert "## 스킬과 위임" not in runtime.specs[0].system_prompt
+    assert record["module_exposure"] == {"policy": "native_skill", "used": "delegate"}
+    on_disk = json.loads((ctx.state_dir / "runs" / f"{ctx.run_id}.json").read_text())
+    assert on_disk["module_exposure"] == {"policy": "native_skill", "used": "delegate"}
+
+    runtime = fake_runtime([lambda tools, message: "done"], supports_native_skills=True)
+    record = run(make_ctx(), runtime)
+    assert "스킬은 런타임의 스킬 기능으로 주어져 있다" in runtime.messages[0]
+    assert "- sample-module: 시험용 모듈" not in runtime.messages[0]
+    assert "## 스킬과 위임" in runtime.specs[0].system_prompt
+    assert "DELEGATE-SECTION" not in runtime.specs[0].system_prompt
+    assert record["module_exposure"] == {"policy": "native_skill", "used": "native_skill"}
+
+    seen = {}
+
+    def runner(argv, env, cwd, stdin):
+        seen["argv"] = argv
+        return 0, json.dumps({"result": "ok", "is_error": False, "total_cost_usd": 0, "usage": {}})
+
+    ctx = make_ctx()
+    ClaudeCliRuntime(runner=runner).start_session(SessionSpec("S", ctx.workdir, MAIN_AGENT, ctx)).send("m")
+    assert "--plugin-dir" in seen["argv"]
 
 
 def test_unknown_exposure_is_rejected(project_root):

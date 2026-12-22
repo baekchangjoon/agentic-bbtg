@@ -64,6 +64,13 @@ def _main_declaration(agent_dir: Path, exposure: str) -> str:
     return before + variant.read_text(encoding="utf-8").strip() + "\n" + marker + after
 
 
+def effective_exposure(policy_value: str, runtime) -> str:
+    """native_skill needs a runtime with a skill feature of its own; without one, modules are delegated."""
+    if policy_value == "native_skill" and not getattr(runtime, "supports_native_skills", False):
+        return "delegate"
+    return policy_value
+
+
 def build_system_prompt(ctx: RunContext, policy, extra: str = "") -> str:
     """The main agent's declaration, the test definition and any format rules."""
     agent_dir = ctx.project_root / "agent"

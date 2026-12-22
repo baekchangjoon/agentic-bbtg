@@ -612,9 +612,9 @@
 | REQ-073 | 호스트 명령이 평가 도구를 찾음 | tests/harness/test_command.py::test_req073_host_command_finds_evaluator | integration | 🔴 planned |
 | REQ-074 | 호스트 명령 시간 초과 | tests/harness/test_command.py::test_req074_host_timeout_kills_children | integration | 🔴 planned |
 | REQ-075 | 새 선언 전달 | tests/harness/test_entry.py::test_req075_event_declarations_delivered | integration | 🔴 planned |
-| REQ-076 | 평가 정책 | tests/harness/test_policy.py::test_req076_evaluation_policy | integration | 🔴 planned |
-| REQ-077 | 기본값 native_skill | tests/harness/test_exposure.py::test_req077_default_is_native_skill | integration | 🔴 planned |
-| REQ-078 | 스킬 기능 없는 런타임 | tests/harness/test_exposure.py::test_req078_fallback_without_skill_support | integration | 🔴 planned |
+| REQ-076 | 평가 정책 | tests/harness/test_policy.py::test_req076_evaluation_policy | integration | 🟢 green |
+| REQ-077 | 기본값 native_skill | tests/harness/test_exposure.py::test_req077_default_is_native_skill | integration | 🟢 green |
+| REQ-078 | 스킬 기능 없는 런타임 | tests/harness/test_exposure.py::test_req078_fallback_without_skill_support | integration | 🟢 green |
 | REQ-079 | B1 API 호출 배치 | tests/judgement/test_event_contexts.py::test_req079_api_triggered_batch | E2E | 🔴 planned |
 | REQ-080 | B2 compose 메시지 수신 | tests/judgement/test_event_contexts.py::test_req080_message_on_compose | E2E | 🔴 planned |
 | REQ-081 | B3 프로세스 실행 | tests/judgement/test_event_contexts.py::test_req081_process_run | E2E | 🔴 planned |
@@ -634,7 +634,7 @@
 | REQ-095 | 시험 대상 표 | tests/harness/test_event_runner.py::test_req095_targets_come_from_the_table | integration | 🔴 planned |
 | REQ-096 | 기준 커밋으로 파일 고르기 | tests/evaluator/test_output.py::test_req096_base_selects_changed_files | integration | 🔴 planned |
 
-Coverage: 0/48 green (0%) — target 100% (대상: Must 47 + 미연기 Should 1) — 측정만: 1 (REQ-085)
+Coverage: 3/48 green (6%) — target 100% (대상: Must 47 + 미연기 Should 1) — 측정만: 1 (REQ-085)
 
 ## 설계 문서와의 대응
 

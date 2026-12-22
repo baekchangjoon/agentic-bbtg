@@ -1,8 +1,10 @@
 """Starts one run and closes it. Gathers the request and context; decides nothing."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 from harness.limits import read_stop, stop_path, total_usage
-from harness.context import MAIN_AGENT, RunContext, build_first_message, build_system_prompt
+from harness.context import MAIN_AGENT, RunContext, build_first_message, build_system_prompt, effective_exposure
 from harness.modules import list_modules
 from harness.policy import load_policy
 from harness.records import RecordStore, now_iso
@@ -12,12 +14,15 @@ from harness.sandbox import Sandbox
 
 def run(ctx: RunContext, runtime: Runtime) -> dict:
     policy = load_policy(ctx.policy_path)
+    exposure = {"policy": policy.module_exposure, "used": effective_exposure(policy.module_exposure, runtime)}
+    policy = replace(policy, module_exposure=exposure["used"])
     records = RecordStore(ctx.state_dir, ctx.run_id, policy.secret_values())
     started_at = now_iso()
     final_text, error, usage = "", None, None
     # Written now so that a commit made during the run carries the request as a trace.
     records.write_run({"request": ctx.request, "trigger": ctx.trigger, "runtime": ctx.runtime_name,
-                       "started_at": started_at, "ended_at": None, "stop_reason": "in_progress"})
+                       "started_at": started_at, "ended_at": None, "stop_reason": "in_progress",
+                       "module_exposure": exposure})
     records.append_session(MAIN_AGENT, "main", None)
     try:
         spec = SessionSpec(build_system_prompt(ctx, policy), ctx.workdir, MAIN_AGENT, ctx)
@@ -42,6 +47,7 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
         "started_at": started_at,
         "ended_at": now_iso(),
         "stop_reason": stop_reason,
+        "module_exposure": exposure,
         "usage": total_usage(records.read_all()),
         "final_text": final_text,
         "error": error,

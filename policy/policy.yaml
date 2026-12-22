@@ -13,12 +13,20 @@ notify:
   options: {}
 
 # 하위 행위 모듈의 선언을 에이전트에게 주는 방식.
-#   delegate     이름과 요약을 알려 주고, 본문은 delegate 도구로 받는다 (기본)
+#   delegate     이름과 요약을 알려 주고, 본문은 delegate 도구로 받는다
 #   skill_tool   이름과 설명을 알려 주고, 본문은 load_skill 도구로 받는다
-#   native_skill 런타임의 스킬 기능으로 준다
+#   native_skill 런타임의 스킬 기능으로 준다 (기본). 스킬 기능이 없는 런타임에서는 delegate로 주고,
+#                그 사실을 실행 기록(module_exposure)에 남긴다
 #   preload      본문을 처음부터 모두 준다
 agent:
-  module_exposure: delegate
+  module_exposure: native_skill
+
+# 커밋 전 평가. 이벤트 기반 동작 테스트에만 해당한다.
+#   before_commit  full(전체 평가) 또는 format(형식만)
+#   repeats        평가를 반복하는 횟수 (1 이상의 정수)
+evaluation:
+  before_commit: full
+  repeats: 2
 
 # 커밋 전 최종 확인. 켜면 커밋 전에 확인용 명령을 한 번 더 돌린다.
 final_check:

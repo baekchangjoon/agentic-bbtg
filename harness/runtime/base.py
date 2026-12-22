@@ -43,4 +43,6 @@ class Session(Protocol):
 
 
 class Runtime(Protocol):
+    supports_native_skills: bool
+
     def start_session(self, spec: SessionSpec) -> Session: ...
