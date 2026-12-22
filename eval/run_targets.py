@@ -62,8 +62,22 @@ def run_target(name: str, iteration: int, start_from: int | None = None) -> dict
         shutil.rmtree(folder)
     workdir = folder / "repo"
     folder.mkdir(parents=True)
-    subprocess.run([*SAFE_GIT, "clone", "-q", str(baseline), str(workdir)], check=True)
-    subprocess.run([*SAFE_GIT, "-C", str(workdir), "remote", "remove", "origin"], check=True)
+    if start_from is None:
+        subprocess.run([*SAFE_GIT, "clone", "-q", str(baseline), str(workdir)], check=True)
+        subprocess.run([*SAFE_GIT, "-C", str(workdir), "remote", "remove", "origin"], check=True)
+    else:
+        # The earlier run's repository was written by an agent: it is cloned inside a container
+        # without a network, never by git on the host. The history is kept; it is one of the traces.
+        workdir.mkdir()
+        cloned = subprocess.run(
+            ["docker", "run", "--rm", "--network", "none", "--label", "bbtg-eval-clone=1",
+             "-e", "GIT_NO_LAZY_FETCH=1", "-v", f"{baseline.resolve()}:/src:ro", "-v", f"{workdir}:/out",
+             "bbtg-sandbox:local", "bash", "-c",
+             "git -c safe.directory='*' -c core.hooksPath=/dev/null clone -q --no-hardlinks /src /out"
+             " && git -C /out -c safe.directory='*' remote remove origin"],
+            capture_output=True, text=True, timeout=300)
+        if cloned.returncode != 0:
+            raise RuntimeError(f"could not clone run #{start_from}: {cloned.stderr.strip()[-300:]}")
     shutil.rmtree(workdir / ".codegraph", ignore_errors=True)
     with (workdir / ".git/info/exclude").open("a") as handle:
         handle.write(".codegraph/\n")
