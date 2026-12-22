@@ -217,6 +217,51 @@ def test_req061_abstract_bases_and_factories_are_checked_by_class(tmp_path):
     assert factory.data["runs"][0]["missing_tests"] == []
 
 
+CHANGED_ABSTRACT = """
+    package com.example;
+
+    import org.junit.jupiter.api.Tag;
+    import org.junit.jupiter.api.Test;
+
+    @Tag("event-api")
+    abstract class ChangedIT {
+        @Test
+        void important() {}
+    }
+"""
+CHANGED_INTERFACE = """
+    package com.example;
+
+    import org.junit.jupiter.api.Tag;
+    import org.junit.jupiter.api.Test;
+
+    @Tag("event-api")
+    interface ChangedIfIT {
+        @Test
+        default void important() {}
+    }
+"""
+
+
+@pytest.mark.parametrize("name, source", [("ChangedIT", CHANGED_ABSTRACT), ("ChangedIfIT", CHANGED_INTERFACE)],
+                         ids=["abstract-class", "interface"])
+def test_req061_abstract_types_need_an_executed_class(repo, tmp_path, name, source):
+    java(repo, f"src/test/java/com/example/{name}.java", source)
+    # Nothing in the selection extends it and no reported class holds its tests: JUnit never ran them.
+    unrun = full(repo, tmp_path, {"runs": [run()]}, "--repeats", "1")
+    assert unrun.code == 1, unrun.stdout
+    assert unrun.data["runs"][0]["missing_classes"] == [f"com.example.{name}"]
+    assert any(f"com.example.{name}" in problem for problem in unrun.data["problems"])
+
+    # A subclass outside the selection ran them: its cases carry every test method name of the type.
+    elsewhere = run()
+    elsewhere["reports"]["target/surefire-reports/TEST-com.example.ElsewhereIT.xml"] = [
+        ["com.example.ElsewhereIT", "important()", "passed"]]
+    carried = full(repo, tmp_path, {"runs": [elsewhere]}, "--repeats", "1")
+    assert carried.code == 0, carried.stdout
+    assert carried.data["runs"][0]["missing_classes"] == []
+
+
 def test_req062_not_evaluated(repo, tmp_path):
     no_reports = full(repo, tmp_path, {"runs": [{"exit_code": 0}]}, "--repeats", "1")
     assert no_reports.code == 2, no_reports.stdout
@@ -469,13 +514,18 @@ def test_abbreviated_options_are_refused(repo, tmp_path):
     assert result.data["verdict"] == "not_evaluated"
 
 
-def test_link_planted_by_a_run_is_refused_before_the_next(repo, tmp_path):
+@pytest.mark.parametrize("planted", [".bbtg-eval/output", ".bbtg-eval/coverage"])
+def test_link_planted_by_a_run_is_refused_before_the_next(repo, tmp_path, planted):
     outside = tmp_path / "outside"
     outside.mkdir()
-    plan = {"runs": [run(symlink={".bbtg-eval/output": str(outside)}), run()]}
-    result = full(repo, tmp_path, plan, "--repeats", "2")
+    rules = (rules_dir(tmp_path, **dict.fromkeys(("out_of_process", "db_compare", "parallel_on", "event_declared",
+                                                  "no_in_process_boot", "no_fixed_wait", "no_unexplained_skip"),
+                                                 "off"))
+             if planted.endswith("coverage") else None)
+    plan = {"runs": [run(symlink={planted: str(outside)}), run()]}
+    result = full(repo, tmp_path, plan, "--repeats", "2", rules=rules)
     assert result.code == 2, result.stdout
-    assert any(".bbtg-eval/output" in problem for problem in result.data["problems"]), result.data["problems"]
+    assert any(planted in problem for problem in result.data["problems"]), result.data["problems"]
     assert list(outside.iterdir()) == []
     assert run_count(tmp_path) == 1
 

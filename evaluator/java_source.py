@@ -100,6 +100,8 @@ class TypeDecl:
     """The tree-sitter node type: class_declaration, interface_declaration, enum_declaration, ..."""
     is_abstract: bool
     """Declared with the `abstract` modifier."""
+    interfaces: list[str]
+    """Names after `implements` (an interface: after `extends`) as written, type arguments dropped."""
 
 
 @dataclass(frozen=True)
@@ -384,6 +386,7 @@ def _collect_types(top: Node, package: str, types: list[TypeDecl], code: bytes, 
             methods=[_method(member, code, resolver) for member in method_nodes],
             kind=node.type,
             is_abstract=_has_modifier(node, "abstract"),
+            interfaces=_interfaces(node),
         ))
         pending.extend((member, binary_name, depth + 1) for member in reversed(members) if member.type in TYPE_DECLARATIONS)
     return names_length, methods_count
@@ -400,6 +403,16 @@ def _members(node: Node) -> list[Node]:
         else:
             members.append(child)
     return members
+
+
+def _interfaces(node: Node) -> list[str]:
+    clause = next((child for child in node.children if child.type in ("super_interfaces", "extends_interfaces")),
+                  None)
+    type_list = next((child for child in clause.named_children if child.type == "type_list"), None) if clause else None
+    if type_list is None:
+        return []
+    return [_text(item.named_children[0] if item.type == "generic_type" and item.named_children else item)
+            for item in type_list.named_children]
 
 
 def _superclass(node: Node) -> str | None:

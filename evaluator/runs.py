@@ -95,27 +95,57 @@ class _Targets:
     classes: set[str]
     """Every type of the selected test files: their report cases are the evaluated ones."""
     expected_classes: set[str]
-    """Concrete classes that run tests (their own or an abstract parent's): each must be in the report."""
+    """Concrete classes that run tests (their own or an inherited type's): each must be in the report."""
     expected_tests: set[str]
     """`<binary name>#<method>` of each @Test, @ParameterizedTest or @RepeatedTest method of a concrete
     class: each must be in the report. Abstract classes and interfaces report their methods under the
     concrete subclass, and @TestFactory / @TestTemplate cases carry other names: those are checked by
     class only."""
+    uncarried: dict[str, set[str]]
+    """Abstract classes and interfaces with test methods that no selected concrete class extends or
+    implements, by binary name, with their test method names: each run's report must hold all those
+    names under one class, or nothing ran them."""
 
 
 def _targets(selection: Selection) -> _Targets:
     declarations = [declaration for java in selection.tests for declaration in java.types]
     with_tests = {declaration.name for declaration in declarations
                   if any(method.is_test for method in declaration.methods)}
+    parents: dict[str, set[str]] = {}
+    for declaration in declarations:
+        written = [declaration.superclass, *declaration.interfaces] if declaration.superclass else declaration.interfaces
+        parents.setdefault(declaration.name, set()).update(name.rsplit(".", 1)[-1] for name in written)
     concrete = [declaration for declaration in declarations
                 if declaration.kind in CONCRETE_KINDS and not declaration.is_abstract]
-    expected_classes = {declaration.binary_name for declaration in concrete
-                        if declaration.name in with_tests
-                        or (declaration.superclass or "").rsplit(".", 1)[-1] in with_tests}
+    concrete_ids = {id(declaration) for declaration in concrete}
+    carried: set[str] = set()
+    expected_classes = set()
+    for declaration in concrete:
+        ancestors = _ancestors(declaration.name, parents)
+        carried |= ancestors
+        if declaration.name in with_tests or ancestors & with_tests:
+            expected_classes.add(declaration.binary_name)
     expected_tests = {f"{declaration.binary_name}#{method.name}" for declaration in concrete
                       for method in declaration.methods
                       if method.is_test and METHOD_MARKERS.intersection(method.annotations)}
-    return _Targets({declaration.binary_name for declaration in declarations}, expected_classes, expected_tests)
+    uncarried = {declaration.binary_name: {method.name for method in declaration.methods if method.is_test}
+                 for declaration in declarations
+                 if id(declaration) not in concrete_ids and declaration.name in with_tests
+                 and declaration.name not in carried}
+    return _Targets({declaration.binary_name for declaration in declarations}, expected_classes, expected_tests,
+                    uncarried)
+
+
+def _ancestors(name: str, parents: dict[str, set[str]]) -> set[str]:
+    """Simple names of the selected types `name` extends or implements, directly or through others."""
+    found: set[str] = set()
+    pending = list(parents.get(name, ()))
+    while pending:
+        parent = pending.pop()
+        if parent not in found:
+            found.add(parent)
+            pending.extend(parents.get(parent, ()))
+    return found
 
 
 def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faults: dict[str, str],
@@ -134,7 +164,8 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
         environment.update(faults)
     record = {"index": index, "kind": kind, "run_id": run_id, "exit_code": None, "timed_out": False,
               "tests": 0, "skipped": 0, "failed": [], "failed_outside": [], "missing_classes": [],
-              "missing_tests": [], "coverage_dir": "", "log": (OUTPUT_FOLDER / f"{run_id}.log").as_posix(),
+              "not_carried": [], "missing_tests": [], "coverage_dir": "",
+              "log": (OUTPUT_FOLDER / f"{run_id}.log").as_posix(),
               "reports": 0, "unreadable_reports": [], "output_tail": ""}
     if run_coverage is not None:
         environment[COVERAGE_VARIABLE] = str(run_coverage)
@@ -163,9 +194,15 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
     executed = {name for name in target_names if statuses[name] != "skipped"}
     failed = {name for name, status in statuses.items() if status in ("failed", "error")}
     present_classes = {case.class_name for case in cases}
+    methods_by_class: dict[str, set[str]] = {}
+    for case in cases:
+        methods_by_class.setdefault(case.class_name, set()).add(case.method)
+    not_carried = sorted(name for name, methods in targets.uncarried.items()
+                         if not any(methods <= reported for reported in methods_by_class.values()))
     record.update(tests=len(target_names), skipped=len(target_names - executed),
                   failed=sorted(failed & target_names), failed_outside=sorted(failed - target_names),
-                  missing_classes=sorted(targets.expected_classes - present_classes),
+                  missing_classes=sorted((targets.expected_classes - present_classes) | set(not_carried)),
+                  not_carried=not_carried,
                   missing_tests=sorted(targets.expected_tests - set(statuses)))
     if not executed:
         not_evaluated.append(f"{label}: 평가 대상인 테스트 가운데 실행된 것이 0개다 "
@@ -186,8 +223,12 @@ def _unmet(label: str, kind: str, record: dict, outcome, timeout_s: float) -> li
     if record["failed_outside"]:
         unmet.append(f"{label}: 실패한 평가 대상 밖의 테스트 {len(record['failed_outside'])}개: "
                      f"{_names(record['failed_outside'])}")
-    if record["missing_classes"] and record["tests"]:
-        unmet.append(f"{label}: 결과 보고서에 없는 평가 대상 클래스: {_names(record['missing_classes'])}")
+    missing_concrete = sorted(set(record["missing_classes"]) - set(record["not_carried"]))
+    if missing_concrete and record["tests"]:
+        unmet.append(f"{label}: 결과 보고서에 없는 평가 대상 클래스: {_names(missing_concrete)}")
+    if record["not_carried"] and record["tests"]:
+        unmet.append(f"{label}: 실행된 어느 클래스도 이 추상 클래스나 인터페이스의 테스트를 싣지 않았다: "
+                     f"{_names(record['not_carried'])}")
     if record["missing_tests"] and record["tests"]:
         unmet.append(f"{label}: 결과 보고서에 없는 평가 대상 테스트 메서드: {_names(record['missing_tests'])}")
     return unmet
