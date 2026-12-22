@@ -269,6 +269,42 @@ def test_reading_a_source_is_linear(tmp_path, source):
     assert time.monotonic() - started < 2
 
 
+def chain(parts: int, root: str = "a") -> str:
+    return root + ".x" * (parts - 1)
+
+
+def test_many_long_qualified_names_are_read_quickly(tmp_path):
+    from evaluator.structure.out_of_process import product_uses
+
+    lines = [f"    Object v{index} = {chain(900, root=f'r{index}')};" for index in range(500)]
+    source = "class A {\n" + "\n".join(lines) + "\n    Object hit = com.x.Foo.create();\n}\n"
+    started = time.monotonic()
+    parsed = parse_java(java(tmp_path, "A.java", source), tmp_path)
+    uses = product_uses(parsed, {"com.x.Foo"}, {"com.x": {"Foo"}})
+    assert time.monotonic() - started < 5
+    assert uses == {"com.x.Foo": 502}
+    assert parsed.unread_reason is None
+
+
+def test_very_deep_qualified_names_and_nesting_do_not_crash(tmp_path):
+    nested = "class A {" + "".join(f" class N{index} {{" for index in range(1500)) + " }" * 1501
+    source = f"{nested}\nclass B {{ Object b = {chain(5000)}; Object c = new com.x.Foo(); }}\n"
+    parsed = parse_java(java(tmp_path, "A.java", source), tmp_path)
+    assert parsed.qualified_names["com.x.Foo"] == 2
+    assert chain(5000) in parsed.qualified_names
+    assert len(parsed.types) == 1502
+
+
+def test_oversized_source_is_not_evaluated(tmp_path):
+    java(tmp_path, "src/test/java/BigIT.java",
+         "class BigIT { @org.junit.jupiter.api.Test void a() {} }\n" + "// filler\n" * 300_000)
+    result = run_eval(tmp_path, "format", "--files", "src/test/java/BigIT.java",
+                      "--rules", str(rules_dir(tmp_path, coverage_per_test="off")))
+    assert result.code == 2, result.stdout
+    assert any("BigIT.java" in problem and "2MB" in problem for problem in result.data["problems"])
+    assert "Traceback" not in result.stdout + result.stderr
+
+
 def test_unicode_escapes_inside_literals_and_comments_are_not_a_reason(tmp_path):
     source = 'class A { String s = "caf\\u00e9 \\\\u0022"; char c = \'\\u0041\'; /* \\u00e9 */ // \\u00e9\n}'
     assert parse_java(java(tmp_path, "A.java", source), tmp_path).unread_reason is None

@@ -6,14 +6,20 @@ run), then their `systemPropertyVariables`, (3) the module's `junit-platform.pro
 module: `systemProperty` calls of its build file, then the properties file (a `-D` on the Gradle
 command line does not reach the test JVM). Anything not understood counts as not enabled.
 
-Maven inheritance: `configurationParameters` is one text parameter, so the nearest element replaces
-the whole text (a child POM over its parents, a plugin's own `configuration` over its pluginManagement
-entry); `systemPropertyVariables` merge key by key. When both Surefire and Failsafe are declared in
-the POM chain, each must be enabled on its own.
+Maven inheritance: Maven merges parent into child per section first, then puts pluginManagement under
+the plugin's own configuration. So the candidates are every `build/plugins` entry, nearest POM first,
+then every `build/pluginManagement` entry, nearest POM first. `configurationParameters` is one text
+parameter: the first candidate that has the element gives the whole text (an empty element means
+nothing is set, so not enabled). `systemPropertyVariables` merge key by key in the same order. An entry
+with `<inherited>false</inherited>` in a parent POM is not inherited. `combine.self` or
+`combine.children` attributes, or two `configurationParameters` elements in one configuration, make the
+POM settings unknown (not enabled). Surefire always runs; Failsafe runs only when some POM lists it
+under `build/plugins`. Each plugin that runs must be enabled on its own.
 
 Read as "on" although they may not take effect: a `systemProperty` call inside a Groovy slashy string
 (`/.../`, `$/.../$`), inside a branch that never runs, or on another test task. Not read at all:
-`.mvn/maven.config`, `.mvn/jvm.config` and Surefire's `argLine`.
+settings inside `<executions><execution><configuration>`, `.mvn/maven.config`, `.mvn/jvm.config` and
+Surefire's `argLine`.
 """
 from __future__ import annotations
 
@@ -49,9 +55,11 @@ CLASSES_MODE = "junit.jupiter.execution.parallel.mode.classes.default"
 KEYS = (ENABLED, MODE, CLASSES_MODE)
 UNKNOWN = "<알 수 없음>"
 """A value the rule cannot know (a `${...}` placeholder); never "true" or "concurrent"."""
-TEST_PLUGINS = ("maven-surefire-plugin", "maven-failsafe-plugin")
+SUREFIRE = "maven-surefire-plugin"
+TEST_PLUGINS = (SUREFIRE, "maven-failsafe-plugin")
+SECTIONS = ("plugins", "pluginManagement")
 PLUGIN_PATHS = (("build", "plugins", "plugin"), ("build", "pluginManagement", "plugins", "plugin"))
-"""Plugin's own settings first, then pluginManagement; `profiles` are never read."""
+"""The paths of SECTIONS; `profiles` are never read."""
 GRADLE_TOKEN = re.compile(
     r'"""[\s\S]*?(?:"""|\Z)'
     r"|'''[\s\S]*?(?:'''|\Z)"
@@ -113,23 +121,35 @@ def effective_settings(root: Path, module: Path, command: str | None) -> list[tu
     if os.path.lexists(module / POM):
         poms = [_pom_plugins(root, folder / POM) for folder in _folders_up(root, module)
                 if os.path.lexists(folder / POM)]
-        declared = [artifact for artifact in TEST_PLUGINS if any(artifact in pom for pom in poms)]
-        if not declared:
-            return [("", _first_of([command_settings(command), properties]))]
         runners = []
-        for artifact in declared:
-            entries = [pom[artifact] for pom in poms if artifact in pom]
-            parameters = next((entry.parameters for entry in entries if entry.parameters is not None), {})
-            variables: dict[str, str] = {}
-            for entry in entries:
-                for key, value in entry.variables.items():
-                    variables.setdefault(key, value)
-            runners.append((artifact, _first_of([_known(parameters), command_settings(command), _known(variables),
-                                                 properties])))
+        for artifact in TEST_PLUGINS:
+            candidates = [entry for section in SECTIONS for index, pom in enumerate(poms)
+                          for entry in pom.get(artifact, [])
+                          if entry.section == section and (index == 0 or entry.inherited)]
+            if artifact != SUREFIRE and not any(entry.section == SECTIONS[0] for entry in candidates):
+                continue
+            runners.append((artifact, _first_of([_pom_level(candidates), command_settings(command),
+                                                 _variables(candidates), properties])))
         return runners
     gradle = [gradle_settings(_read(root, module / name, MAX_TEXT_SETTINGS_BYTES).decode("utf-8", errors="replace"))
               for name in GRADLE_FILES if os.path.lexists(module / name)]
     return [("", _first_of([*gradle, properties]))]
+
+
+def _pom_level(candidates: list[PluginEntry]) -> dict[str, str]:
+    """The `configurationParameters` text of the first candidate that has one; every key UNKNOWN when a
+    candidate holds something the rule does not follow."""
+    if any(entry.doubtful for entry in candidates):
+        return dict.fromkeys(KEYS, UNKNOWN)
+    return _known(next((entry.parameters for entry in candidates if entry.parameters is not None), {}))
+
+
+def _variables(candidates: list[PluginEntry]) -> dict[str, str]:
+    variables: dict[str, str] = {}
+    for entry in candidates:
+        for key, value in entry.variables.items():
+            variables.setdefault(key, value)
+    return _known(variables)
 
 
 def _first_of(sources: list[dict[str, str]]) -> dict[str, str]:
@@ -160,48 +180,53 @@ def _read(root: Path, path: Path, limit: int) -> bytes:
 
 @dataclass(frozen=True)
 class PluginEntry:
-    """What one POM says for one test plugin."""
+    """One Surefire or Failsafe entry of a POM."""
+    section: str
+    """"plugins" or "pluginManagement"."""
     parameters: dict[str, str] | None
-    """The JUnit keys of its `configurationParameters`; None when the POM has no such element for it."""
+    """The JUnit keys of its `configurationParameters`; None when the entry has no such element."""
     variables: dict[str, str]
+    inherited: bool
+    """False when the entry says `<inherited>false</inherited>`."""
+    doubtful: bool
+    """Holds `combine.self`/`combine.children` or two `configurationParameters` elements."""
 
 
-def _pom_plugins(root: Path, path: Path) -> dict[str, PluginEntry]:
+def _pom_plugins(root: Path, path: Path) -> dict[str, list[PluginEntry]]:
     label = path.relative_to(root).as_posix()
     return pom_settings(_read(root, path, MAX_SETTINGS_BYTES), label)
 
 
-def pom_settings(content: bytes, label: str) -> dict[str, PluginEntry]:
-    """The Surefire and Failsafe plugins the POM declares (in `build/plugins` or `build/pluginManagement`).
-
-    The plugin's own `configuration` comes before its pluginManagement entry: its `configurationParameters`
-    element replaces the other whole, its `systemPropertyVariables` win key by key.
-    """
+def pom_settings(content: bytes, label: str) -> dict[str, list[PluginEntry]]:
+    """The Surefire and Failsafe entries of the POM's `build/plugins` and `build/pluginManagement`."""
     _refuse_doctype(content, label)
     try:
         document = ElementTree.fromstring(content)
     except ElementTree.ParseError as error:
         raise ToolError(f"XML로 읽을 수 없다: {label}: {error}") from error
-    parameters: dict[str, dict[str, str] | None] = {}
-    variables: dict[str, dict[str, str]] = {}
-    for plugin_path in PLUGIN_PATHS:
+    entries: dict[str, list[PluginEntry]] = {}
+    for section, plugin_path in zip(SECTIONS, PLUGIN_PATHS):
         for plugin in _children_at(document, plugin_path):
             artifact = _child_text(plugin, "artifactId")
-            if artifact not in TEST_PLUGINS:
-                continue
-            parameters.setdefault(artifact, None)
-            artifact_variables = variables.setdefault(artifact, {})
-            configuration = _child(plugin, "configuration")
-            if configuration is None:
-                continue
-            elements = _children_at(configuration, ("properties", "configurationParameters"))
-            if elements and parameters[artifact] is None:
-                parameters[artifact] = java_properties(elements[0].text or "")
-            for element in _children_at(configuration, ("systemPropertyVariables",)):
-                for variable in element:
-                    if _local_name(variable.tag) in KEYS:
-                        artifact_variables.setdefault(_local_name(variable.tag), (variable.text or "").strip())
-    return {artifact: PluginEntry(parameters[artifact], variables[artifact]) for artifact in parameters}
+            if artifact in TEST_PLUGINS:
+                entries.setdefault(artifact, []).append(_plugin_entry(section, plugin))
+    return entries
+
+
+def _plugin_entry(section: str, plugin: ElementTree.Element) -> PluginEntry:
+    inherited = _child_text(plugin, "inherited").lower() != "false"
+    configuration = _child(plugin, "configuration")
+    if configuration is None:
+        return PluginEntry(section, None, {}, inherited, doubtful=False)
+    combined = any(attribute.startswith("combine.") for element in configuration.iter() for attribute in element.attrib)
+    elements = _children_at(configuration, ("properties", "configurationParameters"))
+    variables: dict[str, str] = {}
+    for element in _children_at(configuration, ("systemPropertyVariables",)):
+        for variable in element:
+            if _local_name(variable.tag) in KEYS:
+                variables.setdefault(_local_name(variable.tag), (variable.text or "").strip())
+    return PluginEntry(section, java_properties(elements[0].text or "") if elements else None, variables, inherited,
+                       doubtful=combined or len(elements) > 1)
 
 
 def _refuse_doctype(content: bytes, label: str) -> None:

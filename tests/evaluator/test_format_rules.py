@@ -762,6 +762,25 @@ POM_CHAIN_CASES = {
         None, module_pom(plugin(SUREFIRE, PARAMETERS_ON) + plugin(FAILSAFE)), True),
     "surefire-and-failsafe-both-on": (
         None, module_pom(plugin(SUREFIRE, PARAMETERS_ON) + plugin(FAILSAFE, PARAMETERS_ON)), False),
+    "parent-plugins-text-beats-child-management": (
+        module_pom(plugin(SUREFIRE, ENABLED_ONLY)), module_pom(management=plugin(SUREFIRE, PARAMETERS_ON)), True),
+    "failsafe-only-in-parent-management-never-runs": (
+        module_pom(management=plugin(FAILSAFE)), module_pom(plugin(SUREFIRE, PARAMETERS_ON)), False),
+    "combine-self-override-drops-the-parent-text": (
+        module_pom(plugin(SUREFIRE, PARAMETERS_ON)),
+        module_pom(f'<plugin><artifactId>{SUREFIRE}</artifactId><configuration combine.self="override"/></plugin>'),
+        True),
+    "combine-children-is-not-understood": (
+        None, module_pom(plugin(SUREFIRE, PARAMETERS_ON.replace("<properties>", '<properties combine.children="append">'))),
+        True),
+    "parent-entry-not-inherited": (
+        module_pom(f"<plugin><artifactId>{SUREFIRE}</artifactId><inherited>false</inherited>"
+                   f"<configuration>{PARAMETERS_ON}</configuration></plugin>"),
+        module_pom(), True),
+    "duplicate-configuration-parameters": (
+        None, module_pom(plugin(SUREFIRE, PARAMETERS_ON.replace(
+            "</properties>", f"<configurationParameters>{ENABLED} = false</configurationParameters></properties>"))),
+        True),
 }
 
 

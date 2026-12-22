@@ -108,8 +108,9 @@ def product_uses(java: JavaFile, classes: set[str], by_package: dict[str, set[st
     def used_names(package: str) -> list[str]:
         return [name for name in by_package.get(package, ()) if name in java.identifiers and name not in hidden]
 
+    longest = max((product.count(".") + 1 for product in classes), default=0)
     for item in java.imports:
-        product = _product_prefix(item.name, classes)
+        product = _product_prefix(item.name, classes, longest)
         if product is not None:
             use(product, item.line)
         elif item.is_wildcard and not item.is_static:
@@ -118,19 +119,20 @@ def product_uses(java: JavaFile, classes: set[str], by_package: dict[str, set[st
     for name in used_names(java.package):
         use(f"{java.package}.{name}" if java.package else name, java.identifiers[name])
     for written, line in java.qualified_names.items():
-        product = _product_prefix(written, classes, qualified_only=True)
+        product = _product_prefix(written, classes, longest, qualified_only=True)
         if product is not None:
             use(product, line)
     return uses
 
 
-def _product_prefix(name: str, classes: set[str], qualified_only: bool = False) -> str | None:
-    """The product class that the dotted name is or lies inside of.
+def _product_prefix(name: str, classes: set[str], longest: int, qualified_only: bool = False) -> str | None:
+    """The product class that the dotted name is or lies inside of; `longest` is the most parts a
+    product class name has, so a long chain is not split further.
 
     With `qualified_only`, a class of the default package does not count (`order.id` is a variable).
     """
-    parts = name.split(".")
-    for end in range(2 if qualified_only else 1, len(parts) + 1):
+    parts = name.split(".", longest)
+    for end in range(2 if qualified_only else 1, min(len(parts), longest) + 1):
         candidate = ".".join(parts[:end])
         if candidate in classes:
             return candidate

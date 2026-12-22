@@ -34,6 +34,8 @@ STRUCTURAL_CHARACTERS = frozenset("\n\r\"'\\*/")
 LONE_CARRIAGE_RETURN = re.compile(rb"\r(?!\n)")
 SAME_PACKAGE_SUFFIXES = (".java", ".kt")
 
+MAX_SOURCE_BYTES = 2 * 1024 * 1024
+
 _PARSER = Parser(Language(tree_sitter_java.language()))
 
 
@@ -98,8 +100,8 @@ class JavaFile:
     code: str
     """`text` with comments blanked out; line breaks are kept so line numbers stay."""
     qualified_names: dict[str, int]
-    """Each dotted name in code outside the package and import declarations, written without whitespace
-    and comments, mapped to its first line."""
+    """Each longest dotted name in code outside the package and import declarations, spelled from its
+    identifiers (no whitespace, comments or type annotations), mapped to its first line."""
     line_comments: dict[int, str]
     """Line number of each `//` comment mapped to its text."""
     identifiers: dict[str, int]
@@ -113,9 +115,12 @@ def parse_java(path: Path, root: Path) -> JavaFile:
     if not resolved.is_relative_to(root.resolve()):
         raise SourceError(f"평가할 폴더 밖의 파일이다: {path}")
     try:
-        source = resolved.read_bytes()
+        with resolved.open("rb") as handle:
+            source = handle.read(MAX_SOURCE_BYTES + 1)
     except OSError as error:
         raise SourceError(f"파일을 읽을 수 없다: {path}: {error.strerror}") from error
+    if len(source) > MAX_SOURCE_BYTES:
+        raise SourceError(f"{MAX_SOURCE_BYTES // (1024 * 1024)}MB보다 커서 읽지 않는다: {path}")
     try:
         text = source.decode("utf-8")
     except UnicodeDecodeError as error:
@@ -138,7 +143,7 @@ def parse_java(path: Path, root: Path) -> JavaFile:
     types: list[TypeDecl] = []
     for child in program.named_children:
         if child.type in TYPE_DECLARATIONS:
-            _collect_types(child, package, None, types, code_bytes, resolver)
+            _collect_types(child, package, types, code_bytes, resolver)
     return JavaFile(
         path=resolved.relative_to(root.resolve()).as_posix(),
         package=package,
@@ -149,7 +154,7 @@ def parse_java(path: Path, root: Path) -> JavaFile:
         code=code_bytes.decode("utf-8", errors="replace"),
         line_comments={_line(comment): _text(comment) for comment in comments if comment.type == "line_comment"},
         identifiers=_first_lines(program, IDENTIFIERS, _text),
-        qualified_names=_first_lines(program, QUALIFIED_NAMES, _dotted),
+        qualified_names=_qualified_names(program),
         unread_reason=_unread_reason(program, source),
     )
 
@@ -185,7 +190,8 @@ class _Resolver:
                        for item in imports if not item.is_static and not item.is_wildcard}
         self.wildcards = {item.name for item in imports if not item.is_static and item.is_wildcard}
         self.shadowing = shadowing
-        """Type names declared anywhere in the file, and those of STRICT_NAMES with a file in the same folder."""
+        """Type names declared anywhere in the file, and those of STRICT_NAMES with a file in the same folder.
+        A same-package `Tag`, `Tags` or `Nested` under another source root or module is not seen."""
 
     def is_test_marker(self, annotation: Node) -> bool:
         written = _annotation_text(annotation)
@@ -230,16 +236,64 @@ def _first_lines(program: Node, node_types: frozenset[str], name_of) -> dict[str
 
 def _dotted(node: Node) -> str | None:
     """The dotted name the node spells from its identifiers, skipping annotations and comments;
-    None when a part is something else (`this`, a call)."""
+    None when a part is something else (`this`, a call). Walks down the chain without recursion."""
+    names = _chain_names(node)
+    return names[0][1] if names and names[0][0] == node.id else None
+
+
+def _chain_names(top: Node) -> list[tuple[int, str]]:
+    """The dotted names in one chain of qualified nodes, as (id of the highest node it spans, name).
+
+    Walking down from `top`, a level whose last part is not an identifier (`a.b.this`) ends the names
+    above it; the name below it starts afresh. A bottom that is not an identifier (a call) spells nothing.
+    """
+    names: list[tuple[int, str]] = []
+    parts: list[str] = []
+    highest = top
+    node = top
+    while node.type in QUALIFIED_NAMES:
+        children = [child for child in node.named_children
+                    if child.type not in ANNOTATIONS and child.type not in COMMENTS]
+        if len(children) != 2:
+            return names
+        prefix, last = children
+        if last.type in IDENTIFIERS:
+            if not parts:
+                highest = node
+            parts.append(_text(last))
+        else:
+            parts = []
+        node = prefix
     if node.type in IDENTIFIERS:
-        return _text(node)
-    if node.type not in QUALIFIED_NAMES:
-        return None
-    parts = [_dotted(child) for child in node.named_children
-             if child.type not in ANNOTATIONS and child.type not in COMMENTS]
-    if not parts or None in parts:
-        return None
-    return ".".join(parts)
+        parts.append(_text(node))
+        names.append((highest.id if len(parts) > 1 else node.id, ".".join(reversed(parts))))
+    return names
+
+
+def _qualified_names(program: Node) -> dict[str, int]:
+    """Walks each chain of qualified nodes once from its top (no `Node.parent`, which is not O(1))."""
+    first_lines: dict[str, int] = {}
+    pending = [child for child in program.named_children if child.type not in OUTSIDE_CODE]
+    while pending:
+        node = pending.pop()
+        if node.type not in QUALIFIED_NAMES:
+            pending.extend(node.named_children)
+            continue
+        for _highest, name in _chain_names(node):
+            if "." in name:
+                line = _line(node)
+                first_lines[name] = min(line, first_lines.get(name, line))
+        while node.type in QUALIFIED_NAMES:
+            children = node.named_children
+            prefix = next((child for child in children
+                           if child.type not in ANNOTATIONS and child.type not in COMMENTS), None)
+            pending.extend(child for child in children if child is not prefix and child.type not in IDENTIFIERS)
+            if prefix is None:
+                break
+            node = prefix
+        if node.type not in QUALIFIED_NAMES and node.type not in IDENTIFIERS:
+            pending.append(node)
+    return first_lines
 
 
 def _text(node: Node) -> str:
@@ -260,32 +314,33 @@ def _import(node: Node) -> list[Import]:
                    is_wildcard="asterisk" in child_types, line=_line(node))]
 
 
-def _collect_types(node: Node, package: str, outer: str | None, types: list[TypeDecl], code: bytes,
-                   resolver: _Resolver) -> None:
-    name_node = node.child_by_field_name("name")
-    if name_node is None:
-        return
-    name = _text(name_node)
-    if outer is not None:
-        binary_name = f"{outer}${name}"
-    else:
-        binary_name = f"{package}.{name}" if package else name
-    annotations = _annotations(node)
-    members = _members(node)
-    types.append(TypeDecl(
-        name=name,
-        binary_name=binary_name,
-        line=_line(name_node),
-        first_line=_line(node),
-        superclass=_superclass(node),
-        tags=_tags(annotations, resolver),
-        nested=any(resolver.is_junit(annotation, NESTED) for annotation in annotations),
-        methods=[_method(member, code, resolver) for member in members
-                 if member.type == "method_declaration" and member.child_by_field_name("name") is not None],
-    ))
-    for member in members:
-        if member.type in TYPE_DECLARATIONS:
-            _collect_types(member, package, binary_name, types, code, resolver)
+def _collect_types(top: Node, package: str, types: list[TypeDecl], code: bytes, resolver: _Resolver) -> None:
+    """The type and the types nested in it, in source order, without recursion."""
+    pending: list[tuple[Node, str | None]] = [(top, None)]
+    while pending:
+        node, outer = pending.pop()
+        name_node = node.child_by_field_name("name")
+        if name_node is None:
+            continue
+        name = _text(name_node)
+        if outer is not None:
+            binary_name = f"{outer}${name}"
+        else:
+            binary_name = f"{package}.{name}" if package else name
+        annotations = _annotations(node)
+        members = _members(node)
+        types.append(TypeDecl(
+            name=name,
+            binary_name=binary_name,
+            line=_line(name_node),
+            first_line=_line(node),
+            superclass=_superclass(node),
+            tags=_tags(annotations, resolver),
+            nested=any(resolver.is_junit(annotation, NESTED) for annotation in annotations),
+            methods=[_method(member, code, resolver) for member in members
+                     if member.type == "method_declaration" and member.child_by_field_name("name") is not None],
+        ))
+        pending.extend((member, binary_name) for member in reversed(members) if member.type in TYPE_DECLARATIONS)
 
 
 def _members(node: Node) -> list[Node]:
