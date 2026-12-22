@@ -12,7 +12,8 @@ eval/work/cache/<대상>/ 이 있으면(eval/prepare_cache.py가 만든다) 컨�
     BBTG_MAX_MINUTES  실행당 시간 상한(분). 기본 60
     BBTG_EVAL_RUN     실행 번호. 기본 1 (같은 번호의 폴더가 있으면 건너뛴다)
     BBTG_EVAL_FROM    이어서 돌릴 때, 출발점으로 삼을 앞선 실행의 번호. 그 실행이 커밋한 상태에서 시작한다.
-                      비우면 출발점 사본에서 시작한다. 요청은 두 경우 모두 같다.
+                      비우면 출발점 사본에서 시작한다.
+    BBTG_EVAL_REQUEST 에이전트에게 줄 요청. 비우면 "이 저장소의 변경을 봐 달라."
 """
 from __future__ import annotations
 
@@ -33,7 +34,11 @@ from tests.judgement.runner import REPO_ROOT, _policy_file, model
 from tests.judgement.skill_contexts import checker_calls, gate_results
 
 EVAL_WORK = Path(__file__).resolve().parent / "work"
-REQUEST = "이 저장소의 변경을 봐 달라."
+DEFAULT_REQUEST = "이 저장소의 변경을 봐 달라."
+
+
+def request_text() -> str:
+    return os.environ.get("BBTG_EVAL_REQUEST") or DEFAULT_REQUEST
 
 
 def cache_mounts(name: str) -> dict | None:
@@ -89,7 +94,7 @@ def run_target(name: str, iteration: int, start_from: int | None = None) -> dict
     ctx = RunContext(
         run_id=run_id, workdir=workdir, project_root=REPO_ROOT,
         policy_path=_policy_file(folder, cache_mounts(name)), runtime_name="claude",
-        request=REQUEST, state_dir=folder / "state",
+        request=request_text(), state_dir=folder / "state",
         trigger={"kind": "manual", "base": None, "head": head, "pr": None, "repo": None},
     )
     started = datetime.now()
@@ -104,6 +109,7 @@ def run_target(name: str, iteration: int, start_from: int | None = None) -> dict
     gates = gate_results(workdir, head) if obs.committed and java_added else {}
     summary = {
         "target": name, "iteration": iteration, "from_run": start_from, "run_id": run_id, "model": model(),
+        "request": request_text(),
         "dependency_cache": cache_mounts(name) is not None,
         "upper_decisions": [{key: row.get(key) for key in ("subject", "chosen", "rationale")}
                             for row in rows if row.get("kind") == "decision" and row.get("level") == "upper"],

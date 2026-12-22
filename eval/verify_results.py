@@ -1,6 +1,9 @@
 """만들어진 테스트를 모델 없이 다시 확인한다.
 
 대상마다 에이전트가 커밋한 결과를 새로 받아, 새 컨테이너에서 에이전트가 알려 준 확인 명령을 돌린다.
+보는 것은 그 대상의 마지막 실행이 남긴 커밋이다(환경 변수 BBTG_EVAL_VERIFY_RUN 으로 실행 번호를 고를 수 있다).
+확인 명령은 실행 기록에서 읽는다. 커밋으로 이어진 마지막 request_commit 의 verify_command 다. 그 실행이
+커밋하지 않았으면 그 실행이 출발한 앞선 실행의 것을 쓴다.
   1. 그대로 두 번 돌린다. 둘 다 통과해야 한다.
   2. 서비스 코드에 결함을 하나씩 넣고 돌린다. 테스트가 실패해야 결함을 잡은 것이다.
 실행마다 컨테이너를 새로 띄운다. 떠 있는 서비스를 다시 쓰는 실행 스크립트가 있어, 한 컨테이너에서
@@ -19,6 +22,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -37,7 +41,7 @@ EXPORT = ("git -c safe.directory=/src -c core.hooksPath=/dev/null -C /src archiv
           " && cd /out && git init -q && git -c user.name=bbtg -c user.email=bbtg@localhost add -A"
           " && git -c user.name=bbtg -c user.email=bbtg@localhost commit -q -m export")
 
-# 대상별: 확인 명령과 넣을 결함. 결함은 (이름, 파일, 원래 글, 바꾼 글)이고 원래 글의 첫 번째 것만 바꾼다.
+# 대상별로 넣을 결함. 결함은 (이름, 파일, 원래 글, 바꾼 글)이고 원래 글의 첫 번째 것만 바꾼다.
 PETCLINIC_DEFECTS = [
         ("숙박일 상한 30을 31로", "src/main/java/org/springframework/samples/petclinic/boarding/ReservationService.java",
          "req.nights() < 1 || req.nights() > 30", "req.nights() < 1 || req.nights() > 31"),
@@ -51,15 +55,15 @@ PETCLINIC_DEFECTS = [
          '"WELCOME10".equals(req.promoCode())', '"WELCOME20".equals(req.promoCode())'),
 ]
 TARGETS = {
-    "error-envelope-service": ("cd /work && ./run-blackbox.sh", [
+    "error-envelope-service": [
         ("없는 항목의 오류 코드 404를 500으로", "src/main/java/io/graphrag/sample/envelope/ItemController.java",
          'new BizException("404", "Item not found: " + id)', 'new BizException("500", "Item not found: " + id)'),
         ("가격에 1을 더함", "src/main/java/io/graphrag/sample/envelope/ItemController.java",
          "return p.amount();", "return p.amount() + 1;"),
         ("상류의 오류 상세를 버림", "src/main/java/io/graphrag/sample/envelope/ItemController.java",
          'p.errorDetail() == null ? "" : p.errorDetail()', '""'),
-    ]),
-    "gateway-service": ("cd /work && ./gradlew test --no-daemon -q", [
+    ],
+    "gateway-service": [
         ("응답 헤더 값 forwarded를 proxied로", "src/main/resources/application.yml",
          "AddResponseHeader=X-Downstream, forwarded", "AddResponseHeader=X-Downstream, proxied"),
         ("경로 조건을 한 단계까지만 (/** 를 /* 로)", "src/main/resources/application.yml",
@@ -67,16 +71,16 @@ TARGETS = {
         ("downstream의 상태 코드를 200으로 덮음", "src/main/resources/application.yml",
          "                - AddResponseHeader=X-Downstream, forwarded",
          "                - AddResponseHeader=X-Downstream, forwarded\n                - SetStatus=200"),
-    ]),
-    "legacy-tram": ("bash /work/api-tests/run-tests.sh", [
+    ],
+    "legacy-tram": [
         ("응답 상태 202를 200으로", "order-web/src/main/java/sample/order/OrderController.java",
          "ResponseEntity.accepted()", "ResponseEntity.ok()"),
         ("reservation에 보내는 금액에 1을 더함", "order-web/src/main/java/sample/order/OrderController.java",
          'req.put("amount", amount);', 'req.put("amount", amount + 1);'),
         ("트랜잭션을 없앰 (reservation 실패 때 주문이 남음)", "order-web/src/main/java/sample/order/OrderController.java",
          "    @Transactional\n", ""),
-    ]),
-    "order-service": ("cd /work && ./scripts/run-bb-tests.sh", [
+    ],
+    "order-service": [
         ("금액 0을 받아들임 (<= 0 을 < 0 으로)", "src/main/java/io/graphrag/sample/orders/OrderController.java",
          "request.amount() <= 0", "request.amount() < 0"),
         ("재고와 금액이 같으면 거절 (< 를 <= 로)", "src/main/java/io/graphrag/sample/orders/OrderController.java",
@@ -85,15 +89,9 @@ TARGETS = {
          'request.type(), "PENDING")', 'request.type(), "CREATED")'),
         ("없는 사용자에 404 대신 400", "src/main/java/io/graphrag/sample/orders/OrderController.java",
          'HttpStatus.NOT_FOUND, "user not found"', 'HttpStatus.BAD_REQUEST, "user not found"'),
-    ]),
-    "spring-petclinic": ("cd /work && bash src/test/blackbox/run-blackbox.sh", PETCLINIC_DEFECTS),
-    # petclinic의 빌드는 저장소의 모든 파일에서 http:// 주소를 금지한다(nohttp 검사). 커밋된 판단 기록
-    # (.bbtg/decisions)에 그런 주소가 들어 있어 커밋된 상태 그대로는 빌드가 실패한다. 테스트 자체를 보려고
-    # 그 폴더를 지우고 돌리는 변형이다.
-    "spring-petclinic-without-traces": ("cd /work && rm -rf .bbtg/decisions && bash src/test/blackbox/run-blackbox.sh",
-                                        PETCLINIC_DEFECTS),
+    ],
+    "spring-petclinic": PETCLINIC_DEFECTS,
 }
-REPO_OF = {"spring-petclinic-without-traces": "spring-petclinic"}
 COUNTS = [re.compile(r"Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)"),
           re.compile(r"(\d+) tests? completed, (\d+) failed")]
 
@@ -102,13 +100,67 @@ def docker(*args: str, timeout: int | None = None) -> subprocess.CompletedProces
     return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
 
 
-def run_once(target: str, name: str, command: str, change: tuple | None) -> dict:
+def latest_run(target: str) -> int:
+    chosen = os.environ.get("BBTG_EVAL_VERIFY_RUN")
+    if chosen:
+        return int(chosen)
+    done = [int(path.parent.name) for path in (WORK / "runs" / target).glob("[0-9][0-9]/summary.json")]
+    if not done:
+        raise FileNotFoundError(f"no finished run of {target}")
+    return max(done)
+
+
+def confirm_command(target: str, run: int) -> str:
+    """The verify_command of the last request_commit that committed, in this run or the one it started from."""
+    folder = WORK / "runs" / target / f"{run:02d}"
+    found = None
+    for path in sorted((folder / "state" / "decisions").glob("*.jsonl")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            row = json.loads(line)
+            if (row.get("kind") == "tool_call" and row.get("tool") == "request_commit"
+                    and (row.get("result") or {}).get("committed")):
+                found = (row.get("args") or {}).get("verify_command")
+    if found:
+        return found
+    earlier = json.loads((folder / "start.json").read_text()).get("from_run")
+    if earlier is None:
+        raise ValueError(f"run {run} of {target} committed nothing and started from no earlier run")
+    return confirm_command(target, earlier)
+
+
+BRANCH = re.compile(r'<counter type="BRANCH" missed="(\d+)" covered="(\d+)"/>')
+
+
+def branch_coverage(folder: Path) -> list[dict]:
+    """Branch totals of every JaCoCo XML report the run left behind, read here and not taken from the agent.
+
+    The last BRANCH counter of a report is the one for the whole report.
+    """
+    found = []
+    for path in sorted(folder.rglob("*.xml")):
+        if "jacoco" not in path.name.lower() and "jacoco" not in str(path.parent).lower():
+            continue
+        try:
+            text = safe_fs.read_text(folder, str(path.relative_to(folder)), 60_000_000)
+        except (OSError, ValueError, PermissionError, UnicodeDecodeError):
+            continue
+        if "<report" not in text[:2000]:
+            continue
+        totals = BRANCH.findall(text)
+        if totals:
+            missed, covered = (int(value) for value in totals[-1])
+            found.append({"report": str(path.relative_to(folder)), "covered": covered, "missed": missed,
+                          "percent": round(100 * covered / (covered + missed), 1) if covered + missed else None})
+    return found
+
+
+def run_once(target: str, run: int, name: str, command: str, change: tuple | None) -> dict:
     """One fresh clone, one fresh container, one run of the check command."""
     folder = WORK / "verify" / target / name
     if folder.exists():
         shutil.rmtree(folder)
     folder.mkdir(parents=True)
-    source = (WORK / "runs" / REPO_OF.get(target, target) / "01" / "repo").resolve()
+    source = (WORK / "runs" / target / f"{run:02d}" / "repo").resolve()
     exported = docker("run", "--rm", "--network", "none", "--label", f"{LABEL}=1", "-e", "GIT_NO_LAZY_FETCH=1",
                       "-v", f"{source}:/src:ro", "-v", f"{folder}:/out", IMAGE, "bash", "-c", EXPORT, timeout=300)
     if exported.returncode != 0:
@@ -123,7 +175,7 @@ def run_once(target: str, name: str, command: str, change: tuple | None) -> dict
         except (OSError, ValueError, PermissionError, UnicodeDecodeError) as error:
             return {"run": name, "error": f"could not change {path}: {error!r}"}
     container = f"bbtg-eval-verify-{target}-{name}-{int(time.time())}"
-    seed = WORK / "seed" / REPO_OF.get(target, target)
+    seed = WORK / "seed" / target
     cache = folder.parent / f"{name}-cache"   # this run's own copy; what it writes reaches no other run
     shutil.rmtree(cache, ignore_errors=True)
     mounts = []
@@ -141,19 +193,24 @@ def run_once(target: str, name: str, command: str, change: tuple | None) -> dict
         code, output = None, "timed out"
     (folder.parent / f"{name}.log").write_text(output, encoding="utf-8")
     counts = [match.groups() for pattern in COUNTS for match in pattern.finditer(output)]
+    coverage = branch_coverage(folder)
     shutil.rmtree(folder, ignore_errors=True)   # the log is kept, the build output is not
     shutil.rmtree(cache, ignore_errors=True)
     return {"run": name, "change": change[0] if change else None, "exit": code,
-            "seconds": round(time.time() - started), "counts": counts[-3:]}
+            "seconds": round(time.time() - started), "counts": counts[-3:], "branch_coverage": coverage}
 
 
 def main() -> None:
     names = sys.argv[1:] or list(TARGETS)
     try:
         for target in names:
-            command, changes = TARGETS[target]
-            rows = [run_once(target, f"clean-{n}", command, None) for n in (1, 2)]
-            rows += [run_once(target, f"defect-{n}", command, change) for n, change in enumerate(changes, 1)]
+            changes = TARGETS[target]
+            run = latest_run(target)
+            command = confirm_command(target, run)
+            print(target, json.dumps({"run": run, "command": command}, ensure_ascii=False), flush=True)
+            rows = [run_once(target, run, f"clean-{n}", command, None) for n in (1, 2)]
+            rows += [run_once(target, run, f"defect-{n}", command, change) for n, change in enumerate(changes, 1)]
+            rows.insert(0, {"verified_run": run, "command": command})
             (WORK / "verify" / target / "result.json").write_text(json.dumps(rows, ensure_ascii=False, indent=2))
             for row in rows:
                 print(target, json.dumps(row, ensure_ascii=False), flush=True)
