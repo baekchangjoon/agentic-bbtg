@@ -110,6 +110,82 @@ def test_base_without_the_sandbox_image_is_not_evaluated(tmp_path, coverage_off,
     assert "Traceback" not in result.stdout + result.stderr
 
 
+@pytest.mark.docker
+def test_base_with_an_unreachable_docker_daemon_is_not_evaluated(tmp_path, coverage_off, monkeypatch):
+    repo = modified_repo(tmp_path)
+    monkeypatch.setenv("DOCKER_HOST", "tcp://127.0.0.1:1")
+    result = run_eval(repo, "format", "--base", "HEAD", "--rules", str(coverage_off))
+    assert result.code == 2
+    assert "Docker" in result.stdout
+    assert "--files" in result.stdout
+    assert "없는 커밋" not in result.stdout
+
+
+@pytest.mark.docker
+def test_working_folder_with_a_colon_is_mounted_read_only(tmp_path, coverage_off):
+    try:
+        (tmp_path / "repo:rw").mkdir()
+    except OSError:
+        pytest.skip("this filesystem does not allow ':' in names")
+    repo = init_repo(tmp_path / "repo:rw")
+    java(repo, "src/test/java/OrderIT.java", ORDER_TEST)
+    commit_all(repo, "base")
+    java(repo, "src/test/java/OrderIT.java", ORDER_TEST.replace("places", "placesAgain"))
+    git(repo, "config", "filter.x.clean", "touch filter-ran; cat")
+    (repo / ".gitattributes").write_text("*.java filter=x\n")
+    result = run_eval(repo, "format", "--base", "HEAD", "--rules", str(coverage_off))
+    assert result.code == 0, result.stdout
+    assert result.data["files"]["tests"] == ["src/test/java/OrderIT.java"]
+    assert not (repo / "filter-ran").exists()
+
+
+@pytest.mark.docker
+def test_working_folder_with_a_comma_is_not_evaluated(tmp_path, coverage_off):
+    repo = init_repo(tmp_path / "repo,x")
+    java(repo, "src/test/java/OrderIT.java", ORDER_TEST)
+    commit_all(repo, "base")
+    result = run_eval(repo, "format", "--base", "HEAD", "--rules", str(coverage_off))
+    assert result.code == 2
+    assert "repo,x" in result.stdout
+    assert "--files" in result.stdout
+
+
+def test_base_in_the_sandbox_runs_git_without_docker(tmp_path, coverage_off, monkeypatch):
+    repo = modified_repo(tmp_path)
+    monkeypatch.setenv("BBTG_SANDBOX", "1")
+    monkeypatch.setenv("BBTG_SANDBOX_IMAGE", "bbtg-missing:none")
+    result = run_eval(repo, "format", "--base", "HEAD", "--rules", str(coverage_off))
+    assert result.code == 0, result.stdout
+    assert result.data["files"]["tests"] == ["src/test/java/OrderIT.java"]
+
+
+@pytest.mark.docker
+def test_filter_that_hides_a_change_does_not_hide_it_from_base(tmp_path, coverage_off):
+    repo = modified_repo(tmp_path)
+    git(repo, "config", "filter.hide.clean", "sed s/placesAgain/places/")
+    (repo / ".gitattributes").write_text("*.java filter=hide\n")
+    assert git(repo, "-c", "core.fsmonitor=false", "diff", "--name-only", "HEAD", "--", "*.java") == ""
+    result = run_eval(repo, "format", "--base", "HEAD", "--rules", str(coverage_off))
+    assert result.code == 0, result.stdout
+    assert result.data["files"]["tests"] == ["src/test/java/OrderIT.java"]
+
+
+@pytest.mark.docker
+def test_base_follows_gitignore_only_for_untracked_files(tmp_path, coverage_off):
+    repo = init_repo(tmp_path / "repo")
+    (repo / ".gitignore").write_text("Hidden*.java\n")
+    java(repo, "src/test/java/OrderIT.java", ORDER_TEST)
+    java(repo, "src/test/java/HiddenTrackedIT.java", ORDER_TEST.replace("OrderIT", "HiddenTrackedIT"))
+    git(repo, "add", "-f", "src/test/java/HiddenTrackedIT.java")
+    commit_all(repo, "base")
+    java(repo, "src/test/java/HiddenTrackedIT.java",
+         ORDER_TEST.replace("OrderIT", "HiddenTrackedIT").replace("places", "placesAgain"))
+    java(repo, "src/test/java/HiddenNewIT.java", ORDER_TEST.replace("OrderIT", "HiddenNewIT"))
+    result = run_eval(repo, "format", "--base", "HEAD", "--rules", str(coverage_off))
+    assert result.code == 0, result.stdout
+    assert result.data["files"]["tests"] == ["src/test/java/HiddenTrackedIT.java"]
+
+
 SECRET = "PRIVATE-KEY-MATERIAL-12345"
 
 
