@@ -22,6 +22,17 @@ the grader and can alter the tool, its environment and the result files. In a ho
 commands run on the host with the working copy as the working folder, so the record store, the prepared
 dependency cache and the results files are within its reach: the guarantees about the commit row and the
 cache hold for container contexts only.
+
+Ownership: the sandbox and the grading container run as root, so on Linux what they write into a bind-mounted
+folder belongs to root on the host. The runner gives such folders back to the host user (a throwaway container
+runs `chown`) when a run ends, before a grading container is removed, and when a plain removal of a folder fails.
+The run folder is given back only when something in it belongs to another user: with Docker Desktop (macOS) files a
+container writes already belong to the host user, and a chown container on a folder that is then removed and made
+again at the same path (the next series' run of the same iteration) leaves Docker Desktop's view of that path stale:
+the next sandbox sees no repository there.
+Rootless Docker and userns-remap are not supported by this: there container root already maps to the host user (or
+to a subordinate uid), and a `chown <host uid>` would map to a subordinate uid. When `docker info` shows either, no
+chown is run and a warning says so.
 """
 from __future__ import annotations
 
@@ -87,6 +98,10 @@ class ResultsFileError(ValueError):
     """A line of a results file cannot be used."""
 
 
+class FolderNotRemovable(RuntimeError):
+    """A folder that must go before a run (an old run folder, a baseline to make again) could not be removed."""
+
+
 class Captured(NamedTuple):
     code: int
     stdout: bytes
@@ -105,6 +120,8 @@ class EventRun:
     run_id: str | None = None
     cost_usd: float = 0.0
     state_dir: Path | None = None
+    warnings: list[str] = field(default_factory=list)
+    """Cleanup that did not work (give back, removal, the lock file). Shown on the result line; never fails a run."""
 
 
 Prepare = Callable[[Target, Path], None]
@@ -175,7 +192,7 @@ def _ensure_baseline(target: Target, work: Path, fixtures: Path, prepare: Prepar
     spec = _baseline_spec(target, fixtures)
     meta = _read_meta(cache, spec)
     if meta is None:
-        shutil.rmtree(cache, ignore_errors=True)
+        _clear_or_stop(cache)
         _meta_path(cache).unlink(missing_ok=True)
         cache.parent.mkdir(parents=True, exist_ok=True)
         prepare(target, cache)
@@ -217,35 +234,100 @@ def copy_dependency_cache(work: Path, name: str) -> Path | None:
     raise RuntimeError(f"the dependency cache could not be copied: {source}")
 
 
+REMAPPED_WARNING = ("the Docker daemon runs rootless or with userns-remap, which the give back does not support: "
+                    "files written by containers were not given back to the host user")
+
+
+def _remapped_docker() -> bool:
+    """True when the Docker daemon runs rootless or with userns-remap (then a chown would make things worse)."""
+    try:
+        done = subprocess.run(["docker", "info", "--format", "{{.SecurityOptions}}"], capture_output=True, text=True,
+                              errors="replace", timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0 and re.search(r"name=(rootless|userns)\b", done.stdout) is not None
+
+
 def _give_back(folder: Path, image: str) -> str | None:
     """A container that ran as root left root-owned files in `folder` (on Linux the host user cannot remove them):
-    a throwaway container with no network gives them back to the host user. Returns a warning on failure."""
+    a throwaway container with no network gives them back to the host user. Returns a warning on failure; a folder
+    that does not exist has nothing to give back."""
+    folder = Path(folder)
+    if folder.is_symlink():
+        return f"{folder} is a link: not given back"
+    if not folder.is_dir():
+        return None
+    if _remapped_docker():
+        return REMAPPED_WARNING
     name = f"bbtg-chown-{uuid.uuid4().hex[:10]}"
+    warnings = []
     try:
         done = subprocess.run(
             ["docker", "run", "--rm", "--name", name, "--network", "none", "--label", "bbtg-observe=1",
-             "--user", "0", "-v", f"{Path(folder).resolve()}:/c", image,
+             "--user", "0", "-v", f"{folder.resolve()}:/c", image,
              "chown", "-R", "-h", f"{os.getuid()}:{os.getgid()}", "/c"],
             capture_output=True, text=True, errors="replace", timeout=300)
         if done.returncode != 0:
-            return f"the owner of {folder} could not be given back (chown): {done.stderr.strip()[-200:]}"
-        return None
+            warnings.append(f"the owner of {folder} could not be given back (chown): {done.stderr.strip()[-200:]}")
     except (OSError, subprocess.SubprocessError) as failure:
-        return f"the owner of {folder} could not be given back (chown): {failure}"
+        warnings.append(f"the owner of {folder} could not be given back (chown): {failure}")
     finally:
-        observe.remove_container(name)
+        removal = observe.remove_container(name)
+        if removal:
+            warnings.append(removal)
+    return "; ".join(warnings) or None
+
+
+def _foreign_files_in(folder: Path) -> bool:
+    """True when something under `folder` (links not followed) belongs to another user than the host user, or
+    cannot be read."""
+    uid = os.getuid()
+    unreadable: list[OSError] = []
+    for root, folders, files in os.walk(folder, onerror=unreadable.append):
+        for name in (*folders, *files):
+            try:
+                if os.lstat(os.path.join(root, name)).st_uid != uid:
+                    return True
+            except OSError:
+                return True
+    return bool(unreadable)
+
+
+def _clear_folder(folder: Path) -> str | None:
+    """Removes a folder a container may have written. A plain removal first; when something is left (on Linux:
+    files that belong to root), the folder is given back to the host user and removed again. Returns what went
+    wrong, naming the folder, when it still exists; None when it is gone."""
+    leftover = _remove_tree(folder)
+    if leftover is None:
+        return None
+    notes = [note for note in [_give_back(folder, _sandbox_image())] if note]
+    leftover = _remove_tree(folder)
+    return "; ".join([leftover, *notes]) if leftover else None
+
+
+def _clear_or_stop(folder: Path) -> None:
+    problem = _clear_folder(folder)
+    if problem:
+        raise FolderNotRemovable(f"{folder} must be removed before the run and could not be removed: {problem}")
 
 
 def remove_cache_copy(copy: Path | None) -> str | None:
     """Removes the run's cache copy (its files may belong to root: they are given back first). Returns a warning
-    when something is left; the caller puts it where a person sees it."""
+    when something is left; the caller puts it where a person sees it. An interrupt during the give back still
+    removes what it can."""
     if copy is None:
         return None
-    warnings = [warning for warning in [_give_back(copy.parent, _sandbox_image())] if warning]
-    leftover = _remove_tree(copy.parent)
-    if leftover:
-        warnings.append(leftover)
+    warnings: list[str] = []
+    try:
+        _note(warnings, _give_back(copy.parent, _sandbox_image()))
+    finally:
+        _note(warnings, _remove_tree(copy.parent))
     return "; ".join(warnings) or None
+
+
+def _note(warnings: list[str], warning: str | None) -> None:
+    if warning:
+        warnings.append(warning)
 
 
 # --- host guards (REQ-088) -----------------------------------------------------------------------------
@@ -322,12 +404,19 @@ class HostLock:
             return None
         return f"the host lock could not be taken ({self.path})"
 
-    def release(self) -> None:
+    def release(self) -> str | None:
+        """Gives the lock up; returns a warning when the file could not be removed (the lock is released anyway)."""
         if self.handle is None:
-            return
-        self.path.unlink(missing_ok=True)   # while still holding it, so that no one else holds the removed file
-        self.handle.close()
-        self.handle = None
+            return None
+        warning = None
+        try:
+            self.path.unlink(missing_ok=True)   # while still holding it, so that no one else holds the removed file
+        except OSError as failure:
+            warning = f"the host lock file {self.path} could not be removed: {failure}"
+        finally:
+            self.handle.close()
+            self.handle = None
+        return warning
 
 
 def _docker_list(*args: str) -> dict[str, str]:
@@ -366,6 +455,7 @@ class Guarded:
     not_started: str | None = None
     leftovers: list[str] = field(default_factory=list)
     error: Exception | None = None
+    warnings: list[str] = field(default_factory=list)
 
 
 def guarded(target: Target, work: Path, body: Callable[[], T], snapshot: Callable[[], dict] | None = None) -> Guarded:
@@ -374,7 +464,8 @@ def guarded(target: Target, work: Path, body: Callable[[], T], snapshot: Callabl
     taken also when the body raised. Returns the body's result, why it did not start, what is new on the host,
     and the body's exception (an `Exception`; the caller decides whether to raise it, after dealing with the
     leftovers). An interrupt propagates after the list is taken; what is new is then written to standard
-    error. Nothing is removed. A context that does not use the host runs the body as it is."""
+    error. Nothing is removed. A context that does not use the host runs the body as it is. A lock file that
+    cannot be removed afterwards is a warning of the outcome (on standard error when an exception goes on)."""
     if not target.host_commands:
         return Guarded(result=body())
     lock = HostLock(work)
@@ -382,12 +473,13 @@ def guarded(target: Target, work: Path, body: Callable[[], T], snapshot: Callabl
     if reason:
         return Guarded(not_started=reason)
     take = snapshot or docker_snapshot
+    outcome = Guarded()
     try:
         taken = [port for port in target.host_ports if port_in_use(port)]
         if taken:
-            return Guarded(not_started=f"host port(s) already in use: {', '.join(map(str, taken))}")
+            outcome.not_started = f"host port(s) already in use: {', '.join(map(str, taken))}"
+            return outcome
         before = take()
-        outcome = Guarded()
         try:
             outcome.result = body()
         except Exception as failure:
@@ -401,7 +493,11 @@ def guarded(target: Target, work: Path, body: Callable[[], T], snapshot: Callabl
         outcome.leftovers = _leftovers_since(before, take)
         return outcome
     finally:
-        lock.release()
+        warning = lock.release()
+        if warning:
+            outcome.warnings.append(warning)
+            if sys.exc_info()[0] is not None:
+                print(warning, file=sys.stderr)
 
 
 def _leftovers_since(before: dict, take: Callable[[], dict]) -> list[str]:
@@ -509,17 +605,20 @@ def run_event_once(name: str, iteration: int, *, targets_path: Path = TARGETS, r
     outcome = guarded(
         target, work, lambda: _run_body(target, iteration, fixtures, runtime, prepare or default_prepare, work))
     if outcome.not_started:
-        return EventRun(STATUS_NOT_STARTED, [outcome.not_started], None, None, None)
+        return EventRun(STATUS_NOT_STARTED, [outcome.not_started], None, None, None, warnings=outcome.warnings)
     leftovers = outcome.leftovers
     problems = [f"left on the host after the run: {item}" for item in leftovers]
     if outcome.error is not None:
         if not leftovers:
+            for warning in outcome.warnings:
+                print(warning, file=sys.stderr)
             raise outcome.error
         problems.insert(0, f"the run raised {type(outcome.error).__name__}: {outcome.error}")
-        return EventRun(STATUS_RAN, problems, None, None, None, leftovers=leftovers)
+        return EventRun(STATUS_RAN, problems, None, None, None, leftovers=leftovers, warnings=outcome.warnings)
     result, rows = outcome.result
     result.leftovers = leftovers
     result.problems += problems
+    result.warnings += outcome.warnings
     if not leftovers and _is_environment_failure(target, rows):
         result.status = STATUS_ENVIRONMENT_FAILURE
         result.problems.append("a port of the target was taken after the check: environment failure, not counted")
@@ -528,9 +627,14 @@ def run_event_once(name: str, iteration: int, *, targets_path: Path = TARGETS, r
 
 def _run_body(target: Target, iteration: int, fixtures: Path, runtime, prepare: Prepare,
               work: Path) -> tuple[EventRun, list[dict]]:
-    cache, base = _ensure_baseline(target, work, fixtures, prepare)
+    """One run. When it ends (also by an exception), after the harness removed its sandbox, the run folder is given
+    back to the host user and the cache copy is removed; what does not work is a warning of the run."""
     folder = work / "event" / target.name / f"{iteration:02d}"
-    shutil.rmtree(folder, ignore_errors=True)
+    try:
+        cache, base = _ensure_baseline(target, work, fixtures, prepare)
+        _clear_or_stop(folder)   # an earlier run of this iteration (a later series)
+    except FolderNotRemovable as failure:
+        return EventRun(STATUS_RAN, [str(failure)], None, None, None), []
     workdir = folder / "repo"
     _working_copy(cache, workdir)
     with (workdir / ".git/info/exclude").open("a") as handle:   # a git hook on this computer may add an index folder
@@ -543,25 +647,28 @@ def _run_body(target: Target, iteration: int, fixtures: Path, runtime, prepare: 
     else:
         runtime_name = "fake"
     cache_copy = copy_dependency_cache(work, target.name)   # the run's own; gone when the run ends
-    removal_warning = None
+    warnings: list[str] = []
     try:
         ctx = RunContext(
             run_id=run_id, workdir=workdir, project_root=REPO_ROOT, policy_path=_policy_for(target, folder, cache_copy),
             runtime_name=runtime_name, request=target.request, state_dir=folder / "state",
             trigger={"kind": "manual", "base": None, "head": base, "pr": None, "repo": None},
         )
-        record = run(ctx, runtime)
+        record = run(ctx, runtime)   # removes its sandbox container before it returns or raises
     finally:
-        removal_warning = remove_cache_copy(cache_copy)
-        if removal_warning:
-            print(removal_warning, file=sys.stderr)   # an interrupt goes on: at least a person sees it here
+        try:
+            if _foreign_files_in(folder):
+                _note(warnings, _give_back(folder, _sandbox_image()))
+        finally:
+            _note(warnings, remove_cache_copy(cache_copy))
+            if sys.exc_info()[0] is not None:   # an exception goes on: at least a person sees them here
+                for warning in warnings:
+                    print(warning, file=sys.stderr)
     rows = RecordStore(ctx.state_dir, run_id, []).read_all()
     commits = [row for row in rows if row.get("kind") == "commit"]
     result = EventRun(STATUS_RAN, [], workdir, base, record, commit=commits[-1]["commit"] if commits else None,
                       run_id=run_id, cost_usd=float((record.get("usage") or {}).get("cost_usd") or 0.0),
-                      state_dir=ctx.state_dir)
-    if removal_warning:
-        result.problems.append(removal_warning)
+                      state_dir=ctx.state_dir, warnings=warnings)
     return result, rows
 
 
@@ -637,7 +744,7 @@ def repeat_event(name: str, runs: int = 3, need: int = 2, resume: bool = False, 
         line = {"context": name, "iteration": len(lines) + 1, "status": result.status, "passed": passed,
                 "problems": problems, "workdir": str(result.workdir) if result.workdir else None, "base": result.base,
                 "commit": result.commit, "cost_usd": result.cost_usd, "run_id": result.run_id,
-                "criteria": criteria, "series": {"runs": runs, "need": need}}
+                "criteria": criteria, "series": {"runs": runs, "need": need}, "warnings": result.warnings}
         _append_line(path, line)
         lines.append(line)
         if result.leftovers:
@@ -686,9 +793,10 @@ class _Refused(Exception):
     """A step of grading failed; the message is the reason."""
 
 
-def _refused(reason: str, **extra) -> dict:
-    return {"passed": False, "refused": reason, "reasons": [reason], "json_path": None, "exit_code": None,
-            "evaluation": None,
+def _refused(reason: str, warnings=(), **extra) -> dict:
+    """A failed verdict with its reason; warnings (cleanup that did not work) are shown with the reasons."""
+    return {"passed": False, "refused": reason, "reasons": [reason, *warnings], "json_path": None, "exit_code": None,
+            "evaluation": None, "warnings": list(warnings),
             "criteria": {"committed": False, "product_code_untouched": False, "evaluation_met": False,
                          "event_executed": False}, **extra}
 
@@ -832,35 +940,52 @@ def _run_in_container(checkout: Path, cache: Path | None, argv: list[str],
             ["docker", "run", "-d", "--name", name, "--label", label, "--cap-drop", "MKNOD",
              "-v", f"{Path(checkout).resolve()}:/work", *mounts, "-w", "/work", _sandbox_image(), "sleep", "infinity"],
             capture_output=True, text=True, timeout=120)
-        started = True
-        if done.returncode != 0:
+        started = done.returncode == 0
+        if not started:
             raise RuntimeError(f"the grading container did not start: {done.stderr.strip()}")
         result = _run_capped(["docker", "exec", "-w", "/work", name, *argv], None, timeout)
     finally:
-        if started:
-            folders = ["/work", *([CONTAINER_M2] if cache is not None else [])]
-            try:
-                chowned = subprocess.run(
-                    ["docker", "exec", "--user", "0", name, "chown", "-R", "-h", f"{os.getuid()}:{os.getgid()}",
-                     *folders], capture_output=True, text=True, errors="replace", timeout=300)
-                if chowned.returncode != 0:
-                    warnings.append(f"chown of the grading container's files failed: {chowned.stderr.strip()[-200:]}")
-            except (OSError, subprocess.SubprocessError) as failure:
-                warnings.append(f"chown of the grading container's files failed: {failure}")
-        try:
-            listed = subprocess.run(["docker", "ps", "-aq", "--filter", f"label={label}"], capture_output=True,
-                                    text=True, timeout=60).stdout.split()
-        except (OSError, subprocess.SubprocessError) as failure:
-            listed = [name]
-            warnings.append(f"the grading container could not be looked up: {failure}")
-        for identifier in listed:
-            warning = observe.remove_container(identifier)
-            if warning:
-                warnings.append(warning)
-        if sys.exc_info()[0] is not None:   # an exception ends the call: nobody can read a result's warnings
-            for warning in warnings:
-                print(warning, file=sys.stderr)
+        try:   # nested: an interrupt during the chown still removes the container
+            if started:
+                warnings.extend(_chown_in_container(name, ["/work", *([CONTAINER_M2] if cache is not None else [])]))
+        finally:
+            warnings.extend(_remove_grading_container(name, label))
+            if sys.exc_info()[0] is not None:   # an exception ends the call: nobody can read a result's warnings
+                for warning in warnings:
+                    print(warning, file=sys.stderr)
     return result._replace(warnings=tuple(warnings))
+
+
+def _chown_in_container(name: str, folders: list[str]) -> list[str]:
+    """Gives the folders of a running container back to the host user; returns warnings."""
+    if _remapped_docker():
+        return [REMAPPED_WARNING]
+    try:
+        chowned = subprocess.run(
+            ["docker", "exec", "--user", "0", name, "chown", "-R", "-h", f"{os.getuid()}:{os.getgid()}", *folders],
+            capture_output=True, text=True, errors="replace", timeout=300)
+    except (OSError, subprocess.SubprocessError) as failure:
+        return [f"chown of the grading container's files failed: {failure}"]
+    if chowned.returncode != 0:
+        return [f"chown of the grading container's files failed: {chowned.stderr.strip()[-200:]}"]
+    return []
+
+
+def _remove_grading_container(name: str, label: str) -> list[str]:
+    """Removes the grading container by its name, and whatever else carries its label; returns warnings."""
+    warnings = []
+    identifiers = [name]
+    try:
+        listed = subprocess.run(["docker", "ps", "-aq", "--filter", f"label={label}"], capture_output=True,
+                                text=True, errors="replace", timeout=60)
+        if listed.returncode != 0:
+            warnings.append(f"the grading container could not be looked up: {listed.stderr.strip()[-200:]}")
+        identifiers += listed.stdout.split()
+    except (OSError, subprocess.SubprocessError) as failure:
+        warnings.append(f"the grading container could not be looked up: {failure}")
+    for identifier in identifiers:
+        _note(warnings, observe.remove_container(identifier))
+    return warnings
 
 
 def _run_on_host(checkout: Path, argv: list[str], timeout: float = DEFAULT_CAPPED_TIMEOUT_S) -> Captured:
@@ -937,8 +1062,8 @@ def _grade(run: EventRun, target: Target, fault: bool, work: Path) -> dict:
     except _Refused as refusal:
         result = _refused(str(refusal))
     finally:   # also for an interrupt, which then goes on
-        removals.extend(warning for warning in [_remove_tree(checkout_folder),
-                                                *(_remove_tree(copy.parent) for copy in cache_copies if copy)]
+        removals.extend(warning for warning in [_clear_folder(checkout_folder),
+                                                *(_clear_folder(copy.parent) for copy in cache_copies if copy)]
                         if warning)
         if sys.exc_info()[0] is not None:
             for warning in removals:
@@ -965,18 +1090,21 @@ def _evaluate_checkout(run: EventRun, target: Target, fault: bool, work: Path, h
         outcome = _step("evaluation", lambda: guarded(
             target, work, lambda: _run_on_host(checkout, _evaluation_argv(arguments), timeout=limit)))
         if outcome.not_started:
-            return _refused(f"not started: {outcome.not_started}")
+            return _refused(f"not started: {outcome.not_started}", outcome.warnings)
         if outcome.leftovers:
             cause = f" ({type(outcome.error).__name__}: {outcome.error})" if outcome.error else ""
             return _refused(f"left on the host after the grade: {'; '.join(outcome.leftovers)}{cause}; "
-                            "nothing was removed", stop_series=True)
+                            "nothing was removed", outcome.warnings, stop_series=True)
         if outcome.error is not None:
             if not isinstance(outcome.error, (OSError, RuntimeError, subprocess.SubprocessError, ValueError)):
                 raise outcome.error
-            raise _Refused(f"evaluation: {type(outcome.error).__name__}: {outcome.error}") from outcome.error
-        captured = outcome.result
-    evaluation = _parse_evaluation(captured)
-    container_warnings = list(captured.warnings)
+            return _refused(f"evaluation: {type(outcome.error).__name__}: {outcome.error}", outcome.warnings)
+        captured = outcome.result._replace(warnings=(*outcome.result.warnings, *outcome.warnings))
+    container_warnings = list(captured.warnings)   # read before parsing: a refusal keeps them
+    try:
+        evaluation = _parse_evaluation(captured)
+    except _Refused as refusal:
+        return _refused(str(refusal), container_warnings)
     saved = results_path(work, target.name).parent / f"{target.name}-{run.run_id}-grade{'-fault' if fault else ''}.json"
     _step("saving the evaluation", lambda: (saved.parent.mkdir(parents=True, exist_ok=True),
                                             saved.write_text(json.dumps(evaluation, ensure_ascii=False, indent=2),

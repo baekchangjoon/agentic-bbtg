@@ -151,10 +151,38 @@ def remove_labelled(label: str) -> None:
     assert labelled(label) == []
 
 
-def start_container(label: str) -> str:
-    done = subprocess.run(["docker", "run", "-d", "--label", label, "alpine:3.20", "sleep", "300"],
+def start_container(label: str, name: str | None = None) -> str:
+    named = ["--name", name] if name else []
+    done = subprocess.run(["docker", "run", "-d", *named, "--label", label, "alpine:3.20", "sleep", "300"],
                           capture_output=True, text=True, check=True)
     return done.stdout.strip()
+
+
+def foreign_files(folder: Path) -> list[str]:
+    """Everything under `folder` (links not followed) that does not belong to the user running the tests."""
+    found = []
+    for root, folders, files in os.walk(folder):
+        for name in [*folders, *files]:
+            path = os.path.join(root, name)
+            if os.lstat(path).st_uid != os.getuid():
+                found.append(path)
+    return found
+
+
+def remove_folder(path: Path) -> None:
+    """Removes a folder a container wrote: on Linux its files can belong to root, so they are given back first."""
+    assert event_runner._give_back(path, IMAGE) is None
+    shutil.rmtree(path)
+
+
+@pytest.fixture(autouse=True)
+def _container_files_are_given_back(request):
+    """After a Docker test, everything in its temporary folder belongs to the user (on Linux, files a root container
+    wrote and nobody gave back would keep the user from removing the folder)."""
+    yield
+    tmp_path = request.node.funcargs.get("tmp_path")
+    if request.node.get_closest_marker("docker") and tmp_path is not None and tmp_path.exists():
+        assert foreign_files(tmp_path) == [], "files written by a container were not given back"
 
 
 # --- the table (REQ-095) -----------------------------------------------------------------------------------
@@ -494,10 +522,11 @@ def test_req088_host_runner_guards(world):
     # 2. a run leaves a container with this test's label: it is written as failed, the rest of the series
     #    does not run, and the container is still there
     mark = f"bbtg-eval-test=req088-{uuid.uuid4().hex[:12]}"
+    left_name = f"req088-left-{uuid.uuid4().hex[:12]}"
 
     def leaving(tools, first_message):
-        started = tools.call("run_command", {"command": f"docker run -d --label {mark} alpine:3.20 sleep 300",
-                                             "where": "host"})
+        started = tools.call("run_command", {"command": f"docker run -d --name {left_name} --label {mark} "
+                                                        "alpine:3.20 sleep 300", "where": "host"})
         assert started["ok"] and started["exit_code"] == 0, started
         return "left something behind"
 
@@ -517,15 +546,17 @@ def test_req088_host_runner_guards(world):
     # 3. a container that was already there before the run is not counted as left over.
     #    The real snapshot sees the whole Docker host, so a container that another session creates at this very
     #    moment looks like a leftover. One retry: when the first clean run reports leftovers, none of them may be
-    #    this test's own (its label, the run's bbtg-run label); then it runs once more with a new iteration and the
+    #    this test's own (a leftover item names a container by its name: this test names its containers req088-…,
+    #    the harness names the run's sandbox after the run id); then it runs once more with a new iteration and the
     #    second must report nothing. A runner bug that is deterministic shows up both times. Trade-off: a runner
     #    bug that appears only now and then can be masked once.
     other = f"bbtg-eval-test=req088-before-{uuid.uuid4().hex[:12]}"
-    start_container(other)
+    start_container(other, name=f"req088-before-{uuid.uuid4().hex[:12]}")
     try:
         clean = run_event_once("h1", 2, runtime=FakeRuntime([doing_nothing]), **world.options)
         if clean.leftovers:
-            ours = [item for item in clean.leftovers if clean.run_id in item or "req088" in item]
+            ours = [item for item in clean.leftovers
+                    if "req088-" in item or (clean.run_id is not None and clean.run_id in item)]
             assert ours == [], f"the runner reports this test's own containers as left over: {ours}"
             clean = run_event_once("h1", 3, runtime=FakeRuntime([doing_nothing]), **world.options)
         assert clean.status == "ran" and clean.leftovers == [] and clean.problems == []
@@ -645,7 +676,7 @@ def test_passed_runs_returns_the_runs_that_are_still_what_they_were(two_passed_r
 def test_passed_runs_drops_a_run_whose_folder_head_or_base_changed(two_passed_runs):
     world = two_passed_runs
     first, second = lines_of(world, "t1")
-    shutil.rmtree(Path(first["workdir"]))   # the working folder is gone
+    remove_folder(Path(first["workdir"]))   # the working folder is gone
     with pytest.raises(RuntimeError, match=r"1 valid passed run\(s\), 2 needed"):
         passed_runs("t1", targets_path=world.table, work=world.work)
     git(Path(second["workdir"]), "-c", "user.email=a@b.c", "-c", "user.name=x", "commit", "--allow-empty",
@@ -990,7 +1021,7 @@ def test_fresh_checkout_holds_the_commit_with_history_and_nothing_else(tmp_path)
         assert not (dest / "hook-ran").exists() and git(dest, "remote") == ""
         assert git(dest, "status", "--porcelain") == ""
     finally:
-        shutil.rmtree(dest)   # the host can remove what the container made
+        shutil.rmtree(dest)   # the checkout container runs as the host user: the host can remove what it made
     with pytest.raises(ValueError, match="40"):
         event_runner.fresh_checkout(finished.workdir, "main", tmp_path / "x")
 
@@ -1261,13 +1292,17 @@ def test_an_interrupt_ends_a_running_evaluation_quickly_and_leaves_no_child(tmp_
     pid_file = tmp_path / "pid"
     previous = signal.signal(signal.SIGINT, signal.default_int_handler)   # earlier tests may have left another
     started = time.monotonic()
+    cancelled = threading.Event()
 
     def interrupt_when_the_child_has_started():
         for _ in range(100):   # the interrupt must not fire before the child wrote its pid
+            if cancelled.is_set():
+                return
             if pid_file.exists() and pid_file.read_text().strip():
                 break
             time.sleep(0.1)
-        _thread.interrupt_main()
+        if not cancelled.is_set():
+            _thread.interrupt_main()
 
     timer = threading.Thread(target=interrupt_when_the_child_has_started, daemon=True)
     timer.start()
@@ -1275,7 +1310,8 @@ def test_an_interrupt_ends_a_running_evaluation_quickly_and_leaves_no_child(tmp_
         with pytest.raises(KeyboardInterrupt):
             event_runner._run_capped(["sh", "-c", f"echo $$ > {pid_file}; exec sleep 61"], None, 60)
     finally:
-        timer.join(timeout=15)   # never left to fire into a later test
+        cancelled.set()          # a helper that has not fired yet never fires into a later test
+        timer.join(timeout=15)
         signal.signal(signal.SIGINT, previous)
     assert time.monotonic() - started < 15
     with pytest.raises(ProcessLookupError):
@@ -1339,7 +1375,7 @@ def test_a_grade_that_cannot_remove_its_checkout_says_so(tmp_path, monkeypatch):
     verdict = grade(finished, TARGET, work=work)
     assert verdict["passed"] is True and any("could not be removed" in text for text in verdict["warnings"])
     assert any("could not be removed" in text for text in verdict["reasons"])
-    shutil.rmtree(work / "grade")
+    remove_folder(work / "grade")
 
 
 @pytest.mark.docker
@@ -1360,7 +1396,7 @@ def test_the_checkout_container_runs_as_the_host_user_with_git_safe_options_ever
     assert all(f"g {step}" in script for step in ("config", "clone", "checkout", "remote remove"))
     assert (dest / "README.md").exists()
     assert dest.stat().st_uid == os.getuid() and all(path.stat().st_uid == os.getuid() for path in dest.iterdir())
-    shutil.rmtree(dest)
+    shutil.rmtree(dest)   # the checkout container runs as the host user: the host can remove what it made
 
 
 def test_a_git_container_that_times_out_is_removed_by_its_name(tmp_path, monkeypatch):
@@ -1502,10 +1538,14 @@ def test_the_agent_runs_cache_copy_is_given_back_before_it_is_removed_and_a_fail
     assert "could not be removed" in event_runner.remove_cache_copy(copy)
 
 
-def test_a_cache_copy_that_cannot_be_removed_ends_up_in_the_problems_of_the_run(world, monkeypatch, quiet_docker):
+def test_a_cache_copy_that_cannot_be_removed_is_a_warning_of_the_run_that_does_not_fail_it(world, monkeypatch,
+                                                                                         quiet_docker):
     monkeypatch.setattr(event_runner, "remove_cache_copy", lambda copy: "the cache copy could not be removed")
     result = run_event_once("t1", 1, runtime=FakeRuntime([doing_nothing]), **world.options)
-    assert "the cache copy could not be removed" in result.problems
+    assert "the cache copy could not be removed" in result.warnings and result.problems == []
+    lines = repeat_event("t1", runs=1, need=1, judge=passing, runtime=FakeRuntime([committing()]), **world.options)
+    assert lines[0]["passed"] is True and lines[0]["problems"] == []
+    assert "the cache copy could not be removed" in lines[0]["warnings"]
 
 
 @pytest.mark.docker
@@ -1576,3 +1616,275 @@ def test_removal_warnings_are_printed_when_an_interrupt_ends_a_grade(tmp_path, m
     with pytest.raises(KeyboardInterrupt):
         grade(finished, TARGET, work=tmp_path / "work")
     assert "could not be removed completely" in capsys.readouterr().err
+
+
+# --- fix round 4 -----------------------------------------------------------------------------------------------
+
+def run_folder_of(world, name: str = "t1", iteration: int = 1) -> Path:
+    return world.work / "event" / name / f"{iteration:02d}"
+
+
+@pytest.mark.docker
+def test_after_a_run_every_file_of_its_folder_belongs_to_the_user_and_a_second_run_replaces_it(world):
+    """On Linux the sandbox runs as root, so what the agent's commit writes into .git belongs to root on the host."""
+    first = run_event_once("t1", 1, runtime=FakeRuntime([committing()]), **world.options)
+    folder = run_folder_of(world)
+    assert first.commit and first.problems == [] and first.warnings == []   # the give back ran and worked
+    assert (folder / "repo/.git/COMMIT_EDITMSG").exists()
+    assert foreign_files(folder) == []
+    (folder / "repo/.git/objects/left-by-the-first-run").write_text("x")
+    second = run_event_once("t1", 1, runtime=FakeRuntime([committing()]), **world.options)
+    assert second.status == "ran" and second.problems == [] and second.run_id != first.run_id
+    assert not (folder / "repo/.git/objects/left-by-the-first-run").exists()
+    assert second.commit, second.record
+    assert foreign_files(folder) == []
+
+
+def test_the_run_folder_is_given_back_after_the_harness_ends_also_when_it_raises(world, monkeypatch, quiet_docker):
+    (world.work / "cache/deps/t1/m2").mkdir(parents=True)
+    events = []
+    monkeypatch.setattr(event_runner, "_foreign_files_in", lambda folder: True)   # as on Linux after a root container
+    monkeypatch.setattr(event_runner, "_give_back",
+                        lambda folder, image: events.append(("give back", Path(folder), image)) or None)
+
+    def harness(ctx, runtime):
+        events.append(("harness", ctx.workdir.parent, None))
+        return {"usage": {}}
+
+    monkeypatch.setattr(event_runner, "run", harness)
+    run_event_once("t1", 1, runtime=FakeRuntime([doing_nothing]), **world.options)
+    folder = run_folder_of(world)
+    assert events[0] == ("harness", folder, None)
+    assert ("give back", folder, IMAGE) in events[1:]
+    events.clear()
+
+    def raising(ctx, runtime):
+        events.append(("harness", ctx.workdir.parent, None))
+        raise RuntimeError("the harness failed")
+
+    monkeypatch.setattr(event_runner, "run", raising)
+    with pytest.raises(RuntimeError, match="the harness failed"):
+        run_event_once("t1", 2, runtime=FakeRuntime([doing_nothing]), **world.options)
+    assert events[0][0] == "harness" and ("give back", run_folder_of(world, iteration=2), IMAGE) in events[1:]
+
+
+def test_a_failed_give_back_of_the_run_folder_is_a_warning_not_a_failure(world, monkeypatch, quiet_docker):
+    monkeypatch.setattr(event_runner, "_foreign_files_in", lambda folder: True)
+    monkeypatch.setattr(event_runner, "_give_back", lambda folder, image: f"the owner of {folder} could not be given back")
+    result = run_event_once("t1", 1, runtime=FakeRuntime([doing_nothing]), **world.options)
+    assert result.problems == [] and any("could not be given back" in warning for warning in result.warnings)
+
+
+def test_files_of_another_user_are_found_and_only_then_the_run_folder_is_given_back(tmp_path, monkeypatch):
+    (tmp_path / "repo/.git").mkdir(parents=True)
+    (tmp_path / "repo/.git/index").write_text("x")
+    os.symlink("/etc", tmp_path / "repo/link")   # not followed
+    assert event_runner._foreign_files_in(tmp_path) is False
+    real_uid = os.getuid()
+    monkeypatch.setattr(os, "getuid", lambda: real_uid + 1)   # now every file belongs to "another" user
+    assert event_runner._foreign_files_in(tmp_path) is True
+
+
+def locked_folder(folder: Path) -> Path:
+    """A folder whose plain removal fails (a stand-in for root-owned files on Linux): an inner folder without
+    write permission. Returns the inner folder."""
+    inner = folder / "repo/.git/objects/ab"
+    inner.mkdir(parents=True)
+    (inner / "cdef").write_text("x")
+    inner.chmod(0o500)
+    return inner
+
+
+def test_a_folder_a_plain_removal_cannot_clear_is_given_back_and_then_removed(tmp_path, monkeypatch):
+    folder = tmp_path / "event/t1/01"
+    inner = locked_folder(folder)
+    given = []
+
+    def give_back(path, image):   # stands in for the chown: afterwards the user can remove the files
+        given.append(Path(path))
+        inner.chmod(0o700)
+
+    monkeypatch.setattr(event_runner, "_give_back", give_back)
+    assert event_runner._clear_folder(folder) is None and not folder.exists()
+    assert given == [folder]
+    assert event_runner._clear_folder(folder) is None and given == [folder]   # nothing there: nothing to give back
+    plain = tmp_path / "plain"
+    (plain / "a").mkdir(parents=True)
+    assert event_runner._clear_folder(plain) is None and given == [folder]    # a plain removal works: no give back
+
+
+@pytest.mark.parametrize("which", ["run folder", "baseline cache"])
+def test_a_folder_that_cannot_be_cleared_before_a_run_is_a_failed_run_naming_it(world, monkeypatch, quiet_docker,
+                                                                                which):
+    if which == "baseline cache":
+        folder = world.work / "cache/event/t1"   # a cache without its meta file is made again
+    else:
+        run_event_once("t1", 1, runtime=FakeRuntime([doing_nothing]), **world.options)
+        folder = run_folder_of(world)
+    inner = locked_folder(folder)
+    monkeypatch.setattr(event_runner, "_give_back", lambda path, image: f"the owner of {path} could not be given back")
+    runtime = FakeRuntime([doing_nothing])
+    try:
+        result = run_event_once("t1", 1, runtime=runtime, **world.options)
+    finally:
+        inner.chmod(0o700)
+    assert result.status == "ran" and result.workdir is None and runtime.specs == []
+    assert any(str(folder) in problem and "could not be removed" in problem for problem in result.problems)
+    lines = repeat_event("t1", runs=1, need=1, judge=passing, runtime=FakeRuntime([committing()]), **world.options)
+    assert lines[0]["passed"] is True   # once the folder can be removed, the context runs again
+
+
+@pytest.mark.docker
+def test_a_grade_gives_back_a_checkout_it_cannot_remove_and_removes_it(tmp_path, monkeypatch):
+    finished, _ = graded_run(tmp_path, [commit_row()])
+    work = tmp_path / "work"
+    locked = []
+
+    def writing(argv):   # the evaluation leaves files the host user cannot remove
+        [checkout] = [path for path in (work / "grade").iterdir()]
+        locked.append(locked_folder(checkout))
+        return captured(MET, 0)
+
+    Evaluation(monkeypatch, writing)
+    given = []
+
+    def give_back(path, image):
+        given.append(Path(path))
+        for inner in locked:
+            inner.chmod(0o700)
+
+    monkeypatch.setattr(event_runner, "_give_back", give_back)
+    verdict = grade(finished, TARGET, work=work)
+    assert verdict["passed"] is True and verdict["warnings"] == [] and len(given) == 1
+    assert list((work / "grade").iterdir()) == []
+
+
+def test_an_interrupt_during_the_chown_still_removes_the_grading_container(tmp_path, monkeypatch):
+    recorded = []
+
+    def run(argv, **kwargs):
+        recorded.append(argv)
+        if "chown" in argv:
+            raise KeyboardInterrupt
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(event_runner, "_run_capped", lambda argv, cwd, timeout: event_runner.Captured(0, b"{}"))
+    with pytest.raises(KeyboardInterrupt):
+        event_runner._run_in_container(tmp_path, None, ["true"])
+    name = recorded[0][recorded[0].index("--name") + 1]
+    assert ["docker", "rm", "-f", name] in recorded
+
+
+def test_an_interrupt_during_the_give_back_still_removes_the_cache_copy(tmp_path, monkeypatch):
+    copy = tmp_path / "copies/t1-abc/m2"
+    copy.mkdir(parents=True)
+
+    def interrupted(folder, image):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(event_runner, "_give_back", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        event_runner.remove_cache_copy(copy)
+    assert not copy.parent.exists()
+
+
+def test_old_result_lines_without_warnings_still_load(world):
+    path = world.work / "results/t1.jsonl"
+    path.parent.mkdir(parents=True)
+    old = {key: None for key in event_runner.RESULT_KEYS}
+    path.write_text(json.dumps({**old, "iteration": 1, "status": "ran", "passed": False, "problems": []}) + "\n")
+    assert event_runner._read_lines(path)[0]["iteration"] == 1
+
+
+def test_the_give_back_reports_a_container_it_could_not_remove(tmp_path, monkeypatch):
+    def run(argv, **kwargs):
+        if argv[:3] == ["docker", "rm", "-f"]:
+            return SimpleNamespace(returncode=1, stdout="", stderr="daemon is gone")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    warning = event_runner._give_back(tmp_path, IMAGE)
+    assert warning is not None and "could not be removed" in warning and "daemon is gone" in warning
+
+
+def test_a_grading_container_that_did_not_start_gets_no_chown_and_is_removed_by_its_name(tmp_path, monkeypatch):
+    recorded = []
+
+    def run(argv, **kwargs):
+        recorded.append(argv)
+        if argv[:2] == ["docker", "run"]:
+            return SimpleNamespace(returncode=125, stdout="", stderr="no such image")
+        if argv[:2] == ["docker", "ps"]:
+            return SimpleNamespace(returncode=1, stdout="", stderr="cannot list")   # fails without an exception
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(RuntimeError, match="did not start"):
+        event_runner._run_in_container(tmp_path, None, ["true"])
+    name = recorded[0][recorded[0].index("--name") + 1]
+    assert not any("chown" in argv for argv in recorded)
+    assert ["docker", "rm", "-f", name] in recorded
+
+
+def test_a_failing_container_lookup_still_removes_the_container_by_its_name(tmp_path, monkeypatch):
+    recorded = []
+
+    def run(argv, **kwargs):
+        recorded.append(argv)
+        if argv[:2] == ["docker", "ps"]:
+            return SimpleNamespace(returncode=1, stdout="", stderr="cannot list")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(event_runner, "_run_capped", lambda argv, cwd, timeout: event_runner.Captured(0, b"{}"))
+    result = event_runner._run_in_container(tmp_path, None, ["true"])
+    name = recorded[0][recorded[0].index("--name") + 1]
+    assert ["docker", "rm", "-f", name] in recorded
+    assert any("could not be looked up" in warning for warning in result.warnings)
+
+
+@pytest.mark.docker
+def test_a_refused_evaluation_keeps_the_warnings_of_the_container(tmp_path, monkeypatch):
+    finished, _ = graded_run(tmp_path, [commit_row()])
+    Evaluation(monkeypatch, event_runner.Captured(0, b"not json", ("chown of the grading container's files failed",)))
+    verdict = grade(finished, TARGET, work=tmp_path / "work")
+    assert verdict["passed"] is False and "JSON" in verdict["refused"]
+    assert "chown of the grading container's files failed" in verdict["warnings"]
+    assert "chown of the grading container's files failed" in verdict["reasons"]
+
+
+@pytest.mark.parametrize("options", ["[name=seccomp,profile=builtin name=rootless]", "[name=userns name=cgroupns]"])
+def test_with_rootless_or_remapped_docker_nothing_is_given_back_and_a_warning_says_why(tmp_path, monkeypatch, options):
+    recorded = []
+
+    def run(argv, **kwargs):
+        recorded.append(argv)
+        return SimpleNamespace(returncode=0, stdout=options if argv[:2] == ["docker", "info"] else "", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(event_runner, "_run_capped", lambda argv, cwd, timeout: event_runner.Captured(0, b"{}"))
+    assert "rootless or with userns-remap" in event_runner._give_back(tmp_path, IMAGE)
+    result = event_runner._run_in_container(tmp_path, None, ["true"])
+    assert any("rootless or with userns-remap" in warning for warning in result.warnings)
+    assert not any("chown" in argv for argv in recorded)
+
+
+def test_a_lock_file_that_cannot_be_removed_keeps_the_leftovers_and_adds_a_warning(tmp_path, monkeypatch):
+    host = SimpleNamespace(host_commands=True, host_ports=[])
+    snapshots = [empty_snapshot(), {**empty_snapshot(), "containers": {"abc123abc123abc": "orphan"}}]
+    unlink = Path.unlink
+
+    def failing_unlink(path, *args, **kwargs):
+        if path.name == event_runner.lock_path(tmp_path).name:
+            raise PermissionError("read-only folder")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", failing_unlink)
+    outcome = event_runner.guarded(host, tmp_path, lambda: "done", snapshot=lambda: snapshots.pop(0))
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert outcome.result == "done" and outcome.leftovers == ["container orphan (abc123abc123)"]
+    assert any("lock" in warning and "read-only folder" in warning for warning in outcome.warnings)
+    again = HostLock(tmp_path)
+    assert again.acquire() is None   # the handle was closed all the same
+    again.release()
