@@ -109,3 +109,64 @@ def test_req041_sandbox_runs_both_checkers_offline(workdir):
         assert diffed.returncode == 1, diffed.stdout + diffed.stderr
         found = json.loads(diffed.stdout)["findings"]
         assert {item["file"] for item in found if item["level"] == "block"} == {sloppy}
+
+
+@pytest.mark.docker
+def test_req106_judging_runs_to_the_end_in_the_container_of_a_read_only_session(tmp_path):
+    """What the judge-tests module asks for can be done with what a read-only session has.
+
+    Such a session has no tool that writes files. It writes the result with a command, under /tmp,
+    in the container the harness gives it: no network, a read-only root, the working folder
+    attached read-only.
+    """
+    import json
+    import uuid
+
+    from harness.sandbox import LABEL, Sandbox
+
+    repo = tmp_path / "repo"
+    (repo / "src/test/java/api").mkdir(parents=True)
+    (repo / "src/main/java/app").mkdir(parents=True)
+    (repo / "src/test/java/api/FooIT.java").write_text(
+        "class FooIT {\n    @Test\n    void renames() {\n        given().put(\"/a\").then().statusCode(204);\n    }\n"
+        "    @Test\n    void reads() {\n        given().get(\"/a\").then().statusCode(200);\n    }\n}\n")
+    (repo / "src/main/java/app/Service.java").write_text("class Service {\n    void save() { repository.save(a); }\n}\n")
+    result = {"skill": "judge-tests", "mode": "judge", "profile": "restassured-blackbox",
+              "scope": {"files": ["src/test/java/api/FooIT.java"]},
+              "tests": [{"test": "FooIT.renames", "file": "src/test/java/api/FooIT.java", "line": 3,
+                         "verdict": "does-not-guard", "kind": "write-not-read-back", "claim": "이름을 바꾸면 바뀐다",
+                         "evidence": {"line": 4, "text": ".statusCode(204);"},
+                         "product": {"file": "src/main/java/app/Service.java", "line": 2, "text": "repository.save(a);"},
+                         "surviving_defect": "저장을 뺀다", "why": "다시 읽지 않는다", "fix": "GET으로 확인한다",
+                         "confidence": "high"},
+                        # quotes a product line that is not in the file: the script must not pass it on
+                        {"test": "FooIT.reads", "file": "src/test/java/api/FooIT.java", "line": 7,
+                         "verdict": "does-not-guard", "kind": "other", "claim": "읽힌다",
+                         "evidence": {"line": 8, "text": ".statusCode(200);"},
+                         "product": {"file": "src/main/java/app/Service.java", "line": 2, "text": "return cache.get(id);"},
+                         "surviving_defect": "캐시를 뺀다", "why": "상태만 본다", "fix": "값을 본다",
+                         "confidence": "high"}], "unread": []}
+    run_id = f"test-{uuid.uuid4().hex[:8]}"
+    sandbox = Sandbox(run_id, repo, "bbtg-sandbox:local", kind="read", owner="judge")
+    script = "python3 /opt/quality-skills/judge-tests/scripts/judge_report.py"
+    try:
+        found = sandbox.exec("test -f /opt/quality-skills/judge-tests/SKILL.md "
+                             "&& test -f /opt/quality-skills/judge-tests/references/profile-restassured.md")
+        written = sandbox.exec("cat > /tmp/judge-run.json <<'JSON'\n" + json.dumps(result, ensure_ascii=False) + "\nJSON")
+        report = sandbox.exec(f"{script} /tmp/judge-run.json --root /work --out-json /tmp/judge.json "
+                              "--out-md /tmp/judge.md >/dev/null && cat /tmp/judge.json")
+        nothing = sandbox.exec(f"echo '{{}}' > /tmp/empty.json; {script} /tmp/empty.json --root /work "
+                               "--out-json /tmp/e.json --out-md /tmp/e.md")
+        in_the_folder = sandbox.exec("touch /work/judge.json")
+    finally:
+        sandbox.remove()
+    left = subprocess.run(["docker", "ps", "-aq", "--filter", f"label={LABEL}={run_id}"],
+                          capture_output=True, text=True).stdout.split()
+    assert left == []
+    assert found.exit_code == 0 and written.exit_code == 0, (found, written)
+    assert report.exit_code == 0, report
+    verdicts = {entry["test"]: entry["verdict"] for entry in json.loads(report.output)["tests"]}
+    assert verdicts["FooIT.renames"] == "does-not-guard"
+    assert verdicts.get("FooIT.reads") != "does-not-guard"   # the made-up quote was caught
+    assert nothing.exit_code == 2                             # no verdicts is not a pass
+    assert in_the_folder.exit_code != 0                       # and the working folder cannot be written

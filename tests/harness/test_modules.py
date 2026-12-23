@@ -29,7 +29,9 @@ def test_req004_modules_independent_and_declarative():
     headings = ("## 목표", "## 받는 것", "## 돌려주는 것", "## 제약", "## 조건과 규칙")
     for module in modules:
         others = [other.name for other in modules if other.name != module.name]
-        assert not any(name in module.body for name in others), module.name
+        # as a word of its own: a file name such as judge_report.py does not name the module "report"
+        named = [name for name in others if re.search(rf"(?<![\w./-]){re.escape(name)}(?![\w./-])", module.body)]
+        assert not named, (module.name, named)
         assert module.summary, module.name
         for heading in headings:
             assert heading in module.body, (module.name, heading)

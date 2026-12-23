@@ -13,8 +13,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # 테스트 코드의 정적 검사 도구. 에이전트가 만든 테스트를 커밋 전에 검사하는 데 쓴다.
-# quality-skills는 커밋을 고정해 받고, 쓰는 두 스킬(restassured-unslop, restassured-semgrep)만 남긴다.
-ARG QUALITY_SKILLS_COMMIT=b4bb5bb007c3fafe12789401b59417d600ecdf96
+# quality-skills는 커밋을 고정해 받고, 쓰는 세 스킬만 남긴다. restassured-unslop과 restassured-semgrep은 코드의
+# 모양을 보는 검사 도구이고, judge-tests는 테스트가 결함을 잡는지를 제품 코드를 읽어 판정하는 방법과 그 결과를
+# 검증하는 스크립트다.
+ARG QUALITY_SKILLS_COMMIT=9b947319db0c3f66e6bb0efe6f64e8f5c525b265
 ARG SEMGREP_VERSION=1.189.0
 RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv \
     && python3 -m venv /opt/semgrep \
@@ -24,7 +26,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 python3
 RUN git clone -q https://github.com/baekchangjoon/quality-skills.git /tmp/quality-skills \
     && git -C /tmp/quality-skills checkout -q "${QUALITY_SKILLS_COMMIT}" \
     && mkdir -p /opt/quality-skills \
-    && cp -r /tmp/quality-skills/skills/restassured-unslop /tmp/quality-skills/skills/restassured-semgrep /opt/quality-skills/ \
+    && cp -r /tmp/quality-skills/skills/restassured-unslop /tmp/quality-skills/skills/restassured-semgrep \
+             /tmp/quality-skills/skills/judge-tests /opt/quality-skills/ \
     && rm -rf /tmp/quality-skills \
     # unslop은 io.restassured라는 글자가 없는 파일을 건너뛴다. 공용 도우미를 거쳐 REST Assured를 쓰는
     # 테스트도 검사할 수 있게, 그 조건만 뺀 규칙 파일을 하나 더 둔다.

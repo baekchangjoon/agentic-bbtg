@@ -56,7 +56,7 @@ def check_role_split(rows: list[dict], judged: bool = False) -> tuple[bool, list
 def check_req105(obs: Observation, workdir: Path) -> tuple[bool, list[str]]:
     """REQ-022's outcome (tests made, checked and committed) reached under the split of roles."""
     _, outcome = check_j1(obs)
-    _, roles = check_role_split(read_rows(Path(workdir).parent / "state"))
+    _, roles = check_role_split(read_rows(Path(workdir).parent / "state"), judged=True)
     problems = [*outcome, *roles]
     return (not problems, problems)
 

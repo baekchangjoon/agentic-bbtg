@@ -8,6 +8,7 @@ import base64
 import os
 import shlex
 import stat
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -19,7 +20,7 @@ from harness.notify.base import get_notifier
 from harness.policy import Policy, load_policy, refuse_unsafe_mounts
 from harness.records import RecordStore
 from harness.runtime.base import SessionSpec
-from harness.sandbox import SETUP_FAILED, Sandbox, run_on_a_copy, run_on_host
+from harness.sandbox import ArchiveError, Sandbox, run_on_a_copy, run_on_host
 from harness.tools.specs import SPEC_BY_NAME, role_of, tool_specs, validate_args
 
 GIT_BASE = (
@@ -313,14 +314,17 @@ class ToolExecutor:
                                         "run of the verify command. Nothing was committed."}
         code, staged = self._git("write-tree")
         tree = staged.strip().splitlines()[-1].strip() if code == 0 and staged.strip() else ""
-        archive = self.git_sandbox.archive(tree)
-        if archive is None:
-            return {**nothing, "error": "what would be committed could not be laid out for the clean run. "
-                                        "Nothing was committed."}
-        clean = run_on_a_copy(self.ctx.run_id, self.policy.image, archive, command, self._within_wall_limit(1800))
-        if clean.exit_code == 0:
+        with tempfile.TemporaryFile() as archive:
+            try:
+                files = self.git_sandbox.archive(tree, archive)
+            except ArchiveError as error:
+                return {**nothing, "error": f"what would be committed could not be laid out for the clean run: "
+                                            f"{error}. Nothing was committed."}
+            clean = run_on_a_copy(self.ctx.run_id, self.policy.image, archive, files, command,
+                                  self._within_wall_limit(1800))
+        if clean.exit_code == 0 and not clean.setup_failed:
             return None
-        if clean.exit_code == SETUP_FAILED:
+        if clean.setup_failed:
             return {**nothing, "output": clean.output,
                     "error": "the clean copy of what would be committed could not be set up (this is not a "
                              "failure of the verify command). Nothing was committed."}

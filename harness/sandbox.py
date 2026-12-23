@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 OUTPUT_LIMIT = 20000
+ARCHIVE_LIMIT = 1 << 30   # bytes of what would be committed that the clean run takes
 LABEL = "bbtg-run"
 
 # Runs the command with its output sent to a file, so that a process the command leaves
@@ -23,12 +24,17 @@ _WRAPPER = (
 )
 
 
+class ArchiveError(Exception):
+    """One state of the repository could not be written out. The message says why."""
+
+
 @dataclass
 class CommandResult:
     exit_code: int | None
     output: str
     timed_out: bool
     truncated: bool
+    setup_failed: bool = False   # the place to run it could not be laid out: the command did not run
 
 
 def _docker(*args: str, timeout: float | None = None) -> subprocess.CompletedProcess:
@@ -109,28 +115,38 @@ class Sandbox:
         if started.returncode != 0 and not self._running():
             raise RuntimeError(f"could not start container: {started.stderr.strip()}")
 
-    def archive(self, tree: str, timeout_s: int = 300) -> bytes | None:
-        """One state of the repository as a tar stream, laid out as a checkout would lay it out.
+    def archive(self, tree: str, into, timeout_s: int = 300) -> int:
+        """Writes one state of the repository into the open binary file as a tar stream.
 
-        Not git archive: that leaves out what the attributes mark export-ignore, so the copy would
-        differ from the commit. None when it cannot be made.
+        Laid out as a checkout would lay it out. Not git archive: that leaves out what the
+        attributes mark export-ignore, so the copy would differ from the commit. Goes to a file
+        and stops at ARCHIVE_LIMIT, so that a large repository cannot use up the memory of the
+        harness. Returns the number of files in it. Raises ArchiveError when it cannot be made.
         """
         if not (len(tree) in (40, 64) and all(char in "0123456789abcdef" for char in tree)):
-            return None
+            raise ArchiveError("no state to write out")
         self.ensure()
         out = f"/run/.bbtg-export-{uuid.uuid4().hex[:8]}"
         git = "git -C /work -c safe.directory=/work -c core.hooksPath=/dev/null -c core.fsmonitor=false"
-        script = (f"set -eo pipefail; mkdir -p {out}; export GIT_INDEX_FILE={out}.index; "
+        script = (f"exec 3>&2 2>/dev/null; set -eo pipefail; mkdir -p {out}; export GIT_INDEX_FILE={out}.index; "
                   f"{git} read-tree {tree}; {git} checkout-index -a -f --prefix={out}/; "
-                  f"tar -c -C {out} .; rm -rf {out} {out}.index")
+                  f"files=$(find {out} -mindepth 1 ! -type d -printf x | wc -c); "
+                  f"tar -c -C {out} . | head -c {ARCHIVE_LIMIT + 1}; echo \"__BBTG_FILES__ $files\" >&3")
         try:
             done = subprocess.run(["docker", "exec", "-w", "/work", self.name, "bash", "-c", script],
-                                  capture_output=True, timeout=timeout_s)
+                                  stdout=into, stderr=subprocess.PIPE, timeout=timeout_s)
         except subprocess.TimeoutExpired:
-            return None
+            raise ArchiveError("writing it out took too long") from None
         finally:
             _docker("exec", self.name, "rm", "-rf", out, f"{out}.index")
-        return done.stdout if done.returncode == 0 and done.stdout else None
+        into.flush()
+        size = into.seek(0, 2)
+        if size > ARCHIVE_LIMIT:
+            raise ArchiveError(f"it is larger than {ARCHIVE_LIMIT} bytes")
+        _, _, count = done.stderr.decode("utf-8", errors="replace").rpartition("__BBTG_FILES__ ")
+        if done.returncode != 0 or size == 0 or not count.strip().isdigit():
+            raise ArchiveError("it could not be written out")
+        return int(count.strip())
 
     def exec(self, command: str, timeout_s: int = 600) -> CommandResult:
         self.ensure()
@@ -177,34 +193,50 @@ def run_on_host(command: str, cwd: Path, timeout_s: int = 600) -> CommandResult:
     return CommandResult(done.returncode, text[-OUTPUT_LIMIT:], False, len(text) > OUTPUT_LIMIT)
 
 
-SETUP_FAILED = 97   # the clean copy could not be laid out: not a verdict on the command
+SETUP_MARK = "__BBTG_SETUP_FAILED__"   # printed only when the clean copy could not be laid out
 
 
-def run_on_a_copy(run_id: str, image: str, archive: bytes, command: str, timeout_s: int = 1800) -> CommandResult:
+def run_on_a_copy(run_id: str, image: str, archive, files: int, command: str, timeout_s: int = 1800) -> CommandResult:
     """Runs a command in a new container that holds one state of the repository and nothing else.
 
-    archive is that state as a tar stream. It is handed in over standard input: nothing of the
-    host is attached, so the command cannot reach the working folder, its ignored files or its
-    .git. It sees the state unpacked at /work as a repository with one commit. No folder of the
-    policy is attached, no process of the run is there, and what it writes is gone with the
-    container. Exit code SETUP_FAILED means the copy could not be laid out.
+    archive is that state as a tar stream in an open binary file, and files the number of files
+    in it. It is handed in over standard input: nothing of the host is attached, so the command
+    cannot reach the working folder, its ignored files or its .git. It sees the state unpacked at
+    /work as a repository with one commit. No folder of the policy is attached, no process of the
+    run is there, and what it writes is gone with the container. setup_failed in the result means
+    the copy could not be laid out: any step of that failing, or a different number of files than
+    was sent, ends there and the command is not run. It is told by a mark and not by an exit code,
+    so a command that ends with any code is still reported as the command.
     """
     name = f"bbtg-{run_id}-clean-{uuid.uuid4().hex[:8]}"
+    identity = "git -c user.name=bbtg -c user.email=bbtg@localhost"
+    # Chained with &&: set -e does nothing in a list that is followed by ||.
     script = (
         "exec 2>&1; "
-        "( set -e; mkdir -p /work; tar -x -C /work; cd /work; git init -q . ; "
-        "git -c user.name=bbtg -c user.email=bbtg@localhost add -A -f >/dev/null; "
-        "git -c user.name=bbtg -c user.email=bbtg@localhost commit -q --allow-empty -m state >/dev/null ) "
-        f"|| {{ echo 'could not lay out the clean copy'; exit {SETUP_FAILED}; }}; "
-        'cd /work; timeout -k 5 "$1" bash -lc "$2" </dev/null'
+        "( mkdir -p /work && tar -x -C /work && cd /work "
+        '&& [ "$(find . -mindepth 1 ! -type d -printf x | wc -c)" = "$5" ] '
+        f"&& git init -q . && {identity} add -A -f && {identity} commit -q --allow-empty -m state ) >/dev/null 2>&1 "
+        f"|| {{ echo '{SETUP_MARK} could not lay out the clean copy'; exit 1; }}; "
+        "cd /work; " + _WRAPPER
     )
+    archive.seek(0)
     try:
         done = subprocess.run(
             ["docker", "run", "--rm", "-i", "--name", name, "--label", f"{LABEL}={run_id}", "--cap-drop", "MKNOD",
-             "-w", "/", image, "bash", "-c", script, "_", str(timeout_s), command],
-            input=archive, capture_output=True, timeout=timeout_s + 120)
+             "-w", "/", image, "bash", "-c", script, "_", str(timeout_s), command,
+             f"/run/.bbtg-out-{uuid.uuid4().hex[:8]}", str(OUTPUT_LIMIT), str(files)],
+            stdin=archive, capture_output=True, timeout=timeout_s + 120)
     except subprocess.TimeoutExpired:
         _docker("rm", "-f", name)
         return CommandResult(None, "", True, False)
-    text = (done.stdout + done.stderr).decode("utf-8", errors="replace")
-    return CommandResult(done.returncode, text[-OUTPUT_LIMIT:], done.returncode in (124, 137), len(text) > OUTPUT_LIMIT)
+    # The output was bounded in the container: what comes back is at most OUTPUT_LIMIT and a trailer.
+    text = done.stdout.decode("utf-8", errors="replace")
+    body, _, trailer = text.rpartition("\n__BBTG_TRAILER__ ")
+    fields = trailer.split()
+    if not fields or not fields[0].lstrip("-").isdigit():
+        # No result of the command came back: the copy was not laid out, or the container ended early.
+        failed = (text + done.stderr.decode("utf-8", errors="replace"))[-OUTPUT_LIMIT:]
+        return CommandResult(done.returncode or 1, failed, False, False, setup_failed=SETUP_MARK in text)
+    code = int(fields[0])
+    size = int(fields[1]) if len(fields) > 1 and fields[1].isdigit() else 0
+    return CommandResult(code, body, code in (124, 137), size > OUTPUT_LIMIT)

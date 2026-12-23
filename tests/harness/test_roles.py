@@ -321,9 +321,22 @@ def test_req104_judge_and_work_uses_the_earlier_main_declaration(project_root, m
     assert "이전 방식" in runtime.specs[0].system_prompt
 
 
-def test_req104_no_shipped_module_claims_a_session_of_its_own_yet():
-    """The judging module waits for the quality-skills skill; until then the flags are unused."""
-    assert [m.name for m in list_modules(REPO_ROOT) if m.own_session or m.read_only] == []
+def test_req104_judge_tests_module_is_declared_apart_and_read_only():
+    module = get_module(REPO_ROOT, "judge-tests")
+    assert module is not None and module.own_session is True and module.read_only is True
+    for heading in ("## 목표", "## 받는 것", "## 돌려주는 것", "## 제약", "## 조건과 규칙"):
+        assert heading in module.body
+    assert "/opt/quality-skills/judge-tests/SKILL.md" in module.body and "judge_report.py" in module.body
+    assert "--root /work" in module.body and "/tmp/judge.json" in module.body   # nothing written in the working folder
+    others = [m.name for m in list_modules(REPO_ROOT) if (m.own_session or m.read_only) and m.name != "judge-tests"]
+    assert others == []
+
+
+@pytest.mark.parametrize("path", ["agent/main.md", "agent/context/main-judge-and-work.md"])
+def test_req104_main_declaration_asks_for_the_judgement_before_a_commit(path):
+    text = (REPO_ROOT / path).read_text(encoding="utf-8")
+    assert "판정을 받는다" in text and "쓴 세션이 아닌 다른 세션" in text
+    assert "지키지 않음" in text and "시험할 수 없음" in text and "judge-tests" in text
 
 
 def test_req104_shared_declaration_of_working_sessions_says_they_do_not_commit():
@@ -652,3 +665,22 @@ def test_req108_modules_ask_for_the_basis_of_an_expectation():
     report = get_module(REPO_ROOT, "report").body
     assert "근거가 어디서 왔는지" in report and "결함 의심" in report and "따로 둔 테스트" in report
     assert "계약 문서, 서비스 코드, 일반적인 관례" in get_module(REPO_ROOT, "diagnose-failure").body
+
+
+@pytest.mark.parametrize("path", ["agent/main.md", "agent/context/main-judge-and-work.md"])
+def test_req108_manifest_example_holds_every_part_the_rule_asks_for(path):
+    """The rule asks for endpoint, expected and actual, basis, reason; the example must show where they go."""
+    text = (REPO_ROOT / path).read_text(encoding="utf-8")
+    example = text[text.index('"set_apart_for_defects"'):]
+    example = example[:example.index("]")]
+    for key in ('"test"', '"endpoint"', '"expected"', '"actual"', '"basis"', '"reason"', '"permitted"', '"how_to_run"'):
+        assert key in example, key
+    assert "@Disabled" in text and "실행할 수 있는 채로" in text   # what the mark may not be
+
+
+def test_req106_module_names_where_the_result_goes_and_what_of_the_skill_holds():
+    module = get_module(REPO_ROOT, "judge-tests")
+    assert "/tmp/judge-run.json" in module.body and "명령으로" in module.body
+    assert "순서" in module.body and "한 번" in module.body
+    read_only = (REPO_ROOT / "agent/context/subagent-read-only.md").read_text(encoding="utf-8")
+    assert "`/tmp`" in read_only

@@ -289,16 +289,102 @@ def test_req107_the_second_run_really_happens_on_what_is_staged(executor_with_po
     calls = []
     real = module.run_on_a_copy
 
-    def spy(run_id, image, archive, command, timeout_s=1800):
-        calls.append((len(archive), command))
-        return real(run_id, image, archive, command, timeout_s)
+    def spy(run_id, image, archive, files, command, timeout_s=1800):
+        calls.append((archive.seek(0, 2), files, command))
+        return real(run_id, image, archive, files, command, timeout_s)
 
     monkeypatch.setattr(module, "run_on_a_copy", spy)
     executor = executor_with_policy(clean_run=True)
     (executor.ctx.workdir / "FooIT.java").write_text("class FooIT {}")
     out = executor.call("request_commit", {"verify_command": "test -f /work/FooIT.java", "message": "m"})
     assert out["committed"] is True
-    assert len(calls) == 1 and calls[0][0] > 0 and calls[0][1] == "test -f /work/FooIT.java"
+    assert len(calls) == 1 and calls[0][0] > 0 and calls[0][1] >= 1 and calls[0][2] == "test -f /work/FooIT.java"
+
+
+def _tar_of(files: dict) -> bytes:
+    import io
+    import tarfile
+
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        for name, content in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            tar.addfile(info, io.BytesIO(content))
+    return buffer.getvalue()
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("case", ["cut short", "not an archive", "a file missing", "whole"])
+def test_req107_clean_copy_that_cannot_be_laid_out_is_a_setup_failure_and_the_command_is_not_run(case, tmp_path):
+    """A broken or partial copy must not let the command pass: `true` would pass on anything."""
+    import subprocess
+    import uuid
+
+    from harness.sandbox import LABEL, run_on_a_copy
+
+    whole = _tar_of({"a.txt": b"a" * 100_000, "b.txt": b"b"})
+    data, files = {"cut short": (whole[:50_000], 2), "not an archive": (b"this is no tar stream" * 100, 2),
+                   "a file missing": (_tar_of({"a.txt": b"a"}), 2), "whole": (whole, 2)}[case]
+    run_id = f"test-{uuid.uuid4().hex[:8]}"
+    path = tmp_path / "state.tar"
+    path.write_bytes(data)
+    try:
+        with path.open("rb") as archive:
+            done = run_on_a_copy(run_id, "bbtg-sandbox:local", archive, files, "true", 60)
+    finally:
+        left = subprocess.run(["docker", "ps", "-aq", "--filter", f"label={LABEL}={run_id}"],
+                              capture_output=True, text=True).stdout.split()
+        assert left == []
+    assert done.setup_failed is (case != "whole") and (done.exit_code == 0) is (case == "whole"), done
+
+
+@pytest.mark.docker
+def test_req107_command_that_ends_with_any_code_is_reported_as_the_command_and_not_as_setup(executor_with_policy, tmp_path):
+    import uuid
+
+    from harness.sandbox import run_on_a_copy
+
+    path = tmp_path / "state.tar"
+    path.write_bytes(_tar_of({"a.txt": b"a"}))
+    for code in (1, 97, 125):
+        with path.open("rb") as archive:
+            done = run_on_a_copy(f"test-{uuid.uuid4().hex[:8]}", "bbtg-sandbox:local", archive, 1,
+                                 f"echo __BBTG_SETUP_FAILED__; exit {code}", 60)
+        assert done.exit_code == code and done.setup_failed is False, done
+    executor = executor_with_policy(clean_run=True)
+    (executor.ctx.workdir / "FooIT.java").write_text("class FooIT {}")
+    out = executor.call("request_commit", {
+        "verify_command": "[ \"$(git -C /work log -1 --format=%s)\" != state ] || exit 97", "message": "m"})
+    assert out["committed"] is False and out["exit_code"] == 97 and "failed in a clean container" in out["error"]
+
+
+@pytest.mark.docker
+def test_req107_clean_run_returns_bounded_output_whatever_the_command_prints(tmp_path):
+    import uuid
+
+    from harness.sandbox import OUTPUT_LIMIT, run_on_a_copy
+
+    path = tmp_path / "state.tar"
+    path.write_bytes(_tar_of({"a.txt": b"a"}))
+    with path.open("rb") as archive:
+        done = run_on_a_copy(f"test-{uuid.uuid4().hex[:8]}", "bbtg-sandbox:local", archive, 1,
+                             "head -c 3000000 /dev/zero | tr '\\0' x; echo; echo the-end; exit 3", 60)
+    assert done.exit_code == 3 and done.truncated is True
+    assert len(done.output) <= OUTPUT_LIMIT and done.output.rstrip().endswith("the-end")
+
+
+@pytest.mark.docker
+def test_req107_state_larger_than_the_limit_is_refused_with_that_reason(executor_with_policy, monkeypatch):
+    from harness import sandbox
+
+    executor = executor_with_policy(clean_run=True)
+    workdir = executor.ctx.workdir
+    (workdir / "FooIT.java").write_text("class FooIT {}" * 2000)
+    monkeypatch.setattr(sandbox, "ARCHIVE_LIMIT", 4096)
+    out = executor.call("request_commit", {"verify_command": "true", "message": "m"})
+    assert out["committed"] is False and "larger than" in out["error"]
+    assert git(workdir, "diff", "--cached", "--name-only") == "" and git(workdir, "log", "--format=%s") == "init"
 
 
 @pytest.mark.docker
@@ -342,9 +428,11 @@ def test_req107_refusal_before_any_commit_leaves_nothing_staged(executor_with_po
     shutil.rmtree(workdir / ".git")
     git(workdir, "init", "-q")
     (workdir / "FooIT.java").write_text("class FooIT {}")
-    out = executor.call("request_commit", {"verify_command": "test -f /root/nothing-here || test -d /work/.git/refs/x",
-                                           "message": "m"})
-    assert out["committed"] is False
+    # Passes where the work was done and fails only in the clean container: the refusal has to come
+    # from the second run, after everything was staged.
+    executor.call("run_command", {"command": "touch /root/only-here"})
+    out = executor.call("request_commit", {"verify_command": "test -f /root/only-here", "message": "m"})
+    assert out["committed"] is False and "clean container" in out["error"], out
     assert git(workdir, "diff", "--cached", "--name-only") == ""
 
 
