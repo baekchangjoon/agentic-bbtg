@@ -1,13 +1,21 @@
 """The isolated container an agent's commands run in. One container per run."""
 from __future__ import annotations
 
+import os
+import shlex
 import subprocess
+import sysconfig
+import tempfile
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+from evaluator import procgroup
+
 OUTPUT_LIMIT = 20000
 LABEL = "bbtg-run"
+HOST_OUTPUT_CAP_BYTES = 100_000_000
+"""A host command that writes more than this is ended."""
 
 # Runs the command with its output sent to a file, so that a process the command leaves
 # running in the background cannot hold the exec open. Prints the tail of that file and a
@@ -94,12 +102,42 @@ class Sandbox:
 
 
 def run_on_host(command: str, cwd: Path, timeout_s: int = 600) -> CommandResult:
+    """Runs the command in a login shell of its own process group, on the host.
+
+    The folder of this installation's console scripts is put first on PATH after the login shell has
+    rebuilt it. Past the time limit the whole group is ended; so is anything of the group still running
+    once the shell has returned. The output goes to a file outside the working folder (which belongs
+    to the agent), and the file is removed on every path.
+    """
+    scripts = shlex.quote(sysconfig.get_path("scripts"))
+    shell_command = f'export PATH={scripts}:"$PATH"; {command}'
+    descriptor, name = tempfile.mkstemp(prefix="bbtg-host-", suffix=".log")
+    os.close(descriptor)
+    log = Path(name)
     try:
-        done = subprocess.run(["bash", "-lc", command], cwd=str(cwd), capture_output=True,
-                              text=True, timeout=timeout_s, errors="replace")
-    except subprocess.TimeoutExpired as expired:
-        partial = (expired.stdout or b"")
-        text = partial.decode(errors="replace") if isinstance(partial, bytes) else partial
-        return CommandResult(None, text[-OUTPUT_LIMIT:], True, len(text) > OUTPUT_LIMIT)
-    text = done.stdout + done.stderr
-    return CommandResult(done.returncode, text[-OUTPUT_LIMIT:], False, len(text) > OUTPUT_LIMIT)
+        result = procgroup.run_group(shell_command, Path(cwd), dict(os.environ), timeout_s, log,
+                                     login_shell=True, max_output_bytes=HOST_OUTPUT_CAP_BYTES)
+        text, truncated = _tail_of(log)
+    finally:
+        log.unlink(missing_ok=True)
+    notes = []
+    if result.output_limit_hit:
+        notes.append("[output limit reached: the command was ended]")
+        truncated = True
+    if result.survivors:
+        notes.append(f"[{len(result.survivors)} process(es) of the command were still running "
+                     "after it returned and were ended]")
+    if notes:
+        text = text.rstrip("\n") + "\n" + "\n".join(notes)
+        text = text[-OUTPUT_LIMIT:]
+    return CommandResult(result.exit_code, text, result.timed_out, truncated)
+
+
+def _tail_of(log: Path) -> tuple[str, bool]:
+    """The last OUTPUT_LIMIT characters of the file, and whether there was more."""
+    with log.open("rb") as handle:
+        size = handle.seek(0, os.SEEK_END)
+        window = OUTPUT_LIMIT * 4   # a character takes at most four bytes
+        handle.seek(max(0, size - window))
+        text = handle.read().decode("utf-8", errors="replace")
+    return text[-OUTPUT_LIMIT:], size > window or len(text) > OUTPUT_LIMIT

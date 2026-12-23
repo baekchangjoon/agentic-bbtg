@@ -624,8 +624,8 @@
 | REQ-070 | 호스트에서 최종 확인 | tests/harness/test_commit.py::test_req070_final_check_on_host | integration | 🟢 green |
 | REQ-071 | 호스트 확인 거부 | tests/harness/test_commit.py::test_req071_host_check_refused_when_off | integration | 🟢 green |
 | REQ-072 | git은 컨테이너 안 | tests/harness/test_commit.py::test_req072_git_stays_in_container | integration | 🟢 green |
-| REQ-073 | 호스트 명령이 평가 도구를 찾음 | tests/harness/test_command.py::test_req073_host_command_finds_evaluator | integration | 🔴 planned |
-| REQ-074 | 호스트 명령 시간 초과 | tests/harness/test_command.py::test_req074_host_timeout_kills_children | integration | 🔴 planned |
+| REQ-073 | 호스트 명령이 평가 도구를 찾음 | tests/harness/test_command.py::test_req073_host_command_finds_evaluator, tests/harness/test_commit.py::test_req073_host_verification_finds_evaluator | integration | 🟢 green |
+| REQ-074 | 호스트 명령 시간 초과 | tests/harness/test_command.py::test_req074_host_timeout_kills_children, tests/harness/test_command.py::test_req074_child_left_running_after_the_command_returned_is_ended | integration | 🟢 green |
 | REQ-075 | 새 선언 전달 | tests/harness/test_entry.py::test_req075_event_declarations_delivered | integration | 🔴 planned |
 | REQ-076 | 평가 정책 | tests/harness/test_policy.py::test_req076_evaluation_policy | integration | 🟢 green |
 | REQ-077 | 기본값 native_skill | tests/harness/test_exposure.py::test_req077_default_is_native_skill | integration | 🟢 green |
@@ -649,7 +649,7 @@
 | REQ-095 | 시험 대상 표 | tests/harness/test_event_runner.py::test_req095_targets_come_from_the_table | integration | 🔴 planned |
 | REQ-096 | 기준 커밋으로 파일 고르기 | tests/evaluator/test_output.py::test_req096_base_selects_changed_files | integration | 🟢 green |
 
-Coverage: 34/48 green (71%) — target 100% (대상: Must 47 + 미연기 Should 1) — 측정만: 1 (REQ-085)
+Coverage: 36/48 green (75%) — target 100% (대상: Must 47 + 미연기 Should 1) — 측정만: 1 (REQ-085)
 
 ## 설계 문서와의 대응
 

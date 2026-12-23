@@ -441,3 +441,12 @@ def test_failed_commit_record_does_not_look_like_a_failed_commit(executor, monke
     assert out["ok"] is True and out["committed"] is True
     assert out["commit"] == head(workdir)
     assert "could not be written" in out["warning"] and "disk full" in out["warning"]
+
+
+@pytest.mark.docker
+def test_req073_host_verification_finds_evaluator(executor_with_policy):
+    executor = executor_with_policy(host_commands=True, final_check_enabled=True)
+    (executor.ctx.workdir / "a.txt").write_text("x")
+    out = executor.call("request_commit", {"verify_command": "bbtg-eval rules >/dev/null", "message": "m",
+                                           "where": "host"})
+    assert out["ok"] is True and out["committed"] is True and out["verified"] is True

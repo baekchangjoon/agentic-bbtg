@@ -1,3 +1,8 @@
+import os
+import sysconfig
+import time
+from pathlib import Path
+
 import pytest
 
 from harness.entry import run
@@ -96,3 +101,120 @@ def test_req098_policy_mounts_are_attached_to_the_container(executor_with_policy
     assert (shared / "made.txt").read_text().strip() == "kept"
     refused = executor.call("run_command", {"command": "echo x > /seed/new.txt"})
     assert refused["exit_code"] != 0 and not (seed / "new.txt").exists()
+
+
+def _pid_exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _scripts_bbtg_eval() -> str:
+    return str(Path(sysconfig.get_path("scripts")) / "bbtg-eval")
+
+
+def test_req073_host_command_finds_evaluator(executor_with_policy, tmp_path, monkeypatch):
+    executor = executor_with_policy(host_commands=True)
+    assert Path(sysconfig.get_path("scripts"), "bbtg-eval").exists()
+    # an ordinary profile-less login shell
+    home = tmp_path / "plain-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    out = executor.call("run_command", {"command": "command -v bbtg-eval", "where": "host"})
+    assert out["ok"] and out["exit_code"] == 0 and out["output"].strip() == _scripts_bbtg_eval()
+    # a login shell whose profile rebuilds PATH without the tool folder
+    profile_home = tmp_path / "profile-home"
+    profile_home.mkdir()
+    (profile_home / ".bash_profile").write_text("PATH=/usr/bin:/bin\nexport PATH\n")
+    monkeypatch.setenv("HOME", str(profile_home))
+    out = executor.call("run_command", {"command": "command -v bbtg-eval", "where": "host"})
+    assert out["ok"] and out["exit_code"] == 0 and out["output"].strip() == _scripts_bbtg_eval()
+
+
+def test_req073_scripts_folder_with_a_space_is_quoted(monkeypatch, tmp_path):
+    from harness import sandbox
+
+    folder = tmp_path / "bin dir"
+    folder.mkdir()
+    tool = folder / "my-tool"
+    tool.write_text("#!/bin/sh\necho found\n")
+    tool.chmod(0o755)
+    monkeypatch.setattr(sandbox.sysconfig, "get_path", lambda name: str(folder))
+    done = sandbox.run_on_host("my-tool", tmp_path, 20)
+    assert done.exit_code == 0 and done.output.strip() == "found"
+
+
+def test_req074_host_timeout_kills_children(executor_with_policy, tmp_path, monkeypatch):
+    from evaluator import procgroup
+
+    monkeypatch.setattr(procgroup, "GRACE_S", 1)
+    executor = executor_with_policy(host_commands=True)
+    pid_file = tmp_path / "child.pid"
+    pid = None
+    try:
+        started = time.monotonic()
+        out = executor.call("run_command", {"command": f"sleep 600 & echo $! > {pid_file}; wait",
+                                            "where": "host", "timeout_s": 2})
+        took = time.monotonic() - started
+        pid = int(pid_file.read_text())
+        assert out["ok"] and out["timed_out"] is True and out["exit_code"] is None
+        assert took < 8
+        assert not _pid_exists(pid)
+    finally:
+        if pid is None and pid_file.exists():
+            pid = int(pid_file.read_text())
+        if pid is not None and _pid_exists(pid):
+            os.kill(pid, 9)
+
+
+def test_req074_child_left_running_after_the_command_returned_is_ended(executor_with_policy, tmp_path, monkeypatch):
+    from evaluator import procgroup
+
+    monkeypatch.setattr(procgroup, "GRACE_S", 1)
+    executor = executor_with_policy(host_commands=True)
+    pid_file = tmp_path / "child.pid"
+    pid = None
+    try:
+        out = executor.call("run_command", {"command": f"sleep 600 >/dev/null 2>&1 & echo $! > {pid_file}; echo done",
+                                            "where": "host", "timeout_s": 20})
+        pid = int(pid_file.read_text())
+        assert out["ok"] and out["exit_code"] == 0 and out["timed_out"] is False
+        assert "done" in out["output"] and "still running" in out["output"]
+        assert not _pid_exists(pid)
+    finally:
+        if pid is None and pid_file.exists():
+            pid = int(pid_file.read_text())
+        if pid is not None and _pid_exists(pid):
+            os.kill(pid, 9)
+
+
+def test_host_output_is_cut_to_its_tail_and_no_log_file_is_left(tmp_path, monkeypatch):
+    from harness import sandbox
+
+    created = []
+    real_mkstemp = sandbox.tempfile.mkstemp
+
+    def recording(*args, **kwargs):
+        descriptor, name = real_mkstemp(*args, **kwargs)
+        created.append(Path(name))
+        return descriptor, name
+
+    monkeypatch.setattr(sandbox.tempfile, "mkstemp", recording)
+    done = sandbox.run_on_host("yes x | head -c 100000; echo END", tmp_path, 30)
+    assert done.truncated is True and len(done.output) <= sandbox.OUTPUT_LIMIT
+    assert done.output.rstrip().endswith("END")
+    assert created and not any(path.exists() for path in created)
+    assert not list(tmp_path.iterdir())   # nothing was created in the working folder
+
+
+def test_host_output_flood_is_ended_and_reported(tmp_path, monkeypatch):
+    from harness import sandbox
+
+    monkeypatch.setattr(sandbox, "HOST_OUTPUT_CAP_BYTES", 200_000)
+    done = sandbox.run_on_host("yes x", tmp_path, 30)
+    assert done.truncated is True and done.exit_code is None
+    assert "output limit" in done.output
