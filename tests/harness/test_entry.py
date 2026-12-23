@@ -144,3 +144,105 @@ def test_sigterm_during_a_command_is_an_interrupted_run(make_ctx, fake_runtime):
     record = run(ctx, fake_runtime([terminated]))
     assert record["stop_reason"] == "interrupted"
     assert (ctx.state_dir / "runs" / f"{ctx.run_id}.json").exists()
+
+
+def _section(text: str, heading: str) -> str:
+    return text.split(heading, 1)[1].split("\n## ", 1)[0]
+
+
+def _real_run(make_ctx, fake_runtime, policy_path, **runtime_options):
+    """The entry point over the repository's own agent/ folder, with a policy file of the test's own."""
+    from tests.harness.conftest import REPO_ROOT
+
+    runtime = fake_runtime([lambda tools, message: "done"], **runtime_options)
+    run(make_ctx(project_root=REPO_ROOT, policy_path=policy_path), runtime)
+    return runtime.specs[0].system_prompt, runtime.messages[0]
+
+
+def test_req075_event_declarations_delivered(make_ctx, fake_runtime, project_root):
+    from harness.modules import get_module, list_modules
+    from tests.harness.conftest import REPO_ROOT
+
+    policy_path = project_root / "policy/policy.yaml"
+
+    # Given the default policy, the agent's context holds the definition of event-driven behaviour tests.
+    prompt, _ = _real_run(make_ctx, fake_runtime, policy_path)
+    definition = prompt.split("# 다루는 테스트의 정의", 1)[1]
+    assert "이벤트 기반 동작 테스트" in definition
+    for event in ("시간", "API 호출", "프로세스 실행", "비동기 메시지 수신"):
+        assert event in definition, event
+    assert "프로세스 밖" in definition and "DB의 실제값" in definition and "기대값" in definition
+    assert "REST Assured로 구현한 API 테스트" in definition   # the first definition stays
+
+    # Given delegate, the module list names the module that writes such tests and the one that evaluates them.
+    write_policy(project_root, agent={"module_exposure": "delegate"})
+    _, message = _real_run(make_ctx, fake_runtime, policy_path)
+    listed = message.split("# 하위 행위 모듈", 1)[1]
+    for name in ("write-event-tests", "evaluate-tests"):
+        module = get_module(REPO_ROOT, name)
+        assert module is not None, name
+        assert f"- {name}: {module.summary}" in listed
+
+    # Given the default policy, the assembled main declaration (native skills on a runtime that has them)
+    # holds the evaluation constraint and separate rules for the verify command in the container and on the host.
+    write_policy(project_root, agent={"module_exposure": "native_skill"})
+    for options in ({"supports_native_skills": True}, {}):
+        prompt, _ = _real_run(make_ctx, fake_runtime, policy_path, **options)
+        main = prompt.split("# 다루는 테스트의 정의", 1)[0]
+        assert "서비스와 배치 애플리케이션의 블랙박스 테스트" in _section(main, "## 역할")
+        constraints = _section(main, "## 제약")
+        assert "커밋을 요청하기 전에 평가 도구로 평가한다" in constraints
+        assert "미충족을 남긴 채 커밋을 요청하지 않는다" in constraints
+        assert "컨테이너에서 돌리는 확인용 명령은" in constraints
+        assert "호스트에서 돌리는 확인용 명령은" in constraints
+        # The verify command runs the tests and is never a call to the evaluation tool.
+        assert "확인용 명령은 테스트를 돌리는 명령이고 평가 도구를 부르는 명령을 쓰지 않는다" in constraints
+        assert "REST Assured를 쓰는 테스트 코드" in constraints
+
+    # No module names another module.
+    modules = list_modules(REPO_ROOT)
+    for module in modules:
+        others = [other.name for other in modules if other.name != module.name]
+        assert not [name for name in others if name in module.body], module.name
+
+    # The existing modules are adjusted: static checks are for REST Assured tests, running covers the host and a
+    # process that runs once and ends, analysis covers the events the target receives and how it is started.
+    assert "REST Assured" in get_module(REPO_ROOT, "check-tests").use_when
+    running = get_module(REPO_ROOT, "run-tests").body
+    assert "호스트" in running and "한 번 돌고 끝나는 프로세스" in running
+    analysis = get_module(REPO_ROOT, "analyze-target").body
+    assert "받는 이벤트" in analysis and "띄우는 방법" in analysis
+
+    # The evaluation module states the tool's commands, what its exit codes mean, the exception comment,
+    # and that verification is not weakened to pass.
+    evaluation = get_module(REPO_ROOT, "evaluate-tests").body
+    for text in ("bbtg-eval format", "bbtg-eval full", "bbtg-eval rules", "bbtg-eval:ignore",
+                 "평가 도구를 통과시키려고 검증을 약하게 만들지 않는다"):
+        assert text in evaluation, text
+    for code, meaning in (("0", "충족"), ("1", "미충족"), ("2", "평가하지 못")):
+        assert f"종료 코드 {code}은 {meaning}" in evaluation or f"종료 코드 {code}는 {meaning}" in evaluation, code
+
+
+def test_req092_named_tools_declared(make_ctx, fake_runtime, project_root):
+    from harness.modules import get_module
+    from tests.harness.conftest import REPO_ROOT
+
+    body = get_module(REPO_ROOT, "write-event-tests").body
+
+    # The named tools and where to get them.
+    for text in ("WireMock", "Mountebank", "`bbyars/mountebank`", "`@mbtest/mountebank`", "pjacoco 3.0",
+                 "`dev.testseam.pjacoco`"):
+        assert text in body, text
+
+    # The test environment, the setting that makes a scheduled target act now, coverage per test case,
+    # the result file's name and where it goes.
+    for text in ("저장소와 중간 장치", "대역", "stub", "설정을 넣어", "곧 동작하게 한다", "테스트 케이스마다",
+                 "`<테스트 클래스의 전체 이름>#<메서드 이름>.exec`", "`BBTG_EVAL_COVERAGE_DIR`",
+                 "`event-time`", "`event-api`", "`event-process`", "`event-message`"):
+        assert text in body, text
+
+    # Given preload, the first message holds that body.
+    write_policy(project_root, agent={"module_exposure": "preload"})
+    _, message = _real_run(make_ctx, fake_runtime, project_root / "policy/policy.yaml")
+    demoted = "\n".join("#" + line if line.startswith("## ") else line for line in body.strip().splitlines())
+    assert "## 선언: write-event-tests" in message and demoted in message
