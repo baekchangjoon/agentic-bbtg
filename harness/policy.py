@@ -10,6 +10,7 @@ import yaml
 
 ACTION_MODES = ("execute", "notify_only")
 MODULE_EXPOSURES = ("delegate", "skill_tool", "native_skill", "preload")
+MAIN_ROLES = ("judge_only", "judge_and_work")
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,7 @@ class Policy:
     secret_env_names: list[str] = field(default_factory=list)
     module_exposure: str = "delegate"
     mounts: list[Mount] = field(default_factory=list)
+    main_role: str = "judge_only"
 
     def action_mode(self, kind: str) -> str:
         return self.actions.get(kind, self.actions.get("default", "execute"))
@@ -55,6 +57,7 @@ class Policy:
             *[f"  - {kind}: {mode}" for kind, mode in self.actions.items()],
             f"알림 통로 (notify.channel): {self.notify_channel}",
             f"커밋 전 최종 확인 (final_check.enabled): {self.final_check_enabled}",
+            f"메인 에이전트의 역할 (agent.main_role): {self.main_role}",
             f"호스트 명령 실행 (execution.host_commands): {self.host_commands}",
             "상한 (limits, 비어 있으면 제한 없음): "
             f"max_cost={self.limits.max_cost}, max_sessions={self.limits.max_sessions}, "
@@ -196,6 +199,20 @@ def load_policy(path: Path) -> Policy:
     exposure = (data.get("agent") or {}).get("module_exposure", "delegate")
     if exposure not in MODULE_EXPOSURES:
         raise ValueError(f"agent.module_exposure must be one of {MODULE_EXPOSURES}, got {exposure!r}")
+    main_role = (data.get("agent") or {}).get("main_role", "judge_only")
+    if main_role not in MAIN_ROLES:
+        raise ValueError(f"agent.main_role must be one of {MAIN_ROLES}, got {main_role!r}")
+    if main_role == "judge_only" and exposure != "delegate":
+        # the other ways hand a module's body to the main session, which then carries it out itself
+        raise ValueError(f"agent.module_exposure must be 'delegate' while agent.main_role is 'judge_only', "
+                         f"got {exposure!r}")
+    limits = Limits(**(data.get("limits") or {}))
+    if main_role == "judge_only":
+        # the main agent does no work itself: with no second session nothing could be done at all
+        if limits.max_sessions is not None and limits.max_sessions < 2:
+            raise ValueError("limits.max_sessions must be at least 2 while agent.main_role is 'judge_only'")
+        if limits.max_delegate_depth is not None and limits.max_delegate_depth < 1:
+            raise ValueError("limits.max_delegate_depth must be at least 1 while agent.main_role is 'judge_only'")
     execution = data.get("execution") or {}
     return Policy(
         actions=actions,
@@ -204,9 +221,10 @@ def load_policy(path: Path) -> Policy:
         final_check_enabled=bool((data.get("final_check") or {}).get("enabled", True)),
         host_commands=bool(execution.get("host_commands", False)),
         image=execution.get("image", "bbtg-sandbox:local"),
-        limits=Limits(**(data.get("limits") or {})),
+        limits=limits,
         format_rules=list(data.get("format_rules") or []),
         module_exposure=exposure,
         secret_env_names=list((data.get("secrets") or {}).get("env_names") or []),
         mounts=_read_mounts(execution.get("mounts")),
+        main_role=main_role,
     )

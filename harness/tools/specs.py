@@ -120,9 +120,53 @@ LOAD_SKILL = ToolSpec(
 )
 
 
-def tool_specs(policy) -> list[ToolSpec]:
-    """The tools offered to the agent under this policy."""
-    return [*TOOL_SPECS, LOAD_SKILL] if policy.module_exposure == "skill_tool" else list(TOOL_SPECS)
+# Who is offered what. The main agent judges: it reads, hands work over, asks for permission and
+# asks for the commit. A working session does the work. A reading session only reads.
+JUDGE_TOOLS = ("read_file", "list_files", "run_command", "delegate", "record_decision", "request_action",
+               "notify", "request_commit")
+WORK_TOOLS = ("read_file", "write_file", "list_files", "run_command", "delegate", "record_decision", "notify")
+READ_TOOLS = ("read_file", "list_files", "run_command", "record_decision")
+
+
+# What a judging or reading agent is told about the tools it keeps: their general descriptions
+# speak of a writable working folder, of the host and of carrying a module out in this session.
+_READING_COMMAND = ToolSpec(
+    "run_command",
+    "셸 명령을 실행한다. 작업 폴더가 /work에 읽기 전용으로 붙은 컨테이너 안에서 돈다. 파일과 git 이력을 읽는 데 쓴다. "
+    "작업 폴더를 바꿀 수 없고, 네트워크가 없으며, 다른 세션이 띄운 서비스에 닿지 않는다.",
+    _schema({"command": STRING, "timeout_s": {"type": "integer"}}, ["command"]),
+)
+_JUDGE_DELEGATE = ToolSpec(
+    "delegate",
+    "일을 별도 세션에 맡기고 그 결과를 돌려받는다. mode는 session이다. module은 모듈 이름이고, task는 맡길 과제의 설명이다. "
+    "module 없이 task만 줄 수도 있다. 별도 세션은 지금 세션의 맥락을 모르므로 필요한 것은 task에 적는다.",
+    _schema({"mode": {"type": "string", "enum": ["session"]}, "module": STRING, "task": STRING}, ["mode", "task"]),
+)
+_FOR_ROLE = {"judge": {"run_command": _READING_COMMAND, "delegate": _JUDGE_DELEGATE},
+             "read": {"run_command": _READING_COMMAND}}
+
+
+def role_of(policy, agent) -> str:
+    """judge, work or read; "all" where the policy lets every session do everything.
+
+    The agent must be given: a caller that forgot it would otherwise be handed every tool.
+    """
+    if agent is None:
+        raise ValueError("the role of a session cannot be told without the session")
+    if getattr(agent, "read_only", False):
+        return "read"
+    if getattr(policy, "main_role", "judge_only") == "judge_and_work":
+        return "all"
+    return "judge" if agent.depth == 0 else "work"
+
+
+def tool_specs(policy, agent) -> list[ToolSpec]:
+    """The tools offered to this session under this policy."""
+    role = role_of(policy, agent)
+    if role == "all":
+        return [*TOOL_SPECS, LOAD_SKILL] if policy.module_exposure == "skill_tool" else list(TOOL_SPECS)
+    allowed = {"judge": JUDGE_TOOLS, "work": WORK_TOOLS, "read": READ_TOOLS}[role]
+    return [_FOR_ROLE.get(role, {}).get(spec.name, spec) for spec in TOOL_SPECS if spec.name in allowed]
 
 
 SPEC_BY_NAME = {spec.name: spec for spec in [*TOOL_SPECS, LOAD_SKILL]}

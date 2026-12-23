@@ -19,7 +19,7 @@ from harness.policy import Policy, load_policy, refuse_unsafe_mounts
 from harness.records import RecordStore
 from harness.runtime.base import SessionSpec
 from harness.sandbox import Sandbox, run_on_host
-from harness.tools.specs import SPEC_BY_NAME, validate_args
+from harness.tools.specs import SPEC_BY_NAME, role_of, tool_specs, validate_args
 
 GIT_BASE = (
     "git", "-C", "/work",
@@ -44,6 +44,9 @@ class ToolExecutor:
         self.records = records
         self.policy = policy
         self.sandbox = Sandbox(ctx.run_id, ctx.workdir, policy.image, policy.mounts)
+        # where a judging or reading agent's commands run: it can look, it cannot change
+        self.reading_sandbox = Sandbox(ctx.run_id, ctx.workdir, policy.image, read_only=True)
+        self.role = role_of(policy, agent)
 
     def call(self, name: str, args: dict) -> dict:
         """Runs one tool. Always returns a dict with "ok"; never raises."""
@@ -67,6 +70,8 @@ class ToolExecutor:
         handler = getattr(self, f"_tool_{name}", None)
         if handler is None:
             return {"ok": False, "error": f"tool {name} is not available"}
+        if name not in {spec.name for spec in tool_specs(self.policy, self.agent)}:
+            return {"ok": False, "error": f"tool {name} is not available to this agent: {_WHY_NOT[self.role]}"}
         return handler(args)
 
     def _stopped(self, reason: str) -> dict:
@@ -83,17 +88,30 @@ class ToolExecutor:
                 names = ", ".join(m.name for m in list_modules(self.ctx.project_root))
                 return {"ok": False, "error": f"no such module: {args['module']}. available: {names}"}
         if args["mode"] == "inline":
+            if module is not None and module.own_session:
+                return {"ok": False, "error": f"module {module.name} runs only in its own session: "
+                                              "it cannot be taken into this one"}
+            if self.role == "judge":
+                return {"ok": False, "error": "the main agent does not carry out a module itself: "
+                                              "hand it over with mode session"}
             if module is None:
                 return {"ok": False, "error": "inline delegation needs a module"}
             return {"ok": True, "mode": "inline", "module": module.name, "body": module.body}
         if not args.get("task"):
             return {"ok": False, "error": "session delegation needs a task"}
-        child = AgentRef(uuid.uuid4().hex[:8], self.agent.agent_id, self.agent.depth + 1)
+        if module is not None and module.own_session and self.role == "work":
+            # what such a module returns goes to the main agent, not through the session it judges
+            return {"ok": False, "error": f"module {module.name} is handed out by the main agent only: "
+                                          "return that it is needed"}
+        child = AgentRef(uuid.uuid4().hex[:8], self.agent.agent_id, self.agent.depth + 1,
+                         read_only=bool(module and module.read_only))
         reason = check_limits(self.policy, self.records, new_session_depth=child.depth)
         if reason:
             return self._stopped(reason)
         self.records.append_session(child, module.name if module else None, None)
-        prompt = build_sub_prompt(self.ctx, self.policy, module.body if module else None)
+        prompt = build_sub_prompt(self.ctx, self.policy, module.body if module else None,
+                                  modules=[] if child.read_only else list_modules(self.ctx.project_root),
+                                  read_only=child.read_only)
         spec = SessionSpec(prompt, self.ctx.workdir, child, self.ctx)
         try:
             result = self.runtime.start_session(spec).send(args["task"])
@@ -112,6 +130,9 @@ class ToolExecutor:
         if module is None:
             names = ", ".join(m.name for m in list_modules(self.ctx.project_root))
             return {"ok": False, "error": f"no such skill: {args['name']}. available: {names}"}
+        if module.own_session:
+            return {"ok": False, "error": f"skill {module.name} runs only in its own session: "
+                                          "hand it over with delegate, mode session"}
         return {"ok": True, "name": module.name, "body": module.body}
 
     # --- commit -------------------------------------------------------------------
@@ -125,6 +146,27 @@ class ToolExecutor:
         command = " ".join(shlex.quote(part) for part in (*GIT_BASE, *args))
         done = self.sandbox.exec(command, 120)
         return done.exit_code, done.output
+
+    def _working_folder_state(self) -> str | None:
+        """A name for what a commit made now would hold: the working folder less what is ignored.
+
+        Built in an index of its own, so the index the agent left is not touched.
+        """
+        git = " ".join(shlex.quote(part) for part in GIT_BASE)
+        index = f"/run/.bbtg-state-{uuid.uuid4().hex[:8]}"
+        done = self.sandbox.exec(
+            f"export GIT_INDEX_FILE={index}; ({git} rev-parse -q --verify HEAD >/dev/null && {git} read-tree HEAD"
+            f" || {git} read-tree --empty) && {git} add -A && {git} write-tree; code=$?; rm -f {index}; exit $code",
+            300)
+        return done.output.strip().splitlines()[-1] if done.exit_code == 0 and done.output.strip() else None
+
+    def _changed_since(self, before: str | None) -> list[str]:
+        """Paths the working folder gained, lost or changed since that state; empty when it cannot be told."""
+        after = self._working_folder_state()
+        if not before or not after or before == after:
+            return []
+        code, output = self._git("diff", "--name-only", before, after)
+        return [line for line in output.splitlines() if line.strip()] if code == 0 else ["(unknown paths)"]
 
     def _stage_working_folder(self) -> tuple[int | None, str]:
         """Builds the commit from the working folder as it is now, not from the index the agent left.
@@ -171,10 +213,19 @@ class ToolExecutor:
             return {"ok": False, "error": f"the working folder is not a git repository: {output.strip()[:300]}"}
         verified = False
         if self.policy.final_check_enabled:
-            check = self._run(args["verify_command"], 1800, "container")
-            if check["exit_code"] != 0:
-                return {"ok": True, "committed": False, "exit_code": check["exit_code"],
-                        "timed_out": check["timed_out"], "output": check["output"]}
+            before = self._working_folder_state() if self.role == "judge" else None
+            done = self.sandbox.exec(args["verify_command"], self._within_wall_limit(1800))
+            if done.exit_code != 0:
+                return {"ok": True, "committed": False, "exit_code": done.exit_code,
+                        "timed_out": done.timed_out, "output": done.output}
+            if before is not None:
+                changed = self._changed_since(before)
+                if changed:
+                    return {"ok": True, "committed": False, "verified": True,
+                            "error": "the verify command changed what would be committed: "
+                                     + ", ".join(changed[:20]) + ". The main agent does not change the "
+                                     "working folder: have a session make the change, or name what the "
+                                     "command leaves behind in an ignore rule, then ask again."}
             verified = True
         if not self.records.publish(self.ctx.workdir):
             return {"ok": False, "error": "could not place the run records under .bbtg/ "
@@ -264,6 +315,12 @@ class ToolExecutor:
     # --- commands ----------------------------------------------------------------
 
     def _run(self, command: str, timeout_s: int, where: str) -> dict:
+        if self.role in ("judge", "read"):
+            if where == "host":
+                return {"ok": False, "error": "this agent does not run commands on the host: it only reads"}
+            done = self.reading_sandbox.exec(command, self._within_wall_limit(timeout_s))
+            return {"ok": True, "exit_code": done.exit_code, "output": done.output,
+                    "timed_out": done.timed_out, "truncated": done.truncated}
         if where == "host":
             if not self.policy.host_commands:
                 return {"ok": False, "error": "running commands on the host is not allowed by "
@@ -292,6 +349,14 @@ def _brief(result: dict, limit: int = 2000) -> dict:
         else:
             brief[key] = value
     return brief
+
+
+_WHY_NOT = {
+    "judge": "the main agent decides what to do and hands the work to a session (delegate, mode session)",
+    "work": "only the main agent asks for a commit or for an irreversible action: return what you found",
+    "read": "this session only reads: return what you found",
+    "all": "",
+}
 
 
 def build_executor(ctx: RunContext, agent: AgentRef, runtime, notifier=None) -> ToolExecutor:

@@ -88,6 +88,8 @@ class ClaudeCliSession:
         manifest = {"name": PLUGIN_NAME, "version": "0.0.1", "description": "lower-action declarations"}
         (plugin / ".claude-plugin" / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
         for module in list_modules(self.spec.ctx.project_root):
+            if module.own_session:   # never carried out in the session that holds the other skills
+                continue
             folder = plugin / "skills" / module.name
             folder.mkdir(parents=True)
             # A JSON string is valid YAML: the description may hold colons without further quoting.
@@ -98,7 +100,7 @@ class ClaudeCliSession:
 
     def _argv(self, config_path: Path, plugin: Path | None = None) -> list[str]:
         policy = load_policy(self.spec.ctx.policy_path)
-        names = [f"mcp__{SERVER_NAME}__{tool.name}" for tool in tool_specs(policy)]
+        names = [f"mcp__{SERVER_NAME}__{tool.name}" for tool in tool_specs(policy, self.spec.agent)]
         if plugin is not None:
             names.append("Skill")
         allowed = ",".join(names)

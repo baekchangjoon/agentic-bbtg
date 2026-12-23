@@ -13,6 +13,7 @@ class AgentRef:
     agent_id: str
     parent_agent_id: str | None
     depth: int
+    read_only: bool = False   # set by the harness when the session's module only reads
 
     def to_json(self) -> str:
         return json.dumps(asdict(self))
@@ -53,9 +54,15 @@ MAIN_AGENT = AgentRef("main", None, 0)
 MODULES_HEADING = "## 하위 행위 모듈과 위임"
 
 
-def _main_declaration(agent_dir: Path, exposure: str) -> str:
-    """main.md as written; for another exposure, its section on modules is swapped for that mode's."""
-    text = (agent_dir / "main.md").read_text(encoding="utf-8")
+def _main_declaration(agent_dir: Path, exposure: str, main_role: str = "judge_only") -> str:
+    """main.md as written; for another exposure, its section on modules is swapped for that mode's.
+
+    main.md declares a main agent that judges and hands the work over. Where the policy lets the
+    main agent do the work as well, the earlier declaration is used.
+    """
+    earlier = agent_dir / "context" / "main-judge-and-work.md"
+    source = earlier if main_role == "judge_and_work" and earlier.exists() else agent_dir / "main.md"
+    text = source.read_text(encoding="utf-8")
     variant = agent_dir / "context" / f"modules-{exposure.replace('_', '-')}.md"
     if exposure == "delegate" or not variant.exists() or MODULES_HEADING not in text:
         return text
@@ -68,7 +75,7 @@ def build_system_prompt(ctx: RunContext, policy, extra: str = "") -> str:
     """The main agent's declaration, the test definition and any format rules."""
     agent_dir = ctx.project_root / "agent"
     parts = [
-        _main_declaration(agent_dir, policy.module_exposure),
+        _main_declaration(agent_dir, policy.module_exposure, getattr(policy, "main_role", "judge_only")),
         (agent_dir / "context" / "test-definition.md").read_text(encoding="utf-8"),
     ]
     if policy.format_rules:
@@ -79,15 +86,29 @@ def build_system_prompt(ctx: RunContext, policy, extra: str = "") -> str:
     return "\n\n".join(part.strip() for part in parts) + "\n"
 
 
-def build_sub_prompt(ctx: RunContext, policy, module_body: str | None) -> str:
-    """What a delegated session starts from: the module's declaration and the shared context."""
+def build_sub_prompt(ctx: RunContext, policy, module_body: str | None, modules: list | None = None,
+                     read_only: bool = False) -> str:
+    """What a delegated session starts from: the module's declaration and the shared context.
+
+    modules: what the session may take into itself to carry several pieces of work together.
+    A session that only reads is given none.
+    """
     agent_dir = ctx.project_root / "agent"
     parts = []
     if module_body:
         parts.append(module_body)
-    shared = agent_dir / "context" / "subagent.md"
+    earlier = agent_dir / "context" / "subagent-judge-and-work.md"
+    reading = agent_dir / "context" / "subagent-read-only.md"
+    judge_and_work = getattr(policy, "main_role", "judge_only") == "judge_and_work"
+    if read_only and reading.exists():
+        shared = reading
+    else:
+        shared = earlier if judge_and_work and earlier.exists() else agent_dir / "context" / "subagent.md"
     if shared.exists():
         parts.append(shared.read_text(encoding="utf-8"))
+    if modules and not judge_and_work:
+        lines = "\n".join(f"- {module.name}: {describe(module)}{_marks(module)}" for module in modules)
+        parts.append("# 하위 행위 모듈\n\n" + lines)
     parts.append((agent_dir / "context" / "test-definition.md").read_text(encoding="utf-8"))
     if policy.format_rules:
         rules = "\n".join(f"- {rule}" for rule in policy.format_rules)
@@ -96,6 +117,11 @@ def build_sub_prompt(ctx: RunContext, policy, module_body: str | None) -> str:
     parts.append(f"# 작업 폴더\n\n- 호스트 경로: {ctx.workdir}\n"
                  "- 파일 도구의 경로는 이 폴더 기준 상대 경로다. 컨테이너 안에서는 /work 다.")
     return "\n\n".join(part.strip() for part in parts) + "\n"
+
+
+def _marks(module) -> str:
+    marks = [name for name, on in (("별도 세션 전용", module.own_session), ("읽기 전용", module.read_only)) if on]
+    return f" ({', '.join(marks)})" if marks else ""
 
 
 def _demote(body: str) -> str:
@@ -116,7 +142,14 @@ def build_first_message(ctx: RunContext, policy, modules: list) -> str:
         module_lines = ["- 스킬은 런타임의 스킬 기능으로 주어져 있다."] if modules else []
     elif exposure == "preload":
         heading = "# 하위 행위 선언"
-        module_lines = [f"## 선언: {module.name}\n\n{module.summary}\n\n{_demote(module.body)}" for module in modules]
+        # a module that must have its own session is named here; its body goes to that session only
+        module_lines = [f"## 선언: {module.name}\n\n{module.summary}\n\n"
+                        + ("별도 세션 전용이다. `delegate`의 `session` 방식으로만 맡긴다." if module.own_session
+                           else _demote(module.body))
+                        for module in modules]
+    elif getattr(policy, "main_role", "judge_only") == "judge_only":
+        heading = "# 하위 행위 모듈"
+        module_lines = [f"- {module.name}: {describe(module)}{_marks(module)}" for module in modules]
     else:
         heading = "# 하위 행위 모듈"
         module_lines = [f"- {module.name}: {module.summary}" for module in modules]

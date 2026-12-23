@@ -41,8 +41,8 @@ def write_policy(project_root: Path, **overrides) -> None:
             data["format_rules"] = value
         elif key == "secrets":
             data["secrets"] = value
-        elif key == "agent":
-            data["agent"] = value
+        elif key == "agent":   # tests that do not name the role keep the one the fixture set
+            data["agent"] = {"main_role": (data.get("agent") or {}).get("main_role", "judge_only"), **value}
         elif key == "notify":
             data["notify"] = value
         elif key == "notify_channel":
@@ -59,10 +59,10 @@ def write_policy(project_root: Path, **overrides) -> None:
 
 
 def add_module(project_root: Path, name: str, summary: str, body: str = "## 목표\n시험용\n",
-               use_when: str = "") -> None:
+               use_when: str = "", head: str = "") -> None:
     folder = project_root / "agent/modules" / name
     folder.mkdir(parents=True, exist_ok=True)
-    extra = f"use_when: {use_when}\n" if use_when else ""
+    extra = (f"use_when: {use_when}\n" if use_when else "") + head
     (folder / "module.md").write_text(f"---\nname: {name}\nsummary: {summary}\n{extra}---\n{body}")
 
 
@@ -72,6 +72,11 @@ def project_root(tmp_path: Path) -> Path:
     (root / "agent/context").mkdir(parents=True)
     (root / "policy").mkdir()
     shutil.copy(REPO_ROOT / "policy/policy.yaml", root / "policy/policy.yaml")
+    # These tests exercise one tool at a time from whichever session is at hand, so every session
+    # has every tool here. The split of roles that ships as the default is tested in test_roles.py.
+    data = yaml.safe_load((root / "policy/policy.yaml").read_text())
+    data["agent"] = {**(data.get("agent") or {}), "main_role": "judge_and_work"}
+    (root / "policy/policy.yaml").write_text(yaml.safe_dump(data, allow_unicode=True))
     definition = REPO_ROOT / "agent/context/test-definition.md"
     (root / "agent/context/test-definition.md").write_text(
         definition.read_text() if definition.exists() else "REST Assured\n"

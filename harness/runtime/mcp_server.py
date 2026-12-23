@@ -25,7 +25,7 @@ def build_server(executor) -> Server:
         return types.ListToolsResult(
             tools=[
                 types.Tool(name=spec.name, description=spec.description, input_schema=spec.input_schema)
-                for spec in tool_specs(executor.policy)
+                for spec in tool_specs(executor.policy, executor.agent)
             ]
         )
 

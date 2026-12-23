@@ -13,6 +13,8 @@ class ModuleInfo:
     summary: str
     body: str
     use_when: str = ""
+    own_session: bool = False   # never taken into another session: always a session of its own
+    read_only: bool = False     # its session reads; it has no tool that changes the working folder
 
 
 def _parse(path: Path) -> ModuleInfo | None:
@@ -26,7 +28,8 @@ def _parse(path: Path) -> ModuleInfo | None:
     if not meta.get("name"):
         return None
     return ModuleInfo(str(meta["name"]), str(meta.get("summary", "")), parts[2].lstrip("\n"),
-                      str(meta.get("use_when", "")))
+                      str(meta.get("use_when", "")), meta.get("own_session") is True,
+                      meta.get("read_only") is True)
 
 
 def describe(module: ModuleInfo) -> str:

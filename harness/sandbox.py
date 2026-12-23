@@ -1,4 +1,8 @@
-"""The isolated container an agent's commands run in. One container per run."""
+"""The isolated containers an agent's commands run in.
+
+One working container per run, and one reading container when a judging or reading agent runs
+a command: the working folder read-only, nothing else attached, no network.
+"""
 from __future__ import annotations
 
 import subprocess
@@ -33,12 +37,15 @@ def _docker(*args: str, timeout: float | None = None) -> subprocess.CompletedPro
 
 
 class Sandbox:
-    def __init__(self, run_id: str, workdir: Path, image: str, mounts=()):
+    def __init__(self, run_id: str, workdir: Path, image: str, mounts=(), read_only: bool = False):
         self.run_id = run_id
         self.workdir = Path(workdir).resolve()
         self.image = image
-        self.mounts = list(mounts)   # policy.Mount: host folder, place in the container, read_only
-        self.name = f"bbtg-{run_id}"
+        # A reading container has the working folder attached read-only and nothing else attached:
+        # whoever runs commands in it can look at anything and change nothing that lasts.
+        self.read_only = read_only
+        self.mounts = [] if read_only else list(mounts)   # policy.Mount
+        self.name = f"bbtg-{run_id}-ro" if read_only else f"bbtg-{run_id}"
 
     def _running(self) -> bool:
         out = _docker("inspect", "-f", "{{.State.Running}}", self.name)
@@ -47,14 +54,16 @@ class Sandbox:
     def ensure(self) -> None:
         if self._running():
             return
-        extra = []
+        # A reading container has no network: it cannot reach what the working sessions started.
+        extra = ["--network", "none"] if self.read_only else []
         for mount in self.mounts:
             spec = f"type=bind,source={mount.host},target={mount.container}"
             extra += ["--mount", spec + (",readonly" if mount.read_only else "")]
         started = _docker(
             "run", "-d", "--name", self.name, "--label", f"{LABEL}={self.run_id}",
             "--cap-drop", "MKNOD", *extra,
-            "-v", f"{self.workdir}:/work", "-w", "/work", self.image, "sleep", "infinity",
+            "-v", f"{self.workdir}:/work{':ro' if self.read_only else ''}", "-w", "/work",
+            self.image, "sleep", "infinity",
         )
         # Another session of the same run may have started it between the check and here.
         if started.returncode != 0 and not self._running():

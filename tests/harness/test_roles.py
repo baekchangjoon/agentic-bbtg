@@ -1,0 +1,454 @@
+"""Who may do what: the main agent judges, sessions it starts do the work.
+
+The other harness tests run with agent.main_role: judge_and_work, where every session has every
+tool, so that they can exercise one tool at a time. These run with the shipped default.
+"""
+import pytest
+import yaml
+
+from harness.context import AgentRef
+from harness.entry import run
+from harness.modules import get_module, list_modules
+from harness.policy import load_policy
+from harness.tools.executor import build_executor
+from harness.tools.specs import tool_specs
+from tests.harness.conftest import REPO_ROOT, add_module, git, write_policy
+
+MAIN = AgentRef("main", None, 0)
+WORKER = AgentRef("w1", "main", 1)
+READER = AgentRef("r1", "main", 1, read_only=True)
+
+
+@pytest.fixture
+def judge_only(project_root):
+    write_policy(project_root, agent={"module_exposure": "delegate", "main_role": "judge_only"})
+    return project_root
+
+
+@pytest.fixture
+def sessions(judge_only, make_ctx, fake_runtime):
+    """The main agent and a working session of the same run, as the default policy makes them."""
+    ctx = make_ctx()
+    runtime = fake_runtime([])
+    return (build_executor(ctx, MAIN, runtime, None), build_executor(ctx, WORKER, runtime, None),
+            build_executor(ctx, READER, runtime, None))
+
+
+def names(policy, agent):
+    return {spec.name for spec in tool_specs(policy, agent)}
+
+
+# --- REQ-103: the role is a policy value, and the shipped default is "judge only" ------------
+
+def test_req103_shipped_policy_makes_the_main_agent_judge_only():
+    policy = load_policy(REPO_ROOT / "policy/policy.yaml")
+    assert policy.main_role == "judge_only" and policy.module_exposure == "delegate"
+    assert "main_role" in policy.summary()
+
+
+def test_req103_role_missing_from_the_policy_means_judge_only(project_root):
+    path = project_root / "policy/policy.yaml"
+    data = yaml.safe_load(path.read_text())
+    data["agent"] = {}
+    path.write_text(yaml.safe_dump(data, allow_unicode=True))
+    assert load_policy(path).main_role == "judge_only"
+
+
+@pytest.mark.parametrize("agent, word", [
+    ({"main_role": "boss"}, "main_role"),
+    ({"main_role": "judge_only", "module_exposure": "native_skill"}, "module_exposure"),
+    ({"main_role": "judge_only", "module_exposure": "skill_tool"}, "module_exposure"),
+    ({"main_role": "judge_only", "module_exposure": "preload"}, "module_exposure"),
+])
+def test_req103_wrong_role_settings_are_refused(project_root, agent, word):
+    write_policy(project_root, agent=agent)
+    with pytest.raises(ValueError, match=word):
+        load_policy(project_root / "policy/policy.yaml")
+
+
+def test_req103_judge_and_work_gives_every_session_every_tool(project_root):
+    write_policy(project_root, agent={"main_role": "judge_and_work"})
+    policy = load_policy(project_root / "policy/policy.yaml")
+    assert names(policy, MAIN) == names(policy, WORKER)
+    assert {"write_file", "request_commit", "request_action", "delegate"} <= names(policy, MAIN)
+
+
+# --- REQ-099: the main agent cannot change the working folder ---------------------------------
+
+def test_req099_main_agent_is_offered_no_tool_that_writes(judge_only):
+    policy = load_policy(judge_only / "policy/policy.yaml")
+    assert names(policy, MAIN) == {"read_file", "list_files", "run_command", "delegate", "record_decision",
+                                   "request_action", "notify", "request_commit"}
+
+
+def test_req099_main_agent_calling_write_file_is_refused(sessions):
+    main, _, _ = sessions
+    out = main.call("write_file", {"path": "FooIT.java", "content": "class FooIT {}"})
+    assert out["ok"] is False and "delegate" in out["error"]
+    assert not (main.ctx.workdir / "FooIT.java").exists()
+
+
+def test_req099_main_agent_cannot_take_a_module_into_its_own_session(sessions, judge_only):
+    add_module(judge_only, "m1", "요약", body="## 목표\n값을 구한다\n")
+    main, worker, _ = sessions
+    out = main.call("delegate", {"mode": "inline", "module": "m1"})
+    assert out["ok"] is False and "session" in out["error"]
+    assert worker.call("delegate", {"mode": "inline", "module": "m1"})["ok"] is True
+
+
+def test_req099_main_agent_cannot_run_commands_on_the_host(judge_only, make_ctx, fake_runtime):
+    write_policy(judge_only, agent={"main_role": "judge_only"}, host_commands=True)
+    ctx = make_ctx()
+    main = build_executor(ctx, MAIN, fake_runtime([]), None)
+    out = main.call("run_command", {"command": "touch made-on-host", "where": "host"})
+    assert out["ok"] is False and "host" in out["error"]
+    assert not (ctx.workdir / "made-on-host").exists()
+
+
+@pytest.mark.docker
+def test_req099_main_agent_reads_but_cannot_write_through_commands(sessions):
+    main, _, _ = sessions
+    workdir = main.ctx.workdir
+    read = main.call("run_command", {"command": "cd /work && cat README.md"})
+    assert read["exit_code"] == 0 and "# target" in read["output"]
+    history = main.call("run_command", {"command": "git -C /work log --format=%s -1"})
+    assert history["exit_code"] == 0 and history["output"].strip() == "init"
+    offline = main.call("run_command", {"command": "getent hosts repo.maven.apache.org || ls /sys/class/net"})
+    assert "eth0" not in offline["output"]   # no network: the working sessions' services cannot be reached
+    wrote = main.call("run_command", {"command": "cd /work && echo x > FooIT.java"})
+    assert wrote["exit_code"] != 0 and not (workdir / "FooIT.java").exists()
+    removed = main.call("run_command", {"command": "rm -f /work/README.md"})
+    assert removed["exit_code"] != 0 and (workdir / "README.md").exists()
+    assert git(workdir, "status", "--porcelain") == ""
+
+
+@pytest.mark.docker
+def test_req099_the_read_only_container_gets_no_policy_mounts(judge_only, make_ctx, fake_runtime, tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    write_policy(judge_only, agent={"main_role": "judge_only"},
+                 mounts=[{"host": str(cache), "container": "/root/.m2"}])
+    ctx = make_ctx()
+    main = build_executor(ctx, MAIN, fake_runtime([]), None)
+    worker = build_executor(ctx, WORKER, fake_runtime([]), None)
+    main.call("run_command", {"command": "mkdir -p /root/.m2 && echo main > /root/.m2/from-main"})
+    worker.call("run_command", {"command": "echo worker > /root/.m2/from-worker"})
+    assert not (cache / "from-main").exists() and (cache / "from-worker").exists()
+
+
+# --- REQ-100: a working session does the work but cannot commit or ask for permission ---------
+
+def test_req100_working_session_is_offered_the_working_tools_only(judge_only):
+    policy = load_policy(judge_only / "policy/policy.yaml")
+    assert names(policy, WORKER) == {"read_file", "write_file", "list_files", "run_command", "delegate",
+                                     "record_decision", "notify"}
+
+
+def test_req100_working_session_cannot_commit_or_ask_for_an_action(sessions):
+    _, worker, _ = sessions
+    committed = worker.call("request_commit", {"verify_command": "true", "message": "m"})
+    assert committed["ok"] is False and "main agent" in committed["error"]
+    asked = worker.call("request_action", {"kind": "delete", "target": "FooIT.java", "reason": "r"})
+    assert asked["ok"] is False and "main agent" in asked["error"]
+
+
+@pytest.mark.docker
+def test_req100_work_done_in_a_session_is_committed_by_the_main_agent(judge_only, make_ctx, fake_runtime):
+    """The whole path with the default policy: judge, hand over, receive, commit."""
+    seen = {}
+
+    def main(tools, message):
+        tools.call("record_decision", {"subject": "s", "background": "b", "rationale": "r", "chosen": "c",
+                                       "level": "upper", "agent_role": "main"})
+        seen["handed"] = tools.call("delegate", {"mode": "session", "task": "FooIT.java를 만들어라"})
+        # the check builds into an ignored folder and needs the process the working session left running
+        seen["commit"] = tools.call("request_commit", {
+            "verify_command": "cd /work && mkdir -p build && touch build/out.class && test -f FooIT.java"
+                              " && pgrep -f 'sleep 271' >/dev/null",
+            "message": "tests"})
+        return "done"
+
+    def worker(tools, message):
+        seen["wrote"] = tools.call("write_file", {"path": "FooIT.java", "content": "class FooIT {}"})
+        tools.call("write_file", {"path": ".gitignore", "content": "build/\n"})
+        seen["ran"] = tools.call("run_command", {
+            "command": "cd /work && test -f FooIT.java && echo there; nohup sleep 271 >/dev/null 2>&1 &"})
+        return "FooIT.java를 만들었다"
+
+    runtime = fake_runtime([main, worker])
+    ctx = make_ctx()
+    record = run(ctx, runtime)
+    assert record["stop_reason"] == "completed"
+    assert seen["wrote"]["ok"] and "there" in seen["ran"]["output"]
+    assert seen["handed"]["final_text"] == "FooIT.java를 만들었다"
+    assert seen["commit"]["committed"] is True and "FooIT.java" in seen["commit"]["files"]
+    assert "build/out.class" not in seen["commit"]["files"] and (ctx.workdir / "build/out.class").exists()
+    assert runtime.specs[1].agent.depth == 1 and runtime.specs[1].agent.read_only is False
+
+
+# --- REQ-101: a module that must have a session of its own -----------------------------------
+
+def test_req101_module_flags_are_read_from_its_head(project_root):
+    add_module(project_root, "apart", "요약", head="own_session: true\nread_only: true\n")
+    add_module(project_root, "plain", "요약")
+    apart, plain = get_module(project_root, "apart"), get_module(project_root, "plain")
+    assert apart.own_session is True and apart.read_only is True
+    assert plain.own_session is False and plain.read_only is False
+
+
+@pytest.mark.parametrize("role", ["judge_only", "judge_and_work"])
+def test_req101_own_session_module_cannot_be_taken_inline_by_anyone(project_root, make_ctx, fake_runtime, role):
+    write_policy(project_root, agent={"main_role": role})
+    add_module(project_root, "apart", "요약", head="own_session: true\n")
+    ctx = make_ctx()
+    for agent in (MAIN, WORKER):
+        out = build_executor(ctx, agent, fake_runtime([]), None).call("delegate", {"mode": "inline", "module": "apart"})
+        assert out["ok"] is False and "own session" in out["error"]
+
+
+def test_req101_only_the_main_agent_hands_out_an_own_session_module(judge_only, make_ctx, fake_runtime):
+    add_module(judge_only, "apart", "요약", head="own_session: true\n")
+    runtime = fake_runtime([])
+    out = build_executor(make_ctx(), WORKER, runtime, None).call(
+        "delegate", {"mode": "session", "module": "apart", "task": "판정해라"})
+    assert out["ok"] is False and "main agent only" in out["error"] and runtime.specs == []
+
+
+@pytest.mark.parametrize("mode", ["skill_tool", "native_skill", "preload"])
+def test_req101_own_session_module_is_kept_out_of_the_other_ways_of_giving_modules(project_root, make_ctx,
+                                                                                    fake_runtime, tmp_path, mode):
+    from harness.context import build_first_message
+    from harness.runtime.base import SessionSpec
+    from harness.runtime.claude_cli import ClaudeCliRuntime
+
+    write_policy(project_root, agent={"main_role": "judge_and_work", "module_exposure": mode})
+    add_module(project_root, "apart", "요약", body="## 목표\nBODY-APART\n", head="own_session: true\n")
+    add_module(project_root, "plain", "요약", body="## 목표\nBODY-PLAIN\n")
+    ctx = make_ctx()
+    policy = load_policy(ctx.policy_path)
+    if mode == "skill_tool":
+        main = build_executor(ctx, MAIN, fake_runtime([]), None)
+        assert main.call("load_skill", {"name": "apart"})["ok"] is False
+        assert "BODY-PLAIN" in main.call("load_skill", {"name": "plain"})["body"]
+    elif mode == "native_skill":
+        session = ClaudeCliRuntime().start_session(SessionSpec("p", ctx.workdir, MAIN, ctx))
+        plugin = session._write_skill_plugin(tmp_path / "scratch")
+        assert (plugin / "skills/plain/SKILL.md").exists() and not (plugin / "skills/apart").exists()
+    else:
+        message = build_first_message(ctx, policy, list_modules(project_root))
+        assert "BODY-PLAIN" in message and "BODY-APART" not in message and "별도 세션 전용" in message
+
+
+def test_req101_own_session_module_starts_a_new_session(judge_only, make_ctx, fake_runtime):
+    add_module(judge_only, "apart", "요약", body="## 목표\n판정한다\n", head="own_session: true\n")
+    seen = {}
+
+    def main(tools, message):
+        seen["out"] = tools.call("delegate", {"mode": "session", "module": "apart", "task": "판정해라"})
+        return "done"
+
+    runtime = fake_runtime([main, lambda tools, message: "판정 결과"])
+    run(make_ctx(), runtime)
+    assert seen["out"]["final_text"] == "판정 결과" and "판정한다" in runtime.specs[1].system_prompt
+
+
+# --- REQ-102: a module whose session only reads ------------------------------------------------
+
+def test_req102_read_only_session_is_offered_reading_tools_only(judge_only):
+    policy = load_policy(judge_only / "policy/policy.yaml")
+    assert names(policy, READER) == {"read_file", "list_files", "run_command", "record_decision"}
+
+
+def test_req102_session_of_a_read_only_module_is_read_only(judge_only, make_ctx, fake_runtime):
+    add_module(judge_only, "judge", "요약", head="own_session: true\nread_only: true\n")
+    seen = {}
+
+    def main(tools, message):
+        tools.call("delegate", {"mode": "session", "module": "judge", "task": "판정해라"})
+        return "done"
+
+    def judge(tools, message):
+        seen["write"] = tools.call("write_file", {"path": "FooIT.java", "content": "x"})
+        seen["delegate"] = tools.call("delegate", {"mode": "session", "task": "고쳐라"})
+        seen["read"] = tools.call("read_file", {"path": "README.md"})
+        return "판정"
+
+    runtime = fake_runtime([main, judge])
+    ctx = make_ctx()
+    run(ctx, runtime)
+    assert runtime.specs[1].agent.read_only is True
+    assert seen["write"]["ok"] is False and seen["delegate"]["ok"] is False and seen["read"]["ok"] is True
+    assert not (ctx.workdir / "FooIT.java").exists() and len(runtime.specs) == 2
+
+
+@pytest.mark.docker
+def test_req102_read_only_session_cannot_write_through_commands(sessions):
+    _, _, reader = sessions
+    out = reader.call("run_command", {"command": "cd /work && echo x > FooIT.java"})
+    assert out["exit_code"] != 0 and not (reader.ctx.workdir / "FooIT.java").exists()
+
+
+@pytest.mark.parametrize("role", ["judge_only", "judge_and_work"])
+def test_req102_read_only_holds_whatever_the_main_role_is(project_root, role):
+    write_policy(project_root, agent={"main_role": role})
+    policy = load_policy(project_root / "policy/policy.yaml")
+    assert "write_file" not in names(policy, READER) and "request_commit" not in names(policy, READER)
+
+
+# --- REQ-104: what the agents are told ---------------------------------------------------------
+
+def test_req104_main_declaration_says_it_judges_and_hands_work_over():
+    text = (REPO_ROOT / "agent/main.md").read_text(encoding="utf-8")
+    assert "판단만" in text and "별도 세션" in text
+    assert "스스로 수행한다" not in text
+
+
+def test_req104_first_message_tells_which_modules_need_their_own_session(judge_only, make_ctx, fake_runtime):
+    add_module(judge_only, "apart", "요약", use_when="판정이 필요할 때", head="own_session: true\nread_only: true\n")
+    runtime = fake_runtime([lambda tools, message: "done"])
+    run(make_ctx(), runtime)
+    line = next(line for line in runtime.messages[0].splitlines() if line.startswith("- apart:"))
+    assert "판정이 필요할 때" in line and "별도 세션 전용" in line and "읽기 전용" in line
+    assert "main_role" in runtime.messages[0]
+
+
+def test_req104_judge_and_work_uses_the_earlier_main_declaration(project_root, make_ctx, fake_runtime):
+    (project_root / "agent/context").mkdir(parents=True, exist_ok=True)
+    (project_root / "agent/context/main-judge-and-work.md").write_text("# 메인 (이전 방식)\n스스로 수행한다\n")
+    write_policy(project_root, agent={"main_role": "judge_and_work"})
+    runtime = fake_runtime([lambda tools, message: "done"])
+    run(make_ctx(), runtime)
+    assert "이전 방식" in runtime.specs[0].system_prompt
+
+
+def test_req104_no_shipped_module_claims_a_session_of_its_own_yet():
+    """The judging module waits for the quality-skills skill; until then the flags are unused."""
+    assert [m.name for m in list_modules(REPO_ROOT) if m.own_session or m.read_only] == []
+
+
+def test_req104_shared_declaration_of_working_sessions_says_they_do_not_commit():
+    text = (REPO_ROOT / "agent/context/subagent.md").read_text(encoding="utf-8")
+    assert "request_commit" in text and "메인" in text
+
+
+def test_req104_working_session_is_told_the_modules_and_a_reading_session_is_not(judge_only, make_ctx, fake_runtime):
+    add_module(judge_only, "apart", "요약", head="own_session: true\nread_only: true\n")
+
+    def main(tools, message):
+        tools.call("delegate", {"mode": "session", "task": "테스트를 만들어라"})
+        tools.call("delegate", {"mode": "session", "module": "apart", "task": "판정해라"})
+        return "done"
+
+    runtime = fake_runtime([main, lambda tools, message: "a", lambda tools, message: "b"])
+    run(make_ctx(), runtime)
+    assert "- sample-module:" in runtime.specs[1].system_prompt and "별도 세션 전용" in runtime.specs[1].system_prompt
+    assert "- sample-module:" not in runtime.specs[2].system_prompt
+
+
+# --- what the reviews of 2026-12-23 found ------------------------------------------------------
+
+@pytest.mark.docker
+def test_req099_commit_is_refused_when_the_verify_command_changes_what_would_be_committed(sessions):
+    """The check runs where the work was done, so it could write: the main agent must not change files that way."""
+    main, _, _ = sessions
+    workdir = main.ctx.workdir
+    (workdir / "FooIT.java").write_text("class FooIT {}")
+    sneaked = main.call("request_commit", {
+        "verify_command": "cd /work && echo 'class BarIT {}' > BarIT.java", "message": "m"})
+    assert sneaked["committed"] is False and "BarIT.java" in sneaked["error"]
+    edited = main.call("request_commit", {
+        "verify_command": "cd /work && echo '// more' >> FooIT.java", "message": "m"})
+    assert edited["committed"] is False and "FooIT.java" in edited["error"]
+    assert git(workdir, "log", "--format=%s") == "init"
+
+
+@pytest.mark.docker
+def test_req099_verify_command_may_leave_ignored_files_behind(sessions):
+    main, _, _ = sessions
+    workdir = main.ctx.workdir
+    (workdir / ".gitignore").write_text("build/\n")
+    (workdir / "FooIT.java").write_text("class FooIT {}")
+    out = main.call("request_commit", {
+        "verify_command": "cd /work && mkdir -p build && echo x > build/report.txt", "message": "m"})
+    assert out["committed"] is True and (workdir / "build/report.txt").exists()
+
+
+def test_req099_runtime_is_given_the_tools_of_the_role(judge_only, make_ctx):
+    """What the adapter passes to the claude CLI, per role."""
+    from harness.runtime.base import SessionSpec
+    from harness.runtime.claude_cli import ClaudeCliRuntime
+
+    ctx = make_ctx()
+    policy = load_policy(ctx.policy_path)
+    for agent in (MAIN, WORKER, READER):
+        session = ClaudeCliRuntime().start_session(SessionSpec("p", ctx.workdir, agent, ctx))
+        argv = session._argv(ctx.workdir / "mcp.json")
+        allowed = set(argv[argv.index("--allowedTools") + 1].split(","))
+        assert allowed == {f"mcp__bbtg__{name}" for name in names(policy, agent)}
+
+
+@pytest.mark.parametrize("agent", [MAIN, WORKER, READER])
+def test_req099_tool_server_lists_the_tools_of_the_role(judge_only, make_ctx, agent):
+    from tests.harness.test_claude_adapter import _with_server
+
+    async def body(session):
+        return await session.list_tools()
+
+    ctx = make_ctx()
+    listed = _with_server(ctx, body, agent=agent)
+    assert {tool.name for tool in listed.tools} == names(load_policy(ctx.policy_path), agent)
+
+
+def test_req099_judging_and_reading_agents_are_told_what_their_tools_do(judge_only):
+    policy = load_policy(judge_only / "policy/policy.yaml")
+    by_name = {spec.name: spec for spec in tool_specs(policy, MAIN)}
+    assert "읽기 전용" in by_name["run_command"].description and "host" not in by_name["run_command"].description
+    assert "where" not in by_name["run_command"].input_schema["properties"]
+    assert by_name["delegate"].input_schema["properties"]["mode"]["enum"] == ["session"]
+    assert "inline" not in by_name["delegate"].description
+    reader = {spec.name: spec for spec in tool_specs(policy, READER)}
+    assert "읽기 전용" in reader["run_command"].description
+    worker = {spec.name: spec for spec in tool_specs(policy, WORKER)}
+    assert "inline" in worker["delegate"].description and "host" in worker["run_command"].description
+
+
+def test_req099_role_cannot_be_asked_without_the_session(judge_only):
+    with pytest.raises(ValueError, match="session"):
+        tool_specs(load_policy(judge_only / "policy/policy.yaml"), None)
+
+
+@pytest.mark.parametrize("limits, word", [({"max_sessions": 1}, "max_sessions"),
+                                          ({"max_delegate_depth": 0}, "max_delegate_depth")])
+def test_req103_limits_that_leave_no_room_for_a_second_session_are_refused(project_root, limits, word):
+    write_policy(project_root, agent={"main_role": "judge_only"}, limits=limits)
+    with pytest.raises(ValueError, match=word):
+        load_policy(project_root / "policy/policy.yaml")
+    write_policy(project_root, agent={"main_role": "judge_and_work"}, limits=limits)
+    load_policy(project_root / "policy/policy.yaml")   # the earlier role needs no second session
+
+
+def test_req104_no_module_tells_a_working_session_to_use_a_tool_it_lacks():
+    """A module may name request_action only as something to use when the tool is there."""
+    for module in list_modules(REPO_ROOT):
+        assert "request_commit" not in module.body, module.name
+        for line in module.body.splitlines():
+            if "request_action" in line:
+                assert "도구가 있으면" in line and "과제 설명" in line, (module.name, line)
+
+
+def test_req104_reading_session_gets_its_own_shared_declaration(judge_only, make_ctx, fake_runtime):
+    import shutil
+
+    shutil.copy(REPO_ROOT / "agent/context/subagent-read-only.md", judge_only / "agent/context/subagent-read-only.md")
+    shutil.copy(REPO_ROOT / "agent/context/subagent.md", judge_only / "agent/context/subagent.md")
+    add_module(judge_only, "apart", "요약", head="own_session: true\nread_only: true\n")
+
+    def main(tools, message):
+        tools.call("delegate", {"mode": "session", "task": "테스트를 만들어라"})
+        tools.call("delegate", {"mode": "session", "module": "apart", "task": "판정해라"})
+        return "done"
+
+    runtime = fake_runtime([main, lambda tools, message: "a", lambda tools, message: "b"])
+    run(make_ctx(), runtime)
+    assert "너는 읽기만 한다" in runtime.specs[2].system_prompt
+    assert "너는 읽기만 한다" not in runtime.specs[1].system_prompt and "커밋하지 않는다" in runtime.specs[1].system_prompt

@@ -28,8 +28,8 @@ def test_default_is_delegate_and_unchanged(make_ctx, project_root):
     message = build_first_message(ctx, policy, list_modules(project_root))
     assert "# 하위 행위 모듈" in message and "- write-tests: 테스트를 쓴다" in message
     assert "BODY-OF-WRITE-TESTS" not in message
-    assert "load_skill" not in [spec.name for spec in tool_specs(policy)]
-    assert len(tool_specs(policy)) == 9
+    assert "load_skill" not in [spec.name for spec in tool_specs(policy, MAIN_AGENT)]
+    assert len(tool_specs(policy, MAIN_AGENT)) == 9
 
 
 def test_unknown_exposure_is_rejected(project_root):
@@ -45,7 +45,7 @@ def test_skill_tool_lists_descriptions_and_loads_bodies(make_ctx, project_root, 
     message = build_first_message(ctx, policy, list_modules(project_root))
     assert "# 스킬" in message and "write-tests" in message and "새 테스트 코드를 써야 할 때" in message
     assert "BODY-OF-WRITE-TESTS" not in message
-    assert "load_skill" in [spec.name for spec in tool_specs(policy)]
+    assert "load_skill" in [spec.name for spec in tool_specs(policy, MAIN_AGENT)]
     tools = build_executor(ctx, MAIN_AGENT, fake_runtime([]))
     out = tools.call("load_skill", {"name": "write-tests"})
     assert out["ok"] and "BODY-OF-WRITE-TESTS" in out["body"]
@@ -72,7 +72,8 @@ def test_system_prompt_describes_the_way_in_use(mode, make_ctx):
     """With the real declarations: each mode gets its own section, the rest of main.md is the same."""
     project_root = REPO_ROOT
     data = yaml.safe_load((project_root / "policy/policy.yaml").read_text())
-    data["agent"] = {"module_exposure": mode}
+    # every way but delegate hands a module's body to the main session, so it needs the earlier role
+    data["agent"] = {"module_exposure": mode, "main_role": "judge_only" if mode == "delegate" else "judge_and_work"}
     ctx = make_ctx()
     ctx.policy_path.write_text(yaml.safe_dump(data, allow_unicode=True))
     real = type(ctx)(**{**ctx.__dict__, "project_root": project_root})
