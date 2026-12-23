@@ -606,3 +606,23 @@ def test_second_interrupt_still_ends_the_group(tmp_path, monkeypatch):
         except OSError:
             pass
         process.wait()
+
+
+@pytest.mark.parametrize("swap", [
+    pytest.param("mkfifo \"$log\"", id="fifo"),
+    pytest.param("ln -s \"$OUTSIDE\" \"$log\"", id="symlink-outside-the-folder"),
+    pytest.param(":", id="deleted"),
+])
+def test_log_replaced_by_the_command_is_neither_followed_nor_waited_for(repo, tmp_path, swap):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("CONTENT-OUTSIDE-THE-FOLDER\n")
+    command = f'log=.bbtg-eval/output/$BBTG_EVAL_RUN_ID.log; echo before; rm -f "$log"; {swap}'
+    json_path = tmp_path / "result.json"
+    completed = subprocess.run(
+        [str(BBTG_EVAL), "full", "--files", TEST_GLOB, "--rules", str(format_off(tmp_path)),
+         "--command", command, "--repeats", "1", "--json", str(json_path)],
+        cwd=repo, capture_output=True, text=True, timeout=120, env={**os.environ, "OUTSIDE": str(outside)})
+    assert completed.returncode in (0, 1, 2), completed.stderr
+    data = json.loads(json_path.read_text(encoding="utf-8"))
+    tail = data["runs"][0]["output_tail"]
+    assert "CONTENT-OUTSIDE-THE-FOLDER" not in tail and "Traceback" not in completed.stderr

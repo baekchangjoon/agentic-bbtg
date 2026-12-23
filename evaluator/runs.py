@@ -231,8 +231,14 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
     log = output_folder / f"{run_id}.log"
     docker_before = _docker_ids_before(docker)
     processes_before, processes_unreadable = _processes_before(container)
-    outcome = run_group(command, root, environment, timeout_s, log, max_output_bytes=MAX_LOG_BYTES)
-    record.update(exit_code=outcome.exit_code, timed_out=outcome.timed_out, output_tail=_tail(log))
+    # Held from before the run: the tail is read through this descriptor, which stays bound to the
+    # file the run writes whatever the command does to the name (a link, a FIFO, a removal).
+    reader = os.open(log, os.O_RDONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    try:
+        outcome = run_group(command, root, environment, timeout_s, log, max_output_bytes=MAX_LOG_BYTES)
+        record.update(exit_code=outcome.exit_code, timed_out=outcome.timed_out, output_tail=_tail(reader))
+    finally:
+        os.close(reader)
     record["leftovers"]["processes"] = list(outcome.survivors)
     processes_lost = _record_container_processes(record, processes_before)
     skipped_checks, docker_lost = _record_docker_leftovers(record, run_id, docker_before, docker)
@@ -459,20 +465,22 @@ def _coverage_folder(root: Path, coverage_root: Path) -> Path:
     return absolute
 
 
-def _tail(log: Path) -> str:
-    """The last TAIL_CHARACTERS characters of the log, decoded with replacement.
+def _tail(descriptor: int) -> str:
+    """The last TAIL_CHARACTERS characters of the log behind the descriptor, decoded with replacement.
 
     Reads at most TAIL_CHARACTERS * 4 bytes from the end, whatever the file has grown to: processes the
     shell left behind may still be appending to it.
     """
-    try:
-        descriptor = os.open(log, os.O_RDONLY | os.O_NOFOLLOW)
-    except OSError:
-        return ""
-    with os.fdopen(descriptor, "rb") as handle:
-        size = os.fstat(handle.fileno()).st_size
-        handle.seek(max(0, size - TAIL_CHARACTERS * 4))
-        return handle.read().decode("utf-8", errors="replace")[-TAIL_CHARACTERS:]
+    size = os.fstat(descriptor).st_size
+    window = min(size, TAIL_CHARACTERS * 4)
+    os.lseek(descriptor, size - window, os.SEEK_SET)
+    data = b""
+    while len(data) < window:
+        chunk = os.read(descriptor, window - len(data))
+        if not chunk:
+            break
+        data += chunk
+    return data.decode("utf-8", errors="replace")[-TAIL_CHARACTERS:]
 
 
 def _names(names: list[str]) -> str:
