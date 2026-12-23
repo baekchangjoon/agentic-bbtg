@@ -14,8 +14,10 @@ from pathlib import Path
 import pytest
 
 from evaluator import leftovers
+from evaluator.environment import in_container
 from evaluator.leftovers import DockerUnavailable
-from tests.evaluator.conftest import BBTG_EVAL, SANDBOX_IMAGE, TEST_LABEL, docker_ids, format_off, java, run_eval
+from tests.evaluator.conftest import (BBTG_EVAL, FAKE_RUNNER, SANDBOX_IMAGE, TEST_LABEL, docker_ids, fake_command,
+                                      format_off, java, run_eval)
 from tests.evaluator.test_validity import ORDER_SOURCE, TEST_GLOB, full, run
 
 RUN_LABEL = "bbtg-eval-run"
@@ -45,6 +47,11 @@ def container_names(label: str) -> list[str]:
 
 def run_with(shell: str, **extra) -> dict:
     return run(shell=shell, **extra)
+
+
+def skipped_here(*checks: str) -> list[str]:
+    """The skipped checks of an evaluation on this machine: the container-wide process check is made only in a container."""
+    return sorted([*checks, *([] if in_container() else ["process-leftovers"])])
 
 
 def leftovers_of(data: dict, index: int = 0) -> dict:
@@ -126,12 +133,12 @@ def test_req064_marked_docker_leftovers(repo, tmp_path, test_label):
     env = {"PATH": str(without_docker)}
     result = full(repo, tmp_path, {"runs": [run()]}, "--repeats", "1", env=env)
     assert result.code == 0, result.stdout
-    assert result.data["environment"]["skipped_checks"] == ["docker-leftovers"]
+    assert result.data["environment"]["skipped_checks"] == skipped_here("docker-leftovers")
     assert result.data["environment"]["docker"] is False
     assert leftovers_of(result.data)["containers"] == []
     unreachable = full(repo, tmp_path, {"runs": [run()]}, "--repeats", "2", env={"DOCKER_HOST": "unix:///nonexistent"})
     assert unreachable.code == 0, unreachable.stdout
-    assert unreachable.data["environment"]["skipped_checks"] == ["docker-leftovers"]
+    assert unreachable.data["environment"]["skipped_checks"] == skipped_here("docker-leftovers")
 
 
 def fake_docker(tmp_path: Path, body: str) -> Path:
@@ -211,7 +218,7 @@ def test_req064_docker_that_breaks_during_the_evaluation_is_not_a_skipped_check(
     env, command = docker_breaking_after_the_command(tmp_path)
     result = full(repo, tmp_path, {"runs": [run_with(command)]}, "--repeats", "2", env=env)
     assert result.code == 2, result.stdout
-    assert result.data["environment"]["skipped_checks"] == []
+    assert result.data["environment"]["skipped_checks"] == skipped_here()
     problems = result.data["problems"]
     assert any("실행 1" in problem and "실행 뒤에는 읽지 못했다" in problem for problem in problems), problems
     assert any("실행 2" in problem and "실행 전에는 목록을 읽지 못했다" in problem for problem in problems), problems
@@ -222,7 +229,7 @@ def test_docker_that_never_worked_is_a_skipped_check_not_a_failure(repo, tmp_pat
     env = {"PATH": f"{folder}:{os.environ['PATH']}"}
     result = full(repo, tmp_path, {"runs": [run()]}, "--repeats", "2", env=env)
     assert result.code == 0, result.stdout
-    assert result.data["environment"]["skipped_checks"] == ["docker-leftovers"]
+    assert result.data["environment"]["skipped_checks"] == skipped_here("docker-leftovers")
 
 
 def test_new_unmarked_resources_are_found_by_comparing_ids(tmp_path, monkeypatch):
@@ -335,3 +342,64 @@ def test_sigterm_ends_the_command_group(repo, tmp_path):
             process.kill()
             process.wait()
         kill_if_still_sleeping(pid_file)
+
+
+# REQ-065: what only a container can see. The container mounts the test folder and the fake runner at their
+# host paths, so the plan files and commands written by the helpers above mean the same inside it.
+
+def evaluate_in(container: str, repo: Path, tmp_path: Path, plan: dict) -> tuple[int, dict]:
+    command = fake_command(tmp_path, plan)
+    json_path = tmp_path / f"result-{len(list(tmp_path.glob('result-*.json')))}.json"
+    completed = subprocess.run(
+        ["docker", "exec", "-w", str(repo), container, "bbtg-eval", "full", "--files", TEST_GLOB, "--rules",
+         str(format_off(tmp_path)), "--command", command, "--repeats", "1", "--json", str(json_path)],
+        capture_output=True, text=True, timeout=300)
+    return completed.returncode, json.loads(json_path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.docker
+def test_req065_leftover_processes_in_container(repo, tmp_path, test_label):
+    container = subprocess.run(
+        ["docker", "run", "-d", "--label", f"{TEST_LABEL}={test_label}", "-v", f"{tmp_path}:{tmp_path}",
+         "-v", f"{FAKE_RUNNER}:{FAKE_RUNNER}:ro", SANDBOX_IMAGE, "sleep", "infinity"],
+        capture_output=True, text=True, check=True).stdout.strip()
+
+    def stop_sleeping(duration: str) -> None:
+        subprocess.run(["docker", "exec", container, "pkill", "-f", f"^sleep {duration}$"], capture_output=True)
+
+    # 1. A process that leaves the command's group and stays: reported, and the run is unmet.
+    code, data = evaluate_in(container, repo, tmp_path, {"runs": [run_with("setsid sleep 601 >/dev/null 2>&1 &")]})
+    stop_sleeping("601")
+    assert code == 1, data
+    assert data["environment"]["in_container"] is True
+    assert "process-leftovers" not in data["environment"]["skipped_checks"]
+    stayed = leftovers_of(data)["processes"]
+    assert len(stayed) == 1 and "sleep" in stayed[0] and "[container]" in stayed[0], stayed
+    assert any("프로세스가 남아" in problem for problem in data["problems"])
+
+    # 2. The command ends the process it started: the check passes.
+    shell = "setsid sleep 602 >/dev/null 2>&1 & child=$!; kill $child; wait $child; true"
+    code, data = evaluate_in(container, repo, tmp_path, {"runs": [run_with(shell)]})
+    assert code == 0, data
+    assert leftovers_of(data)["processes"] == []
+
+    # 3. On the host the container-wide check is not made; the group's survivors are still handled there.
+    on_host = full(repo, tmp_path, {"runs": [run()]}, "--repeats", "1")
+    assert on_host.code == 0, on_host.stdout
+    assert on_host.data["environment"]["in_container"] is in_container()
+    assert ("process-leftovers" in on_host.data["environment"]["skipped_checks"]) is (not in_container())
+
+    # 4. A process that was already running before the evaluation is not counted.
+    subprocess.run(["docker", "exec", "-d", container, "sleep", "603"], check=True)
+    code, data = evaluate_in(container, repo, tmp_path, {"runs": [run()]})
+    stop_sleeping("603")
+    assert code == 0, data
+    assert leftovers_of(data)["processes"] == []
+
+    # 5. A child that exits after its parent is gone is reparented to the container's first process, which
+    #    never reaps it: a zombie remains, and it is not a leftover.
+    code, data = evaluate_in(container, repo, tmp_path, {"runs": [run_with("(setsid sleep 0.3 &); sleep 1")]})
+    table = subprocess.run(["docker", "exec", container, "ps", "-eo", "stat,comm"], capture_output=True, text=True).stdout
+    assert any(line.startswith("Z") and "sleep" in line for line in table.splitlines()), table
+    assert code == 0, data
+    assert leftovers_of(data)["processes"] == []

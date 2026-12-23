@@ -616,11 +616,11 @@
 | REQ-062 | 돌리지 못하면 종료 코드 2 | tests/evaluator/test_validity.py::test_req062_not_evaluated | integration | 🟢 green |
 | REQ-063 | 결함 주입 | tests/evaluator/test_validity.py::test_req063_fault_run | integration | 🟢 green |
 | REQ-064 | 표식 단 Docker 자원 | tests/evaluator/test_leftovers.py::test_req064_marked_docker_leftovers, tests/evaluator/test_leftovers.py::test_req064_docker_that_breaks_during_the_evaluation_is_not_a_skipped_check | integration | 🟢 green |
-| REQ-065 | 컨테이너 안 남은 프로세스 | tests/evaluator/test_leftovers.py::test_req065_leftover_processes_in_container | integration | 🔴 planned |
+| REQ-065 | 컨테이너 안 남은 프로세스 | tests/evaluator/test_leftovers.py::test_req065_leftover_processes_in_container | integration | 🟢 green |
 | REQ-066 | 시간 초과 시 자식까지 종료 | tests/evaluator/test_leftovers.py::test_req066_timeout_kills_the_group, tests/evaluator/test_leftovers.py::test_req066_survivors_of_the_command_group_are_ended_and_make_the_run_unmet, tests/evaluator/test_leftovers.py::test_req066_background_process_ended_before_the_command_returns_is_fine, tests/evaluator/test_leftovers.py::test_req066_survivor_creating_a_marked_container_after_the_command_returned_is_stopped | integration | 🟢 green |
 | REQ-067 | 형식만 방식, 반복 횟수 | tests/evaluator/test_validity.py::test_req067_format_only_and_repeat_count | integration | 🟢 green |
 | REQ-068 | JSON과 종료 코드 | tests/evaluator/test_output.py::test_req068_json_and_exit_codes | integration | 🟢 green |
-| REQ-069 | 이미지 안에서 실제 프로젝트 평가 | tests/evaluator/test_in_sandbox.py::test_req069_maven_project_in_sandbox | E2E | 🟡 red |
+| REQ-069 | 이미지 안에서 실제 프로젝트 평가 | tests/evaluator/test_in_sandbox.py::test_req069_maven_project_in_sandbox | E2E | 🟢 green |
 | REQ-070 | 호스트에서 최종 확인 | tests/harness/test_commit.py::test_req070_final_check_on_host | integration | 🔴 planned |
 | REQ-071 | 호스트 확인 거부 | tests/harness/test_commit.py::test_req071_host_check_refused_when_off | integration | 🔴 planned |
 | REQ-072 | git은 컨테이너 안 | tests/harness/test_commit.py::test_req072_git_stays_in_container | integration | 🔴 planned |
@@ -649,7 +649,7 @@
 | REQ-095 | 시험 대상 표 | tests/harness/test_event_runner.py::test_req095_targets_come_from_the_table | integration | 🔴 planned |
 | REQ-096 | 기준 커밋으로 파일 고르기 | tests/evaluator/test_output.py::test_req096_base_selects_changed_files | integration | 🟢 green |
 
-Coverage: 28/48 green (58%) — target 100% (대상: Must 47 + 미연기 Should 1) — 측정만: 1 (REQ-085)
+Coverage: 30/48 green (62%) — target 100% (대상: Must 47 + 미연기 Should 1) — 측정만: 1 (REQ-085)
 
 ## 설계 문서와의 대응
 

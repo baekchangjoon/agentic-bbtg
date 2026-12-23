@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from evaluator import leftovers
+from evaluator.environment import in_container
 from evaluator.procgroup import run_group
 from evaluator.reports import ReportError, fold, new_reports, read_cases, snapshot
 from evaluator.selection import Selection
@@ -25,6 +26,7 @@ CONCRETE_KINDS = ("class_declaration", "record_declaration")
 METHOD_MARKERS = frozenset({"Test", "ParameterizedTest", "RepeatedTest"})
 """Markers whose cases the report names after the method itself."""
 DOCKER_CHECK = "docker-leftovers"
+PROCESS_CHECK = "process-leftovers"
 FAULT_SKIPPED = "앞선 반복이 모두 통과하지 않아 결함을 켠 실행을 돌리지 않았다"
 
 
@@ -224,12 +226,16 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
         return _Run(record, set(), set(), [], [f"{label}: {error}"])
     log = output_folder / f"{run_id}.log"
     docker_before = _docker_ids_before(docker)
+    processes_before, processes_unreadable = _processes_before()
     outcome = run_group(command, root, environment, timeout_s, log, max_output_bytes=MAX_LOG_BYTES)
     record.update(exit_code=outcome.exit_code, timed_out=outcome.timed_out, output_tail=_tail(log))
     record["leftovers"]["processes"] = list(outcome.survivors)
+    processes_lost = _record_container_processes(record, processes_before)
     skipped_checks, docker_lost = _record_docker_leftovers(record, run_id, docker_before, docker)
+    if not in_container():
+        skipped_checks = [PROCESS_CHECK, *skipped_checks]
     leftover_unmet = _leftover_problems(label, record)
-    not_evaluated = [f"{label}: {docker_lost}"] if docker_lost else []
+    not_evaluated = [f"{label}: {reason}" for reason in (docker_lost, processes_unreadable, processes_lost) if reason]
     if outcome.output_limit_hit:
         not_evaluated.append(f"{label}: 출력이 {MAX_LOG_BYTES // 1024 ** 3}GB를 넘어 묶음을 끝냈다: {record['log']}")
     try:
@@ -261,6 +267,33 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
                              f"(이번 실행의 결과 보고서 {len(paths)}개, {_ending(outcome, timeout_s)})")
     return _Run(record, executed, failed, [*_unmet(label, kind, record, outcome, timeout_s), *leftover_unmet],
                 not_evaluated, skipped_checks, run_coverage)
+
+
+def _processes_before() -> tuple[dict[int, tuple[int, str]] | None, str]:
+    """The processes present before a run, and the reason they could not be read. The snapshot is None
+    outside a container (the container-wide check is not made there) and when /proc cannot be read."""
+    if not in_container():
+        return None, ""
+    try:
+        return leftovers.processes(), ""
+    except OSError as error:
+        return None, f"컨테이너의 프로세스 목록을 읽지 못했다: 이 실행이 남긴 것을 알 수 없다 ({error.strerror})"
+
+
+def _record_container_processes(record: dict, before: dict[int, tuple[int, str]] | None) -> str:
+    """Adds the processes that appeared during the run and are still alive to `record["leftovers"]`; returns
+    the reason the run cannot be evaluated, or an empty string. Without a snapshot nothing is compared."""
+    if before is None:
+        return ""
+    try:
+        appeared, omitted = leftovers.new_processes(before)
+    except OSError as error:
+        return f"실행 뒤에 컨테이너의 프로세스 목록을 읽지 못했다: 이 실행이 남긴 것을 알 수 없다 ({error.strerror})"
+    known = {entry.split(" ", 1)[0] for entry in record["leftovers"]["processes"]}
+    record["leftovers"]["processes"] += [entry for entry in appeared if entry.split(" ", 1)[0] not in known]
+    if omitted:
+        record["leftovers"]["omitted"]["processes"] = omitted
+    return ""
 
 
 def _docker_ids_before(docker: _DockerWatch) -> set[tuple[str, str]] | None:
@@ -296,8 +329,8 @@ def _leftover_problems(label: str, record: dict) -> list[str]:
     found = record["leftovers"]
     problems = []
     if found["processes"]:
-        problems.append(f"{label}: 실행 명령이 끝난 뒤에도 그 프로세스 묶음에 프로세스가 남아 있어 묶음을 끝냈다: "
-                        f"{_names(found['processes'])}")
+        problems.append(f"{label}: 실행 명령이 끝난 뒤에도 프로세스가 남아 있다(묶음에 남은 것은 묶음을 끝냈고, "
+                        f"[container]는 묶음을 떠나 살아 있는 것으로 끝내지 않았다): {_names(found['processes'])}")
     parts = [f"{word} {len(found[kind]) + found['omitted'].get(kind, 0)}개 ({_names(found[kind])})"
              for kind, word in (("containers", "컨테이너"), ("networks", "네트워크"), ("volumes", "볼륨"))
              if found[kind]]

@@ -10,14 +10,17 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.dep_cache import mount_args
+
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 MAVEN_EXAMPLE = FIXTURES / "maven-example"
-# Each variant folder is copied over the example; it holds only the files it changes.
-VARIANTS = FIXTURES / "maven-example-variants"
-RULE_VIOLATION = "fixed-wait"
-VIOLATED_RULE = "no-fixed-wait"
-WRONG_ASSERTION = "wrong-assertion"
 TEST_SOURCES = "blackbox-tests/src/test/java"
+TEST_CLASS = "com.example.blackbox.AppRunTest"
+TEST_FILE = f"{TEST_SOURCES}/com/example/blackbox/AppRunTest.java"
+# A variant is one text replacement in one file of the copy.
+RULE_VIOLATION = (TEST_FILE, "boolean finished = process.waitFor(", "Thread.sleep(10);\n        boolean finished = process.waitFor(")
+VIOLATED_RULE = "no-fixed-wait"
+WRONG_ASSERTION = (TEST_FILE, 'assertEquals("order-A", readOrders', 'assertEquals("order-Z", readOrders')
 EVAL_ARGS = ["--files", f"{TEST_SOURCES}/**/*.java"]
 FULL_ARGS = ["full", *EVAL_ARGS, "--command", "mvn -q -B -f pom.xml verify",
              "--classes", "app/target/classes", "--json", "/work/result.json"]
@@ -34,15 +37,19 @@ def sandbox(tmp_path):
     label = f"bbtg-eval-test={uuid.uuid4().hex}"
     image = os.environ.get("BBTG_SANDBOX_IMAGE", "bbtg-sandbox:local")
 
-    def evaluate(name: str, args: list[str], variant: str | None = None,
+    def evaluate(name: str, args: list[str], variant: tuple[str, str, str] | None = None,
                  network: str | None = None) -> tuple[int, dict | None]:
         work = tmp_path / name
         shutil.copytree(MAVEN_EXAMPLE, work)
         if variant is not None:
-            shutil.copytree(VARIANTS / variant, work, dirs_exist_ok=True)
+            relative, old, new = variant
+            edited = work / relative
+            text = edited.read_text(encoding="utf-8")
+            assert old in text
+            edited.write_text(text.replace(old, new, 1), encoding="utf-8")
         network_args = ["--network", network] if network else []
         container = docker("run", "-d", "--label", label, *network_args, "-v", f"{work}:/work",
-                           "-w", "/work", image, "sleep", "infinity").stdout.strip()
+                           *mount_args("evaluator"), "-w", "/work", image, "sleep", "infinity").stdout.strip()
         completed = docker("exec", container, "bbtg-eval", *args, check=False)
         result_path = work / "result.json"
         data = json.loads(result_path.read_text(encoding="utf-8")) if result_path.exists() else None
@@ -57,15 +64,9 @@ def sandbox(tmp_path):
         assert docker("ps", "-aq", "--filter", f"label={label}").stdout.split() == []
 
 
-def variant_test_classes(variant: str) -> set[str]:
-    """Binary names of the test classes a variant replaces."""
-    root = VARIANTS / variant / TEST_SOURCES
-    return {".".join(path.relative_to(root).with_suffix("").parts) for path in root.rglob("*.java")}
-
-
 @pytest.mark.docker
 def test_req069_maven_project_in_sandbox(sandbox):
-    code, data = sandbox("compliant", FULL_ARGS)
+    code, data = sandbox("compliant", FULL_ARGS, network="none")
     assert code == 0, data
     assert data["verdict"] == "met"
 
@@ -73,13 +74,12 @@ def test_req069_maven_project_in_sandbox(sandbox):
     assert code == 0, data
     assert data["verdict"] == "met"
 
-    code, data = sandbox("rule-violation", FULL_ARGS, variant=RULE_VIOLATION)
+    code, data = sandbox("rule-violation", FULL_ARGS, variant=RULE_VIOLATION, network="none")
     assert code == 1, data
     assert VIOLATED_RULE in {finding["rule"] for finding in data["findings"]}
 
-    code, data = sandbox("wrong-assertion", FULL_ARGS, variant=WRONG_ASSERTION)
+    code, data = sandbox("wrong-assertion", FULL_ARGS, variant=WRONG_ASSERTION, network="none")
     assert code == 1, data
     failed = [name for run in data["runs"] for name in run["failed"]]
     assert failed
-    changed_classes = variant_test_classes(WRONG_ASSERTION)
-    assert {name.split("#")[0] for name in failed} <= changed_classes
+    assert {name.split("#")[0] for name in failed} == {TEST_CLASS}
