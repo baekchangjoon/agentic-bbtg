@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import subprocess
 import uuid
@@ -59,6 +60,12 @@ def write_policy(project_root: Path, **overrides) -> None:
         else:
             raise KeyError(key)
     path.write_text(yaml.safe_dump(data, allow_unicode=True))
+
+
+def named_modules(body: str, names: list[str]) -> list[str]:
+    """The names that occur in `body` as a whole name. Boundaries are ASCII only, so that a Korean particle
+    attached to a name (`run-tests를`) still counts, while a longer word or path (`surefire-reports`) does not."""
+    return [name for name in names if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?![A-Za-z0-9_-])", body)]
 
 
 def write_policy_image(project_root: Path, image: str) -> None:

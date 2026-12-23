@@ -63,4 +63,4 @@ use_when: 시간, API 호출, 프로세스 실행, 비동기 메시지 수신으
   - Mountebank: 컨테이너에 `mb`로 설치돼 있다. 따로 받을 때는 Docker 이미지 `bbyars/mountebank`나 npm의 `@mbtest/mountebank`에서 받는다. npm의 옛 이름 `mountebank`는 2023년에 갱신이 멈췄으므로 쓰지 않는다.
   - pjacoco 3.0: Maven Central의 `dev.testseam.pjacoco`.
   - JaCoCo agent: 컨테이너에 `/opt/jacoco/jacocoagent.jar`로 설치돼 있다.
-- 형식 규칙이 주어져 있으면 따른다. 평가 도구의 규칙도 이 테스트에 적용되며, 목록과 뜻은 `bbtg-eval rules`로 본다. 예를 들어 DB 비교 규칙은 테스트 파일이나 그것이 부르는 도우미가 DB를 조회하고 단언하는지를 보며, 알아보는 조회와 단언의 꼴은 `bbtg-eval rules`가 보이는 옵션에 있다.
+- 형식 규칙이 주어져 있으면 따른다. 평가 도구의 규칙도 이 테스트에 적용되며, 목록과 뜻은 `bbtg-eval rules`로 본다. 예를 들어 DB 비교 규칙은 DB 조회와 단언을 테스트 파일과, 그 파일이 부르는 도우미와 상위 클래스 가운데 평가 대상으로 함께 넘긴 파일에서 찾는다. 평가 도구에 넘기지 않은 도우미는 보지 않는다. 알아보는 조회와 단언의 꼴은 `bbtg-eval rules`가 보이는 옵션에 있다.

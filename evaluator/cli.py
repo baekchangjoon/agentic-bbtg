@@ -122,8 +122,11 @@ def show_rules(rules_dir: Path) -> int:
     for info in infos:
         print(f"{info.id}\t{info.kind}\t{info.level}\t{info.description}")
     print("종류: pattern(패턴), structure(구조). 수준: block(차단), warn(경고), off(끔).")
-    print("지금 쓰는 옵션 (db-compare는 이 정규식에 맞는 조회와 단언만 알아본다):")
+    print("지금 쓰는 옵션 (끈 규칙은 적지 않는다. db-compare는 이 정규식에 맞는 조회와 단언만 알아본다):")
+    levels = {info.id: info.level for info in infos}
     for rule_id, values in options.items():
+        if levels.get(rule_id) == "off":
+            continue
         rendered = "; ".join(f"{key}: {json.dumps(value, ensure_ascii=False)}" if isinstance(value, list)
                              else f"{key}: {value}" for key, value in values.items())
         print(f"{rule_id}\t옵션\t{rendered}")

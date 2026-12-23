@@ -53,6 +53,8 @@ def test_req094_rules_command(tmp_path):
     assert "executeQuery" in options["db-compare"]
     assert "mode: record" in options["coverage-per-test"] and "threshold: 80" in options["coverage-per-test"]
     assert "no-fixed-wait" not in options
+    switched_off = run_eval(tmp_path, "rules", "--rules", str(rules_dir(tmp_path, db_compare="off")))
+    assert "db-compare\t옵션\t" not in switched_off.stdout and "coverage-per-test\t옵션\t" in switched_off.stdout
 
     warned = rules_dir(tmp_path, no_fixed_wait="warn")
     warned_run = run_eval(tmp_path, "rules", "--rules", str(warned))

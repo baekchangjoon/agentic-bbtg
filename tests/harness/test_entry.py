@@ -1,9 +1,7 @@
-import re
-
 import pytest
 
 from harness.entry import run
-from tests.harness.conftest import write_policy
+from tests.harness.conftest import named_modules, write_policy
 
 
 def test_req001_request_passed_verbatim(make_ctx, fake_runtime, project_root):
@@ -210,9 +208,7 @@ def test_req075_event_declarations_delivered(make_ctx, fake_runtime, project_roo
     modules = list_modules(REPO_ROOT)
     for module in modules:
         others = [other.name for other in modules if other.name != module.name]
-        # A whole name, not a part of a longer word or path (Maven's `surefire-reports` folder is not `report`).
-        named = [name for name in others if re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", module.body)]
-        assert not named, (module.name, named)
+        assert not named_modules(module.body, others), (module.name, named_modules(module.body, others))
 
     # The existing modules are adjusted: static checks are for REST Assured tests, running covers the host and a
     # process that runs once and ends, analysis covers the events the target receives and how it is started.

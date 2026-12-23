@@ -1,6 +1,6 @@
 from harness.entry import run
 from harness.modules import get_module, list_modules
-from tests.harness.conftest import add_module, write_policy
+from tests.harness.conftest import add_module, named_modules, write_policy
 
 
 def test_req003_new_module_listed(make_ctx, fake_runtime, project_root):
@@ -30,8 +30,7 @@ def test_req004_modules_independent_and_declarative():
     headings = ("## 목표", "## 받는 것", "## 돌려주는 것", "## 제약", "## 조건과 규칙")
     for module in modules:
         others = [other.name for other in modules if other.name != module.name]
-        # A whole name, not a part of a longer word or path (Maven's `surefire-reports` folder is not `report`).
-        assert not any(re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", module.body) for name in others), module.name
+        assert not named_modules(module.body, others), module.name
         assert module.summary, module.name
         for heading in headings:
             assert heading in module.body, (module.name, heading)
@@ -41,3 +40,10 @@ def test_req004_modules_independent_and_declarative():
     numbered = re.compile(r"(?m)^\s*(\d+[.)]\s|Step\s*\d+|\d+\s*단계|단계\s*\d+)")
     for text in texts:
         assert not numbered.search(text), numbered.search(text).group(0)
+
+
+def test_other_module_names_are_found_with_a_korean_particle_but_not_inside_a_path():
+    names = ["run-tests", "report"]
+    assert named_modules("결과는 run-tests를 쓴다", names) == ["run-tests"]
+    assert named_modules("지적은 report에 적는다", names) == ["report"]
+    assert named_modules("결과는 target/surefire-reports/ 아래에 있다", names) == []
