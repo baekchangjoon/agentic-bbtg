@@ -26,8 +26,11 @@ agent:
   main_role: judge_only
 
 # 커밋 전 최종 확인. 켜면 커밋 전에 확인용 명령을 한 번 더 돌린다.
+# clean_run 을 켜 두면 그 뒤에 새 컨테이너에서 또 한 번 돌린다. 그 컨테이너에는 커밋에 들어갈 내용만 있다.
+# 붙인 폴더(의존성 캐시)도, 떠 있는 서비스도, 무시되는 빌드 산출물도 없다. 여기서 실패하면 커밋하지 않는다.
 final_check:
   enabled: true
+  clean_run: true
 
 execution:
   host_commands: false      # 호스트에서의 명령 실행. 명시적으로 켜야 한다

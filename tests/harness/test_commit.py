@@ -256,3 +256,154 @@ def test_commit_is_refused_when_staging_fails(executor):
     (workdir / ".git/index.lock").write_text("")
     out = executor.call("request_commit", {"verify_command": "true", "message": "m"})
     assert out["committed"] is False and "git add" in out["error"]
+
+
+# --- REQ-107: the final check is run once more in a clean container -----------------------------
+
+def test_req107_clean_run_is_on_in_the_shipped_policy():
+    from harness.policy import load_policy
+    from tests.harness.conftest import REPO_ROOT
+
+    policy = load_policy(REPO_ROOT / "policy/policy.yaml")
+    assert policy.final_check_clean_run is True and "clean_run" in policy.summary()
+
+
+@pytest.mark.docker
+def test_req107_check_that_needs_only_what_is_committed_passes_twice(executor_with_policy):
+    executor = executor_with_policy(clean_run=True)
+    workdir = executor.ctx.workdir
+    executor.call("record_decision", DECISION)   # so that the run has a record to place under .bbtg/
+    (workdir / "FooIT.java").write_text("class FooIT {}")
+    out = executor.call("request_commit", {
+        # .bbtg is there in the second run only: the records are placed after the first one
+        "verify_command": "cd /work && test -f FooIT.java && git log --oneline | grep -q . "
+                          "&& { [ \"$(git log -1 --format=%s)\" != state ] || test -d .bbtg; }",
+        "message": "m"})
+    assert out["committed"] is True and out["verified"] is True and "FooIT.java" in out["files"]
+
+
+@pytest.mark.docker
+def test_req107_the_second_run_really_happens_on_what_is_staged(executor_with_policy, monkeypatch):
+    from harness.tools import executor as module
+
+    calls = []
+    real = module.run_on_a_copy
+
+    def spy(run_id, image, archive, command, timeout_s=1800):
+        calls.append((len(archive), command))
+        return real(run_id, image, archive, command, timeout_s)
+
+    monkeypatch.setattr(module, "run_on_a_copy", spy)
+    executor = executor_with_policy(clean_run=True)
+    (executor.ctx.workdir / "FooIT.java").write_text("class FooIT {}")
+    out = executor.call("request_commit", {"verify_command": "test -f /work/FooIT.java", "message": "m"})
+    assert out["committed"] is True
+    assert len(calls) == 1 and calls[0][0] > 0 and calls[0][1] == "test -f /work/FooIT.java"
+
+
+@pytest.mark.docker
+def test_req107_clean_run_has_one_commit_and_no_way_back_to_the_working_folder(executor_with_policy):
+    """The second run must not be able to read what is not committed, by any path."""
+    executor = executor_with_policy(clean_run=True)
+    workdir = executor.ctx.workdir
+    (workdir / ".gitignore").write_text("build/\n")
+    (workdir / ".gitattributes").write_text("docs/ export-ignore\n")
+    (workdir / "docs").mkdir()
+    (workdir / "docs/contract.md").write_text("the contract")
+    (workdir / "build").mkdir()
+    (workdir / "build/prebuilt.jar").write_text("jar")
+    (workdir / "FooIT.java").write_text("class FooIT {}")
+    git(workdir, "add", "-A")
+    git(workdir, "commit", "-q", "-m", "second commit, so that the history here is longer than one")
+    (workdir / "BarIT.java").write_text("class BarIT {}")
+    # In the clean container (one commit) every part must hold: nothing of the host attached, the
+    # ignored file nowhere, the staged file there, and a file the attributes would keep out of an
+    # archive there as well, since it is in the commit.
+    probe = ("if [ \"$(git -C /work rev-list --count HEAD)\" = 1 ]; then "
+             "test ! -e /src && ! find / -xdev -name prebuilt.jar 2>/dev/null | grep -q . "
+             "&& test -f /work/BarIT.java && test -f /work/docs/contract.md; else true; fi")
+    out = executor.call("request_commit", {"verify_command": probe, "message": "m"})
+    assert out["committed"] is True, out
+    (workdir / "BazIT.java").write_text("class BazIT {}")
+    leaked = executor.call("request_commit", {
+        "verify_command": "test -f /src/build/prebuilt.jar || test -f /work/build/prebuilt.jar", "message": "m"})
+    assert leaked["committed"] is False
+    history = executor.call("request_commit", {"verify_command": "git -C /work log --format=%s | grep -qx init",
+                                               "message": "m"})
+    assert history["committed"] is False and "one commit" in history["error"]
+
+
+@pytest.mark.docker
+def test_req107_refusal_before_any_commit_leaves_nothing_staged(executor_with_policy, tmp_path):
+    executor = executor_with_policy(clean_run=True)
+    workdir = executor.ctx.workdir
+    import shutil
+
+    shutil.rmtree(workdir / ".git")
+    git(workdir, "init", "-q")
+    (workdir / "FooIT.java").write_text("class FooIT {}")
+    out = executor.call("request_commit", {"verify_command": "test -f /root/nothing-here || test -d /work/.git/refs/x",
+                                           "message": "m"})
+    assert out["committed"] is False
+    assert git(workdir, "diff", "--cached", "--name-only") == ""
+
+
+def test_req107_too_little_time_left_is_told_apart_from_a_failing_command(executor_with_policy, monkeypatch):
+    from harness.tools import executor as module
+
+    executor = executor_with_policy(clean_run=True)
+    monkeypatch.setattr(module, "remaining_wall_seconds", lambda policy, records: 5)
+    refusal = executor._clean_run("true")
+    assert refusal["committed"] is False and "time limit" in refusal["error"]
+
+
+@pytest.mark.docker
+def test_req107_check_that_leans_on_what_the_work_left_in_the_container_is_refused(executor_with_policy):
+    """A dependency cache, an installed tool, a running service: none of it is in a clean container."""
+    executor = executor_with_policy(clean_run=True)
+    workdir = executor.ctx.workdir
+    (workdir / "FooIT.java").write_text("class FooIT {}")
+    executor.call("run_command", {"command": "mkdir -p /root/.m2 && echo jar > /root/.m2/dependency.jar; "
+                                             "nohup python3 -m http.server 8317 >/dev/null 2>&1 & sleep 2"})
+    before = head(workdir)
+    reach = "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8317), 3)\""
+    assert executor.call("run_command", {"command": reach})["exit_code"] == 0   # it is up where the work was done
+    for command in ("test -f /root/.m2/dependency.jar", reach):
+        out = executor.call("request_commit", {"verify_command": command, "message": "m"})
+        assert out["committed"] is False and "clean container" in out["error"] and out["exit_code"] != 0
+    assert head(workdir) == before
+    assert git(workdir, "diff", "--cached", "--name-only") == ""   # nothing left staged
+
+
+@pytest.mark.docker
+def test_req107_check_that_leans_on_ignored_build_output_is_refused(executor_with_policy):
+    executor = executor_with_policy(clean_run=True)
+    workdir = executor.ctx.workdir
+    (workdir / ".gitignore").write_text("build/\n")
+    (workdir / "build").mkdir()
+    (workdir / "build/prebuilt.jar").write_text("jar")
+    (workdir / "FooIT.java").write_text("class FooIT {}")
+    out = executor.call("request_commit", {"verify_command": "test -f /work/build/prebuilt.jar", "message": "m"})
+    assert out["committed"] is False and "clean container" in out["error"]
+
+
+@pytest.mark.docker
+def test_req107_what_the_clean_run_writes_does_not_reach_the_working_folder(executor_with_policy):
+    executor = executor_with_policy(clean_run=True)
+    workdir = executor.ctx.workdir
+    (workdir / ".gitignore").write_text("out/\n")
+    (workdir / "FooIT.java").write_text("class FooIT {}")
+    out = executor.call("request_commit", {
+        "verify_command": "cd /work && mkdir -p out && echo run >> out/runs.txt; true",
+        "message": "m"})
+    assert out["committed"] is True
+    assert (workdir / "out/runs.txt").read_text().count("run") == 1   # written once: by the first run only
+
+
+@pytest.mark.docker
+def test_req107_clean_run_can_be_switched_off(executor_with_policy):
+    executor = executor_with_policy(clean_run=False)
+    executor.call("run_command", {"command": "echo x > /root/only-here"})
+    (executor.ctx.workdir / "FooIT.java").write_text("class FooIT {}")
+    out = executor.call("request_commit", {"verify_command": "test -f /root/only-here", "message": "m"})
+    assert out["committed"] is True

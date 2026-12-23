@@ -109,6 +109,29 @@ class Sandbox:
         if started.returncode != 0 and not self._running():
             raise RuntimeError(f"could not start container: {started.stderr.strip()}")
 
+    def archive(self, tree: str, timeout_s: int = 300) -> bytes | None:
+        """One state of the repository as a tar stream, laid out as a checkout would lay it out.
+
+        Not git archive: that leaves out what the attributes mark export-ignore, so the copy would
+        differ from the commit. None when it cannot be made.
+        """
+        if not (len(tree) in (40, 64) and all(char in "0123456789abcdef" for char in tree)):
+            return None
+        self.ensure()
+        out = f"/run/.bbtg-export-{uuid.uuid4().hex[:8]}"
+        git = "git -C /work -c safe.directory=/work -c core.hooksPath=/dev/null -c core.fsmonitor=false"
+        script = (f"set -eo pipefail; mkdir -p {out}; export GIT_INDEX_FILE={out}.index; "
+                  f"{git} read-tree {tree}; {git} checkout-index -a -f --prefix={out}/; "
+                  f"tar -c -C {out} .; rm -rf {out} {out}.index")
+        try:
+            done = subprocess.run(["docker", "exec", "-w", "/work", self.name, "bash", "-c", script],
+                                  capture_output=True, timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            return None
+        finally:
+            _docker("exec", self.name, "rm", "-rf", out, f"{out}.index")
+        return done.stdout if done.returncode == 0 and done.stdout else None
+
     def exec(self, command: str, timeout_s: int = 600) -> CommandResult:
         self.ensure()
         # Not under /tmp: commands clean that up. If the file is removed anyway, the exit code
@@ -152,3 +175,36 @@ def run_on_host(command: str, cwd: Path, timeout_s: int = 600) -> CommandResult:
         return CommandResult(None, text[-OUTPUT_LIMIT:], True, len(text) > OUTPUT_LIMIT)
     text = done.stdout + done.stderr
     return CommandResult(done.returncode, text[-OUTPUT_LIMIT:], False, len(text) > OUTPUT_LIMIT)
+
+
+SETUP_FAILED = 97   # the clean copy could not be laid out: not a verdict on the command
+
+
+def run_on_a_copy(run_id: str, image: str, archive: bytes, command: str, timeout_s: int = 1800) -> CommandResult:
+    """Runs a command in a new container that holds one state of the repository and nothing else.
+
+    archive is that state as a tar stream. It is handed in over standard input: nothing of the
+    host is attached, so the command cannot reach the working folder, its ignored files or its
+    .git. It sees the state unpacked at /work as a repository with one commit. No folder of the
+    policy is attached, no process of the run is there, and what it writes is gone with the
+    container. Exit code SETUP_FAILED means the copy could not be laid out.
+    """
+    name = f"bbtg-{run_id}-clean-{uuid.uuid4().hex[:8]}"
+    script = (
+        "exec 2>&1; "
+        "( set -e; mkdir -p /work; tar -x -C /work; cd /work; git init -q . ; "
+        "git -c user.name=bbtg -c user.email=bbtg@localhost add -A -f >/dev/null; "
+        "git -c user.name=bbtg -c user.email=bbtg@localhost commit -q --allow-empty -m state >/dev/null ) "
+        f"|| {{ echo 'could not lay out the clean copy'; exit {SETUP_FAILED}; }}; "
+        'cd /work; timeout -k 5 "$1" bash -lc "$2" </dev/null'
+    )
+    try:
+        done = subprocess.run(
+            ["docker", "run", "--rm", "-i", "--name", name, "--label", f"{LABEL}={run_id}", "--cap-drop", "MKNOD",
+             "-w", "/", image, "bash", "-c", script, "_", str(timeout_s), command],
+            input=archive, capture_output=True, timeout=timeout_s + 120)
+    except subprocess.TimeoutExpired:
+        _docker("rm", "-f", name)
+        return CommandResult(None, "", True, False)
+    text = (done.stdout + done.stderr).decode("utf-8", errors="replace")
+    return CommandResult(done.returncode, text[-OUTPUT_LIMIT:], done.returncode in (124, 137), len(text) > OUTPUT_LIMIT)

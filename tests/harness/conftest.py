@@ -49,6 +49,8 @@ def write_policy(project_root: Path, **overrides) -> None:
             data["notify"]["channel"] = value
         elif key == "final_check_enabled":
             data["final_check"]["enabled"] = value
+        elif key == "clean_run":
+            data["final_check"]["clean_run"] = value
         elif key == "host_commands":
             data["execution"]["host_commands"] = value
         elif key == "mounts":
@@ -76,6 +78,8 @@ def project_root(tmp_path: Path) -> Path:
     # has every tool here. The split of roles that ships as the default is tested in test_roles.py.
     data = yaml.safe_load((root / "policy/policy.yaml").read_text())
     data["agent"] = {**(data.get("agent") or {}), "main_role": "judge_and_work"}
+    # the second, clean run of the final check doubles every commit: on only where a test is about it
+    data["final_check"] = {**(data.get("final_check") or {}), "clean_run": False}
     (root / "policy/policy.yaml").write_text(yaml.safe_dump(data, allow_unicode=True))
     definition = REPO_ROOT / "agent/context/test-definition.md"
     (root / "agent/context/test-definition.md").write_text(

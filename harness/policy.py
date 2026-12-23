@@ -43,6 +43,7 @@ class Policy:
     module_exposure: str = "delegate"
     mounts: list[Mount] = field(default_factory=list)
     main_role: str = "judge_only"
+    final_check_clean_run: bool = True
 
     def action_mode(self, kind: str) -> str:
         return self.actions.get(kind, self.actions.get("default", "execute"))
@@ -57,6 +58,7 @@ class Policy:
             *[f"  - {kind}: {mode}" for kind, mode in self.actions.items()],
             f"알림 통로 (notify.channel): {self.notify_channel}",
             f"커밋 전 최종 확인 (final_check.enabled): {self.final_check_enabled}",
+            f"깨끗한 컨테이너에서 한 번 더 확인 (final_check.clean_run): {self.final_check_clean_run}",
             f"메인 에이전트의 역할 (agent.main_role): {self.main_role}",
             f"호스트 명령 실행 (execution.host_commands): {self.host_commands}",
             "상한 (limits, 비어 있으면 제한 없음): "
@@ -219,6 +221,7 @@ def load_policy(path: Path) -> Policy:
         notify_channel=notify.get("channel", "github_comment"),
         notify_options=dict(notify.get("options") or {}),
         final_check_enabled=bool((data.get("final_check") or {}).get("enabled", True)),
+        final_check_clean_run=bool((data.get("final_check") or {}).get("clean_run", True)),
         host_commands=bool(execution.get("host_commands", False)),
         image=execution.get("image", "bbtg-sandbox:local"),
         limits=limits,

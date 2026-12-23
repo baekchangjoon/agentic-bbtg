@@ -4,6 +4,7 @@ Nothing here chooses an action or an order of actions.
 """
 from __future__ import annotations
 
+import base64
 import os
 import shlex
 import stat
@@ -18,7 +19,7 @@ from harness.notify.base import get_notifier
 from harness.policy import Policy, load_policy, refuse_unsafe_mounts
 from harness.records import RecordStore
 from harness.runtime.base import SessionSpec
-from harness.sandbox import Sandbox, run_on_host
+from harness.sandbox import SETUP_FAILED, Sandbox, run_on_a_copy, run_on_host
 from harness.tools.specs import SPEC_BY_NAME, role_of, tool_specs, validate_args
 
 GIT_BASE = (
@@ -153,29 +154,40 @@ class ToolExecutor:
         done = self.git_sandbox.exec(command, 120)
         return done.exit_code, done.output
 
-    def _nested_repositories(self) -> list[str] | None:
-        """Repositories inside the working folder that HEAD does not record as submodules.
+    # Every .git below the top one, whatever its case: the host's file system may fold case, and
+    # git inside the container would then open ".GIT" as ".git".
+    _FIND_NESTED = "cd /work && find . -ipath ./.git -prune -o -iname .git -prune"
 
-        git would read such a repository's own settings when it looks at the working folder, and
-        those can name programs to run. None when it cannot be told.
+    def _nested_repositories(self) -> list[str] | None:
+        """Folders inside the working folder that hold a .git of their own, submodules included.
+
+        git reads such a repository's own settings when it looks at the working folder, and those
+        can name programs to run. A submodule that HEAD records is no exception: where working
+        sessions run, its .git can be replaced. None when it cannot be told.
         """
-        git = " ".join(shlex.quote(part) for part in GIT_BASE)
-        done = self.git_sandbox.exec(
-            "cd /work && find . -mindepth 2 -name .git -not -path './.git/*' -prune -print 2>/dev/null | sort;"
-            f" echo __KNOWN__; {git} ls-tree -r HEAD 2>/dev/null | awk '$1 == \"160000\" {{print $4}}'", 120)
-        if done.exit_code != 0 or "__KNOWN__" not in done.output:
+        # NUL-separated and wrapped in base64, so that no file name can pass for a separator
+        done = self.git_sandbox.exec(f"set -o pipefail; {self._FIND_NESTED} -print0 2>/dev/null | base64 -w0", 120)
+        if done.exit_code != 0 or done.truncated or done.timed_out:
             return None
-        found, _, known = done.output.partition("__KNOWN__")
-        recorded = {line.strip() for line in known.splitlines() if line.strip()}
-        nested = [line.strip()[2:].rsplit("/.git", 1)[0] for line in found.splitlines() if line.strip()]
-        return [path for path in nested if path not in recorded]
+        try:
+            listed = base64.b64decode(done.output.strip(), validate=True).decode("utf-8", errors="strict")
+        except (ValueError, UnicodeDecodeError):
+            return None
+        nested = []
+        for entry in listed.split("\0"):
+            if not entry:
+                continue
+            if not entry.startswith("./") or "/" not in entry[2:]:
+                return None   # not a shape find gives for these: do not guess
+            nested.append(entry[2:].rsplit("/", 1)[0])
+        return sorted(nested)
 
     def _working_folder_state(self) -> str | None:
         """A name for what a commit made now would hold: the working folder less what is ignored.
 
         Built in an index of its own, so the index the agent left is not touched. None when it
         cannot be told; a caller that needs it refuses to go on. It is not told while the working
-        folder holds a repository of its own that HEAD does not know.
+        folder holds a repository of its own.
         """
         if self._nested_repositories() != []:
             return None
@@ -201,9 +213,11 @@ class ToolExecutor:
         git = " ".join(shlex.quote(part) for part in GIT_BASE)
         for _ in range(3):   # something still running may write once more
             index = f"/run/.bbtg-back-{uuid.uuid4().hex[:8]}"
-            # nested repositories first: git would not remove them, and would not look past them
+            # Repositories made inside the working folder first: git would not remove them, and
+            # would not look past them. The state being put back was taken with none there (it is
+            # not told otherwise), so every one found now appeared since.
             self.git_sandbox.exec(
-                "cd /work && find . -mindepth 2 -name .git -not -path './.git/*' -prune -exec rm -rf {} + ;"
+                f"{self._FIND_NESTED} -exec rm -rf {{}} + ;"
                 f" export GIT_INDEX_FILE={index}; {git} read-tree {shlex.quote(state)} && {git} checkout-index -a -f"
                 f" && {git} clean -ffdq; rm -f {index}", 300)
             if self._working_folder_state() == state:
@@ -224,8 +238,10 @@ class ToolExecutor:
         before = self._working_folder_state()
         if before is None:
             nested = self._nested_repositories()
-            why = ("the working folder holds a repository of its own that is not a recorded submodule ("
-                   + ", ".join(nested[:10]) + "): have a session remove its .git folder") if nested else \
+            why = ("the working folder holds a repository of its own (" + ", ".join(nested[:10])
+                   + "). With the roles split such a working folder cannot be committed. If a session made "
+                     "it during this run, have a session remove its .git. If it is a submodule of the "
+                     "target, leave it alone: this target needs agent.main_role judge_and_work") if nested else \
                   "could not tell the state of the working folder before the check"
             return ({"ok": True, "committed": False, "error": why + ". Nothing was committed."}, None)
         done = self.sandbox.exec(command, self._within_wall_limit(1800))
@@ -283,6 +299,37 @@ class ToolExecutor:
             code, output = again.exit_code, again.output
         return code, output
 
+    def _unstage(self) -> None:
+        """Leaves nothing staged after a refusal. There may be no commit yet."""
+        code, _ = self._git("rev-parse", "-q", "--verify", "HEAD")
+        self._git("read-tree", "HEAD") if code == 0 else self._git("read-tree", "--empty")
+
+    def _clean_run(self, command: str) -> dict | None:
+        """The verify command once more, on what is staged and nothing else. None when it passed."""
+        nothing = {"ok": True, "committed": False, "verified": False}
+        left = remaining_wall_seconds(self.policy, self.records)
+        if left is not None and left < 60:
+            return {**nothing, "error": "the time limit of the run left too little time for the second, clean "
+                                        "run of the verify command. Nothing was committed."}
+        code, staged = self._git("write-tree")
+        tree = staged.strip().splitlines()[-1].strip() if code == 0 and staged.strip() else ""
+        archive = self.git_sandbox.archive(tree)
+        if archive is None:
+            return {**nothing, "error": "what would be committed could not be laid out for the clean run. "
+                                        "Nothing was committed."}
+        clean = run_on_a_copy(self.ctx.run_id, self.policy.image, archive, command, self._within_wall_limit(1800))
+        if clean.exit_code == 0:
+            return None
+        if clean.exit_code == SETUP_FAILED:
+            return {**nothing, "output": clean.output,
+                    "error": "the clean copy of what would be committed could not be set up (this is not a "
+                             "failure of the verify command). Nothing was committed."}
+        return {**nothing, "exit_code": clean.exit_code, "timed_out": clean.timed_out, "output": clean.output,
+                "error": "the verify command passed where the work was done but failed in a clean container "
+                         "that holds only what would be committed: no attached cache or other folder of the "
+                         "policy, no running service, no ignored build output, and a history of one commit. "
+                         "Nothing was committed."}
+
     def _has_traces_folder(self) -> bool:
         try:
             return stat.S_ISDIR(os.lstat(Path(self.ctx.workdir) / ".bbtg").st_mode)
@@ -326,10 +373,17 @@ class ToolExecutor:
             moved = [path for path in self._paths_between(expected, staged.strip())
                      if path not in own] if code == 0 else ["(unknown paths)"]
             if moved:
-                self._git("read-tree", "HEAD")
+                self._unstage()
                 return {"ok": True, "committed": False, "verified": True,
                         "error": "the working folder changed after the check: " + ", ".join(moved[:20])
                                  + ". Nothing was committed. Stop what is still writing there and ask again."}
+        if verified and self.policy.final_check_clean_run:
+            # Once more where nothing is left over from the work: only what is about to be committed,
+            # no attached cache, no running service. A check that passes only with those is refused.
+            refusal = self._clean_run(args["verify_command"])
+            if refusal is not None:
+                self._unstage()
+                return refusal
         code, output = self._git("commit", "-m", args["message"])
         if code != 0:
             return {"ok": True, "committed": False, "verified": verified,

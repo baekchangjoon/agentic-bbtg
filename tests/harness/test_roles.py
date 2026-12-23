@@ -537,6 +537,47 @@ def test_req099_commit_is_refused_while_the_working_folder_holds_a_repository_of
     assert out["committed"] is False and "vendor" in out["error"]
     assert not (workdir / "ran-in-git-container").exists()
     assert git(workdir, "log", "--format=%s") == "init"
+    # the same under another case: the host's file system may fold it
+    worker.call("run_command", {"command": "cd /work/vendor && mv .git .GIT-tmp && mv .GIT-tmp .GIT"})
+    again = main.call("request_commit", {"verify_command": "true", "message": "m"})
+    assert again["committed"] is False and "vendor" in again["error"]
+    assert not (workdir / "ran-in-git-container").exists()
+
+
+@pytest.mark.docker
+def test_req099_a_recorded_submodule_is_no_exception(sessions):
+    """Where working sessions run, a submodule's .git can be replaced: it is looked at like any other."""
+    main, _, _ = sessions
+    workdir = main.ctx.workdir
+    sub = workdir / "libs" / "sub"
+    sub.mkdir(parents=True)
+    git(sub, "init", "-q")
+    git(sub, "config", "user.email", "t@example.invalid")
+    git(sub, "config", "user.name", "t")
+    (sub / "a.txt").write_text("x")
+    git(sub, "add", "-A")
+    git(sub, "commit", "-q", "-m", "sub")
+    git(workdir, "add", "libs/sub")
+    git(workdir, "commit", "-q", "-m", "records libs/sub as a submodule")
+    assert "160000" in git(workdir, "ls-tree", "-r", "HEAD")
+    (workdir / "FooIT.java").write_text("class FooIT {}")
+    out = main.call("request_commit", {"verify_command": "true", "message": "m"})
+    assert out["committed"] is False and "libs/sub" in out["error"]
+
+
+def test_req099_nested_repositories_are_not_guessed_from_output_that_cannot_be_read(sessions, monkeypatch):
+    from harness.sandbox import CommandResult
+
+    main, _, _ = sessions
+    for result in (CommandResult(0, "not base64 !!", False, False), CommandResult(0, "Li9hLy5naXQA", False, True),
+                   CommandResult(1, "", False, False)):
+        monkeypatch.setattr(main.git_sandbox, "exec", lambda command, timeout_s=600, result=result: result)
+        assert main._nested_repositories() is None
+    import base64
+
+    listed = base64.b64encode(b"./vendor/.git\0./a/b/.GIT\0").decode()
+    monkeypatch.setattr(main.git_sandbox, "exec", lambda command, timeout_s=600: CommandResult(0, listed, False, False))
+    assert main._nested_repositories() == ["a/b", "vendor"]
 
 
 @pytest.mark.docker
@@ -570,3 +611,44 @@ def test_req100_working_container_is_not_started_without_a_real_git_folder(judge
     worker = build_executor(ctx, WORKER, fake_runtime([]), None)
     out = worker.call("run_command", {"command": "true"})
     assert out["ok"] is False and ".git is not a folder" in out["error"]
+
+
+# --- REQ-107 with the shipped defaults: roles split and the clean second run -------------------
+
+@pytest.mark.docker
+def test_req107_with_the_roles_split_the_commit_passes_both_runs_or_is_refused(judge_only, make_ctx, fake_runtime):
+    write_policy(judge_only, agent={"main_role": "judge_only"}, clean_run=True)
+    ctx = make_ctx()
+    runtime = fake_runtime([])
+    main, worker = build_executor(ctx, MAIN, runtime, None), build_executor(ctx, WORKER, runtime, None)
+    worker.call("write_file", {"path": "FooIT.java", "content": "class FooIT {}"})
+    worker.call("write_file", {"path": ".gitignore", "content": "build/\n"})
+    worker.call("run_command", {"command": "mkdir -p /work/build && echo jar > /work/build/prebuilt.jar; "
+                                           "nohup python3 -m http.server 8317 >/dev/null 2>&1 & sleep 2"})
+    for leaning in ("python3 -c \"import socket; socket.create_connection(('127.0.0.1', 8317), 3)\"", "test -f /work/build/prebuilt.jar"):
+        refused = main.call("request_commit", {"verify_command": leaning, "message": "m"})
+        assert refused["committed"] is False and "clean container" in refused["error"], refused
+    assert git(ctx.workdir, "log", "--format=%s") == "init"
+    assert git(ctx.workdir, "diff", "--cached", "--name-only") == ""
+    out = main.call("request_commit", {
+        "verify_command": "cd /work && mkdir -p build && touch build/out.class && test -f FooIT.java", "message": "m"})
+    assert out["committed"] is True and "FooIT.java" in out["files"] and "build/prebuilt.jar" not in out["files"]
+
+
+# --- REQ-108: a test that fails because of a service defect may be set apart, by rule ----------
+
+@pytest.mark.parametrize("path", ["agent/main.md", "agent/context/main-judge-and-work.md"])
+def test_req108_declaration_says_when_a_failing_test_may_be_set_apart(path):
+    text = (REPO_ROOT / path).read_text(encoding="utf-8")
+    rule = text[text.index("- 실패한 테스트를 지우거나 건너뛰게 해서 확인을 통과시키지 않는다."):]
+    for needed in ("예외는 하나다", "`report_defect`", "허가되지 않았으면 따로 두지 않는다", "기대는 그대로 둔다",
+                   "`.bbtg/manifest.json`", "따로 둔 것 말고는 전부 돌린다",
+                   "기대의 근거를 확인", "계약 문서", "서비스 코드", "관례", "결함 의심", "사람에게 알린다"):
+        assert needed in rule, (path, needed)
+    assert '"set_apart_for_defects"' in text and '"basis"' in text
+
+
+def test_req108_modules_ask_for_the_basis_of_an_expectation():
+    report = get_module(REPO_ROOT, "report").body
+    assert "근거가 어디서 왔는지" in report and "결함 의심" in report and "따로 둔 테스트" in report
+    assert "계약 문서, 서비스 코드, 일반적인 관례" in get_module(REPO_ROOT, "diagnose-failure").body
