@@ -26,6 +26,8 @@ cache hold for container contexts only.
 Ownership: the sandbox and the grading container run as root, so on Linux what they write into a bind-mounted
 folder belongs to root on the host. The runner gives such folders back to the host user (a throwaway container
 runs `chown`) when a run ends, before a grading container is removed, and when a plain removal of a folder fails.
+The give back also returns permission bits (`chmod -R u+rwX` in the container; on macOS a host-side step first opens
+the user's own folders, never following links, with the fixed mode 0o700).
 The run folder is given back only when something in it belongs to another user. Observed on macOS (Docker Desktop,
 where files a container writes already belong to the host user): giving the run folder back after EVERY run made the
 second run of the same context and iteration fail in 4 of 10 tries ("not a git repository" in the new sandbox); with
@@ -39,7 +41,6 @@ from __future__ import annotations
 
 import errno
 import fcntl
-import functools
 import hashlib
 import json
 import os
@@ -241,15 +242,26 @@ REMAPPED_WARNING = ("the Docker daemon runs rootless or with userns-remap, which
                     "files written by containers were not given back to the host user")
 
 
-@functools.cache
+_remapped_answer: list[bool] = []
+
+
 def _remapped_docker() -> bool:
-    """True when the Docker daemon runs rootless or with userns-remap (then a chown would make things worse)."""
+    """True when the Docker daemon runs rootless or with userns-remap (then a chown would make things worse). A
+    successful answer is kept for the process; a failure of `docker info` is not."""
+    if _remapped_answer:
+        return _remapped_answer[0]
     try:
         done = subprocess.run(["docker", "info", "--format", "{{.SecurityOptions}}"], capture_output=True, text=True,
                               errors="replace", timeout=60)
     except (OSError, subprocess.SubprocessError):
         return False
-    return done.returncode == 0 and re.search(r"name=(rootless|userns)\b", done.stdout) is not None
+    if done.returncode != 0:
+        return False
+    _remapped_answer.append(re.search(r"name=(rootless|userns)\b", done.stdout) is not None)
+    return _remapped_answer[0]
+
+
+_remapped_docker.cache_clear = _remapped_answer.clear
 
 
 def _give_back(folder: Path, image: str) -> str | None:
@@ -286,18 +298,38 @@ def _give_back(folder: Path, image: str) -> str | None:
 
 
 def _open_own_folders(folder: Path) -> None:
-    """Gives the host user's own folders under `folder` (links not followed) read, write and search permission for
-    the user, on the host. With Docker Desktop a container cannot even reach a 000 folder of the host, so the
-    container's chmod cannot open it. Best effort: what stays closed shows up when the folder is removed."""
+    """Gives the host user's own closed folders under `folder` the mode 0o700, on the host. With Docker Desktop a
+    container cannot even reach a 000 folder of the host, so the container's chmod cannot open it. Runs only where a
+    change can be made without following links (macOS): through directory descriptors, with the fixed mode 0o700,
+    only on entries that are a directory of the user's own without u+rwx. Elsewhere (Linux) it does nothing: there
+    the root container's chmod reaches every folder. Best effort: what stays closed shows up when it is removed."""
+    if os.chmod not in os.supports_follow_symlinks or os.chmod not in os.supports_dir_fd:
+        return
+    folder = Path(folder)
     uid = os.getuid()
-    for root, folders, _ in os.walk(folder):   # top down: a folder is opened before the walk goes into it
-        for path in ([root] if root == str(folder) else []) + [os.path.join(root, name) for name in folders]:
-            try:
-                info = os.lstat(path)
-                if stat.S_ISDIR(info.st_mode) and info.st_uid == uid:
-                    os.chmod(path, stat.S_IMODE(info.st_mode) | 0o700)
-            except OSError:
-                pass
+
+    def open_entry(name: str, directory: int) -> None:
+        try:
+            info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            if stat.S_ISDIR(info.st_mode) and info.st_uid == uid and info.st_mode & 0o700 != 0o700:
+                os.chmod(name, 0o700, dir_fd=directory, follow_symlinks=False)
+        except OSError:
+            pass
+
+    try:
+        parent = os.open(folder.parent, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return
+    try:
+        open_entry(folder.name, parent)
+    finally:
+        os.close(parent)
+    try:   # top down: a folder is opened before the walk goes into it; the walk never follows a link
+        for _, folders, _, directory in os.fwalk(folder, follow_symlinks=False):
+            for name in folders:
+                open_entry(name, directory)
+    except OSError:
+        pass
 
 
 def _foreign_files_in(folder: Path) -> bool:

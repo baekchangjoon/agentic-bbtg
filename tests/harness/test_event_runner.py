@@ -9,6 +9,7 @@ import os
 import random
 import shutil
 import socket
+import stat
 import subprocess
 import signal as signal_module
 import sys
@@ -2021,3 +2022,115 @@ def test_a_tree_too_deep_for_the_recursion_limit_is_a_removal_warning_not_a_cras
     monkeypatch.setattr(shutil, "rmtree", too_deep)
     warning = event_runner._remove_tree(tmp_path / "plain")
     assert warning and str(tmp_path / "plain") in warning and "too deep" in warning
+
+
+# --- fix round 6 -----------------------------------------------------------------------------------------------
+
+HOST_STEP = os.chmod in os.supports_follow_symlinks   # macOS: the host-side step runs; Linux: it is skipped
+
+
+def test_the_host_step_never_follows_a_link_out_of_the_tree(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside.chmod(0o500)
+    tree = tmp_path / "tree"
+    (tree / "repo").mkdir(parents=True)
+    os.symlink(outside, tree / "repo/link")
+    try:
+        event_runner._open_own_folders(tree)
+        assert stat.S_IMODE(os.lstat(outside).st_mode) == 0o500
+    finally:
+        outside.chmod(0o700)
+
+
+def test_the_host_step_opens_closed_folders_with_exactly_0700_and_leaves_open_ones_alone(tmp_path):
+    tree = tmp_path / "tree"
+    closed, half, wide = tree / "repo/closed", tree / "repo/half", tree / "repo/wide"
+    for folder in (closed, half, wide):
+        folder.mkdir(parents=True)
+    (closed / "inner").mkdir()
+    (closed / "inner").chmod(0o000)
+    closed.chmod(0o000)
+    half.chmod(0o500)
+    wide.chmod(0o777)
+    try:
+        event_runner._open_own_folders(tree)
+        modes = {folder.name: stat.S_IMODE(os.lstat(folder).st_mode) for folder in (closed, half, wide)}
+        if HOST_STEP:
+            assert modes == {"closed": 0o700, "half": 0o700, "wide": 0o777}
+            assert stat.S_IMODE(os.lstat(closed / "inner").st_mode) == 0o700   # opened before the walk went in
+        else:
+            assert modes == {"closed": 0o000, "half": 0o500, "wide": 0o777}     # skipped: the container does it
+    finally:
+        for folder in (closed, closed / "inner", half):
+            os.chmod(folder, 0o700)
+
+
+def test_an_entry_swapped_for_a_link_after_the_check_does_not_change_the_target(tmp_path, monkeypatch):
+    outside = tmp_path / "private_key"
+    outside.write_text("secret")
+    outside.chmod(0o600)
+    tree = tmp_path / "tree"
+    victim = tree / "victim"
+    victim.mkdir(parents=True)
+    victim.chmod(0o500)
+    real_stat, real_lstat = os.stat, os.lstat
+
+    swapped = []
+
+    def swapping(real):
+        def check(path, *args, **kwargs):   # the check sees a closed folder; right after it, a link takes its place
+            result = real(path, *args, **kwargs)
+            if str(path).endswith("victim") and not swapped:
+                swapped.append(path)
+                os.chmod(victim, 0o700)
+                os.rmdir(victim)
+                os.symlink(outside, victim)
+            return result
+        return check
+
+    monkeypatch.setattr(os, "stat", swapping(real_stat))
+    monkeypatch.setattr(os, "lstat", swapping(real_lstat))
+    event_runner._open_own_folders(tree)
+    monkeypatch.setattr(os, "stat", real_stat)
+    monkeypatch.setattr(os, "lstat", real_lstat)
+    if HOST_STEP:
+        assert swapped   # the swap happened between the check and the change
+    assert stat.S_IMODE(os.stat(outside).st_mode) == 0o600
+
+
+def test_a_failing_docker_info_is_not_remembered(monkeypatch):
+    answers = [SimpleNamespace(returncode=1, stdout="", stderr="no daemon"),
+               SimpleNamespace(returncode=0, stdout="[name=rootless]", stderr="")]
+    calls = []
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: calls.append(argv) or answers.pop(0))
+    assert event_runner._remapped_docker() is False
+    assert event_runner._remapped_docker() is True
+    assert event_runner._remapped_docker() is True and len(calls) == 2   # the successful answer is kept
+
+
+def folders_locked_by_root(folder: Path) -> None:
+    """Folders a root container made and closed: x (0555, with y inside) and z (000)."""
+    name = f"bbtg-eval-test-lock-{uuid.uuid4().hex[:10]}"
+    try:
+        subprocess.run(["docker", "run", "--rm", "--name", name, "--network", "none", "--user", "0",
+                        "-v", f"{folder.resolve()}:/c", IMAGE,
+                        "sh", "-c", "mkdir -p /c/x/y /c/z && chmod 555 /c/x && chmod 000 /c/z"],
+                       check=True, capture_output=True, timeout=120)
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("host_step", [True, False], ids=["with-host-step", "container-only"])
+def test_folders_a_root_container_closed_are_removable_after_the_real_give_back(tmp_path, monkeypatch, host_step):
+    if not host_step and sys.platform == "darwin":
+        pytest.skip("Docker Desktop: a container cannot reach a 000 folder of the host; the host step is needed")
+    if not host_step:
+        monkeypatch.setattr(event_runner, "_open_own_folders", lambda folder: None)
+    folder = tmp_path / "event/t1/01"
+    folder.mkdir(parents=True)
+    folders_locked_by_root(folder)
+    assert event_runner._give_back(folder, IMAGE) is None
+    shutil.rmtree(folder)
+    assert not folder.exists()
