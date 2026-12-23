@@ -43,10 +43,14 @@ class ToolExecutor:
         self.notifier = notifier
         self.records = records
         self.policy = policy
-        self.sandbox = Sandbox(ctx.run_id, ctx.workdir, policy.image, policy.mounts)
-        # where a judging or reading agent's commands run: it can look, it cannot change
-        self.reading_sandbox = Sandbox(ctx.run_id, ctx.workdir, policy.image, read_only=True)
         self.role = role_of(policy, agent)
+        split = policy.main_role == "judge_only"
+        # Where working sessions' commands run. With the roles split, nothing run there can commit.
+        self.sandbox = Sandbox(ctx.run_id, ctx.workdir, policy.image, policy.mounts, git_read_only=split)
+        # Where a judging or reading agent's commands run: it can look, it cannot change. Its own.
+        self.reading_sandbox = Sandbox(ctx.run_id, ctx.workdir, policy.image, kind="read", owner=agent.agent_id)
+        # Where the harness runs git. With the roles split it is apart from every agent's commands.
+        self.git_sandbox = Sandbox(ctx.run_id, ctx.workdir, policy.image, kind="git") if split else self.sandbox
 
     def call(self, name: str, args: dict) -> dict:
         """Runs one tool. Always returns a dict with "ok"; never raises."""
@@ -144,29 +148,65 @@ class ToolExecutor:
         those would run outside the sandbox. Hooks are switched off as well.
         """
         command = " ".join(shlex.quote(part) for part in (*GIT_BASE, *args))
-        done = self.sandbox.exec(command, 120)
+        done = self.git_sandbox.exec(command, 120)
         return done.exit_code, done.output
 
     def _working_folder_state(self) -> str | None:
         """A name for what a commit made now would hold: the working folder less what is ignored.
 
-        Built in an index of its own, so the index the agent left is not touched.
+        Built in an index of its own, so the index the agent left is not touched. None when it
+        cannot be told; a caller that needs it refuses to go on.
         """
         git = " ".join(shlex.quote(part) for part in GIT_BASE)
         index = f"/run/.bbtg-state-{uuid.uuid4().hex[:8]}"
-        done = self.sandbox.exec(
+        done = self.git_sandbox.exec(
             f"export GIT_INDEX_FILE={index}; ({git} rev-parse -q --verify HEAD >/dev/null && {git} read-tree HEAD"
             f" || {git} read-tree --empty) && {git} add -A && {git} write-tree; code=$?; rm -f {index}; exit $code",
             300)
-        return done.output.strip().splitlines()[-1] if done.exit_code == 0 and done.output.strip() else None
+        last = done.output.strip().splitlines()[-1].strip() if done.output.strip() else ""
+        return last if done.exit_code == 0 and len(last) >= 40 and all(c in "0123456789abcdef" for c in last) else None
 
-    def _changed_since(self, before: str | None) -> list[str]:
-        """Paths the working folder gained, lost or changed since that state; empty when it cannot be told."""
-        after = self._working_folder_state()
-        if not before or not after or before == after:
-            return []
+    def _paths_between(self, before: str, after: str) -> list[str]:
         code, output = self._git("diff", "--name-only", before, after)
         return [line for line in output.splitlines() if line.strip()] if code == 0 else ["(unknown paths)"]
+
+    def _put_back(self, state: str) -> bool:
+        """Makes what would be committed equal to that state again. Ignored files are left alone."""
+        git = " ".join(shlex.quote(part) for part in GIT_BASE)
+        index = f"/run/.bbtg-back-{uuid.uuid4().hex[:8]}"
+        done = self.git_sandbox.exec(
+            f"export GIT_INDEX_FILE={index}; {git} read-tree {shlex.quote(state)} && {git} checkout-index -a -f"
+            f" && {git} clean -fdq; code=$?; rm -f {index}; exit $code", 300)
+        return done.exit_code == 0
+
+    def _verify_without_changing(self, command: str) -> tuple[dict | None, str | None]:
+        """Runs the main agent's verify command where the work was done, and lets it change nothing.
+
+        The command runs in the working container, where it can write. Whatever it changes of what
+        would be committed is put back, on every outcome, and the commit is refused: otherwise the
+        main agent could write files through this command, in this call or a later one.
+        Returns (what to hand back when there is no commit, the verified state).
+        """
+        before = self._working_folder_state()
+        if before is None:
+            return ({"ok": True, "committed": False,
+                     "error": "could not tell the state of the working folder before the check: not committed"}, None)
+        done = self.sandbox.exec(command, self._within_wall_limit(1800))
+        after = self._working_folder_state()
+        if after != before:
+            changed = self._paths_between(before, after) if after else ["(unknown paths)"]
+            restored = self._put_back(before)
+            return ({"ok": True, "committed": False, "exit_code": done.exit_code, "timed_out": done.timed_out,
+                     "output": done.output,
+                     "error": "the verify command changed what would be committed: " + ", ".join(changed[:20])
+                              + (". The change was undone." if restored else ". The change could NOT be undone.")
+                              + " The main agent does not change the working folder: have a session make the "
+                                "change, or name what the command leaves behind in an ignore rule, then ask again."},
+                    None)
+        if done.exit_code != 0:
+            return ({"ok": True, "committed": False, "exit_code": done.exit_code,
+                     "timed_out": done.timed_out, "output": done.output}, None)
+        return None, before
 
     def _stage_working_folder(self) -> tuple[int | None, str]:
         """Builds the commit from the working folder as it is now, not from the index the agent left.
@@ -181,7 +221,7 @@ class ToolExecutor:
         """
         git = " ".join(shlex.quote(part) for part in GIT_BASE)
         taken_out = f"/run/.bbtg-taken-out-{uuid.uuid4().hex[:8]}"
-        noted = self.sandbox.exec(
+        noted = self.git_sandbox.exec(
             f"{git} diff --cached --name-only --diff-filter=D -z -- . ':(exclude).bbtg' > {taken_out}", 120)
         if noted.exit_code != 0:
             return noted.exit_code, noted.output
@@ -192,7 +232,7 @@ class ToolExecutor:
         if code == 0 and self._has_traces_folder():   # the traces go in even when .bbtg is ignored
             code, output = self._git("add", "-f", "--", ".bbtg")
         if code == 0:
-            again = self.sandbox.exec(
+            again = self.git_sandbox.exec(
                 # check-ignore ends with 1 when nothing is ignored; only its own failure (128) counts
                 f"{git} check-ignore --no-index -z --stdin < {taken_out} > {taken_out}.ignored; code=$?; "
                 f"if [ $code -le 1 ]; then xargs -0 -r {git} rm --cached -q --ignore-unmatch -- "
@@ -211,21 +251,18 @@ class ToolExecutor:
         code, output = self._git("rev-parse", "--is-inside-work-tree")
         if code != 0:
             return {"ok": False, "error": f"the working folder is not a git repository: {output.strip()[:300]}"}
-        verified = False
-        if self.policy.final_check_enabled:
-            before = self._working_folder_state() if self.role == "judge" else None
+        verified, expected = False, None
+        if self.role == "judge":
+            if self.policy.final_check_enabled:
+                refusal, expected = self._verify_without_changing(args["verify_command"])
+                if refusal is not None:
+                    return refusal
+                verified = True
+        elif self.policy.final_check_enabled:
             done = self.sandbox.exec(args["verify_command"], self._within_wall_limit(1800))
             if done.exit_code != 0:
                 return {"ok": True, "committed": False, "exit_code": done.exit_code,
                         "timed_out": done.timed_out, "output": done.output}
-            if before is not None:
-                changed = self._changed_since(before)
-                if changed:
-                    return {"ok": True, "committed": False, "verified": True,
-                            "error": "the verify command changed what would be committed: "
-                                     + ", ".join(changed[:20]) + ". The main agent does not change the "
-                                     "working folder: have a session make the change, or name what the "
-                                     "command leaves behind in an ignore rule, then ask again."}
             verified = True
         if not self.records.publish(self.ctx.workdir):
             return {"ok": False, "error": "could not place the run records under .bbtg/ "
@@ -234,6 +271,17 @@ class ToolExecutor:
         if code != 0:
             return {"ok": True, "committed": False, "verified": verified,
                     "error": f"git add failed: {output.strip()[-500:]}"}
+        if expected is not None:
+            # What is about to be committed must be what was verified, plus the run's own traces.
+            # A process the check left running could have written in between.
+            code, staged = self._git("write-tree")
+            moved = [path for path in self._paths_between(expected, staged.strip())
+                     if not path.startswith(".bbtg/")] if code == 0 else ["(unknown paths)"]
+            if moved:
+                self._git("read-tree", "HEAD")
+                return {"ok": True, "committed": False, "verified": True,
+                        "error": "the working folder changed after the check: " + ", ".join(moved[:20])
+                                 + ". Nothing was committed. Stop what is still writing there and ask again."}
         code, output = self._git("commit", "-m", args["message"])
         if code != 0:
             return {"ok": True, "committed": False, "verified": verified,

@@ -36,16 +36,41 @@ def _docker(*args: str, timeout: float | None = None) -> subprocess.CompletedPro
                           errors="replace")
 
 
+# git configuration a repository can carry that makes git run a program. A judging or reading
+# agent runs git on a repository other sessions wrote to; these are switched off for it.
+_QUIET_GIT = {"core.fsmonitor": "false", "core.hooksPath": "/dev/null", "diff.external": "",
+              "core.pager": "cat", "safe.directory": "/work"}
+
+
 class Sandbox:
-    def __init__(self, run_id: str, workdir: Path, image: str, mounts=(), read_only: bool = False):
+    """One container of a run. kind says what it is for.
+
+    work   the working sessions' container: the working folder writable, the policy's mounts.
+           With git_read_only, the repository's .git folder is attached read-only on top, so that
+           nothing run there can commit or move a branch: the harness does that elsewhere.
+    read   a judging or reading agent's container: the working folder read-only, nothing else
+           attached, no network, a read-only root file system. One per agent, so that what one
+           session leaves in it cannot change what another one sees.
+    git    where the harness itself runs git: the working folder writable, no network. No tool an
+           agent has runs a command here.
+    """
+
+    def __init__(self, run_id: str, workdir: Path, image: str, mounts=(), kind: str = "work",
+                 owner: str = "", git_read_only: bool = False):
+        if kind not in ("work", "read", "git"):
+            raise ValueError(kind)
         self.run_id = run_id
         self.workdir = Path(workdir).resolve()
         self.image = image
-        # A reading container has the working folder attached read-only and nothing else attached:
-        # whoever runs commands in it can look at anything and change nothing that lasts.
-        self.read_only = read_only
-        self.mounts = [] if read_only else list(mounts)   # policy.Mount
-        self.name = f"bbtg-{run_id}-ro" if read_only else f"bbtg-{run_id}"
+        self.kind = kind
+        self.mounts = list(mounts) if kind == "work" else []   # policy.Mount
+        self.git_read_only = git_read_only and kind == "work"
+        suffix = {"work": "", "read": f"-ro-{owner}" if owner else "-ro", "git": "-git"}[kind]
+        self.name = f"bbtg-{run_id}{suffix}"
+
+    @property
+    def read_only(self) -> bool:
+        return self.kind == "read"
 
     def _running(self) -> bool:
         out = _docker("inspect", "-f", "{{.State.Running}}", self.name)
@@ -54,15 +79,25 @@ class Sandbox:
     def ensure(self) -> None:
         if self._running():
             return
-        # A reading container has no network: it cannot reach what the working sessions started.
-        extra = ["--network", "none"] if self.read_only else []
+        extra = []
+        if self.kind in ("read", "git"):
+            extra += ["--network", "none"]   # reaches nothing the working sessions started
+        if self.kind == "read":
+            extra += ["--read-only", "--tmpfs", "/tmp", "--tmpfs", "/run", "--cap-drop", "ALL",
+                      "--security-opt", "no-new-privileges",
+                      "-e", f"GIT_CONFIG_COUNT={len(_QUIET_GIT)}"]
+            for index, (key, value) in enumerate(_QUIET_GIT.items()):
+                extra += ["-e", f"GIT_CONFIG_KEY_{index}={key}", "-e", f"GIT_CONFIG_VALUE_{index}={value}"]
         for mount in self.mounts:
             spec = f"type=bind,source={mount.host},target={mount.container}"
             extra += ["--mount", spec + (",readonly" if mount.read_only else "")]
+        volumes = ["-v", f"{self.workdir}:/work{':ro' if self.kind == 'read' else ''}"]
+        git_folder = self.workdir / ".git"
+        if self.git_read_only and git_folder.is_dir() and not git_folder.is_symlink():
+            volumes += ["-v", f"{git_folder}:/work/.git:ro"]
         started = _docker(
             "run", "-d", "--name", self.name, "--label", f"{LABEL}={self.run_id}",
-            "--cap-drop", "MKNOD", *extra,
-            "-v", f"{self.workdir}:/work{':ro' if self.read_only else ''}", "-w", "/work",
+            "--cap-drop", "MKNOD", *extra, *volumes, "-w", "/work",
             self.image, "sleep", "infinity",
         )
         # Another session of the same run may have started it between the check and here.

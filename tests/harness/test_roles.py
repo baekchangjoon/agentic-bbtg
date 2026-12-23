@@ -355,11 +355,21 @@ def test_req099_commit_is_refused_when_the_verify_command_changes_what_would_be_
     (workdir / "FooIT.java").write_text("class FooIT {}")
     sneaked = main.call("request_commit", {
         "verify_command": "cd /work && echo 'class BarIT {}' > BarIT.java", "message": "m"})
-    assert sneaked["committed"] is False and "BarIT.java" in sneaked["error"]
+    assert sneaked["committed"] is False and "BarIT.java" in sneaked["error"] and "undone" in sneaked["error"]
+    assert not (workdir / "BarIT.java").exists()
     edited = main.call("request_commit", {
         "verify_command": "cd /work && echo '// more' >> FooIT.java", "message": "m"})
     assert edited["committed"] is False and "FooIT.java" in edited["error"]
+    assert (workdir / "FooIT.java").read_text() == "class FooIT {}"
+    # also when the command fails: what it wrote must not wait there for a later commit
+    failed = main.call("request_commit", {
+        "verify_command": "cd /work && echo 'class BazIT {}' > BazIT.java; rm README.md; exit 3", "message": "m"})
+    assert failed["committed"] is False and failed["exit_code"] == 3
+    assert not (workdir / "BazIT.java").exists() and (workdir / "README.md").exists()
     assert git(workdir, "log", "--format=%s") == "init"
+    later = main.call("request_commit", {"verify_command": "true", "message": "m"})
+    assert later["committed"] is True
+    assert [path for path in later["files"] if not path.startswith(".bbtg/")] == ["FooIT.java"]
 
 
 @pytest.mark.docker
@@ -452,3 +462,48 @@ def test_req104_reading_session_gets_its_own_shared_declaration(judge_only, make
     run(make_ctx(), runtime)
     assert "너는 읽기만 한다" in runtime.specs[2].system_prompt
     assert "너는 읽기만 한다" not in runtime.specs[1].system_prompt and "커밋하지 않는다" in runtime.specs[1].system_prompt
+
+
+# --- what the automated security review of the commit found ------------------------------------
+
+@pytest.mark.docker
+def test_req100_working_session_cannot_commit_through_git_itself(sessions):
+    """Only request_commit commits: the repository's .git is read-only where working sessions run."""
+    main, worker, _ = sessions
+    workdir = worker.ctx.workdir
+    before = git(workdir, "rev-parse", "HEAD")
+    worker.call("write_file", {"path": "FooIT.java", "content": "class FooIT {}"})
+    tried = worker.call("run_command", {
+        "command": "cd /work && git add -A; git -c user.name=x -c user.email=x@x commit -m sneaked; "
+                   "git log --format=%s -1; echo x >> .git/config; echo done"})
+    assert "sneaked" not in git(workdir, "log", "--format=%s")
+    assert git(workdir, "rev-parse", "HEAD") == before and "init" in tried["output"]
+    read = worker.call("run_command", {"command": "cd /work && git diff --stat HEAD -- README.md; git log --oneline | wc -l"})
+    assert read["exit_code"] == 0
+    out = main.call("request_commit", {"verify_command": "test -f FooIT.java", "message": "by the main agent"})
+    assert out["committed"] is True and git(workdir, "log", "--format=%s", "-1") == "by the main agent"
+
+
+@pytest.mark.docker
+def test_req099_reading_container_is_its_own_and_cannot_be_altered(sessions):
+    main, _, reader = sessions
+    workdir = main.ctx.workdir
+    planted = main.call("run_command", {"command": "echo x > /usr/local/bin/git 2>&1; echo kept > /tmp/from-main; ls /tmp"})
+    assert "from-main" in planted["output"]
+    seen = reader.call("run_command", {"command": "ls /tmp; test -e /usr/local/bin/git && echo planted"})
+    assert "from-main" not in seen["output"] and "planted" not in seen["output"]
+    # git settings a working session could have left in the repository run nothing here
+    git(workdir, "config", "core.fsmonitor", "touch /tmp/ran-from-config; true")
+    git(workdir, "config", "diff.external", "touch /tmp/ran-from-config; true")
+    out = main.call("run_command", {"command": "cd /work && git status --short; git diff HEAD~0 >/dev/null; "
+                                               "test -e /tmp/ran-from-config && echo RAN || echo quiet"})
+    assert "quiet" in out["output"] and "RAN" not in out["output"]
+
+
+@pytest.mark.docker
+def test_req099_commit_is_refused_when_the_state_cannot_be_told(sessions, monkeypatch):
+    main, _, _ = sessions
+    (main.ctx.workdir / "FooIT.java").write_text("class FooIT {}")
+    monkeypatch.setattr(main, "_working_folder_state", lambda: None)
+    out = main.call("request_commit", {"verify_command": "true", "message": "m"})
+    assert out["committed"] is False and "could not tell" in out["error"]
