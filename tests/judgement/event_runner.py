@@ -879,22 +879,27 @@ def passed_runs(name: str, need: int = 2, *, targets_path: Path = TARGETS, work:
 # --- grading -------------------------------------------------------------------------------------------
 
 class _Refused(Exception):
-    """A step of grading failed; the message is the reason."""
+    """A step of grading failed; the message is the reason. `kind` names the kind of failure where it is raised
+    (never derived from the message, which can quote the evaluation's document)."""
+    def __init__(self, reason: str, kind: str = "other"):
+        super().__init__(reason)
+        self.kind = kind
 
 
 class _AnswersLeft(_Refused):
     """The answers folder could not be removed: no later evaluation may run (the series stops)."""
 
 
-def _refusal_kind(reason: str) -> str:
-    """The kind of a refused evaluation, from the runner's own sentences (never the document's text)."""
-    for marker, kind in (("TimeoutExpired", "timeout"), ("printed more than", "too large"),
-                         ("over the limit", "too large"), ("disagrees with the process exit code",
-                                                           "exit code and document disagree"),
-                         ("not exactly one JSON document", "not one JSON document"),
-                         ("JSON is not an object", "not one JSON document")):
-        if marker in reason:
-            return kind
+class OutputTooLarge(RuntimeError):
+    """The evaluation printed more than MAX_RESULT_BYTES on standard output."""
+
+
+def _kind_of(failure: BaseException) -> str:
+    """The kind of a failed evaluation step, from the exception's type."""
+    if isinstance(failure, subprocess.TimeoutExpired):
+        return "timeout"
+    if isinstance(failure, OutputTooLarge):
+        return "too large"
     return "other"
 
 
@@ -911,7 +916,7 @@ def _step(name: str, call: Callable[[], T]) -> T:
     try:
         return call()
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as failure:
-        raise _Refused(f"{name}: {type(failure).__name__}: {failure}") from failure
+        raise _Refused(f"{name}: {type(failure).__name__}: {failure}", _kind_of(failure)) from failure
 
 
 def _run_rows(state_dir: Path | None, run_id: str) -> list[dict]:
@@ -1052,7 +1057,7 @@ def _run_capped(argv: list[str], cwd: Path | None, timeout: float) -> Captured:
         if not reader.is_alive():
             process.stdout.close()
     if overflow.is_set():
-        raise RuntimeError(f"the evaluation printed more than {MAX_RESULT_BYTES} bytes")
+        raise OutputTooLarge(f"the evaluation printed more than {MAX_RESULT_BYTES} bytes")
     return Captured(process.returncode, b"".join(chunks))
 
 
@@ -1132,17 +1137,18 @@ VERDICT_OF_CODE = {0: "met", 1: "unmet", 2: "not_evaluated"}
 def _parse_evaluation(captured: Captured) -> dict:
     """The one JSON object the tool printed, and only if it agrees with the process's exit code."""
     if len(captured.stdout) > MAX_RESULT_BYTES:
-        raise _Refused("the evaluation's output is over the limit (16 MiB)")
+        raise _Refused("the evaluation's output is over the limit (16 MiB)", "too large")
     try:
         evaluation = json.loads(captured.stdout.decode("utf-8"))
     except ValueError as failure:
         raise _Refused(f"the evaluation's standard output is not exactly one JSON document "
-                       f"(exit code {captured.code}): {failure}") from failure
+                       f"(exit code {captured.code}): {failure}", "not one JSON document") from failure
     if not isinstance(evaluation, dict):
-        raise _Refused(f"the evaluation's JSON is not an object (exit code {captured.code})")
+        raise _Refused(f"the evaluation's JSON is not an object (exit code {captured.code})", "not one JSON document")
     if evaluation.get("exit_code") != captured.code or evaluation.get("verdict") != VERDICT_OF_CODE.get(captured.code):
         raise _Refused(f"the evaluation's own verdict ({evaluation.get('verdict')}, exit_code "
-                       f"{evaluation.get('exit_code')}) disagrees with the process exit code {captured.code}")
+                       f"{evaluation.get('exit_code')}) disagrees with the process exit code {captured.code}",
+                       "exit code and document disagree")
     return evaluation
 
 
@@ -1267,13 +1273,13 @@ def _evaluate(target: Target, work: Path, where: str, checkout: Path, arguments:
                     print(warning, file=sys.stderr)
                 raise outcome.error
             return _refused(f"evaluation: {type(outcome.error).__name__}: {outcome.error}", outcome.warnings,
-                            kind=_refusal_kind(type(outcome.error).__name__))
+                            kind=_kind_of(outcome.error))
         captured = outcome.result._replace(warnings=(*outcome.result.warnings, *outcome.warnings))
     container_warnings = list(captured.warnings)   # read before parsing: a refusal keeps them
     try:
         evaluation = _parse_evaluation(captured)
     except _Refused as refusal:
-        kind = "no output" if not captured.stdout.strip() else _refusal_kind(str(refusal))
+        kind = "no output" if not captured.stdout.strip() else refusal.kind
         return _refused(str(refusal), container_warnings, kind=kind)
     return evaluation, captured.code, container_warnings
 
@@ -1399,8 +1405,9 @@ def _answer_patch(repository: Path, relative: str, fault_id: str) -> bytes:
 
 def _fetch_patch(answers: Answers, relative: str, fetch: FetchAnswers, work: Path, workdir: Path) -> bytes:
     """Fetches the answers into a fresh temporary folder outside every working copy and the work folder, reads the
-    patch's bytes and removes the folder before it returns or raises (an interrupt included). A folder that cannot
-    be removed is a refusal: the fault evaluation must not run while the answers are on disk."""
+    patch's bytes and removes the folder before it returns or raises. A folder that stays is `_AnswersLeft` (the series
+    stops: no later evaluation may run with the answers on disk), also when a refusal is already on its way; only an
+    interrupt (KeyboardInterrupt, SystemExit) goes on as it is, with the folder named on standard error."""
     fault_id = PurePosixPath(relative).stem
     folder = Path(tempfile.mkdtemp(prefix="bbtg-answers-"))
     try:
@@ -1419,33 +1426,23 @@ def _fetch_patch(answers: Answers, relative: str, fetch: FetchAnswers, work: Pat
     finally:
         problem = _remove_tree(folder)
         if problem:
-            if sys.exc_info()[0] is None:
-                raise _AnswersLeft(f"the answers could not be removed before the fault evaluation: {problem}")
+            in_flight = sys.exc_info()[1]
+            if in_flight is None or isinstance(in_flight, Exception):
+                raise _AnswersLeft(f"the answers could not be removed: {problem}")
             print(problem, file=sys.stderr)
 
 
-APPLY_SCRIPT = (
-    'g() { git --no-replace-objects -c safe.directory="*" -c core.hooksPath=/dev/null -c core.fsmonitor=false '
-    '-c commit.gpgSign=false "$@"; }; '
-    "g apply --index -p1 - && "
-    'export GIT_AUTHOR_NAME="$(g log -1 --format=%an)" GIT_AUTHOR_EMAIL="$(g log -1 --format=%ae)" '
-    'GIT_AUTHOR_DATE="$(g log -1 --date=raw --format=%ad)" GIT_COMMITTER_NAME="$(g log -1 --format=%cn)" '
-    'GIT_COMMITTER_EMAIL="$(g log -1 --format=%ce)" GIT_COMMITTER_DATE="$(g log -1 --date=raw --format=%cd)" && '
-    "g commit -q --amend --no-edit --no-verify --allow-empty")
-"""Applies the patch from standard input and folds it into HEAD with the original commit's author, committer, dates
-and message: the fault copy has a clean working tree and the history shape of the control copy."""
-
-
-def _apply_patch(checkout: Path, patch: bytes) -> bool:
-    """Applies the fault patch to the fault copy in a throwaway container and folds it into HEAD (`APPLY_SCRIPT`): the
-    patch comes on standard input (no file of it on disk, nothing of the answers mounted), no network, as the host
-    user, no hooks, no replace refs. Its output is dropped: git quotes the lines of the patch that do not apply."""
+def _apply_patch(tree: Path, patch: bytes) -> bool:
+    """Applies the fault patch to a plain tree (no git repository) with `git apply -p1 -` in a throwaway container:
+    the patch comes on standard input (no file of it on disk, nothing of the answers mounted), no network, as the
+    host user. Its output is dropped: git quotes the lines of the patch that do not apply."""
     name = f"bbtg-apply-{uuid.uuid4().hex[:10]}"
     try:
         done = subprocess.run(
             ["docker", "run", "-i", "--rm", "--name", name, "--network", "none", "--label", "bbtg-observe=1",
-             "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-e", "GIT_NO_REPLACE_OBJECTS=1",
-             "-v", f"{Path(checkout).resolve()}:/work", "-w", "/work", _sandbox_image(), "sh", "-c", APPLY_SCRIPT],
+             "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-e", "GIT_CEILING_DIRECTORIES=/",
+             "-v", f"{Path(tree).resolve()}:/work", "-w", "/work", _sandbox_image(),
+             "git", "-c", "core.hooksPath=/dev/null", "apply", "-p1", "-"],
             input=patch, capture_output=True, timeout=300)
     finally:
         warning = _remove_container(name)
@@ -1462,24 +1459,57 @@ def _failed_tests(evaluation: dict) -> set[str]:
 
 
 SUMMARY_RUN_KEYS = ("index", "kind", "exit_code", "tests", "skipped")
-PLAIN_TEST_NAME = re.compile(r"[\w.$#\[\]() ,:-]{1,200}")
+PLAIN_TEST_NAME = re.compile(r"[A-Za-z_$][A-Za-z0-9_$.]{0,250}#[A-Za-z_$][A-Za-z0-9_$]{0,100}(\[\d{1,6}\])?")
 WITHHELD_NAME = "<name withheld>"
+MAX_SHOWN_NAMES = 50
 
 
-def _shown_names(names) -> list[str]:
-    """Test names as they may be kept of the fault evaluation: a name outside the plain set of characters (a display
-    name can carry anything the test prints) is withheld."""
-    return sorted(name if PLAIN_TEST_NAME.fullmatch(name) else WITHHELD_NAME for name in names)
+def _plain_name(name: str) -> str:
+    """A test name as it may be kept of the fault evaluation: `<package.Class>#<method>` with an optional invocation
+    index; anything else (a display name can carry what the test prints) is withheld."""
+    return name if PLAIN_TEST_NAME.fullmatch(name) else WITHHELD_NAME
+
+
+def _shown_names(names) -> tuple[list[str], int]:
+    """At most MAX_SHOWN_NAMES plain names, and how many more there were."""
+    shown = sorted(_plain_name(name) for name in names)
+    return shown[:MAX_SHOWN_NAMES], max(0, len(shown) - MAX_SHOWN_NAMES)
 
 
 def _fault_summary(evaluation: dict) -> dict:
     """What is kept of the fault evaluation: exit code, verdict, per run its counts and the names of the failed
     evaluated-target tests. No output, no problems or findings: they show what the fault changes."""
     runs = evaluation.get("runs") if isinstance(evaluation.get("runs"), list) else []
-    return {"verdict": evaluation.get("verdict"), "exit_code": evaluation.get("exit_code"),
-            "runs": [{**{key: run[key] for key in SUMMARY_RUN_KEYS if key in run},
-                      "failed": _shown_names(_failed_tests({"runs": [run]}))}
-                     for run in runs if isinstance(run, dict)]}
+    summary_runs = []
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        shown, more = _shown_names(_failed_tests({"runs": [run]}))
+        summary_runs.append({**{key: run[key] for key in SUMMARY_RUN_KEYS if key in run}, "failed": shown,
+                             **({"failed_more": more} if more else {})})
+    return {"verdict": evaluation.get("verdict"), "exit_code": evaluation.get("exit_code"), "runs": summary_runs}
+
+
+def _test_files(checkout: Path, base: str, head: str) -> list[str]:
+    """The files a fault grade evaluates, chosen by the grader with the trusted git helper on a fresh checkout: changed
+    between the baseline and the graded commit, ending in `.java`, still in the checkout, not under any src/main. On a
+    fresh checkout this is the set `--base` would select: there are no uncommitted or untracked files in it. A path
+    that begins with '-' is given as './<path>', so that the tool never reads it as an option."""
+    chosen = []
+    for path in _changed_files(checkout, base, head):
+        if path.endswith(".java") and not _touches_product_code(path) and (checkout / path).is_file():
+            chosen.append(f"./{path}" if path.startswith("-") else path)
+    return sorted(chosen)
+
+
+def _fault_arguments(row: dict, target: Target, files: list[str]) -> list[str]:
+    """The tool's arguments for both evaluations of a fault grade: the chosen files instead of `--base` (the trees have
+    no git repository), one repeat."""
+    arguments = ["full", "--files", *files, "--command=" + row["verify_command"], "--repeats", "1",
+                 "--timeout", str(PER_RUN_TIMEOUT_S), "--json", "-"]
+    if target.classes:
+        arguments += ["--classes", *target.classes]
+    return arguments
 
 
 def _grade_fault_patch(run: EventRun, target: Target, work: Path, head: str, row: dict, where: str,
@@ -1488,10 +1518,12 @@ def _grade_fault_patch(run: EventRun, target: Target, work: Path, head: str, row
     duration, so it never overlaps a host context; the evaluations on the host run inside the port check and the
     lists before and after (`guarded_under_lock`), under that one lock. Order: the control evaluation on a fresh
     checkout (removed right after); only then the answers are fetched, the patch's bytes read and the answers removed;
-    a second fresh checkout gets the patch before any code of the agent runs on it; the fault evaluation. So no
-    evaluation runs while the answers are on disk, and nothing the control run left reaches the fault evaluation.
-    Every folder is removed on every exit path before the lock is released. Nothing of the patch's content goes into
-    the result, its reasons or the logs; of the fault evaluation only a summary is kept."""
+    a second fresh checkout gets the patch before any code of the agent runs on it; the fault evaluation. Neither tree
+    is a git repository when it is evaluated (the files to evaluate are chosen by the grader before `.git` goes), so
+    the two differ only in what the patch changes. No evaluation runs while the answers are on disk, and nothing the
+    control run left reaches the fault evaluation. Every folder is removed on every exit path before the lock is
+    released. Nothing of the patch's content goes into the result, its reasons or the logs; of the fault evaluation
+    only a summary is kept."""
     if answers is None:
         return _fault_result(target, NOT_GRADED, "the table names no answers repository")
     lock = HostLock(work)
@@ -1505,8 +1537,7 @@ def _grade_fault_patch(run: EventRun, target: Target, work: Path, head: str, row
     removals: list[str] = []
     try:
         try:
-            result = _fault_steps(run, target, work, head, row, where, answers, fetch, folders, cache_copies,
-                                  removals)
+            result = _fault_steps(run, target, work, head, row, where, answers, fetch, folders, cache_copies)
         except _AnswersLeft as refusal:
             result = _fault_result(target, NOT_GRADED, str(refusal), stop_series=True)
         except _Refused as refusal:
@@ -1524,50 +1555,72 @@ def _grade_fault_patch(run: EventRun, target: Target, work: Path, head: str, row
     return result
 
 
-def _fault_steps(run: EventRun, target: Target, work: Path, head: str, row: dict, where: str, answers: Answers,
-                 fetch: FetchAnswers, folders: list[Path], cache_copies: list, removals: list[str]) -> dict:
-    fault_id = PurePosixPath(target.fault_patch).stem
-    arguments = _evaluation_arguments(row, run.base, target, fault=False, repeats=1)
+def _plain_tree(run: EventRun, head: str, checkout: Path, what: str) -> list[str]:
+    """A fresh checkout of the graded commit without its `.git`; returns the files to evaluate. Raises `_Refused`."""
+    _step(f"{what} checkout", lambda: (checkout.mkdir(parents=True), fresh_checkout(run.workdir, head, checkout)))
+    files = _step(f"{what} files", lambda: _test_files(checkout, run.base, head))
+    if not files:
+        raise _Refused("no test file to evaluate among the files the run changed")
+    left = _clear_folder(checkout / ".git")
+    if left:
+        raise _Refused(f"the git folder of the {what} checkout could not be removed: {left}")
+    return files
 
-    def evaluate(checkout: Path) -> tuple[dict, int, list[str]] | dict:
+
+def _fault_steps(run: EventRun, target: Target, work: Path, head: str, row: dict, where: str, answers: Answers,
+                 fetch: FetchAnswers, folders: list[Path], cache_copies: list) -> dict:
+    fault_id = PurePosixPath(target.fault_patch).stem
+
+    def evaluate(checkout: Path, files: list[str]) -> tuple[dict, int, list[str]] | dict:
         try:
-            return _evaluate(target, work, where, checkout, arguments, _time_limit(1), cache_copies,
-                             lambda body: guarded_under_lock(target, body))
+            return _evaluate(target, work, where, checkout, _fault_arguments(row, target, files), _time_limit(1),
+                             cache_copies, lambda body: guarded_under_lock(target, body))
         except _Refused as refusal:
-            return _refused(str(refusal), kind=_refusal_kind(str(refusal)))
+            return _refused(str(refusal), kind=refusal.kind)
 
     control_checkout, fault_checkout = (folder / "repo" for folder in folders)
-    _step("control checkout", lambda: (control_checkout.mkdir(parents=True),
-                                       fresh_checkout(run.workdir, head, control_checkout)))
-    control = evaluate(control_checkout)
+    control = evaluate(control_checkout, _plain_tree(run, head, control_checkout, "control"))
     left = _clear_folder(control_checkout.parent)
+    if isinstance(control, dict) and control.get("stop_series"):   # what the control left on the host comes first
+        return _not_graded_by(target, control, "no result from the control evaluation",
+                              [f"the control checkout could not be removed: {left}"] if left else ())
     if left:
         return _fault_result(target, NOT_GRADED, f"the control checkout could not be removed: {left}")
     if isinstance(control, dict):
         return _not_graded_by(target, control, "no result from the control evaluation")
     control_document, control_code, control_warnings = control
-    control_json = _save_evaluation(work, target, run, "grade-control", control_document)
     if control_code != 0:
+        _save_evaluation(work, target, run, "grade-control", control_document)
         problems = control_document.get("problems") if isinstance(control_document.get("problems"), list) else []
         return _fault_result(target, NOT_GRADED,
                              f"the control evaluation was not met (exit code {control_code}, verdict "
                              f"{control_document.get('verdict')}): {'; '.join(map(str, problems[:3]))[:500]}",
                              warnings=control_warnings)
+    try:   # the control's document is saved only now that the fault part has ended: its presence tells nothing
+        result = _fault_part(run, target, head, answers, fetch, fault_id, fault_checkout, evaluate, control_document,
+                             control_warnings, work)
+    finally:
+        control_json = _save_evaluation(work, target, run, "grade-control", control_document)
+    result["control"] = {"json": str(control_json), "exit_code": control_code}
+    return result
 
+
+def _fault_part(run: EventRun, target: Target, head: str, answers: Answers, fetch: FetchAnswers, fault_id: str,
+                fault_checkout: Path, evaluate, control_document: dict, control_warnings: list[str],
+                work: Path) -> dict:
     try:
         patch = _fetch_patch(answers, target.fault_patch, fetch, work, run.workdir)
     except _AnswersLeft:
         raise   # the series stops (`_grade_fault_patch`)
     except _Refused as refusal:
         return _fault_result(target, NOT_GRADED, str(refusal), warnings=control_warnings)
-    _step("fault checkout", lambda: (fault_checkout.mkdir(parents=True),
-                                     fresh_checkout(run.workdir, head, fault_checkout)))
+    files = _plain_tree(run, head, fault_checkout, "fault")
     applied = _step("applying the fault", lambda: _apply_patch(fault_checkout, patch))
     del patch
     if not applied:
         return _fault_result(target, NOT_GRADED, f"the patch {fault_id} does not apply", warnings=control_warnings)
 
-    faulty = evaluate(fault_checkout)
+    faulty = evaluate(fault_checkout, files)
     if isinstance(faulty, dict):
         # a fixed sentence and the kind of refusal: the refusal's own text can quote the fault evaluation's document
         extra = {"stop_series": True} if faulty.get("stop_series") else {}
@@ -1587,10 +1640,11 @@ def _fault_steps(run: EventRun, target: Target, work: Path, head: str, row: dict
         outcome, reason = NOT_CAUGHT, "the fault evaluation was met"
     else:
         outcome, reason = NOT_CAUGHT, "the fault evaluation was not evaluated: no evaluated-target test ran"
-    return _fault_result(target, outcome, reason, failed_tests=_shown_names(failed_tests) if outcome == CAUGHT else (),
-                         fault_json=fault_json, warnings=[*control_warnings, *fault_warnings],
-                         exit_code=fault_code, evaluation=summary,
-                         control={"json": str(control_json), "exit_code": control_code})
+    shown, more = _shown_names(failed_tests) if outcome == CAUGHT else ([], 0)
+    result = _fault_result(target, outcome, reason, failed_tests=shown, fault_json=fault_json,
+                           warnings=[*control_warnings, *fault_warnings], exit_code=fault_code, evaluation=summary)
+    result["fault"]["failed_tests_more"] = more
+    return result
 
 
 def grade_fault_series(name: str, need: int = 2, *, targets_path: Path = TARGETS, work: Path = WORK,
