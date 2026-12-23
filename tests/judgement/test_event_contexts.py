@@ -200,7 +200,10 @@ def runs_evaluation_tool(command: str) -> bool:
     """True when `bbtg-eval` is a program in the command (not an argument or part of a name) and is not asked only
     for its help, its version or its rules. A text that cannot be split counts as not evaluated. A newline separates
     commands. Commands inside a nested shell string (`bash -c "..."`) and behind wrappers with arguments
-    (`timeout 900 ...`, `nohup ...`) are not counted: the measurement can undercount, never overcount."""
+    (`timeout 900 ...`, `nohup ...`) are not counted. Of a command with a heredoc (`<<`) only the first line is
+    examined, so what follows it is not counted. The measurement can undercount, never overcount."""
+    if "<<" in command:
+        command = command.split("\n", 1)[0]
     try:
         reader = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
         reader.whitespace_split = True

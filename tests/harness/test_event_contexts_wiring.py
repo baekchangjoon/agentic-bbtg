@@ -101,6 +101,7 @@ def test_refused_grade_is_shown_without_false_parts(monkeypatch):
     shown = module._describe(line)
     assert "not evaluated (refused): the run's record store is missing" in shown
     assert "false" not in shown
+    assert "false parts" not in shown
 
 
 def test_judge_keeps_the_stop_request_of_the_grade(monkeypatch):
@@ -412,6 +413,9 @@ def test_req085_counter_looks_only_before_the_last_successful_commit(rows, expec
     ("bash -c 'bbtg-eval full'", False),
     ("timeout 900 bbtg-eval full", False),
     ("nohup bbtg-eval full", False),
+    ("cat <<EOF\nbbtg-eval full\nEOF", False),
+    ("cat > notes.md <<EOF\nrun it\nbbtg-eval full\nEOF", False),
+    ("bbtg-eval full --command x <<EOF\nbody\nEOF", True),
 ])
 def test_req085_matches_the_tool_only_as_a_program(text, expected):
     assert module.runs_evaluation_tool(text) is expected
