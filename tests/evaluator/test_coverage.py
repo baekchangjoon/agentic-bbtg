@@ -891,14 +891,18 @@ def test_many_large_reports_do_not_hit_the_total_limit_because_only_sums_stay(di
     assert inspection.lines == [jacoco.LineCounts(covered=2_000_000, missed=1_000_000)] * 10
 
 
-def test_line_sums_are_taken_from_the_columns_counted_from_the_right(direct_tool):
-    tool = direct_tool(writing_csv("echo 'g,p,\"A,B\",0,0,0,0,3,4,0,0,0,0'; echo 'g,p,D,0,0,0,0,5,6,0,0,0,0'"))
+def test_line_sums_are_taken_from_the_columns_named_in_the_header(direct_tool):
+    tool = direct_tool(writing_csv("echo 'g,p,A,0,0,0,0,3,4,0,0,0,0'; echo 'g,p,D,0,0,0,0,5,6,0,0,0,0'"))
     assert tool.inspect(FIXTURE, [ONE_EXEC], [[0]], [CLASSES]).lines == [jacoco.LineCounts(covered=10, missed=8)]
 
 
 @pytest.mark.parametrize("row, message", [("echo 'g,p,C,0,0,0,0,x,2,0,0,0,0'", "숫자가 아니거나"),
                                           ("echo 'g,p,C,0,0,0,0,1,2'", "숫자가 아니거나"),
-                                          ("echo 'g,p,C,0,0,0,0,1234567890123,2,0,0,0,0'", "숫자가 아니거나")])
+                                          ("echo 'g,p,C,0,0,0,0,1234567890123,2,0,0,0,0'", "숫자가 아니거나"),
+                                          # a quoted class column with a line break, then forged numeric columns
+                                          ("printf 'g,p,\"A\\n,0,0,0,0,9,9,0,0,0,0\",0,0,0,0,1,2,0,0,0,0\\n'", "숫자가 아니거나"),
+                                          ("echo 'g,p,\"A,B\",0,0,0,0,3,4,0,0,0,0'", "숫자가 아니거나"),
+                                          ("echo 'g,p,A,B,0,0,0,0,3,4,0,0,0,0'", "숫자가 아니거나")])
 def test_a_malformed_csv_row_is_an_error(direct_tool, row, message):
     tool = direct_tool(writing_csv(row))
     with pytest.raises(ToolError, match=message):

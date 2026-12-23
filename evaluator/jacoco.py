@@ -55,8 +55,9 @@ PASSED_ENVIRONMENT = ("PATH", "JAVA_HOME", "HOME", "LANG", "LC_ALL")
 # printed exactly one section per file. Otherwise each file gets its own call (info-<position>.{rc,counts})
 # to find the unreadable ones. report-<job>.{counts,log,rc} per job that has at least one readable file;
 # the CSV of `report` stays in the scratch folder and report-<job>.counts holds one line, `lines <missed>
-# <covered>` (sums of the LINE_MISSED and LINE_COVERED columns found in the header), or `malformed header`
-# or `malformed row`.
+# <covered>` (sums of the LINE_MISSED and LINE_COVERED columns found by name in the header), or
+# `malformed header` or `malformed row`: any line with a double quote, a line whose field count differs
+# from the header's, or a non-numeric value in those columns rejects the whole report.
 # The raw text goes to a folder under <raw parent> (an argument: Python's own scratch folder, or the
 # container's /tmp), which is removed with it on every path. `ulimit -S -f 524288` (512 MiB, in 1 KiB
 # blocks) applies only around the `execinfo` calls: about 5.7 million class lines, far more than 5000
@@ -75,14 +76,14 @@ count_sections() {
        END { print "sections", sections + 0; for (index_ = 1; index_ <= sections; index_++) print index_, entries[index_] + 0 }' "$1"
 }
 reduce_report() {
-  awk -F, 'NR == 1 { n = NF
-                     for (i = 1; i <= NF; i++) { if ($i == "LINE_MISSED") missed_at = n - i; if ($i == "LINE_COVERED") covered_at = n - i }
-                     if (missed_at == "" || covered_at == "") { print "malformed header"; failed = 1; exit }
+  awk -F, 'index($0, "\"") > 0 { bad = 1; exit }
+           NR == 1 { n = NF
+                     for (i = 1; i <= NF; i++) { if ($i == "LINE_MISSED") missed_at = i; if ($i == "LINE_COVERED") covered_at = i }
+                     if (missed_at == "" || covered_at == "") { failed = 1; exit }
                      next }
-           { missed_value = $(NF - missed_at); covered_value = $(NF - covered_at)
-             if (NF < n || missed_value !~ /^[0-9]+$/ || covered_value !~ /^[0-9]+$/ || length(missed_value) > 12 || length(covered_value) > 12) { bad = 1; exit }
-             missed += missed_value; covered += covered_value }
-           END { if (failed) exit; if (bad) print "malformed row"; else printf "lines %.0f %.0f\n", missed, covered }' "$1"
+           { if (NF != n || $missed_at !~ /^[0-9]+$/ || $covered_at !~ /^[0-9]+$/ || length($missed_at) > 12 || length($covered_at) > 12) { bad = 1; exit }
+             missed += $missed_at; covered += $covered_at }
+           END { if (failed) print "malformed header"; else if (bad) print "malformed row"; else printf "lines %.0f %.0f\n", missed, covered }' "$1"
 }
 classes=()
 while [ "$class_count" -gt 0 ]; do classes+=(--classfiles "$1"); shift; class_count=$((class_count - 1)); done
