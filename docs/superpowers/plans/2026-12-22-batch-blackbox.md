@@ -591,6 +591,22 @@ git commit -am "test: event-context runner reads the targets table and guards ho
 
 ---
 
+### Task 15b: 대상을 batch-samples에서 가져오고 결함을 정답지의 패치로 넣는다
+
+**REQ-IDs:** REQ-084, REQ-086, REQ-095
+
+사용자 결정(2026-12-23)으로 더한 작업이다. 요구사항명세의 "대상의 출처와 결함"과 REQ-084, REQ-086, REQ-095의 고친 본문이 기준이다. 새 외부 관측 행위는 판단 층의 표와 채점에 한정되므로 새 REQ-ID는 만들지 않고 세 요구사항의 본문과 수용기준을 고쳤다.
+
+**Files:** `tests/judgement/event_targets.py`, `tests/judgement/event_runner.py`, `tests/judgement/fixtures/{build_event_baseline.sh,event-targets.yaml,patches/b4-scheduler.patch,requests/b5.txt}`, `docs/checks/event-targets.md`, `tests/harness/test_event_runner.py`. `patches/b5-build-without-errorprone.patch`는 지운다.
+
+- [ ] 표에 `subdir`, `fault`의 두 형태(`env`, `patch`), 맨 위의 `answers`(저장소, 커밋)를 더하고 검증한다. B1~B5의 값을 재확인 결과로 바꾸고 `confirmed_by_user: true`로 둔다.
+- [ ] 출발점 사본 스크립트가 프로젝트 폴더 하나만 떼어 사본을 만든다. 저장소의 다른 폴더는 git 객체에도 남지 않는다.
+- [ ] 결함 채점: 채점할 커밋을 새로 꺼낸 사본에 정답지의 패치를 적용하고 평가 도구로 1회 평가한다. 종료 코드 1이고 평가 대상 테스트가 1개 이상 실패해야 잡은 것이다. 정답지는 채점을 시작할 때 받아 끝날 때 지운다.
+- [ ] 호스트 명령을 쓰는 맥락의 기록에 정답지 저장소의 이름이 나오면 불합격이다.
+- [ ] 수용 테스트: `test_req095_targets_come_from_the_table`(새 기준 포함), `test_req084_fault_patch_grade_*`(가짜 정답지), 출발점 사본의 오프라인 테스트.
+
+Task 1, 15, 16의 본문에 남은 `SAMPLES_FAULTS`와 `bbtg-batch-messaging-samples`는 이 작업 전의 기록이다. 지금의 값은 시험 대상 표에 있다.
+
 ### Task 16: 판단 층 — 이벤트 맥락 (비용 듦)
 
 **REQ-IDs:** REQ-079, REQ-080, REQ-081, REQ-082, REQ-083, REQ-084, REQ-085, REQ-086
