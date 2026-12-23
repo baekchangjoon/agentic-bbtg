@@ -47,6 +47,12 @@ def test_req094_rules_command(tmp_path):
     for row in rows.values():
         assert row[3].strip(), f"no description for {row[0]}"
     assert IGNORE_FORMAT in default_run.stdout
+    # Options in force are shown for rules that have them: the agent in the container cannot read config.yaml.
+    options = {line.split("\t")[0]: line for line in default_run.stdout.splitlines() if "\t옵션\t" in line}
+    assert "query_patterns" in options["db-compare"] and "assert_patterns" in options["db-compare"]
+    assert "executeQuery" in options["db-compare"]
+    assert "mode: record" in options["coverage-per-test"] and "threshold: 80" in options["coverage-per-test"]
+    assert "no-fixed-wait" not in options
 
     warned = rules_dir(tmp_path, no_fixed_wait="warn")
     warned_run = run_eval(tmp_path, "rules", "--rules", str(warned))

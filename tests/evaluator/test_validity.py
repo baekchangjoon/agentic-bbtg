@@ -316,6 +316,11 @@ def test_req062_not_evaluated(repo, tmp_path):
     assert no_reports.code == 2, no_reports.stdout
     assert no_reports.data["verdict"] == "not_evaluated"
     assert no_reports.data["runs"][0]["tests"] == 0
+    searched = [problem for problem in no_reports.data["problems"] if "결과 보고서 0개" in problem]
+    assert searched, no_reports.data["problems"]
+    for pattern in ("**/target/surefire-reports/TEST-*.xml", "**/target/failsafe-reports/TEST-*.xml",
+                    "**/build/test-results/**/TEST-*.xml"):
+        assert pattern in searched[0], pattern
 
     empty_report = full(repo, tmp_path, {"runs": [{"reports": {REPORT: []}}]}, "--repeats", "1")
     assert empty_report.code == 2, empty_report.stdout

@@ -9,7 +9,7 @@ from pathlib import Path
 from evaluator import leftovers
 from evaluator.environment import in_container
 from evaluator.procgroup import run_group
-from evaluator.reports import ReportError, fold, new_reports, read_cases, snapshot
+from evaluator.reports import REPORT_PATTERNS, ReportError, fold, new_reports, read_cases, snapshot
 from evaluator.selection import Selection
 from evaluator.structure.event_declared import EVENT_TAGS, events_by_test
 
@@ -273,8 +273,9 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
                   not_carried=not_carried,
                   missing_tests=sorted(targets.expected_tests - set(statuses)))
     if not executed:
+        searched = f"; 찾은 곳: {', '.join(REPORT_PATTERNS)}" if not paths else ""
         not_evaluated.append(f"{label}: 평가 대상인 테스트 가운데 실행된 것이 0개다 "
-                             f"(이번 실행의 결과 보고서 {len(paths)}개, {_ending(outcome, timeout_s)})")
+                             f"(이번 실행의 결과 보고서 {len(paths)}개, {_ending(outcome, timeout_s)}{searched})")
     return _Run(record, executed, failed, [*_unmet(label, kind, record, outcome, timeout_s), *leftover_unmet],
                 not_evaluated, skipped_checks, run_coverage)
 

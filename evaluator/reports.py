@@ -17,6 +17,9 @@ from evaluator.repo_files import UnsafePath, contained, read_bounded
 from evaluator.safe_xml import local_name, parse
 
 REPORT_NAME = "TEST-*.xml"
+REPORT_PATTERNS = ("**/target/surefire-reports/TEST-*.xml", "**/target/failsafe-reports/TEST-*.xml",
+                   "**/build/test-results/**/TEST-*.xml")
+"""Where the reports are searched (see _candidates); named to the caller when a run left none."""
 PRUNED_FOLDERS = frozenset({".git", "node_modules", ".bbtg-eval"})
 MAX_REPORT_BYTES = 50 * 1024 * 1024
 MAX_TOTAL_REPORT_BYTES = 200 * 1024 * 1024

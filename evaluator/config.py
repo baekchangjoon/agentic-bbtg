@@ -121,6 +121,17 @@ def pattern_rules(rules_dir: Path) -> dict[str, str]:
     return rules
 
 
+def options_in_force(config: RuleConfig) -> dict[str, dict]:
+    """For each rule that takes options, the values its check uses: the configured ones over the defaults."""
+    from evaluator.structure.db_compare import DEFAULT_ASSERT_PATTERNS, DEFAULT_QUERY_PATTERNS
+
+    defaults = {
+        "db-compare": {"query_patterns": list(DEFAULT_QUERY_PATTERNS), "assert_patterns": list(DEFAULT_ASSERT_PATTERNS)},
+        "coverage-per-test": {"mode": COVERAGE_MODES[0]},
+    }
+    return {rule_id: {**values, **config.options(rule_id)} for rule_id, values in defaults.items()}
+
+
 def list_rules(rules_dir: Path) -> list[RuleInfo]:
     config = load_config(rules_dir)
     infos = [RuleInfo(rule_id, "structure", config.level_of(rule_id), description)

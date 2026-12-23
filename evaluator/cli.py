@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import sys
@@ -9,7 +10,7 @@ import traceback
 from pathlib import Path
 
 from evaluator import coverage, output
-from evaluator.config import ConfigError, list_rules, load_config, pattern_rules
+from evaluator.config import ConfigError, list_rules, load_config, options_in_force, pattern_rules
 from evaluator.environment import in_container
 from evaluator.errors import ToolError
 from evaluator.findings import apply_ignores, apply_levels, exit_code_for
@@ -112,6 +113,7 @@ def main(argv: list[str] | None = None) -> int:
 def show_rules(rules_dir: Path) -> int:
     try:
         infos = list_rules(rules_dir)
+        options = options_in_force(load_config(rules_dir))
     except ConfigError as error:
         print(f"규칙 설정 오류: {error}", file=sys.stderr)
         return 2
@@ -120,6 +122,11 @@ def show_rules(rules_dir: Path) -> int:
     for info in infos:
         print(f"{info.id}\t{info.kind}\t{info.level}\t{info.description}")
     print("종류: pattern(패턴), structure(구조). 수준: block(차단), warn(경고), off(끔).")
+    print("지금 쓰는 옵션 (db-compare는 이 정규식에 맞는 조회와 단언만 알아본다):")
+    for rule_id, values in options.items():
+        rendered = "; ".join(f"{key}: {json.dumps(value, ensure_ascii=False)}" if isinstance(value, list)
+                             else f"{key}: {value}" for key, value in values.items())
+        print(f"{rule_id}\t옵션\t{rendered}")
     print(f"예외 주석: {IGNORE_COMMENT}")
     print("지적이 난 줄의 끝이나 바로 윗줄에 적는다. 메서드나 클래스에 대한 지적은 그 선언의 윗줄"
           "(애너테이션이 있으면 애너테이션들의 윗줄이나 사이)에, 파일 전체에 대한 지적은 클래스 선언 위에 적는다."
