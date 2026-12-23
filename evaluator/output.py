@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 from evaluator.config import RuleConfig
@@ -82,5 +83,18 @@ def render_summary(result: dict) -> str:
     return "\n".join(lines)
 
 
+STANDARD_OUTPUT = Path("-")
+"""`--json -`: the JSON document goes to standard output, the only thing there; the summary goes to standard error."""
+
+
 def write_json(path: Path, result: dict) -> None:
-    path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    text = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
+    if path == STANDARD_OUTPUT:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+        return
+    path.write_text(text, encoding="utf-8")
+
+
+def print_summary(result: dict, json_path: Path | None) -> None:
+    print(render_summary(result), file=sys.stderr if json_path == STANDARD_OUTPUT else sys.stdout)

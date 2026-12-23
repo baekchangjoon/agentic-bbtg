@@ -56,6 +56,8 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+trap 'exit 130' INT   # a signal ends the script with a non-zero status, so the EXIT trap removes dest
+trap 'exit 143' TERM
 
 clone_repository() {
   if [ -n "${BBTG_BASELINE_CLONE:-}" ]; then

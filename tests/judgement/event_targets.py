@@ -16,6 +16,7 @@ TARGETS = FIXTURES / "event-targets.yaml"
 EVENT_TAGS = ("event-api", "event-message", "event-process", "event-time")
 COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 REPO_PATTERN = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+NAME_PATTERN = re.compile(r"^[a-z0-9_-]+$")
 REQ_PATTERN = re.compile(r"^REQ-\d{3}$")
 REQUIRED = ("req", "repo", "commit", "module", "request_file", "start", "host_commands", "host_ports",
             "event_tag", "fault", "classes", "confirmed_by_user")
@@ -156,4 +157,7 @@ def load_targets(path: Path = TARGETS) -> dict[str, Target]:
     contexts = data.get("contexts") if isinstance(data, dict) else None
     if not isinstance(contexts, dict) or not contexts:
         raise TargetError(f"{path}: the table needs a non-empty 'contexts' mapping")
-    return {str(name): _target(str(name), entry, path.parent) for name, entry in contexts.items()}
+    for name in contexts:
+        if not isinstance(name, str) or not NAME_PATTERN.match(name):
+            raise TargetError(f"context name must match {NAME_PATTERN.pattern}, got {name!r}")
+    return {name: _target(name, entry, path.parent) for name, entry in contexts.items()}

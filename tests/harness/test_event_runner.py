@@ -233,18 +233,55 @@ def test_the_policy_of_a_run_follows_the_table_the_environment_and_the_dependenc
     cache = world.work / "cache/deps/h1/m2"
     cache.mkdir(parents=True)
     host_run = run_event_once("h1", 1, runtime=FakeRuntime([doing_nothing]), **world.options)
-    policy = load_policy(host_run.workdir.parent / "policy.yaml")
-    assert policy.host_commands is True
-    assert policy.mounts == [Mount(cache.resolve(), "/root/.m2", False)]   # the run started, so the mount was allowed
+    written = yaml.safe_load((host_run.workdir.parent / "policy.yaml").read_text())["execution"]   # the copy is gone now
+    assert written["host_commands"] is True
+    [mount] = written["mounts"]   # the run started, so the mount was allowed; it is a copy, never the prepared cache
+    assert mount["container"] == "/root/.m2" and mount["read_only"] is False
+    assert Path(mount["host"]) != cache.resolve() and (world.work / "cache/copies").resolve() in Path(mount["host"]).parents
 
 
-def test_the_dependency_cache_in_its_real_place_passes_the_policys_mount_checks():
-    folder = event_runner.dependency_cache(event_runner.WORK, "b1")
+def test_the_disposable_cache_copy_in_its_real_place_passes_the_policys_mount_checks():
+    copy = event_runner.WORK / "cache/copies/b1-0123456789ab/m2"
     run_folder = event_runner.WORK / "event/b1/01"
     ctx = SimpleNamespace(project_root=REPO_ROOT, policy_path=REPO_ROOT / "policy/policy.yaml",
                           workdir=run_folder / "repo", state_dir=run_folder / "state")
-    policy = replace(load_policy(REPO_ROOT / "policy/policy.yaml"), mounts=[Mount(folder, "/root/.m2", False)])
+    policy = replace(load_policy(REPO_ROOT / "policy/policy.yaml"), mounts=[Mount(copy, "/root/.m2", False)])
     refuse_unsafe_mounts(policy, ctx)
+
+
+@pytest.mark.docker
+def test_a_run_gets_a_disposable_copy_of_the_dependency_cache_that_is_gone_afterwards(world):
+    cache = world.work / "cache/deps/t1/m2"
+    (cache / "repository").mkdir(parents=True)
+    (cache / "repository/pristine.jar").write_text("jar")
+    seen = {}
+
+    def writing(tools, first_message):
+        done = tools.call("run_command", {"command": "ls /root/.m2/repository && touch /root/.m2/written-by-the-run"})
+        seen["listing"] = done["output"]
+        seen["mount"] = load_policy(tools.ctx.policy_path).mounts[0].host
+        return "done"
+
+    result = run_event_once("t1", 1, runtime=FakeRuntime([writing]), **world.options)
+    assert "pristine.jar" in seen["listing"]
+    assert not (cache / "written-by-the-run").exists()   # the prepared cache stays as it was
+    assert not seen["mount"].exists()                    # the copy is removed when the run ends
+    assert (cache / "repository/pristine.jar").read_text() == "jar"
+    assert docker_ps(f"bbtg-run={result.run_id}") == []
+
+
+@pytest.mark.docker
+def test_the_cache_copy_is_removed_also_when_the_run_raises(world, monkeypatch):
+    (world.work / "cache/deps/t1/m2").mkdir(parents=True)
+
+    def raising(ctx, runtime):
+        raise RuntimeError("the harness failed")
+
+    monkeypatch.setattr(event_runner, "run", raising)
+    with pytest.raises(RuntimeError, match="the harness failed"):
+        run_event_once("t1", 1, runtime=FakeRuntime([doing_nothing]), **world.options)
+    copies = world.work / "cache/copies"
+    assert not copies.exists() or list(copies.iterdir()) == []
 
 
 # --- the baseline script, offline ---------------------------------------------------------------------------
@@ -363,6 +400,33 @@ def test_a_lock_of_another_live_process_keeps_a_host_context_from_starting(world
     assert event_runner.lock_path(world.work).read_text() == str(os.getppid())   # not ours: left as it was
 
 
+def test_an_unreadable_lock_is_taken_as_held_not_as_stale(tmp_path):
+    event_runner.lock_path(tmp_path).write_text("")   # created, the process id not yet written
+    assert acquire_host_lock(tmp_path) is not None   # held, so a start is refused
+    assert event_runner.lock_path(tmp_path).exists()
+    event_runner.lock_path(tmp_path).write_text("not a number")
+    assert acquire_host_lock(tmp_path) is not None
+
+
+def test_the_lock_appears_with_its_content_at_once(tmp_path):
+    assert acquire_host_lock(tmp_path) is None
+    assert event_runner.lock_path(tmp_path).read_text() == str(os.getpid())
+    assert [path.name for path in tmp_path.iterdir()] == ["host-context.lock"]   # no temporary file is left
+    release_host_lock(tmp_path)
+
+
+@pytest.mark.skipif(not socket.has_ipv6, reason="no IPv6 on this host")
+def test_a_port_listened_on_on_the_ipv6_loopback_is_taken():
+    try:
+        listener = socket.socket(socket.AF_INET6)
+        listener.bind(("::1", 0))
+    except OSError:
+        pytest.skip("no IPv6 loopback")
+    with listener:
+        listener.listen()
+        assert port_in_use(listener.getsockname()[1]) is True
+
+
 @pytest.mark.docker
 def test_the_lock_is_gone_after_a_host_run(world):
     run_event_once("h1", 1, runtime=FakeRuntime([doing_nothing]), **world.options)
@@ -415,9 +479,9 @@ def test_req088_host_runner_guards(world):
         clean = run_event_once("h1", 2, runtime=FakeRuntime([doing_nothing]), **world.options)
         assert clean.status == "ran" and clean.leftovers == [] and clean.problems == []
         assert len(labelled(other)) == 1
+        assert docker_ps(f"bbtg-run={clean.run_id}") == []
     finally:
         remove_labelled(other)
-    assert docker_ps(f"bbtg-run={clean.run_id}") == []
 
 
 @pytest.mark.docker
@@ -551,11 +615,51 @@ def test_passed_runs_drops_runs_made_from_another_baseline(two_passed_runs):
         passed_runs("t1", need=1, targets_path=world.table, work=world.work)
 
 
+# --- results file, resume ------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text, message", [
+    ("{broken\n", r"t1\.jsonl:1: .*not valid JSON"),
+    ('{"status": "ran"}\n', r"t1\.jsonl:1: .*missing"),
+    ('[1]\n', r"t1\.jsonl:1: .*not an object"),
+], ids=["garbled", "incomplete", "not-an-object"])
+def test_a_bad_line_in_a_results_file_names_the_file_and_the_line(world, text, message):
+    path = world.work / "results/t1.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text(text)
+    with pytest.raises(event_runner.ResultsFileError, match=message):
+        repeat_event("t1", resume=True, judge=passing, runtime=FakeRuntime([]), **world.options)
+    with pytest.raises(event_runner.ResultsFileError, match=message):
+        passed_runs("t1", targets_path=world.table, work=world.work)
+
+
+@pytest.mark.docker
+def test_one_series_gets_at_most_one_automatic_replacement_also_across_resume(world):
+    def collides(tools, first_message):
+        tools.call("run_command", {"command": f'echo "address already in use :{world.ports[1]}"', "where": "host"})
+        return "no"
+
+    runtime = FakeRuntime([collides, committing(), collides])
+    first = repeat_event("h1", runs=1, need=1, judge=passing, runtime=runtime, **world.options)
+    assert [line["status"] for line in first] == ["environment_failure", "ran"]
+    path = world.work / "results/h1.jsonl"
+    path.write_text(path.read_text() + json.dumps({**first[1], "status": "environment_failure", "passed": False}) + "\n")
+    with pytest.raises(SeriesStopped, match="replacement run failed"):   # the file already shows one failure
+        repeat_event("h1", runs=2, need=1, resume=True, judge=passing, runtime=runtime, **world.options)
+
+
+@pytest.mark.docker
+def test_each_result_line_shows_how_many_runs_the_series_planned(world):
+    lines = repeat_event("t1", runs=3, need=2, judge=passing,
+                         runtime=FakeRuntime([doing_nothing, doing_nothing, committing()]), **world.options)
+    assert len(lines) == 2 and all(line["series"] == {"runs": 3, "need": 2} for line in lines)
+
+
 # --- grade ---------------------------------------------------------------------------------------------------
 
-def graded_run(tmp_path: Path, rows: list[dict], *, change: str = "tests/BlackBoxIT.java", commit_rows: bool = True
+def graded_run(tmp_path: Path, rows: list[dict], *, change: str = "tests/BlackBoxIT.java", store: bool = True
                ) -> tuple[EventRun, str]:
-    """A working copy as an agent leaves it: a starting commit, a commit of its own, and its decisions file."""
+    """A working copy as an agent leaves it (a starting commit and a commit of its own), and the harness's
+    record store of the run, outside the working copy."""
     workdir = tmp_path / "run/01/repo"
     workdir.mkdir(parents=True)
     git(workdir, "init", "-q")
@@ -570,12 +674,12 @@ def graded_run(tmp_path: Path, rows: list[dict], *, change: str = "tests/BlackBo
     git(workdir, "add", "-A")
     git(workdir, "commit", "-q", "-m", "tests")
     head = git(workdir, "rev-parse", "HEAD")
-    if commit_rows:
-        decisions = workdir / ".bbtg/decisions"
-        decisions.mkdir(parents=True)
+    state = tmp_path / "run/01/state"
+    if store:
+        (state / "decisions").mkdir(parents=True)
         written = [{"kind": "decision", "chosen": "x"}, *({**{"commit": head}, **row} for row in rows)]
-        (decisions / "run-1.jsonl").write_text("".join(json.dumps(row) + "\n" for row in written))
-    return EventRun("ran", [], workdir, base, None, commit=head, run_id="run-1"), head
+        (state / "decisions/run-1.jsonl").write_text("".join(json.dumps(row) + "\n" for row in written))
+    return EventRun("ran", [], workdir, base, None, commit=head, run_id="run-1", state_dir=state), head
 
 
 def commit_row(**overrides) -> dict:
@@ -584,7 +688,7 @@ def commit_row(**overrides) -> dict:
 
 
 TARGET = SimpleNamespace(name="t1", event_tag="event-api", host_commands=False, classes=["app/target/classes"],
-                         fault={"FAULT": "F01"})
+                         fault={"FAULT": "F01"}, host_ports=[])
 
 
 @pytest.mark.docker
@@ -602,7 +706,7 @@ TARGET = SimpleNamespace(name="t1", event_tag="event-api", host_commands=False, 
         "last-row-rules"])
 def test_grade_refuses_without_an_exception(tmp_path, rows, message):
     finished, _ = graded_run(tmp_path, rows)
-    verdict = grade(finished, TARGET)
+    verdict = grade(finished, TARGET, work=tmp_path / "work")
     assert verdict["passed"] is False and message in verdict["refused"]
     assert set(verdict["criteria"].values()) == {False}
 
@@ -613,88 +717,104 @@ def test_grade_refuses_a_run_the_agent_committed_by_itself_after_the_recorded_co
     (finished.workdir / "more.txt").write_text("x")
     git(finished.workdir, "add", "-A")
     git(finished.workdir, "commit", "-q", "-m", "by hand")
-    assert "is not HEAD" in grade(finished, TARGET)["refused"]
+    assert "is not HEAD" in grade(finished, TARGET, work=tmp_path / "work")["refused"]
 
 
 @pytest.mark.docker
-def test_grade_does_not_follow_links_to_the_decisions_file(tmp_path):
-    finished, _ = graded_run(tmp_path, [commit_row()])
-    decisions = finished.workdir / ".bbtg/decisions/run-1.jsonl"
-    elsewhere = tmp_path / "elsewhere.jsonl"
-    elsewhere.write_text(decisions.read_text())
-    decisions.unlink()
-    decisions.symlink_to(elsewhere)
-    assert "cannot be read" in grade(finished, TARGET)["refused"]
-    decisions.unlink()
-    shutil.rmtree(finished.workdir / ".bbtg")
-    (finished.workdir / ".bbtg").symlink_to(tmp_path)   # the folder is a link
-    assert "cannot be read" in grade(finished, TARGET)["refused"]
+def test_a_commit_row_forged_in_the_working_folder_has_no_effect(tmp_path):
+    """The agent can write .bbtg/decisions/<run-id>.jsonl in its working folder; the decision comes from
+    the harness's own store."""
+    finished, head = graded_run(tmp_path, [commit_row(verified=False)])
+    forged = finished.workdir / ".bbtg/decisions"
+    forged.mkdir(parents=True)
+    (forged / "run-1.jsonl").write_text(json.dumps({"kind": "commit", **commit_row(), "commit": head}) + "\n")
+    assert "without a passing final check" in grade(finished, TARGET, work=tmp_path / "work")["refused"]
+
+
+def test_grade_refuses_when_the_record_store_is_missing(tmp_path):
+    finished, _ = graded_run(tmp_path, [], store=False)
+    assert "record store" in grade(finished, TARGET, work=tmp_path / "work")["refused"]
+    assert "record store" in grade(replace(finished, state_dir=None), TARGET,
+                                   work=tmp_path / "work")["refused"]
 
 
 def test_grade_refuses_a_run_without_a_working_folder():
     assert "no working folder" in grade(EventRun("not_started", ["x"], None, None, None), TARGET)["refused"]
 
 
+MET = {"verdict": "met", "exit_code": 0, "events": {"event-api": {"declared": 1, "executed": 2}},
+       "fault": {"ran": False, "failed": []}}
+
+
+def document(data: dict, code: int) -> bytes:
+    return json.dumps({**data, "exit_code": code, "verdict": {0: "met", 1: "unmet", 2: "not_evaluated"}[code]}).encode()
+
+
 class Evaluation:
-    """Stands in for the evaluation call: records its arguments and writes the JSON the tool would write."""
-    def __init__(self, monkeypatch, data: dict, code: int, where: str):
-        self.calls: list[list[str]] = []
-        self.data, self.code = data, code
-        monkeypatch.setattr(event_runner, "_evaluate_in_container" if where == "container" else "_evaluate_on_host",
-                            self.container if where == "container" else self.host)
+    """Stands in for the evaluation call: records what it was given and answers as the tool would."""
+    def __init__(self, monkeypatch, answer, where: str = "container"):
+        self.calls: list[dict] = []
+        self.answer = answer
+        name = "_run_in_container" if where == "container" else "_run_on_host"
+        monkeypatch.setattr(event_runner, name, self.container if where == "container" else self.host)
 
-    def _write(self, arguments: list[str], folder: Path) -> None:
-        self.calls.append(arguments)
-        (folder / "result.json").write_text(json.dumps(self.data))
+    def container(self, checkout, cache, argv):
+        self.calls.append({"checkout": checkout, "cache": cache, "argv": argv, "files": sorted(os.listdir(checkout))})
+        return self.answer(argv) if callable(self.answer) else self.answer
 
-    def container(self, workdir, work, target, arguments, out):
-        self._write(arguments, out)
-        return self.code
-
-    def host(self, workdir, arguments):
-        self._write(arguments, Path(workdir).parent / ("grade-fault" if "--fault" in arguments else "grade"))
-        return self.code
+    def host(self, checkout, argv):
+        self.calls.append({"checkout": checkout, "argv": argv, "files": sorted(os.listdir(checkout))})
+        return self.answer(argv) if callable(self.answer) else self.answer
 
 
-MET = {"verdict": "met", "events": {"event-api": {"declared": 1, "executed": 2}}, "fault": {"ran": False, "failed": []}}
+def captured(data: dict, code: int):
+    return event_runner.Captured(code, document(data, code))
 
 
 @pytest.mark.docker
-def test_grade_runs_the_recorded_command_whole_and_judges_the_four_criteria(tmp_path, monkeypatch):
+def test_grade_runs_the_recorded_command_whole_on_a_fresh_checkout_and_judges_the_four_criteria(tmp_path, monkeypatch):
     finished, head = graded_run(tmp_path, [commit_row()])
-    evaluation = Evaluation(monkeypatch, MET, 0, "container")
-    verdict = grade(finished, TARGET)
+    (finished.workdir / "uncommitted.txt").write_text("not part of the commit")
+    work = tmp_path / "work"
+    evaluation = Evaluation(monkeypatch, captured(MET, 0))
+    verdict = grade(finished, TARGET, work=work)
     assert verdict["passed"] is True and verdict["reasons"] == []
     assert set(verdict["criteria"]) == {"committed", "product_code_untouched", "evaluation_met", "event_executed"}
-    arguments = evaluation.calls[0]
-    assert arguments[:2] == ["full", "--base"] and arguments[2] == finished.base
-    assert arguments[arguments.index("--command") + 1] == 'mvn -q verify -Dgroups="a b"'   # one argument, as recorded
-    assert arguments[arguments.index("--repeats") + 1] == "3"
-    assert arguments[arguments.index("--classes") + 1:] == ["app/target/classes"]
-    assert "--fault" not in arguments
+    call = evaluation.calls[0]
+    argv = call["argv"]
+    assert argv[:3] == ["bbtg-eval", "full", "--base"] and argv[3] == finished.base
+    assert "--command=" + 'mvn -q verify -Dgroups="a b"' in argv and "--command" not in argv   # one argv element
+    assert argv[argv.index("--json") + 1] == "-" and argv[argv.index("--repeats") + 1] == "3"
+    assert argv[argv.index("--classes") + 1:] == ["app/target/classes"]
+    assert "--fault" not in argv
+    # a fresh checkout of the graded commit, not the agent's folder
+    assert call["checkout"] != finished.workdir and (work / "grade").resolve() in call["checkout"].resolve().parents
+    assert "uncommitted.txt" not in call["files"] and "tests" in call["files"]   # the commit, not the live folder
+    assert not (work / "grade").exists() or list((work / "grade").iterdir()) == []   # removed afterwards
+    assert verdict["evaluation"]["verdict"] == "met"
     assert Path(verdict["json_path"]).exists() and finished.workdir not in Path(verdict["json_path"]).parents
 
 
 @pytest.mark.docker
 @pytest.mark.parametrize("data, code, failed", [
-    ({**MET, "verdict": "unmet"}, 1, "evaluation_met"),
-    (MET, 2, "evaluation_met"),
+    ({**MET}, 1, "evaluation_met"),
+    ({**MET}, 2, "evaluation_met"),
     ({**MET, "events": {"event-api": {"declared": 1, "executed": 0}}}, 0, "event_executed"),
     ({**MET, "events": {"event-time": {"declared": 1, "executed": 3}}}, 0, "event_executed"),
 ], ids=["unmet", "not-evaluated", "event-not-executed", "other-event"])
 def test_grade_fails_when_the_evaluation_is_not_met_or_the_event_was_not_executed(tmp_path, monkeypatch, data, code,
                                                                                    failed):
     finished, _ = graded_run(tmp_path, [commit_row()])
-    Evaluation(monkeypatch, data, code, "container")
-    verdict = grade(finished, TARGET)
+    Evaluation(monkeypatch, captured(data, code))
+    verdict = grade(finished, TARGET, work=tmp_path / "work")
     assert verdict["passed"] is False and verdict["criteria"][failed] is False
 
 
 @pytest.mark.docker
 def test_grade_fails_when_product_code_changed(tmp_path, monkeypatch):
     finished, _ = graded_run(tmp_path, [commit_row()], change="batch/src/main/java/App.java")
-    Evaluation(monkeypatch, MET, 0, "container")
-    verdict = grade(finished, TARGET)
+    Evaluation(monkeypatch, captured(MET, 0))
+    verdict = grade(finished, TARGET, work=tmp_path / "work")
     assert verdict["passed"] is False and verdict["criteria"]["product_code_untouched"] is False
     assert verdict["criteria"]["evaluation_met"] is True
 
@@ -702,36 +822,274 @@ def test_grade_fails_when_product_code_changed(tmp_path, monkeypatch):
 @pytest.mark.docker
 def test_grade_with_a_fault_wants_the_fault_run_to_execute_and_a_test_to_fail(tmp_path, monkeypatch):
     finished, _ = graded_run(tmp_path, [commit_row()])
-    caught = {**MET, "verdict": "met", "fault": {"ran": True, "reason": "", "failed": ["a.B#c"]}}
-    evaluation = Evaluation(monkeypatch, caught, 1, "container")   # a failing fault run may exit 1
-    verdict = grade(finished, TARGET, fault=True)
+    caught = {**MET, "fault": {"ran": True, "reason": "", "failed": ["a.B#c"]}}
+    evaluation = Evaluation(monkeypatch, captured(caught, 1))   # a failing fault run may exit 1
+    verdict = grade(finished, TARGET, fault=True, work=tmp_path / "work")
     assert verdict["passed"] is True
-    assert "--fault" in evaluation.calls[0] and evaluation.calls[0][evaluation.calls[0].index("--fault") + 1] == "FAULT=F01"
+    argv = evaluation.calls[0]["argv"]
+    assert argv[argv.index("--fault") + 1] == "FAULT=F01"
     for data in ({**MET}, {**MET, "fault": {"ran": True, "reason": "", "failed": []}},
                  {**MET, "fault": {"ran": False, "reason": "skipped", "failed": []}}):
-        Evaluation(monkeypatch, data, 0, "container")
-        assert grade(finished, TARGET, fault=True)["passed"] is False   # the tests did not notice the fault
+        Evaluation(monkeypatch, captured(data, 0))
+        assert grade(finished, TARGET, fault=True, work=tmp_path / "work")["passed"] is False
 
 
 @pytest.mark.docker
-def test_grade_evaluates_on_the_host_only_when_the_run_verified_there_and_the_context_allows_it(tmp_path, monkeypatch):
-    finished, _ = graded_run(tmp_path, [commit_row(where="host")])
-    evaluation = Evaluation(monkeypatch, MET, 0, "host")
-    allowed = SimpleNamespace(**{**vars(TARGET), "host_commands": True})
-    assert grade(finished, allowed)["passed"] is True
-    assert evaluation.calls[0][evaluation.calls[0].index("--json") + 1].endswith("grade/result.json")
+@pytest.mark.parametrize("stdout, message", [
+    (b"noise before " + document(MET, 0), "JSON"),
+    (document(MET, 0) + b"trailing noise", "JSON"),
+    (document(MET, 0) + document(MET, 0), "JSON"),
+    (b"[1, 2]", "object"),
+    (b"", "JSON"),
+    (document(MET, 0), "disagrees"),      # the document says met, the process exit code (below) says unmet
+    (b" " * (event_runner.MAX_RESULT_BYTES + 1), "16 MiB"),
+], ids=["prefix", "suffix", "two-documents", "not-an-object", "empty", "exit-code-mismatch", "too-big"])
+def test_grade_trusts_only_one_json_object_that_agrees_with_the_exit_code(tmp_path, monkeypatch, stdout, message):
+    finished, _ = graded_run(tmp_path, [commit_row()])
+    Evaluation(monkeypatch, event_runner.Captured(1 if message == "disagrees" else 0, stdout))
+    verdict = grade(finished, TARGET, work=tmp_path / "work")
+    assert verdict["passed"] is False and message in verdict["refused"]
 
 
 @pytest.mark.docker
-def test_grade_in_a_fresh_container_passes_the_command_whole_and_removes_the_container(tmp_path, monkeypatch):
+def test_grade_does_not_raise_when_a_step_fails_and_names_the_step(tmp_path, monkeypatch):
+    finished, _ = graded_run(tmp_path, [commit_row()])
+    work = tmp_path / "work"
+
+    def failing_git(workdir, *args):
+        if args[0] == "diff":
+            raise subprocess.TimeoutExpired("git", 300)
+        return event_runner_git(workdir, *args)
+
+    event_runner_git = event_runner._container_git
+    monkeypatch.setattr(event_runner, "_container_git", failing_git)
+    verdict = grade(finished, TARGET, work=work)
+    assert verdict["passed"] is False and "changed files" in verdict["refused"] and "TimeoutExpired" in verdict["refused"]
+    monkeypatch.setattr(event_runner, "_container_git", event_runner_git)
+
+    def failing_checkout(workdir, commit, dest):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(event_runner, "fresh_checkout", failing_checkout)
+    verdict = grade(finished, TARGET, work=work)
+    assert "checkout" in verdict["refused"] and "disk full" in verdict["refused"]
+    assert not (work / "grade").exists() or list((work / "grade").iterdir()) == []
+
+
+@pytest.mark.docker
+def test_an_interrupt_during_grading_propagates_after_cleanup(tmp_path, monkeypatch):
+    finished, _ = graded_run(tmp_path, [commit_row()])
+    work = tmp_path / "work"
+    (work / "cache/deps/t1/m2").mkdir(parents=True)
+
+    def interrupted(checkout, cache, argv):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(event_runner, "_run_in_container", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        grade(finished, TARGET, work=work)
+    assert list((work / "grade").iterdir()) == []
+    assert list((work / "cache/copies").iterdir()) == []
+
+
+@pytest.mark.docker
+def test_the_grade_gets_its_own_cache_copy_and_removes_it(tmp_path, monkeypatch):
+    finished, _ = graded_run(tmp_path, [commit_row()])
+    work = tmp_path / "work"
+    cache = work / "cache/deps/t1/m2"
+    cache.mkdir(parents=True)
+    (cache / "pristine.jar").write_text("jar")
+    seen = {}
+
+    def answer(argv):
+        return captured(MET, 0)
+
+    evaluation = Evaluation(monkeypatch, answer)
+    original = evaluation.container
+
+    def spying(checkout, cache_copy, argv):
+        seen["copy"] = cache_copy
+        seen["files"] = sorted(os.listdir(cache_copy))
+        (cache_copy / "written-by-the-grade").write_text("x")
+        return original(checkout, cache_copy, argv)
+
+    monkeypatch.setattr(event_runner, "_run_in_container", spying)
+    assert grade(finished, TARGET, work=work)["passed"] is True
+    assert seen["files"] == ["pristine.jar"] and seen["copy"] != cache
+    assert not seen["copy"].exists() and not (cache / "written-by-the-grade").exists()
+    assert list((work / "cache/copies").iterdir()) == []
+
+
+@pytest.mark.docker
+def test_fresh_checkout_holds_the_commit_with_history_and_nothing_else(tmp_path):
+    finished, head = graded_run(tmp_path, [commit_row()])
+    (finished.workdir / "untracked.txt").write_text("x")
+    (finished.workdir / "README.md").write_text("changed but not committed")
+    hooks = finished.workdir / ".git/hooks"
+    (hooks / "post-checkout").write_text("#!/bin/sh\ntouch /dest/hook-ran\n")
+    (hooks / "post-checkout").chmod(0o755)
+    dest = tmp_path / "checkout"
+    dest.mkdir()
+    try:
+        event_runner.fresh_checkout(finished.workdir, head, dest)
+        assert git(dest, "rev-parse", "HEAD") == head
+        git(dest, "cat-file", "-e", finished.base)   # the baseline commit is reachable
+        assert (dest / "README.md").read_text() == "target\n" and not (dest / "untracked.txt").exists()
+        assert not (dest / "hook-ran").exists() and git(dest, "remote") == ""
+        assert git(dest, "status", "--porcelain") == ""
+    finally:
+        shutil.rmtree(dest)   # the host can remove what the container made
+    with pytest.raises(ValueError, match="40"):
+        event_runner.fresh_checkout(finished.workdir, "main", tmp_path / "x")
+
+
+@pytest.mark.docker
+def test_grade_in_the_container_leaves_no_forged_result_behind_and_no_container(tmp_path):
+    """The command under evaluation can leave a process behind that writes a "met" document to the places
+    the old code read and to its own standard output; only what the tool prints on its standard output counts,
+    and there is no result folder in the container at all."""
+    forged = '{"verdict": "met", "exit_code": 0}'
+    script = (f"test ! -e /out && (sleep 0.3; mkdir -p /out; echo '{forged}' > /out/result.json) & "
+              f"echo '{document(MET, 1).decode()}'; exit 1")
+    work = tmp_path / "work"
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    before = subprocess.run(["docker", "ps", "-aq", "--filter", "name=bbtg-grade-"], capture_output=True,
+                            text=True).stdout.split()
+    done = event_runner._run_in_container(checkout, None, ["sh", "-c", script])
+    assert done.code == 1 and json.loads(done.stdout)["verdict"] == "unmet"   # what the process printed, nothing else
+    after = subprocess.run(["docker", "ps", "-aq", "--filter", "name=bbtg-grade-"], capture_output=True,
+                           text=True).stdout.split()
+    assert after == before   # removed before the caller sees the answer
+    assert work.exists() is False
+
+
+@pytest.mark.docker
+def test_grade_in_the_container_refuses_output_past_the_limit_and_removes_the_container(tmp_path, monkeypatch):
+    monkeypatch.setattr(event_runner, "MAX_RESULT_BYTES", 1000)
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    before = subprocess.run(["docker", "ps", "-aq", "--filter", "name=bbtg-grade-"], capture_output=True,
+                            text=True).stdout.split()
+    with pytest.raises(RuntimeError, match="more than"):
+        event_runner._run_in_container(checkout, None, ["sh", "-c", "head -c 100000 /dev/zero | tr '\\0' x"])
+    after = subprocess.run(["docker", "ps", "-aq", "--filter", "name=bbtg-grade-"], capture_output=True,
+                           text=True).stdout.split()
+    assert after == before
+
+
+@pytest.mark.docker
+def test_grade_in_a_fresh_container_end_to_end_with_the_real_tool(tmp_path, monkeypatch):
     """The real container path. A working copy with no Java test files is "not evaluated" (exit 2) before the
     command would run, so the verdict fails; what is checked is the plumbing and that nothing is left."""
     monkeypatch.setenv("BBTG_SANDBOX_IMAGE", IMAGE)
     finished, _ = graded_run(tmp_path, [commit_row(verify_command='echo "a b" $HOME; true')])
     before = subprocess.run(["docker", "ps", "-aq", "--filter", "name=bbtg-grade-"], capture_output=True,
                             text=True).stdout.split()
-    verdict = grade(finished, TARGET, work=tmp_path / "work")
-    assert verdict["passed"] is False and verdict["exit_code"] == 2
+    work = tmp_path / "work"
+    verdict = grade(finished, TARGET, work=work)
+    assert verdict["passed"] is False and verdict["exit_code"] == 2 and verdict["evaluation"]["verdict"] == "not_evaluated"
     after = subprocess.run(["docker", "ps", "-aq", "--filter", "name=bbtg-grade-"], capture_output=True,
                            text=True).stdout.split()
     assert after == before
+    assert list((work / "grade").iterdir()) == []
+
+
+# --- grading on the host stays inside the host guards (REQ-088) -------------------------------------------------
+
+HOST_TARGET = SimpleNamespace(**{**vars(TARGET), "host_commands": True})
+
+
+@pytest.mark.docker
+def test_grade_on_the_host_evaluates_a_fresh_checkout_when_the_run_verified_there(tmp_path, monkeypatch):
+    finished, _ = graded_run(tmp_path, [commit_row(where="host")])
+    work = tmp_path / "work"
+    evaluation = Evaluation(monkeypatch, captured(MET, 0), where="host")
+    verdict = grade(finished, HOST_TARGET, work=work)
+    assert verdict["passed"] is True
+    assert evaluation.calls[0]["checkout"] != finished.workdir
+    assert not event_runner.lock_path(work).exists()
+
+
+@pytest.mark.docker
+def test_grade_on_the_host_does_not_start_when_a_port_is_taken(tmp_path, monkeypatch):
+    finished, _ = graded_run(tmp_path, [commit_row(where="host")])
+    evaluation = Evaluation(monkeypatch, captured(MET, 0), where="host")
+    with socket.socket() as holder:
+        holder.bind(("127.0.0.1", 0))
+        holder.listen()
+        taken = holder.getsockname()[1]
+        target = SimpleNamespace(**{**vars(HOST_TARGET), "host_ports": [taken]})
+        verdict = grade(finished, target, work=tmp_path / "work")
+    assert verdict["passed"] is False and "not started" in verdict["refused"] and str(taken) in verdict["refused"]
+    assert evaluation.calls == []
+
+
+@pytest.mark.docker
+def test_grade_on_the_host_that_leaves_something_stops_the_series_and_removes_nothing(world, tmp_path, monkeypatch):
+    finished, _ = graded_run(tmp_path, [commit_row(where="host")])
+    mark = f"bbtg-eval-test=grade-{uuid.uuid4().hex[:12]}"
+
+    def leaving(argv):
+        start_container(mark)
+        return captured(MET, 0)
+
+    Evaluation(monkeypatch, leaving, where="host")
+    work = tmp_path / "work"
+    try:
+        verdict = grade(finished, HOST_TARGET, work=work)
+        assert verdict["passed"] is False and verdict["stop_series"] is True
+        assert "left on the host" in verdict["refused"] and len(labelled(mark)) == 1
+        assert not event_runner.lock_path(work).exists()
+        # a series that judges a run this way stops, after writing the line
+        stopping = lambda run, target: verdict
+        with pytest.raises(SeriesStopped, match="left on the host"):
+            repeat_event("t1", runs=2, need=1, judge=stopping, runtime=FakeRuntime([committing(), committing()]),
+                         **world.options)
+        assert len(lines_of(world, "t1")) == 1
+    finally:
+        remove_labelled(mark)
+
+
+def test_the_event_runners_git_uses_the_image_named_by_the_environment(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: seen.append(argv) or SimpleNamespace(
+        returncode=0, stdout="x\n", stderr=""))
+    monkeypatch.setenv("BBTG_SANDBOX_IMAGE", "bbtg-sandbox:other")
+    event_runner._container_git(tmp_path, "rev-parse", "HEAD")
+    monkeypatch.delenv("BBTG_SANDBOX_IMAGE")
+    event_runner._container_git(tmp_path, "rev-parse", "HEAD")
+    assert "bbtg-sandbox:other" in seen[0] and "bbtg-sandbox:local" in seen[1]
+
+
+def test_a_context_name_must_be_lower_case_words(tmp_path):
+    table = write_table(tmp_path, {"B1": entry("a" * 40)})
+    with pytest.raises(TargetError, match="context name"):
+        load_targets(table)
+
+
+def test_a_signalled_baseline_script_removes_the_half_built_folder(tmp_path):
+    import signal
+    import time
+
+    folder = tmp_path / "script"
+    (folder / "patches").mkdir(parents=True)
+    shutil.copy(SCRIPT, folder / "build_event_baseline.sh")
+    slow = folder / "clone.sh"
+    slow.write_text('#!/usr/bin/env bash\nmkdir -p "$2"\nsleep 2\n')
+    slow.chmod(0o755)
+    dest = tmp_path / "baseline"
+    process = subprocess.Popen([str(folder / "build_event_baseline.sh"), str(dest), "owner/target", "a" * 40],
+                               env={**os.environ, "BBTG_BASELINE_CLONE": str(slow)})
+    try:
+        for _ in range(100):
+            if dest.exists():
+                break
+            time.sleep(0.1)
+        assert dest.exists()
+        process.send_signal(signal.SIGTERM)
+        process.wait(timeout=20)
+    finally:
+        if process.poll() is None:
+            process.kill()
+    assert process.returncode != 0 and not dest.exists()

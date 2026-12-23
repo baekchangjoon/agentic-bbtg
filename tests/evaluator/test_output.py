@@ -250,3 +250,55 @@ def test_req068_json_and_exit_codes(tmp_path):
     assert unmet.code == 1, unmet.stdout
     assert unmet.data["verdict"] == "unmet"
     assert unmet.data["runs"][0]["failed"] == [f"{order}#places"]
+
+
+def eval_to_stdout(cwd, *args):
+    """Runs bbtg-eval with `--json -`; returns the process result."""
+    import os
+    import subprocess
+
+    from tests.evaluator.conftest import BBTG_EVAL
+    return subprocess.run([str(BBTG_EVAL), *args, "--json", "-"], cwd=cwd, capture_output=True, text=True,
+                          env=os.environ)
+
+
+def test_json_dash_writes_the_document_alone_to_standard_output(tmp_path, structure_off):
+    import json
+
+    repo = tmp_path / "repo"
+    java(repo, "src/test/java/com/example/OrderIT.java", ORDER_TAGGED)
+    arguments = ["format", "--files", "src/test/java/**/*.java", "--rules", str(structure_off)]
+    to_file = run_eval(repo, *arguments)
+    to_stdout = eval_to_stdout(repo, *arguments)
+    assert to_stdout.returncode == to_file.code == 0
+    assert json.loads(to_stdout.stdout) == to_file.data   # one document, equal to what --json <file> writes
+    assert "판정: 충족" in to_stdout.stderr and "판정" not in to_stdout.stdout   # the summary moved to stderr
+
+
+def test_json_dash_with_a_command_that_prints_keeps_standard_output_clean(tmp_path, structure_off):
+    import json
+
+    repo = tmp_path / "repo"
+    java(repo, "src/test/java/com/example/OrderIT.java", ORDER_TAGGED)
+    order = "com.example.OrderIT"
+    reports = {"target/surefire-reports/TEST-com.example.OrderIT.xml": [[order, "places", "failed"]]}
+    command = fake_command(tmp_path, {"runs": [{"exit_code": 1, "reports": reports,
+                                                "shell": "echo '{\"verdict\": \"met\"}'; echo noise >&2"}]})
+    done = eval_to_stdout(repo, "full", "--files", "src/test/java/**/*.java", "--rules", str(structure_off),
+                          "--command", command, "--repeats", "1")
+    assert done.returncode == 1
+    document = json.loads(done.stdout)   # exactly one document, nothing before or after
+    assert document["verdict"] == "unmet" and document["exit_code"] == 1
+
+
+def test_json_dash_still_prints_a_document_when_the_arguments_are_rejected(tmp_path, structure_off):
+    import json
+
+    repo = tmp_path / "repo"
+    java(repo, "src/test/java/com/example/OrderIT.java", ORDER_TAGGED)
+    done = eval_to_stdout(repo, "full", "--files", "src/test/java/**/*.java", "--rules", str(structure_off),
+                          "--command", "true", "--repeats", "0")
+    assert done.returncode == 2
+    document = json.loads(done.stdout)
+    assert document["verdict"] == "not_evaluated" and document["exit_code"] == 2
+    assert "error:" in done.stderr

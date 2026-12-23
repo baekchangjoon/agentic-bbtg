@@ -21,15 +21,15 @@ SAFE_GIT = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null
 TEST_MARKERS = ("io.restassured", "RestAssured")
 
 
-def _git_in_container(workdir: Path, *args: str) -> subprocess.CompletedProcess:
+def _git_in_container(workdir: Path, *args: str, image: str = OBSERVE_IMAGE) -> subprocess.CompletedProcess:
     argv = ["docker", "run", "--rm", "--network", "none", "--label", "bbtg-observe=1",
-            "-v", f"{Path(workdir).resolve()}:/work:ro", OBSERVE_IMAGE,
+            "-v", f"{Path(workdir).resolve()}:/work:ro", image,
             "git", "-c", "safe.directory=/work", "-c", "core.hooksPath=/dev/null", "-C", "/work", *args]
     return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=300)
 
 
-def git(workdir: Path, *args: str) -> str:
-    done = _git_in_container(workdir, *args)
+def git(workdir: Path, *args: str, image: str = OBSERVE_IMAGE) -> str:
+    done = _git_in_container(workdir, *args, image=image)
     if done.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {done.stderr.strip()}")
     return done.stdout

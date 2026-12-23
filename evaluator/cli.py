@@ -76,7 +76,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         chooser.add_argument("--files", nargs="+", help="평가할 파일의 경로나 패턴")
         chooser.add_argument("--base", help="이 커밋과 작업 폴더를 견주어 바뀐 Java 파일을 고른다")
         mode.add_argument("--rules", type=Path, default=DEFAULT_RULES_DIR, help="규칙 폴더")
-        mode.add_argument("--json", type=Path, help="JSON 결과를 쓸 파일")
+        mode.add_argument("--json", type=Path, help="JSON 결과를 쓸 파일. -를 주면 표준 출력에 쓰고(그곳에는 JSON만 나온다), 요약은 표준 error로 간다")
     format_mode.add_argument("--command", help="돌리지 않는다. 병렬 실행 옵션을 읽는 데만 쓴다")
     full_mode.add_argument("--command", required=True, help="테스트를 돌리는 셸 명령 한 줄")
     full_mode.add_argument("--repeats", type=positive_int, default=DEFAULT_REPEATS)
@@ -183,7 +183,7 @@ def evaluate(args: argparse.Namespace) -> int:
     )
     if args.json is not None:
         output.write_json(args.json, result)
-    print(output.render_summary(result))
+    output.print_summary(result, args.json)
     return result["exit_code"]
 
 
@@ -271,7 +271,7 @@ def write_not_evaluated(mode: str, json_path: Path | None, problem: str, show_su
     result = output.build_result(mode=mode, exit_code=2, environment=detect_environment(),
                                  selection=None, config=None, findings=[], problems=[problem])
     if show_summary:
-        print(output.render_summary(result))
+        output.print_summary(result, json_path)
     if json_path is not None:
         try:
             output.write_json(json_path, result)
