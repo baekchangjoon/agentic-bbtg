@@ -6,22 +6,30 @@ evaluation met, a test of the context's event executed). The fault tests grade t
 start no agent: run the context test first.
 
 Settings (environment):
-  BBTG_REPEAT       runs per context, default 3. `need` is 2 when there are 3 or more runs, else all of them
-                    (a single measuring run passes on 1 of 1).
+  BBTG_EVENT_REPEAT runs per context: 1, 2 or 3 (default 3); anything else fails the test before a run starts.
+                    `need` is 2 when there are 3 runs, else all of them (a single measuring run passes on 1 of 1).
+                    It is not BBTG_REPEAT, which the other judgement tests share with another default.
   BBTG_EVENT_FRESH  1 starts a new series. The default RESUMES: runs already in
                     tests/judgement/work/results/<context>.jsonl are kept and only the missing ones are made, so
                     running a test again never pays for a finished run twice.
+A resumed series that disagrees with these settings (more runs stored than BBTG_EVENT_REPEAT, or runs made from
+another baseline) fails before any run is paid for.
+The per-run limits come from BBTG_MAX_COST and BBTG_MAX_MINUTES (read by the runner's policy file), the model from
+BBTG_MODEL.
 BBTG_JUDGEMENT=1 is needed for any of this (the layer's conftest skips the module otherwise).
 """
 import json
 import os
+import re
+import shlex
 from pathlib import Path
 
 import pytest
 
-from tests.judgement.event_runner import (CAUGHT, NOT_GRADED, SeriesStopped, _read_lines, _run_rows, grade,
-                                          grade_fault_series, repeat_event, results_path)
-from tests.judgement.event_targets import load_targets
+from tests.judgement.event_runner import (NOT_GRADED, STATUS_ENVIRONMENT_FAILURE, SeriesStopped, _read_lines,
+                                          _run_rows, baseline_head, grade, grade_fault_series, repeat_event,
+                                          results_path)
+from tests.judgement.event_targets import FIXTURES, load_targets
 from tests.judgement.runner import WORK
 
 pytestmark = pytest.mark.judgement
@@ -34,8 +42,11 @@ FAULT_NEED = 2
 # --- settings and the judge --------------------------------------------------------------------------------
 
 def _runs_and_need() -> tuple[int, int]:
-    runs = int(os.environ.get("BBTG_REPEAT", "3"))
-    return runs, (2 if runs >= 3 else runs)
+    raw = os.environ.get("BBTG_EVENT_REPEAT", "3")
+    if raw not in ("1", "2", "3"):
+        pytest.fail(f"BBTG_EVENT_REPEAT must be 1, 2 or 3, got {raw!r}")
+    runs = int(raw)
+    return runs, (2 if runs == 3 else runs)
 
 
 def _resume() -> bool:
@@ -52,8 +63,9 @@ def judge_common_verdict(run, target) -> dict:
     if verdict.get("refused"):
         reasons = [verdict["refused"], *reasons]
     reasons += [reason for reason in verdict.get("reasons", []) if reason not in reasons]
+    shown = {part: criteria.get(part) is True for part in COMMON_VERDICT_PARTS}
     judged = {"passed": not false_parts and not verdict.get("refused"), "reasons": reasons,
-              "criteria": {part: criteria.get(part) is True for part in COMMON_VERDICT_PARTS}}
+              "criteria": {"refused": True} if verdict.get("refused") else shown}
     if verdict.get("stop_series"):
         judged["stop_series"] = True
     return judged
@@ -61,18 +73,42 @@ def judge_common_verdict(run, target) -> dict:
 
 def _describe(line: dict) -> str:
     criteria = line.get("criteria") or {}
-    false_parts = [part for part in COMMON_VERDICT_PARTS if part in criteria and criteria[part] is not True]
-    return (f"  iteration {line['iteration']}: {line['status']}, {'passed' if line['passed'] else 'failed'}; "
-            f"false parts: {', '.join(false_parts) or 'none'}; problems: {'; '.join(line['problems']) or 'none'}; "
-            f"cost ${line['cost_usd']}")
+    head = f"  iteration {line['iteration']}: {line['status']}, {'passed' if line['passed'] else 'failed'}; "
+    if criteria.get("refused"):
+        body = f"not evaluated (refused): {'; '.join(line['problems'])}"
+    else:
+        false_parts = [part for part in COMMON_VERDICT_PARTS if part in criteria and criteria[part] is not True]
+        body = f"false parts: {', '.join(false_parts) or 'none'}; problems: {'; '.join(line['problems']) or 'none'}"
+    return f"{head}{body}; cost ${line['cost_usd']}"
+
+
+def _counted(lines: list[dict]) -> list[dict]:
+    return [line for line in lines if line["status"] != STATUS_ENVIRONMENT_FAILURE]
+
+
+def _refuse_stored_runs_that_disagree(context: str, runs: int) -> None:
+    """A resumed series must fit the settings and the current baseline, or the test could pass below its criterion."""
+    counted = _counted(_read_lines(results_path(Path(WORK), context)))
+    if len(counted) > runs:
+        pytest.fail(f"{context}: the results file holds {len(counted)} runs, more than BBTG_EVENT_REPEAT={runs}; run "
+                    f"the test with BBTG_EVENT_REPEAT={len(counted)} or BBTG_EVENT_FRESH=1")
+    current = baseline_head(load_targets()[context], Path(WORK), FIXTURES)
+    if current is not None and any(line["base"] != current for line in counted):
+        pytest.fail(f"{context}: the stored runs belong to another baseline than the current one ({current}); "
+                    "run with BBTG_EVENT_FRESH=1")
 
 
 def _run_context(context: str) -> None:
     runs, need = _runs_and_need()
-    lines = repeat_event(context, runs=runs, need=need, resume=_resume(), judge=judge_common_verdict)
-    passed = sum(1 for line in lines if line["passed"])
-    assert passed >= need, (f"{context}: passed {passed} of {len(lines)} run(s), {need} needed (runs {runs})\n"
-                            + "\n".join(_describe(line) for line in lines))
+    resume = _resume()
+    if resume:
+        _refuse_stored_runs_that_disagree(context, runs)
+    lines = repeat_event(context, runs=runs, need=need, resume=resume, judge=judge_common_verdict)
+    counted = _counted(lines)
+    passed = sum(1 for line in counted if line["passed"])
+    stopped = "; series stopped early" if len(counted) < runs else ""
+    assert passed >= need, (f"{context}: passed {passed} of {len(counted)} counted run(s), {need} needed "
+                            f"(runs {runs}){stopped}\n" + "\n".join(_describe(line) for line in lines))
 
 
 def test_req079_api_triggered_batch():
@@ -149,10 +185,40 @@ def _is_successful_commit_request(row: dict) -> bool:
             and isinstance(row.get("result"), dict) and row["result"].get("committed") is True)
 
 
+PROGRAM_PREFIXES = {"&&", "||", ";", "|", "(", "env", "time", "sudo"}
+ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
+NOT_AN_EVALUATION = {"--help", "-h", "--version"}
+
+
+def runs_evaluation_tool(command: str) -> bool:
+    """True when `bbtg-eval` is a program in the command (not an argument or part of a name) and is not asked only
+    for its help, its version or its rules. A text that cannot be split counts as not evaluated."""
+    try:
+        reader = shlex.shlex(command, posix=True, punctuation_chars=True)
+        reader.whitespace_split = True
+        tokens = list(reader)
+    except ValueError:
+        return False
+    for index, token in enumerate(tokens):
+        if token != EVALUATION_TOOL and not token.endswith(f"/{EVALUATION_TOOL}"):
+            continue
+        before = tokens[index - 1] if index else None
+        if before is not None and before not in PROGRAM_PREFIXES and not ASSIGNMENT.match(before):
+            continue
+        segment = []
+        for following in tokens[index + 1:]:
+            if following in PROGRAM_PREFIXES - {"env", "time", "sudo"}:
+                break
+            segment.append(following)
+        if not NOT_AN_EVALUATION.intersection(segment) and segment[:1] != ["rules"]:
+            return True
+    return False
+
+
 def _is_evaluation_that_ran(row: dict) -> bool:
     arguments, result = row.get("args"), row.get("result")
     return (row.get("kind") == "tool_call" and row.get("tool") == "run_command"
-            and isinstance(arguments, dict) and EVALUATION_TOOL in str(arguments.get("command", ""))
+            and isinstance(arguments, dict) and runs_evaluation_tool(str(arguments.get("command", "")))
             and isinstance(result, dict) and result.get("exit_code") in (0, 1))
 
 
@@ -163,9 +229,18 @@ def evaluated_before_last_commit(rows: list[dict]) -> bool:
 
 
 def count_commits_and_evaluations(lines: list[dict], rows_of) -> dict:
+    """Committed runs and those that evaluated before the commit; runs whose records cannot be read are listed
+    under `unreadable` (only when there are some) and count as committed, not evaluated."""
     committed = [line for line in lines if line["commit"]]
-    return {"committed": len(committed),
-            "evaluated": sum(1 for line in committed if evaluated_before_last_commit(rows_of(line)))}
+    evaluated, unreadable = 0, []
+    for line in committed:
+        try:
+            rows = rows_of(line)
+        except Exception:   # the run's records are gone or malformed: record the run, keep measuring the others
+            unreadable.append(line["run_id"])
+            continue
+        evaluated += evaluated_before_last_commit(rows)
+    return {"committed": len(committed), "evaluated": evaluated, **({"unreadable": unreadable} if unreadable else {})}
 
 
 def run_rows_of(line: dict) -> list[dict]:
@@ -177,6 +252,9 @@ def test_req085_evaluated_before_commit_is_measured():
     """Measures how many committed runs ran the evaluation tool before the commit; always passes."""
     counts = {context: count_commits_and_evaluations(_read_lines(results_path(Path(WORK), context)), run_rows_of)
               for context in sorted(load_targets())}
+    for context, counted in counts.items():
+        for run_id in counted.get("unreadable", []):
+            print(f"req085: {context}: run {run_id}: the record store is unreadable")
     path = Path(WORK) / "results" / "req085.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(counts, ensure_ascii=False, indent=2), encoding="utf-8")

@@ -33,8 +33,8 @@ def test_every_context_of_the_table_has_one_test_named_as_the_matrix_lists_it():
         assert listed[target.req] == found[0], (name, listed[target.req], found)
 
 
-@pytest.mark.parametrize("req, context", [("REQ-084", "b1"), ("REQ-086", "b2")])
-def test_fault_tests_are_the_ones_the_matrix_lists(req, context):
+@pytest.mark.parametrize("req", ["REQ-084", "REQ-086"])
+def test_fault_tests_are_the_ones_the_matrix_lists(req):
     assert hasattr(module, matrix_tests()[req])
 
 
@@ -80,6 +80,7 @@ def test_judge_fails_with_the_reason_of_a_refused_grade(monkeypatch):
     verdict = judged_with(monkeypatch, refused)
     assert verdict["passed"] is False
     assert "the run's record store is missing" in verdict["reasons"]
+    assert verdict["criteria"] == {"refused": True}
 
 
 def test_judge_keeps_the_stop_request_of_the_grade(monkeypatch):
@@ -90,7 +91,7 @@ def test_judge_keeps_the_stop_request_of_the_grade(monkeypatch):
 # --- settings ----------------------------------------------------------------------------------------------
 
 @pytest.fixture
-def seen_arguments(monkeypatch):
+def seen_arguments(monkeypatch, tmp_path):
     seen = {}
 
     def fake_repeat_event(name, **arguments):
@@ -99,7 +100,10 @@ def seen_arguments(monkeypatch):
                  "cost_usd": 0.0} for index in range(1, arguments["runs"] + 1)]
 
     monkeypatch.setattr(module, "repeat_event", fake_repeat_event)
-    monkeypatch.delenv("BBTG_REPEAT", raising=False)
+    monkeypatch.setattr(module, "WORK", tmp_path)
+    monkeypatch.setattr(module, "baseline_head", lambda target, work, fixtures: None)
+    monkeypatch.delenv("BBTG_EVENT_REPEAT", raising=False)
+    monkeypatch.setenv("BBTG_REPEAT", "5")   # the shared variable of the other tests must not matter
     monkeypatch.delenv("BBTG_EVENT_FRESH", raising=False)
     return seen
 
@@ -112,15 +116,68 @@ def test_defaults_are_three_runs_two_needed_and_resume(seen_arguments):
 
 
 def test_a_single_measuring_run_passes_on_one_of_one(seen_arguments, monkeypatch):
-    monkeypatch.setenv("BBTG_REPEAT", "1")
+    monkeypatch.setenv("BBTG_EVENT_REPEAT", "1")
     module.test_req081_process_run()
     assert (seen_arguments["name"], seen_arguments["runs"], seen_arguments["need"]) == ("b3", 1, 1)
 
 
 def test_two_runs_need_both(seen_arguments, monkeypatch):
-    monkeypatch.setenv("BBTG_REPEAT", "2")
+    monkeypatch.setenv("BBTG_EVENT_REPEAT", "2")
     module.test_req082_time_event()
     assert (seen_arguments["runs"], seen_arguments["need"]) == (2, 2)
+
+
+@pytest.mark.parametrize("value", ["0", "4", "five", ""])
+def test_a_repeat_setting_outside_one_to_three_fails_before_the_runner(seen_arguments, monkeypatch, value):
+    monkeypatch.setenv("BBTG_EVENT_REPEAT", value)
+    with pytest.raises(pytest.fail.Exception, match="BBTG_EVENT_REPEAT"):
+        module.test_req079_api_triggered_batch()
+    assert seen_arguments == {}
+
+
+def stored(tmp_path, context, *statuses, base="base-1"):
+    folder = tmp_path / "results"
+    folder.mkdir(exist_ok=True)
+    lines = [{"context": context, "iteration": index, "status": status, "passed": status == "ran", "problems": [],
+              "workdir": None, "base": base, "commit": None, "cost_usd": 0.0, "run_id": f"r{index}"}
+             for index, status in enumerate(statuses, start=1)]
+    (folder / f"{context}.jsonl").write_text("".join(module.json.dumps(line) + "\n" for line in lines), "utf-8")
+
+
+def test_more_stored_runs_than_the_setting_fail_before_the_runner(seen_arguments, monkeypatch, tmp_path):
+    stored(tmp_path, "b1", "ran", "ran", "ran")
+    monkeypatch.setenv("BBTG_EVENT_REPEAT", "1")
+    with pytest.raises(pytest.fail.Exception, match=r"holds 3 runs.*BBTG_EVENT_REPEAT=3.*BBTG_EVENT_FRESH=1"):
+        module.test_req079_api_triggered_batch()
+    assert seen_arguments == {}
+
+
+def test_environment_failure_lines_are_not_counted_as_stored_runs(seen_arguments, monkeypatch, tmp_path):
+    stored(tmp_path, "b1", "environment_failure", "ran", "ran", "ran")
+    module.test_req079_api_triggered_batch()
+    assert seen_arguments["runs"] == 3
+
+
+def test_stored_runs_of_another_baseline_fail_before_the_runner(seen_arguments, monkeypatch, tmp_path):
+    stored(tmp_path, "b1", "ran", base="old")
+    monkeypatch.setattr(module, "baseline_head", lambda target, work, fixtures: "new")
+    with pytest.raises(pytest.fail.Exception, match="another baseline"):
+        module.test_req079_api_triggered_batch()
+    assert seen_arguments == {}
+
+
+def test_stored_runs_of_the_current_baseline_are_resumed(seen_arguments, monkeypatch, tmp_path):
+    stored(tmp_path, "b1", "ran", base="same")
+    monkeypatch.setattr(module, "baseline_head", lambda target, work, fixtures: "same")
+    module.test_req079_api_triggered_batch()
+    assert seen_arguments["resume"] is True
+
+
+def test_fresh_run_skips_the_check_of_stored_runs(seen_arguments, monkeypatch, tmp_path):
+    stored(tmp_path, "b1", "ran", "ran", "ran", "ran")
+    monkeypatch.setenv("BBTG_EVENT_FRESH", "1")
+    module.test_req079_api_triggered_batch()
+    assert seen_arguments["resume"] is False
 
 
 def test_fresh_setting_starts_a_new_series(seen_arguments, monkeypatch):
@@ -147,8 +204,34 @@ def test_too_few_passed_runs_fail_with_one_line_per_run(monkeypatch):
     with pytest.raises(AssertionError) as failure:
         module.test_req079_api_triggered_batch()
     message = str(failure.value)
-    assert "passed 1 of 2 run(s), 2 needed" in message
+    assert "passed 1 of 2 counted run(s), 2 needed" in message
+    assert "series stopped early" in message
     assert "iteration 2" in message and "evaluation_met" in message and "1.25" in message
+
+
+def test_environment_failure_lines_are_neither_numerator_nor_denominator(monkeypatch, tmp_path):
+    lines = [{"iteration": 1, "status": "environment_failure", "passed": False, "problems": ["port"], "criteria": None,
+              "cost_usd": 0.0},
+             {"iteration": 2, "status": "ran", "passed": True, "problems": [], "criteria": {}, "cost_usd": 0.0},
+             {"iteration": 3, "status": "ran", "passed": False, "problems": ["x"], "criteria": {}, "cost_usd": 0.0}]
+    monkeypatch.setattr(module, "repeat_event", lambda name, **arguments: lines)
+    monkeypatch.setattr(module, "WORK", tmp_path)
+    monkeypatch.setenv("BBTG_EVENT_REPEAT", "2")
+    with pytest.raises(AssertionError) as failure:
+        module.test_req079_api_triggered_batch()
+    assert "passed 1 of 2 counted run(s), 2 needed" in str(failure.value)
+    assert "series stopped early" not in str(failure.value)
+
+
+def test_a_refused_run_is_shown_as_not_evaluated(monkeypatch, tmp_path):
+    lines = [{"iteration": 1, "status": "ran", "passed": False, "problems": ["the record store is missing"],
+              "criteria": {"refused": True}, "cost_usd": 0.5}]
+    monkeypatch.setattr(module, "repeat_event", lambda name, **arguments: lines)
+    monkeypatch.setattr(module, "WORK", tmp_path)
+    monkeypatch.setenv("BBTG_EVENT_REPEAT", "1")
+    with pytest.raises(AssertionError, match=r"not evaluated \(refused\): the record store is missing") as failure:
+        module.test_req079_api_triggered_batch()
+    assert "false parts" not in str(failure.value)
 
 
 def test_a_stopped_series_is_not_caught(monkeypatch):
@@ -263,6 +346,58 @@ EVAL = "bbtg-eval --json - --command 'mvn test'"
 ])
 def test_req085_counter_looks_only_before_the_last_successful_commit(rows, expected):
     assert module.evaluated_before_last_commit(rows) is expected
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("bbtg-eval full --files a --command 'mvn test'", True),
+    ("cd x && bbtg-eval format --base abc", True),
+    ("FOO=1 bbtg-eval full --command x", True),
+    ("env X=1 /opt/bin/bbtg-eval full", True),
+    ("(bbtg-eval full)", True),
+    ("bbtg-eval --help", False),
+    ("bbtg-eval -h", False),
+    ("bbtg-eval --version", False),
+    ("bbtg-eval rules", False),
+    ("bbtg-eval rules && bbtg-eval full", True),
+    ("which bbtg-eval", False),
+    ("cat x-bbtg-eval.log", False),
+    ("echo bbtg-eval", False),
+    ("grep -r bbtg-eval .", False),
+    ("echo 'unclosed bbtg-eval", False),
+])
+def test_req085_matches_the_tool_only_as_a_program(text, expected):
+    assert module.runs_evaluation_tool(text) is expected
+
+
+def test_req085_unreadable_store_is_listed_and_the_others_still_counted():
+    lines = [{"run_id": "a", "commit": "c1"}, {"run_id": "b", "commit": "c2"}]
+
+    def rows_of(line):
+        if line["run_id"] == "b":
+            raise OSError("gone")
+        return [command(EVAL, 0), commit_request()]
+
+    assert module.count_commits_and_evaluations(lines, rows_of) == {"committed": 2, "evaluated": 1,
+                                                                     "unreadable": ["b"]}
+
+
+def test_req085_test_still_writes_the_file_when_a_store_is_unreadable(monkeypatch, tmp_path, capsys):
+    results = tmp_path / "results"
+    results.mkdir()
+    line = {"context": "b3", "iteration": 1, "status": "ran", "passed": True, "problems": [], "workdir": "/w/run/repo",
+            "base": "x", "commit": "c1", "cost_usd": 0.0, "run_id": "run-9"}
+    (results / "b3.jsonl").write_text(module.json.dumps(line) + "\n", encoding="utf-8")
+    monkeypatch.setattr(module, "WORK", tmp_path)
+
+    def unreadable(line):
+        raise OSError("gone")
+
+    monkeypatch.setattr(module, "run_rows_of", unreadable)
+    module.test_req085_evaluated_before_commit_is_measured()
+    written = module.json.loads((results / "req085.json").read_text("utf-8"))
+    assert written["b3"] == {"committed": 1, "evaluated": 0, "unreadable": ["run-9"]}
+    shown = capsys.readouterr().out
+    assert "b3" in shown and "run-9" in shown
 
 
 def test_req085_denominator_holds_only_runs_with_a_commit():
