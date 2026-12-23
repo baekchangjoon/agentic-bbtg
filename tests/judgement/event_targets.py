@@ -37,9 +37,11 @@ class TargetError(ValueError):
 
 @dataclass(frozen=True)
 class Answers:
-    """The private answers repository the fault patches come from, pinned to one commit."""
+    """The private answers repository the fault patches come from, pinned to one commit, and the related
+    repositories (an earlier source that holds the same faults in its code)."""
     repo: str
     commit: str
+    related: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -205,14 +207,18 @@ def _answers(data: dict, path: Path) -> Answers | None:
     if "answers" not in data:
         return None
     value = data["answers"]
-    if not isinstance(value, dict) or set(value) != {"repo", "commit"}:
-        raise TargetError(f"{path}: answers must be a mapping with repo and commit, got {value!r}")
+    if not isinstance(value, dict) or not {"repo", "commit"} <= set(value) <= {"repo", "commit", "related"}:
+        raise TargetError(f"{path}: answers must be a mapping with repo, commit and optionally related, got {value!r}")
     repo, commit = value["repo"], value["commit"]
     if not isinstance(repo, str) or not REPO_PATTERN.match(repo):
         raise TargetError(f"{path}: answers repo must be <owner>/<name>, got {repo!r}")
     if not isinstance(commit, str) or not COMMIT_PATTERN.match(commit):
         raise TargetError(f"{path}: answers commit must be 40 lowercase hex characters, got {commit!r}")
-    return Answers(repo, commit)
+    related = value.get("related", [])
+    if not isinstance(related, list) or any(not isinstance(name, str) or not REPO_PATTERN.match(name)
+                                            for name in related):
+        raise TargetError(f"{path}: answers related must be a list of <owner>/<name>, got {related!r}")
+    return Answers(repo, commit, tuple(related))
 
 
 def load_answers(path: Path = TARGETS) -> Answers | None:

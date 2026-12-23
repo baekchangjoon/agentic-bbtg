@@ -8,6 +8,8 @@
 answers:
   repo: baekchangjoon/batch-samples-answers
   commit: 670fc5698346b917bf58d39e663bc1b73d0c8412
+  # 관련 저장소: 같은 결함이 코드에 들어 있던 이전 출처. 호스트 명령의 인자에 이름이 나오면 불합격이다.
+  related: [baekchangjoon/bbtg-batch-messaging-samples]
 # 사용자 확정 2026-12-23: "시험대상은 그대로 간다. batch-samples 레포지토리를 사용하고 없으면 만들어서 시험한다."
 contexts:
   b1:

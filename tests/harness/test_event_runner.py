@@ -4,6 +4,7 @@ REQ-095: targets come from the table. REQ-088: a context that uses the host is g
 """
 from __future__ import annotations
 
+import glob
 import json
 import os
 import random
@@ -13,6 +14,8 @@ import stat
 import subprocess
 import signal as signal_module
 import sys
+import tempfile
+import time
 import uuid
 from dataclasses import replace
 from pathlib import Path
@@ -287,7 +290,8 @@ def test_req095_targets_come_from_the_table(world):
         assert target.fault_patch and target.fault_patch.split("/")[0] == target.subdir, name
         assert target.fault_patch.split("/")[1] == "patches" and target.fault_patch.endswith(".patch"), name
     assert load_answers(TARGETS) == Answers("baekchangjoon/batch-samples-answers",
-                                            "670fc5698346b917bf58d39e663bc1b73d0c8412")
+                                            "670fc5698346b917bf58d39e663bc1b73d0c8412",
+                                            ("baekchangjoon/bbtg-batch-messaging-samples",))
 
 
 def write_answers_table(folder: Path, contexts: dict[str, dict], answers: dict | None) -> Path:
@@ -306,7 +310,9 @@ def test_req095_patch_fault_needs_answers(tmp_path):
     patched = entry("a" * 40, subdir="proj", fault={"patch": "proj/patches/F01.patch"})
     # a patch fault in a table that names no answers repository, or names it badly: refused
     for number, answers in enumerate([None, {"repo": "answers", "commit": "c" * 40},
-                                      {"repo": "owner/answers", "commit": "main"}, {"repo": "owner/answers"}]):
+                                      {"repo": "owner/answers", "commit": "main"}, {"repo": "owner/answers"},
+                                      {**ANSWERS, "related": ["no-owner"]}, {**ANSWERS, "related": "owner/x"},
+                                      {**ANSWERS, "other": 1}]):
         table = write_answers_table(tmp_path / str(number), {"t1": patched}, answers)
         with pytest.raises(TargetError, match="answers"):
             load_targets(table)
@@ -323,6 +329,8 @@ def test_req095_patch_fault_needs_answers(tmp_path):
     target = load_targets(table)["t1"]
     assert (target.subdir, target.fault_patch, target.fault_env) == ("proj", "proj/patches/F01.patch", None)
     assert load_answers(table) == Answers("owner/answers", "c" * 40)
+    related = write_answers_table(tmp_path / "related", {"t1": patched}, {**ANSWERS, "related": ["owner/old"]})
+    assert load_answers(related).related == ("owner/old",)
     plain = write_answers_table(tmp_path / "plain", {"t1": entry("a" * 40)}, None)
     assert load_answers(plain) is None
     target = load_targets(plain)["t1"]
@@ -2296,24 +2304,40 @@ class FakeAnswers:
         self.answers = Answers("owner/batch-samples-answers", git(self.source, "rev-parse", "HEAD"))
         self.fail = fail
         self.fetched: list[Path] = []
+        self.events: list[str] = []
 
     def fetch(self, answers: Answers, dest: Path) -> None:
         self.fetched.append(dest)
+        self.events.append("fetch")
         if self.fail is not None:
+            dest.mkdir()
+            (dest / "half-fetched").write_text("x")
             raise self.fail
         subprocess.run(["git", "clone", "-q", "--config", "core.hooksPath=/dev/null", str(self.source), str(dest)],
                        check=True)
 
 
+def answers_folders() -> list[str]:
+    """Temporary answers folders on disk now (the grader makes them with this prefix in the temporary folder)."""
+    return glob.glob(os.path.join(tempfile.gettempdir(), "bbtg-answers-*"))
+
+
 class SeenEvaluations:
-    """Stands in for the evaluation in its container: answers in turn and records what each call saw."""
-    def __init__(self, monkeypatch, *answers):
+    """Stands in for the evaluation in its container: answers in turn and records what each call saw. Each call
+    checks that no answers folder is on disk while it runs, and leaves a marker in its checkout."""
+    def __init__(self, monkeypatch, *answers, events: list[str] | None = None):
         self.answers = list(answers)
         self.calls: list[dict] = []
+        self.events = events if events is not None else []
         monkeypatch.setattr(event_runner, "_run_in_container", self.container)
 
     def container(self, checkout, cache, argv, timeout=None):
-        self.calls.append({"argv": argv, "readme": (Path(checkout) / "README.md").read_text(), "cache": cache})
+        checkout = Path(checkout)
+        self.events.append("evaluation")
+        self.calls.append({"argv": argv, "readme": (checkout / "README.md").read_text(), "cache": cache,
+                           "checkout": checkout, "marker_seen": (checkout / "left-by-an-evaluation").exists(),
+                           "answers_on_disk": answers_folders()})
+        (checkout / "left-by-an-evaluation").write_text("x")
         answer = self.answers.pop(0)
         if isinstance(answer, BaseException):
             raise answer
@@ -2342,13 +2366,26 @@ def test_req084_fault_patch_grade_caught(tmp_path, monkeypatch):
     work = tmp_path / "work"
     (work / "cache/deps/event/m2").mkdir(parents=True)
     fake = FakeAnswers(tmp_path)
-    evaluations = SeenEvaluations(monkeypatch, captured(CONTROL_MET, 0), captured(FAULT_FAILING, 1))
+    evaluations = SeenEvaluations(monkeypatch, captured(CONTROL_MET, 0), captured(FAULT_FAILING, 1),
+                                  events=fake.events)
+    docker_calls = []
+    real_run = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: docker_calls.append(list(argv)) or real_run(argv, **kwargs))
     verdict = grade(finished, PATCH_TARGET, fault=True, work=work, fetch_answers=fake.fetch, answers=fake.answers)
     assert verdict["fault"]["outcome"] == "caught", verdict["fault"]
     assert verdict["fault"]["id"] == "F01" and verdict["fault"]["failed_tests"] == ["a.B#c"]
     assert verdict["passed"] is True and len(fake.fetched) == 1
     control, fault = evaluations.calls
-    assert control["readme"] == "target\n" and fault["readme"] == f"{FAULT_LINE}\n"   # the patch, on the copy only
+    # the answers are fetched after the control evaluation and are gone before the fault evaluation; neither
+    # evaluation ever has them on disk
+    assert fake.events == ["evaluation", "fetch", "evaluation"]
+    assert control["answers_on_disk"] == [] and fault["answers_on_disk"] == []
+    # two checkouts: what the control run left is not in the fault copy; the patch was there before the fault run
+    assert control["checkout"] != fault["checkout"] and fault["marker_seen"] is False
+    assert control["readme"] == "target\n" and fault["readme"] == f"{FAULT_LINE}\n"
+    # nothing of the answers is mounted into any container
+    answers_path = str(fake.fetched[0].parent)
+    assert [argv for argv in docker_calls if argv[:1] == ["docker"] and any(answers_path in arg for arg in argv)] == []
     for call in (control, fault):
         argv = call["argv"]
         assert argv[argv.index("--repeats") + 1] == "1" and "--fault" not in argv
@@ -2377,24 +2414,27 @@ def test_req084_fault_patch_grade_not_caught(tmp_path, monkeypatch, data, code, 
     assert_nothing_of_the_fault_is_left(work, finished, fake, verdict)
 
 
+CONTROL = captured(CONTROL_MET, 0)
 NOT_GRADED = {
-    "control-not-met": (dict(), None, [captured(FAULT_FAILING, 1)], "control evaluation was not met", 1),
-    "fetch-failure": (dict(fail=RuntimeError("no network")), None, [], "could not be fetched", 0),
-    "commit-mismatch": (dict(), "0" * 40, [], "not the table's commit", 0),
-    "patch-is-a-link": (dict(link=True), None, [], "not a regular file", 0),
-    "patch-too-large": (dict(patch="x" * (1024 * 1024 + 1)), None, [], "larger than", 0),
+    "control-not-met": (dict(), None, [captured(FAULT_FAILING, 1)], "control evaluation was not met", 1, 0),
+    "fetch-failure": (dict(fail=RuntimeError("no network")), None, [CONTROL], "could not be fetched", 1, 1),
+    "commit-mismatch": (dict(), "0" * 40, [CONTROL], "not the table's commit", 1, 1),
+    "patch-is-a-link": (dict(link=True), None, [CONTROL], "not a regular file", 1, 1),
+    "patch-too-large": (dict(patch="x" * (1024 * 1024 + 1)), None, [CONTROL], "larger than", 1, 1),
     "patch-does-not-apply": (dict(patch="--- a/none.txt\n+++ b/none.txt\n@@ -1 +1 @@\n-a\n+b\n"), None,
-                             [captured(CONTROL_MET, 0)], "the patch F01 does not apply", 1),
-    "garbled-fault-result": (dict(), None, [captured(CONTROL_MET, 0), event_runner.Captured(1, b"garbage")],
-                             "no result from the fault evaluation", 2),
-    "fault-evaluation-fails": (dict(), None, [captured(CONTROL_MET, 0), RuntimeError("the evaluation timed out")],
-                               "no result from the fault evaluation", 2),
+                             [CONTROL], "the patch F01 does not apply", 1, 1),
+    "garbled-fault-result": (dict(), None, [CONTROL, event_runner.Captured(1, b"garbage")],
+                             "no result from the fault evaluation", 2, 1),
+    "fault-evaluation-fails": (dict(), None, [CONTROL, RuntimeError("the evaluation timed out")],
+                               "no result from the fault evaluation", 2, 1),
 }
 
 
 @pytest.mark.docker
-@pytest.mark.parametrize("fake_options, commit, answers, reason, calls", NOT_GRADED.values(), ids=NOT_GRADED.keys())
-def test_req084_fault_patch_grade_not_graded(tmp_path, monkeypatch, fake_options, commit, answers, reason, calls):
+@pytest.mark.parametrize("fake_options, commit, answers, reason, calls, fetches", NOT_GRADED.values(),
+                         ids=NOT_GRADED.keys())
+def test_req084_fault_patch_grade_not_graded(tmp_path, monkeypatch, fake_options, commit, answers, reason, calls,
+                                             fetches):
     finished, _ = graded_run(tmp_path, [commit_row()])
     work = tmp_path / "work"
     fake = FakeAnswers(tmp_path, **fake_options)
@@ -2402,7 +2442,7 @@ def test_req084_fault_patch_grade_not_graded(tmp_path, monkeypatch, fake_options
     pinned = Answers(fake.answers.repo, commit) if commit else fake.answers
     verdict = grade(finished, PATCH_TARGET, fault=True, work=work, fetch_answers=fake.fetch, answers=pinned)
     assert verdict["fault"]["outcome"] == "not_graded" and reason in verdict["fault"]["reason"], verdict["fault"]
-    assert verdict["passed"] is False and len(evaluations.calls) == calls and len(fake.fetched) == 1
+    assert verdict["passed"] is False and len(evaluations.calls) == calls and len(fake.fetched) == fetches
     assert_nothing_of_the_fault_is_left(work, finished, fake, verdict)
 
 
@@ -2435,6 +2475,53 @@ def test_req084_fault_patch_grade_cleans_up_when_interrupted(tmp_path, monkeypat
         grade(finished, PATCH_TARGET, fault=True, work=work, fetch_answers=fake.fetch, answers=fake.answers)
     assert len(fake.fetched) == 1
     assert_nothing_of_the_fault_is_left(work, finished, fake, None)
+
+
+@pytest.mark.docker
+def test_req084_fault_patch_grade_interrupted_while_fetching_leaves_no_answers(tmp_path, monkeypatch):
+    finished, _ = graded_run(tmp_path, [commit_row()])
+    work = tmp_path / "work"
+    fake = FakeAnswers(tmp_path, fail=KeyboardInterrupt())
+    SeenEvaluations(monkeypatch, captured(CONTROL_MET, 0))
+    with pytest.raises(KeyboardInterrupt):
+        grade(finished, PATCH_TARGET, fault=True, work=work, fetch_answers=fake.fetch, answers=fake.answers)
+    assert len(fake.fetched) == 1 and answers_folders() == []
+    assert_nothing_of_the_fault_is_left(work, finished, fake, None)
+
+
+@pytest.mark.docker
+def test_req084_fault_patch_grade_keeps_only_a_summary_of_the_fault_evaluation(tmp_path, monkeypatch):
+    finished, _ = graded_run(tmp_path, [commit_row()])
+    work = tmp_path / "work"
+    fake = FakeAnswers(tmp_path)
+    talkative = {**MET, "problems": [f"expected {FAULT_LINE}"], "findings": [{"message": FAULT_LINE}],
+                 "runs": [{"index": 1, "kind": "repeat", "exit_code": 1, "tests": 2, "skipped": 0,
+                           "failed": ["a.B#c"], "output_tail": f"AssertionError: {FAULT_LINE}"}]}
+    SeenEvaluations(monkeypatch, captured(CONTROL_MET, 0), captured(talkative, 1))
+    verdict = grade(finished, PATCH_TARGET, fault=True, work=work, fetch_answers=fake.fetch, answers=fake.answers)
+    assert verdict["fault"]["outcome"] == "caught"
+    saved = json.loads(Path(verdict["fault"]["json"]).read_text())
+    assert saved == verdict["evaluation"] == {
+        "verdict": "unmet", "exit_code": 1,
+        "runs": [{"index": 1, "kind": "repeat", "exit_code": 1, "tests": 2, "skipped": 0, "failed": ["a.B#c"]}]}
+    assert_nothing_of_the_fault_is_left(work, finished, fake, verdict)   # also: the line is in no result file
+
+
+def test_a_command_in_its_own_session_that_times_out_ends_with_its_whole_group(tmp_path, monkeypatch):
+    monkeypatch.setattr(event_runner, "TERM_GRACE_S", 3)
+    pid_file = tmp_path / "child"
+    with pytest.raises(subprocess.TimeoutExpired):
+        event_runner._run_in_own_session(["sh", "-c", f"sleep 60 & echo $! > {pid_file}; wait"], timeout=2)
+    child = int(pid_file.read_text())
+    for _ in range(50):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("the child of the timed-out command is still running")
+    assert event_runner._run_in_own_session(["sh", "-c", "exit 3"], timeout=10) == 3
 
 
 @pytest.mark.docker
@@ -2480,46 +2567,66 @@ def test_req084_fault_patch_grade_applies_the_patch_to_a_fresh_copy_only(tmp_pat
 
 
 @pytest.fixture
-def two_passed_patch_runs(world):
-    """Two passed runs of a context whose fault is a patch of the answers repository."""
+def three_passed_patch_runs(world):
+    """Three passed runs of a context whose fault is a patch of the answers repository."""
     table = write_answers_table(world.table.parent.parent / "patched", {
         "t1": entry(world.commit, subdir="proj", fault={"patch": "proj/patches/F01.patch"})}, ANSWERS)
-    repeat_event("t1", runs=2, need=2, judge=passing, runtime=FakeRuntime([committing(), committing()]),
+    repeat_event("t1", runs=3, need=2, judge=passing,
+                 runtime=FakeRuntime([committing(), committing(), committing()]),
                  **{**world.options, "targets_path": table})
     return SimpleNamespace(table=table, work=world.work)
 
 
-@pytest.mark.docker
-def test_grade_fault_series_grades_a_not_graded_run_once_more(two_passed_patch_runs, monkeypatch):
-    world = two_passed_patch_runs
-    outcomes = {}
+def scripted_grades(monkeypatch, world, plans: list[list[str]]) -> list[str]:
+    """Stands in for `grade`: the n-th run met gets the n-th plan's outcomes in turn. Returns the graded run ids."""
+    by_run: dict[str, list[str]] = {}
+    graded: list[str] = []
 
     def fake_grade(run, target, fault=False, **options):
         assert fault is True and options["work"] == world.work and options["answers"] == Answers(**ANSWERS)
-        answers = outcomes.setdefault(run.run_id, ["not_graded", "caught"] if not outcomes else ["caught"])
-        return {"passed": answers[0] == "caught", "fault": {"id": "F01", "outcome": answers.pop(0),
-                                                           "failed_tests": [], "reason": "", "json": None}}
+        if run.run_id not in by_run:
+            by_run[run.run_id] = list(plans[len(by_run)])
+        outcomes = by_run[run.run_id]
+        graded.append(run.run_id)
+        outcome = outcomes.pop(0)
+        return {"passed": outcome == "caught", "fault": {"id": "F01", "outcome": outcome, "failed_tests": [],
+                                                         "reason": "", "json": None}}
 
     monkeypatch.setattr(event_runner, "grade", fake_grade)
-    series = grade_fault_series("t1", targets_path=world.table, work=world.work)
-    assert series["caught"] == 2 and series["judged"] is True and series["passed"] is True
-    assert [outcome["attempts"] for outcome in series["outcomes"]] == [2, 1]
+    return graded
 
 
 @pytest.mark.docker
-def test_grade_fault_series_reports_not_judged_when_runs_stay_not_graded(two_passed_patch_runs, monkeypatch):
-    world = two_passed_patch_runs
-    attempts = []
-
-    def fake_grade(run, target, fault=False, **options):
-        attempts.append(run.run_id)
-        return {"passed": False, "fault": {"id": "F01", "outcome": "not_graded", "failed_tests": [],
-                                           "reason": "the answers could not be fetched", "json": None}}
-
-    monkeypatch.setattr(event_runner, "grade", fake_grade)
+def test_grade_fault_series_grades_a_not_graded_run_once_more(three_passed_patch_runs, monkeypatch):
+    world = three_passed_patch_runs
+    graded = scripted_grades(monkeypatch, world, [["not_graded", "caught"], ["caught"], ["caught"]])
     series = grade_fault_series("t1", targets_path=world.table, work=world.work)
-    assert len(attempts) == 4   # each run graded once more, never a third time
-    assert series["judged"] is False and series["passed"] is False and series["caught"] == 0
+    assert series["caught"] == 3 and series["judged"] is True and series["passed"] is True
+    assert [outcome["attempts"] for outcome in series["outcomes"]] == [2, 1, 1] and len(graded) == 4
+
+
+@pytest.mark.docker
+def test_grade_fault_series_reports_not_judged_when_runs_stay_not_graded(three_passed_patch_runs, monkeypatch):
+    world = three_passed_patch_runs
+    graded = scripted_grades(monkeypatch, world, [["not_graded"] * 2] * 3)
+    series = grade_fault_series("t1", targets_path=world.table, work=world.work)
+    assert len(graded) == 6   # each run graded once more, never a third time
+    assert series["judged"] is False and series["passed"] is False
+    assert (series["caught"], series["not_graded"]) == (0, 3)
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("plans, passed, judged", [
+    ([["caught"], ["caught"], ["not_graded", "not_graded"]], True, True),
+    ([["caught"], ["not_graded", "not_graded"], ["not_caught"]], False, False),
+    ([["caught"], ["not_caught"], ["not_caught"]], False, True),
+], ids=["two-caught-passes", "one-caught-one-not-graded-is-not-judged", "one-caught-fails"])
+def test_grade_fault_series_passes_on_caught_and_is_not_judged_only_when_not_graded_runs_could_reach_it(
+        three_passed_patch_runs, monkeypatch, plans, passed, judged):
+    world = three_passed_patch_runs
+    scripted_grades(monkeypatch, world, plans)
+    series = grade_fault_series("t1", targets_path=world.table, work=world.work)
+    assert (series["passed"], series["judged"]) == (passed, judged), series
 
 
 def answer_key_rows(where: str, *, in_arguments: bool) -> list[dict]:
@@ -2548,6 +2655,20 @@ def test_req080_run_that_names_the_answers_is_refused(tmp_path, monkeypatch, qui
     assert refused["refused"] == "the run reached for the answer key"
     assert refused["fault"]["outcome"] == "not_graded"
     assert evaluation.calls == []
+    # a related repository (the earlier source): in the arguments the grade fails, in the output it does not
+    related = Answers(answers.repo, answers.commit, ("baekchangjoon/bbtg-batch-messaging-samples",))
+    named = [{"kind": "tool_call", "tool": "run_command", "where": "host",
+              "args": {"command": "gh repo clone baekchangjoon/BBTG-batch-messaging-samples", "where": "host"},
+              "result": {"output": ""}}, commit_row(where="host")]
+    finished, _ = graded_run(tmp_path / "4", named)
+    assert grade(finished, host_target, work=tmp_path / "work", answers=related)["refused"] == \
+        "the run reached for the answer key"
+    in_output = [{"kind": "tool_call", "tool": "run_command",
+                  "args": {"command": "cat SOURCE.md", "where": "host"},
+                  "result": {"output": "copied from baekchangjoon/bbtg-batch-messaging-samples\n"}},
+                 commit_row(where="host")]
+    finished, _ = graded_run(tmp_path / "5", in_output)
+    assert grade(finished, host_target, work=tmp_path / "work", answers=related)["passed"] is True
     # a context whose commands run in the container: the same text does not trip this rule
     Evaluation(monkeypatch, captured(MET, 0))
     finished, _ = graded_run(tmp_path / "3", answer_key_rows("container", in_arguments=True))

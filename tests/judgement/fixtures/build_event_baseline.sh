@@ -12,7 +12,8 @@
 #   patch-name은 patches/ 아래 파일 이름이다(경로가 아님). 새 뿌리에서 `git apply -p1`로 적은 순서대로 더한다.
 #   실패하면 만들다 만 dest를 지운다.
 #
-# 받는 방법: 기본은 로그인된 gh(`gh repo clone <repo> <임시 폴더>`)다. 비공개 저장소는 로그인이 필요하고 공개
+# 받는 방법: 기본은 로그인된 gh(`gh repo clone <repo> <임시 폴더>`)다. 이 컴퓨터의 git 훅(색인 도구)이 원본 저장소
+# 전체를 읽지 않도록 모든 git 명령에 core.hooksPath=/dev/null을 준다. 비공개 저장소는 로그인이 필요하고 공개
 # 저장소도 같은 명령으로 받는다. 환경 변수 BBTG_BASELINE_CLONE에 실행 파일을 주면 그것을
 # `<실행 파일> <repo> <임시 폴더>`로 불러 대신 받는다(네트워크 없는 테스트가 쓴다).
 set -euo pipefail
@@ -92,17 +93,17 @@ clone_repository() {
   if [ -n "${BBTG_BASELINE_CLONE:-}" ]; then
     "$BBTG_BASELINE_CLONE" "$1" "$2"
   else
-    gh repo clone "$1" "$2" -- -q
+    gh repo clone "$1" "$2" -- -q --config core.hooksPath=/dev/null
   fi
 }
 
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/bbtg-baseline.XXXXXX")"
 clone="$scratch/repo"
 clone_repository "$repo" "$clone"
-git -C "$clone" checkout -q --detach "$commit"
+git -c core.hooksPath=/dev/null -C "$clone" checkout -q --detach "$commit"
 source_folder="$clone"
 if [ "$subdir" != "-" ]; then
-  if [ "$(git -C "$clone" cat-file -t "$commit:$subdir" 2>/dev/null)" != "tree" ]; then
+  if [ "$(git -c core.hooksPath=/dev/null -C "$clone" cat-file -t "$commit:$subdir" 2>/dev/null)" != "tree" ]; then
     echo "the commit $commit has no folder $subdir" >&2
     exit 1
   fi
@@ -122,12 +123,12 @@ rm -rf "$dest/.bbtg" "$dest/.bbtg-eval" "$dest/.codegraph"
 find "$dest" \( -type d \( -iname '*blackbox*' -o -iname '*black-box*' \) -prune -exec rm -rf {} + \) \
   -o \( -type f -name '*.exec' -exec rm -f {} + \)
 
-git -C "$dest" init -q
+git -c core.hooksPath=/dev/null -C "$dest" init -q
 echo ".codegraph/" >> "$dest/.git/info/exclude"
 for patch_name in "$@"; do
-  git -C "$dest" apply -p1 "$here/patches/$patch_name"
+  git -c core.hooksPath=/dev/null -C "$dest" apply -p1 "$here/patches/$patch_name"
 done
-git -C "$dest" add -A
+git -c core.hooksPath=/dev/null -C "$dest" add -A
 origin="${repo}@${commit:0:7}"
 if [ "$subdir" != "-" ]; then
   origin="$origin:$subdir"
@@ -136,5 +137,5 @@ message="baseline: $origin"
 if [ $# -gt 0 ]; then
   message="$message with $*"
 fi
-git -C "$dest" -c user.name=bbtg -c user.email=bbtg@localhost commit -q -m "$message"
-echo "baseline ready: $dest ($(git -C "$dest" rev-parse --short HEAD))"
+git -c core.hooksPath=/dev/null -C "$dest" -c user.name=bbtg -c user.email=bbtg@localhost commit -q -m "$message"
+echo "baseline ready: $dest ($(git -c core.hooksPath=/dev/null -C "$dest" rev-parse --short HEAD))"
