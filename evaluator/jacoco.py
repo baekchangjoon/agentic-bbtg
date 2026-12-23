@@ -43,9 +43,10 @@ MAX_COUNTS_BYTES = 1024 * 1024
 """The most of a counts file that is read (about 10 bytes per file, at most MAX_FILES_INSPECTED files)."""
 MAX_CSV_DIGITS = 12
 JAR_OR_JAVA_MISSING = 90
+OUTPUT_TOO_LARGE = 93
 NUMBER = re.compile(rf"[0-9]{{1,{MAX_CSV_DIGITS}}}")
 PASSED_ENVIRONMENT = ("PATH", "JAVA_HOME", "HOME", "LANG", "LC_ALL")
-# Usage: bash -c SCRIPT bash <coverage folder> <output folder> <class folder count> <class folder>...
+# Usage: bash -c SCRIPT bash <jar> <coverage folder> <output folder> <raw parent> <class folder count> <class folder>...
 #        <exec file name>... -- <job> -- <job> -- ...
 # A job is a list of positions in the exec file list. Exit 90: the JAR or `java` is missing.
 # One `execinfo` call reads every file; its raw text goes to a scratch file inside the script and an awk
@@ -53,14 +54,16 @@ PASSED_ENVIRONMENT = ("PATH", "JAVA_HOME", "HOME", "LANG", "LC_ALL")
 # section; a section starts at a `CLASS ID` header line). info-all.ok is 1 when the call exited 0 and
 # printed exactly one section per file. Otherwise each file gets its own call (info-<position>.{rc,counts})
 # to find the unreadable ones. report-<job>.{csv,log,rc} per job that has at least one readable file.
-# `ulimit -f 524288` (512 MiB, in 1 KiB blocks) bounds the raw text: about 5.7 million class lines, far
-# more than 5000 files normally print, and a runaway output still cannot fill the disk.
+# The raw text goes to a folder under <raw parent> (an argument: Python's own scratch folder, or the
+# container's /tmp), which is removed with it on every path. `ulimit -S -f 524288` (512 MiB, in 1 KiB
+# blocks) applies only around the `execinfo` calls: about 5.7 million class lines, far more than 5000
+# files normally print, and a runaway output still cannot fill the disk. Everything else is held to
+# 32 MiB per file (`ulimit -S -f 32768`) and to 256 MiB in all in the output folder (exit 93).
 SCRIPT = r'''
-jar=/opt/jacoco/jacococli.jar
-coverage_folder=$1; output_folder=$2; class_count=$3; shift 3
+jar=$1; coverage_folder=$2; output_folder=$3; raw_parent=$4; class_count=$5; shift 5
 { [ -f "$jar" ] && command -v java >/dev/null 2>&1; } || exit 90
-ulimit -f 524288
-scratch=$(mktemp -d) || exit 92
+ulimit -S -f 32768
+scratch=$(mktemp -d "$raw_parent/raw.XXXXXX") || exit 92
 trap 'rm -rf "$scratch"' EXIT
 count_sections() {
   awk '/^CLASS ID / { sections++; next }
@@ -76,7 +79,7 @@ readable=()
 if [ "${#names[@]}" -gt 0 ]; then
   paths=()
   for name in "${names[@]}"; do paths+=("./$name"); done
-  java -jar "$jar" execinfo "${paths[@]}" >"$scratch/all.txt" 2>"$output_folder/info-all.err"
+  ( ulimit -S -f 524288; exec java -jar "$jar" execinfo "${paths[@]}" ) >"$scratch/all.txt" 2>"$scratch/all.err"
   status=$?
   count_sections "$scratch/all.txt" >"$output_folder/info-all.counts"
   read -r _ sections <"$output_folder/info-all.counts"
@@ -88,7 +91,7 @@ if [ "${#names[@]}" -gt 0 ]; then
     echo 0 >"$output_folder/info-all.ok"
     position=0
     for name in "${names[@]}"; do
-      java -jar "$jar" execinfo "./$name" >"$scratch/one.txt" 2>"$output_folder/info-$position.err"
+      ( ulimit -S -f 524288; exec java -jar "$jar" execinfo "./$name" ) >"$scratch/one.txt" 2>"$scratch/one.err"
       status=$?
       echo "$status" >"$output_folder/info-$position.rc"
       count_sections "$scratch/one.txt" >"$output_folder/info-$position.counts"
@@ -111,6 +114,7 @@ while [ "$#" -gt 0 ]; do
     java -jar "$jar" report "${members[@]}" "${classes[@]}" --csv "$output_folder/report-$job.csv" \
       >"$output_folder/report-$job.log" 2>&1
     echo "$?" >"$output_folder/report-$job.rc"
+    [ "$(du -sk "$output_folder" | cut -f1)" -le 262144 ] || exit 93
   fi
   job=$((job + 1))
 done
@@ -178,15 +182,18 @@ class Jacoco:
         `coverage_folder` and `classes` are absolute and exist. A job whose files JaCoCo could not read
         is not run. Raises ToolError when the tool cannot run or its output cannot be understood.
         """
-        scratch = Path(tempfile.mkdtemp(prefix="bbtg-eval-jacoco-"))
+        scratch = Path(tempfile.mkdtemp(prefix="bbtg-eval-jacoco-")).resolve()
         try:
-            output_folder = scratch.resolve()
-            if output_folder.is_relative_to(self.root):
-                raise ToolError(f"JaCoCo의 결과를 둘 임시 폴더가 평가할 폴더 안이다: {output_folder}")
-            arguments = [str(len(classes))]
+            if scratch.is_relative_to(self.root):
+                raise ToolError(f"JaCoCo의 결과를 둘 임시 폴더가 평가할 폴더 안이다: {scratch}")
+            output_folder = scratch / "out"
+            raw_folder = scratch / "raw"
+            output_folder.mkdir()
+            raw_folder.mkdir()
             timeout = JACOCO_BUDGET_S
             if self.image is None:
-                arguments = [str(coverage_folder), str(output_folder), *arguments, *map(str, classes)]
+                arguments = [JACOCO_JAR, str(coverage_folder), str(output_folder), str(raw_folder),
+                             str(len(classes)), *map(str, classes)]
                 self._run_directly(arguments, exec_names, jobs, timeout)
             else:
                 self._run_in_container(coverage_folder, output_folder, classes, exec_names, jobs, timeout)
@@ -215,7 +222,8 @@ class Jacoco:
                                        + (",readonly" if readonly else ""))]
         argv = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--label", label,
                 "--name", f"bbtg-eval-jacoco-{identifier}", "--user", f"{os.getuid()}:{os.getgid()}",
-                *mount_args, self.image, "bash", "-c", SCRIPT, "bash", "/cov", "/out", str(len(classes)),
+                *mount_args, self.image, "bash", "-c", SCRIPT, "bash", JACOCO_JAR, "/cov", "/out", "/tmp",
+                str(len(classes)),
                 *(f"/classes/{number}" for number in range(len(classes))), *exec_names, *_job_arguments(jobs)]
         try:
             completed = _run_process(argv, None, timeout)
@@ -242,6 +250,8 @@ def _job_arguments(jobs: list[list[int]]) -> list[str]:
 def _require_script_success(status: int, stderr: str) -> None:
     if status == JAR_OR_JAVA_MISSING:
         raise ToolError(f"JaCoCo의 도구를 부를 수 없다: {JACOCO_JAR}나 java가 없다")
+    if status == OUTPUT_TOO_LARGE:
+        raise ToolError("JaCoCo가 결과 폴더에 256MiB보다 많이 썼다")
     if status != 0:
         raise ToolError(f"JaCoCo의 도구를 부르는 스크립트가 종료 코드 {status}로 끝났다: {' '.join(stderr.split())[:300]}")
 

@@ -34,6 +34,7 @@ MAX_FILES_INSPECTED = 5000
 """Files given to JaCoCo in one evaluation; more than this and the evaluation is not evaluated."""
 MAX_CASE_REPORTS = 500
 """Per-test line coverage is computed for this many tests; for the others the number is null (see `note`)."""
+MAX_LINK_HOPS = 40
 MAX_SHOWN = 5
 EXEC_SUFFIX = ".exec"
 INVOCATION_FILE = re.compile(r"(?s)(.+)\[[0-9]+\]\.exec")
@@ -245,30 +246,53 @@ def _verified_classes(root: Path, arguments: list[Path]) -> tuple[list[Path], li
 
 
 def _real_folder(root: Path, absolute: Path) -> Path:
-    """The real folder `absolute` names, walking it component by component (`root` is resolved).
+    """The real folder `absolute` names, walked one component at a time with `lstat`; `root` is resolved.
 
-    A link on the way is followed only while the walk is still outside the working folder (an alias of
-    the folder, or of a folder around it) and never as the last part; once inside, a link anywhere is
-    refused: the command may have planted it. The command may also have created, replaced or removed
-    the folder the caller named.
+    A link is read one level (`os.readlink`) and its target spliced in front of what is left of the path,
+    so every component it leads through is looked at too. A link is followed only while the walk is still
+    outside the working folder and never as the very last component (nor after MAX_LINK_HOPS). Once the
+    walk is inside the working folder a link anywhere is refused: the command may have planted it. The
+    command may also have created, replaced or removed what the caller named.
     """
+    real_root = Path(os.path.realpath(root))
     current = Path(absolute.anchor)
+    pending = list(absolute.parts[1:])
     inside = False
-    last = len(absolute.parts) - 1
-    for index, part in enumerate(absolute.parts[1:], start=1):
+    hops = 0
+    while pending:
+        part = pending.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            current = current.parent
+            inside = inside or current.is_relative_to(real_root)
+            continue
         candidate = current / part
         try:
             status = os.lstat(candidate)
         except OSError as error:
             raise ToolError(f"클래스 폴더를 읽을 수 없다(실행 명령이 만들지 않았나?): {error.strerror}") from error
         if stat.S_ISLNK(status.st_mode):
-            if inside or index == last:
+            if inside or not pending:
                 raise ToolError(f"링크라서 쓰지 않는다: {_display(candidate, root)}")
-            candidate = Path(os.path.realpath(candidate))
-        elif not stat.S_ISDIR(status.st_mode):
+            hops += 1
+            if hops > MAX_LINK_HOPS:
+                raise ToolError(f"링크를 {MAX_LINK_HOPS}번 넘게 따라가야 해서 쓰지 않는다: {_display(candidate, root)}")
+            try:
+                target = Path(os.readlink(candidate))
+            except OSError as error:
+                raise ToolError(f"링크를 읽을 수 없다: {_display(candidate, root)}: {error.strerror}") from error
+            if target.is_absolute():
+                current = Path(target.anchor)
+                inside = False
+                pending = list(target.parts[1:]) + pending
+            else:
+                pending = list(target.parts) + pending
+            continue
+        if not stat.S_ISDIR(status.st_mode):
             raise ToolError(f"폴더가 아니다: {_display(candidate, root)}")
         current = candidate
-        inside = inside or current.is_relative_to(root)
+        inside = inside or current.is_relative_to(real_root)
     return current
 
 

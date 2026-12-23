@@ -729,3 +729,139 @@ def test_req091_classes_folder_never_created_is_not_evaluated(tmp_path):
     assert result.code == 2, result.stdout
     assert any("target/classes" in problem for problem in result.data["problems"])
     assert result.data["coverage"]["line_pct"] is None
+
+
+# ----- fix round 3 -----
+
+@pytest.fixture
+def walk(tmp_path):
+    """A working folder `repo`, a real classes folder outside it, and a function checking one `--classes` path."""
+    top = tmp_path.resolve()
+    (top / "repo" / "build" / "classes").mkdir(parents=True)
+    (top / "out" / "real" / "classes").mkdir(parents=True)
+    (top / "elsewhere" / "classes").mkdir(parents=True)
+
+    def verify(argument: str | Path):
+        return coverage._verified_classes(top / "repo", [Path(argument)])
+
+    return top, verify
+
+
+def test_a_classes_path_inside_the_working_folder_is_accepted(walk):
+    top, verify = walk
+    assert verify("build/classes") == ([top / "repo" / "build" / "classes"], [])
+
+
+def test_a_link_to_the_working_folder_whose_target_was_replaced_is_refused(walk):
+    top, verify = walk
+    (top / "alias_build").symlink_to(top / "repo" / "build")
+    assert verify(top / "alias_build" / "classes")[1] == []
+    shutil.rmtree(top / "repo" / "build")
+    (top / "repo" / "build").symlink_to(top / "elsewhere")  # what the test command did
+    folders, problems = verify(top / "alias_build" / "classes")
+    assert folders == []
+    assert problems and "build" in problems[0]
+
+
+def test_an_alias_of_the_working_folder_with_a_planted_link_is_refused(walk):
+    top, verify = walk
+    (top / "alias").symlink_to(top / "repo")
+    shutil.rmtree(top / "repo" / "build")
+    (top / "repo" / "build").symlink_to(top / "elsewhere")
+    assert verify(top / "alias" / "build" / "classes")[0] == []
+
+
+def test_links_that_stay_outside_the_working_folder_are_followed(walk):
+    top, verify = walk
+    (top / "linkdir").symlink_to(top / "out" / "real")
+    (top / "rel").symlink_to(Path("out") / "real")
+    expected = ([top / "out" / "real" / "classes"], [])
+    assert verify(top / "linkdir" / "classes") == expected  # an absolute target
+    assert verify(top / "rel" / "classes") == expected  # a relative target
+    (top / "out" / "up").symlink_to(Path("..") / "out" / "real")
+    assert verify(top / "out" / "up" / "classes") == expected  # a target with `..`
+
+
+def test_a_link_as_the_last_component_is_refused(walk):
+    top, verify = walk
+    (top / "out" / "last").symlink_to(top / "out" / "real" / "classes")
+    assert verify(top / "out" / "last")[0] == []
+
+
+def test_a_link_loop_is_refused_without_hanging(walk):
+    top, verify = walk
+    (top / "a").symlink_to(top / "b")
+    (top / "b").symlink_to(top / "a")
+    started = time.monotonic()
+    folders, problems = verify(top / "a" / "classes")
+    assert folders == [] and problems
+    assert time.monotonic() - started < 5
+
+
+@pytest.mark.docker
+def test_req091_classes_link_to_a_replaced_folder_is_refused_through_the_cli(tmp_path):
+    repo = repo_with(tmp_path)
+    top = tmp_path.resolve()
+    shutil.copytree(CLASSES, repo / "build" / "classes")
+    (top / "alias_build").symlink_to(repo.resolve() / "build")
+    elsewhere = top / "elsewhere"
+    shutil.copytree(CLASSES, elsewhere / "classes")
+    swap = f'rm -rf build && ln -s "{elsewhere}" build'
+    result = evaluate(repo, tmp_path, {"runs": [run(BOTH, shell=swap)]},
+                      "--classes", str(top / "alias_build" / "classes"))
+    assert result.code == 2, result.stdout
+    assert any("build" in problem and "링크" in problem for problem in result.data["problems"])
+    assert result.data["coverage"]["line_pct"] is None
+
+
+# ----- the direct branch (inside the sandbox image) -----
+
+def fake_java(directory: Path, body: str) -> None:
+    directory.mkdir(exist_ok=True)
+    program = directory / "java"
+    program.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+    program.chmod(0o755)
+
+
+@pytest.fixture
+def direct_tool(tmp_path, monkeypatch):
+    """A `Jacoco` on its direct path with a stand-in `java` and JAR; `body` is what the stand-in does."""
+    jar = tmp_path / "jacococli.jar"
+    jar.write_bytes(b"")
+    monkeypatch.setattr(jacoco, "JACOCO_JAR", str(jar))
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+
+    def make(body: str):
+        fake_java(tmp_path / "bin", body)
+        return jacoco.Jacoco(None, tmp_path / "root")
+
+    return make
+
+
+def tool_temp_entries() -> set[str]:
+    import tempfile
+    return {name for name in os.listdir(tempfile.gettempdir()) if name.startswith(("bbtg-eval-jacoco-", "tmp."))}
+
+
+def test_a_killed_direct_call_leaves_no_scratch_folder(direct_tool, monkeypatch):
+    tool = direct_tool("sleep 30\n")
+    monkeypatch.setattr(jacoco, "JACOCO_BUDGET_S", 1)
+    before = tool_temp_entries()
+    with pytest.raises(ToolError, match="예산"):
+        tool.inspect(FIXTURE, [ONE_EXEC], [], [])
+    assert tool_temp_entries() - before == set()
+
+
+EXECINFO_ONE_SECTION = 'if [ "$3" = execinfo ] || [ "$2" = execinfo ]; then echo "CLASS ID         HITS/PROBES   CLASS NAME"; exit 0; fi\n'
+
+
+def test_a_report_file_beyond_the_output_limit_is_an_error(direct_tool):
+    tool = direct_tool(EXECINFO_ONE_SECTION + 'for last; do :; done; head -c 40000000 /dev/zero >"$last"\n')
+    with pytest.raises(ToolError, match="종료 코드"):
+        tool.inspect(FIXTURE, [ONE_EXEC], [[0]], [CLASSES])
+
+
+def test_what_the_script_leaves_in_the_output_folder_is_bounded_in_total(direct_tool):
+    tool = direct_tool(EXECINFO_ONE_SECTION + 'for last; do :; done; head -c 30000000 /dev/zero >"$last"\n')
+    with pytest.raises(ToolError, match="256MiB"):
+        tool.inspect(FIXTURE, [ONE_EXEC], [[0]] * 10, [CLASSES])
