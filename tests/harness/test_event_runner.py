@@ -177,11 +177,14 @@ def remove_folder(path: Path) -> None:
 
 @pytest.fixture(autouse=True)
 def _container_files_are_given_back(request):
-    """After a Docker test, everything in its temporary folder belongs to the user (on Linux, files a root container
-    wrote and nobody gave back would keep the user from removing the folder)."""
+    """After a test, everything in its temporary folder belongs to the user (on Linux, files a root container
+    wrote and nobody gave back would keep the user from removing the folder). The answer about rootless Docker is
+    cached per process: each test starts and ends without it, so a faked answer does not leak."""
+    event_runner._remapped_docker.cache_clear()
     yield
+    event_runner._remapped_docker.cache_clear()
     tmp_path = request.node.funcargs.get("tmp_path")
-    if request.node.get_closest_marker("docker") and tmp_path is not None and tmp_path.exists():
+    if tmp_path is not None and tmp_path.exists():
         assert foreign_files(tmp_path) == [], "files written by a container were not given back"
 
 
@@ -1530,7 +1533,8 @@ def test_the_agent_runs_cache_copy_is_given_back_before_it_is_removed_and_a_fail
     copy = tmp_path / "copies/t1-abc/m2"
     copy.mkdir(parents=True)
     assert event_runner.remove_cache_copy(copy) is None and not copy.parent.exists()
-    [(argv, kwargs)] = [item for item in recorded if "chown" in item[0]]
+    [(argv, kwargs)] = [item for item in recorded if item[0][:2] == ["docker", "run"]]
+    assert 'chown -R -h "$1" /c && chmod -R u+rwX /c' in argv and argv[-1] == f"{os.getuid()}:{os.getgid()}"
     assert argv[:3] == ["docker", "run", "--rm"] and "--network" in argv and argv[argv.index("--user") + 1] == "0"
     assert f"{copy.parent.resolve()}:/c" in argv and "--name" in argv and kwargs.get("timeout")
     assert any(item[0][:3] == ["docker", "rm", "-f"] for item in recorded)   # named container removed in a finally
@@ -1538,6 +1542,7 @@ def test_the_agent_runs_cache_copy_is_given_back_before_it_is_removed_and_a_fail
     assert "could not be removed" in event_runner.remove_cache_copy(copy)
 
 
+@pytest.mark.docker
 def test_a_cache_copy_that_cannot_be_removed_is_a_warning_of_the_run_that_does_not_fail_it(world, monkeypatch,
                                                                                          quiet_docker):
     monkeypatch.setattr(event_runner, "remove_cache_copy", lambda copy: "the cache copy could not be removed")
@@ -1629,7 +1634,9 @@ def test_after_a_run_every_file_of_its_folder_belongs_to_the_user_and_a_second_r
     """On Linux the sandbox runs as root, so what the agent's commit writes into .git belongs to root on the host."""
     first = run_event_once("t1", 1, runtime=FakeRuntime([committing()]), **world.options)
     folder = run_folder_of(world)
-    assert first.commit and first.problems == [] and first.warnings == []   # the give back ran and worked
+    assert first.commit and first.problems == [] and first.warnings == []
+    # on Linux the root sandbox left root-owned files, so this shows the give back ran and worked; on macOS (Docker
+    # Desktop) the files already belong to the user, nothing is given back, and this shows only that nothing failed
     assert (folder / "repo/.git/COMMIT_EDITMSG").exists()
     assert foreign_files(folder) == []
     (folder / "repo/.git/objects/left-by-the-first-run").write_text("x")
@@ -1713,6 +1720,7 @@ def test_a_folder_a_plain_removal_cannot_clear_is_given_back_and_then_removed(tm
     assert event_runner._clear_folder(plain) is None and given == [folder]    # a plain removal works: no give back
 
 
+@pytest.mark.docker
 @pytest.mark.parametrize("which", ["run folder", "baseline cache"])
 def test_a_folder_that_cannot_be_cleared_before_a_run_is_a_failed_run_naming_it(world, monkeypatch, quiet_docker,
                                                                                 which):
@@ -1722,10 +1730,11 @@ def test_a_folder_that_cannot_be_cleared_before_a_run_is_a_failed_run_naming_it(
         run_event_once("t1", 1, runtime=FakeRuntime([doing_nothing]), **world.options)
         folder = run_folder_of(world)
     inner = locked_folder(folder)
-    monkeypatch.setattr(event_runner, "_give_back", lambda path, image: f"the owner of {path} could not be given back")
     runtime = FakeRuntime([doing_nothing])
     try:
-        result = run_event_once("t1", 1, runtime=runtime, **world.options)
+        with monkeypatch.context() as patch:   # the real give back again for the committing run below
+            patch.setattr(event_runner, "_give_back", lambda path, image: f"the owner of {path} could not be given back")
+            result = run_event_once("t1", 1, runtime=runtime, **world.options)
     finally:
         inner.chmod(0o700)
     assert result.status == "ran" and result.workdir is None and runtime.specs == []
@@ -1867,7 +1876,8 @@ def test_with_rootless_or_remapped_docker_nothing_is_given_back_and_a_warning_sa
     assert "rootless or with userns-remap" in event_runner._give_back(tmp_path, IMAGE)
     result = event_runner._run_in_container(tmp_path, None, ["true"])
     assert any("rootless or with userns-remap" in warning for warning in result.warnings)
-    assert not any("chown" in argv for argv in recorded)
+    assert not any("chown" in part for argv in recorded for part in argv)
+    assert sum(1 for argv in recorded if argv[:2] == ["docker", "info"]) == 1   # asked once per process
 
 
 def test_a_lock_file_that_cannot_be_removed_keeps_the_leftovers_and_adds_a_warning(tmp_path, monkeypatch):
@@ -1888,3 +1898,126 @@ def test_a_lock_file_that_cannot_be_removed_keeps_the_leftovers_and_adds_a_warni
     again = HostLock(tmp_path)
     assert again.acquire() is None   # the handle was closed all the same
     again.release()
+
+
+# --- fix round 5 -----------------------------------------------------------------------------------------------
+
+@pytest.mark.docker
+def test_the_real_give_back_also_makes_folders_without_write_or_any_permission_removable(tmp_path):
+    folder = tmp_path / "event/t1/01"
+    locked_folder(folder)
+    closed = folder / "repo/target/closed"
+    closed.mkdir(parents=True)
+    (closed / "file").write_text("x")
+    closed.chmod(0o000)
+    assert event_runner._give_back(folder, IMAGE) is None
+    shutil.rmtree(folder)
+    assert not folder.exists()
+
+
+@pytest.mark.docker
+def test_an_interrupt_during_the_checkouts_give_back_still_removes_the_cache_copy(tmp_path, monkeypatch):
+    finished, _ = graded_run(tmp_path, [commit_row()])
+    work = tmp_path / "work"
+    (work / "cache/deps/t1/m2").mkdir(parents=True)
+    locked = []
+
+    def writing(argv):   # the evaluation leaves files the host user cannot remove
+        [checkout] = list((work / "grade").iterdir())
+        locked.append(locked_folder(checkout))
+        return captured(MET, 0)
+
+    Evaluation(monkeypatch, writing)
+    removed = []
+    real_remove = event_runner._remove_tree
+    monkeypatch.setattr(event_runner, "_remove_tree", lambda path: removed.append(Path(path)) or real_remove(path))
+
+    def interrupted(path, image):
+        if "grade" in Path(path).parts:
+            raise KeyboardInterrupt
+        return None
+
+    monkeypatch.setattr(event_runner, "_give_back", interrupted)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            grade(finished, TARGET, work=work)
+        assert list((work / "cache/copies").iterdir()) == []
+        [checkout_folder] = list((work / "grade").iterdir())
+        assert removed.count(checkout_folder) == 2   # the removal after the interrupted give back ran as well
+    finally:
+        for inner in locked:
+            inner.chmod(0o700)
+
+
+def test_the_give_back_warnings_of_a_run_that_raised_and_left_something_reach_the_result(world, monkeypatch):
+    snapshots = [empty_snapshot(), {**empty_snapshot(), "containers": {"abc123abc123abc": "orphan"}}]
+    monkeypatch.setattr(event_runner, "docker_snapshot", lambda: snapshots.pop(0))
+    monkeypatch.setattr(event_runner, "_foreign_files_in", lambda folder: True)
+    monkeypatch.setattr(event_runner, "_give_back", lambda folder, image: "the owner could not be given back")
+
+    def raising(ctx, runtime):
+        raise RuntimeError("the harness failed")
+
+    monkeypatch.setattr(event_runner, "run", raising)
+    result = run_event_once("h1", 1, runtime=FakeRuntime([doing_nothing]), **world.options)
+    assert result.leftovers and "the owner could not be given back" in result.warnings
+
+
+def test_a_host_grade_that_raises_prints_the_lock_warning_first(tmp_path, monkeypatch, capsys):
+    finished, _ = graded_run(tmp_path, [commit_row(where="host")])
+    monkeypatch.setattr(event_runner, "fresh_checkout", lambda workdir, commit, dest: None)
+    monkeypatch.setattr(event_runner, "_changed_files", lambda workdir, base, head: [])
+    monkeypatch.setattr(event_runner, "_container_git", lambda workdir, *args: finished.commit + "\n")
+    monkeypatch.setattr(event_runner, "guarded", lambda target, work, body: event_runner.Guarded(
+        error=KeyError("unexpected"), warnings=["the host lock file could not be removed"]))
+    with pytest.raises(KeyError):
+        grade(finished, HOST_TARGET, work=tmp_path / "work")
+    assert "the host lock file could not be removed" in capsys.readouterr().err
+
+
+def deep_tree(top: Path, depth: int) -> None:
+    """A chain of `depth` folders under `top`, built one level at a time (no path is longer than a name)."""
+    here = os.getcwd()
+    top.mkdir()
+    os.chdir(top)
+    try:
+        for _ in range(depth):
+            os.mkdir("d")
+            os.chdir("d")
+    finally:
+        os.chdir(here)
+
+
+def remove_deep_tree(top: Path) -> None:
+    here = os.getcwd()
+    os.chdir(top)
+    try:
+        levels = 0
+        while os.path.isdir("d"):
+            os.chdir("d")
+            levels += 1
+        for _ in range(levels):
+            os.chdir("..")
+            os.rmdir("d")
+    finally:
+        os.chdir(here)
+    top.rmdir()
+
+
+def test_a_tree_too_deep_for_the_recursion_limit_is_a_removal_warning_not_a_crash(tmp_path, monkeypatch):
+    top = tmp_path / "deep"
+    deep_tree(top, sys.getrecursionlimit() + 100)
+    try:
+        warning = event_runner._remove_tree(top)
+        assert (warning is None and not top.exists()) or (warning and str(top) in warning)
+    finally:
+        if top.exists():
+            remove_deep_tree(top)
+
+    def too_deep(path, ignore_errors=False):   # deterministic on every Python version
+        raise RecursionError("maximum recursion depth exceeded")
+
+    (tmp_path / "plain").mkdir()
+    monkeypatch.setattr(shutil, "rmtree", too_deep)
+    warning = event_runner._remove_tree(tmp_path / "plain")
+    assert warning and str(tmp_path / "plain") in warning and "too deep" in warning
