@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -338,6 +339,23 @@ def test_new_java_in_a_nested_repository_is_not_evaluated(tmp_path, structure_of
     assert result.code == 2, result.stdout
     assert "src/test/java/n" in result.stdout
     assert "--files" in result.stdout
+    assert "Traceback" not in result.stdout + result.stderr
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every folder")
+def test_an_unreadable_folder_in_a_nested_repository_is_not_evaluated_not_skipped(tmp_path, structure_off, monkeypatch):
+    in_the_sandbox(monkeypatch)
+    repo = modified_repo(tmp_path)
+    init_repo(repo / "src/test/java/n")
+    hidden = repo / "src/test/java/n/hidden"
+    hidden.mkdir()
+    hidden.chmod(0)
+    try:
+        result = run_eval(repo, "format", "--base", "HEAD", "--rules", str(structure_off))
+    finally:
+        hidden.chmod(0o755)
+    assert result.code == 2, result.stdout
+    assert "src/test/java/n" in result.stdout
     assert "Traceback" not in result.stdout + result.stderr
 
 

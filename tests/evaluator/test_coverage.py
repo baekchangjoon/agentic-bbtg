@@ -771,6 +771,16 @@ def test_an_alias_of_the_working_folder_with_a_planted_link_is_refused(walk):
     assert verify(top / "alias" / "build" / "classes")[0] == []
 
 
+def test_a_differently_spelled_name_of_the_working_folder_with_a_planted_link_is_refused(walk):
+    top, verify = walk
+    if not (top / "REPO").exists():
+        pytest.skip("the file system tells letter cases apart")
+    shutil.rmtree(top / "repo" / "build")
+    (top / "repo" / "build").symlink_to(top / "elsewhere")
+    folders, problems = verify(top / "REPO" / "build" / "classes")
+    assert folders == [] and problems and "build" in problems[0]
+
+
 def test_links_that_stay_outside_the_working_folder_are_followed(walk):
     top, verify = walk
     (top / "linkdir").symlink_to(top / "out" / "real")
@@ -862,6 +872,49 @@ def test_a_report_file_beyond_the_output_limit_is_an_error(direct_tool):
 
 
 def test_what_the_script_leaves_in_the_output_folder_is_bounded_in_total(direct_tool):
-    tool = direct_tool(EXECINFO_ONE_SECTION + 'for last; do :; done; head -c 30000000 /dev/zero >"$last"\n')
+    tool = direct_tool(EXECINFO_ONE_SECTION + "head -c 30000000 /dev/zero\n")  # into each report's log
     with pytest.raises(ToolError, match="256MiB"):
         tool.inspect(FIXTURE, [ONE_EXEC], [[0]] * 10, [CLASSES])
+
+
+CSV_HEADER = ("GROUP,PACKAGE,CLASS,INSTRUCTION_MISSED,INSTRUCTION_COVERED,BRANCH_MISSED,BRANCH_COVERED,"
+              "LINE_MISSED,LINE_COVERED,COMPLEXITY_MISSED,COMPLEXITY_COVERED,METHOD_MISSED,METHOD_COVERED")
+
+
+def writing_csv(rows: str) -> str:
+    return EXECINFO_ONE_SECTION + f'for last; do :; done; {{ echo "{CSV_HEADER}"; {rows}; }} >"$last"\n'
+
+
+def test_many_large_reports_do_not_hit_the_total_limit_because_only_sums_stay(direct_tool):
+    tool = direct_tool(writing_csv("yes 'g,p,C,0,0,0,0,1,2,0,0,0,0' | head -n 1000000"))
+    inspection = tool.inspect(FIXTURE, [ONE_EXEC], [[0]] * 10, [CLASSES])  # ten CSVs of 28 MB each
+    assert inspection.lines == [jacoco.LineCounts(covered=2_000_000, missed=1_000_000)] * 10
+
+
+def test_line_sums_are_taken_from_the_columns_counted_from_the_right(direct_tool):
+    tool = direct_tool(writing_csv("echo 'g,p,\"A,B\",0,0,0,0,3,4,0,0,0,0'; echo 'g,p,D,0,0,0,0,5,6,0,0,0,0'"))
+    assert tool.inspect(FIXTURE, [ONE_EXEC], [[0]], [CLASSES]).lines == [jacoco.LineCounts(covered=10, missed=8)]
+
+
+@pytest.mark.parametrize("row, message", [("echo 'g,p,C,0,0,0,0,x,2,0,0,0,0'", "숫자가 아니거나"),
+                                          ("echo 'g,p,C,0,0,0,0,1,2'", "숫자가 아니거나"),
+                                          ("echo 'g,p,C,0,0,0,0,1234567890123,2,0,0,0,0'", "숫자가 아니거나")])
+def test_a_malformed_csv_row_is_an_error(direct_tool, row, message):
+    tool = direct_tool(writing_csv(row))
+    with pytest.raises(ToolError, match=message):
+        tool.inspect(FIXTURE, [ONE_EXEC], [[0]], [CLASSES])
+
+
+def test_a_csv_without_the_line_columns_is_an_error(direct_tool):
+    tool = direct_tool(EXECINFO_ONE_SECTION + 'for last; do :; done; echo "GROUP,PACKAGE,CLASS" >"$last"\n')
+    with pytest.raises(ToolError, match="LINE_COVERED"):
+        tool.inspect(FIXTURE, [ONE_EXEC], [[0]], [CLASSES])
+
+
+def test_a_failing_du_is_reported_as_such_not_as_too_much_output(direct_tool, tmp_path):
+    tool = direct_tool(writing_csv("echo 'g,p,C,0,0,0,0,1,2,0,0,0,0'"))
+    fake_du = tmp_path / "bin" / "du"
+    fake_du.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    fake_du.chmod(0o755)
+    with pytest.raises(ToolError, match="크기를 알 수 없다"):
+        tool.inspect(FIXTURE, [ONE_EXEC], [[0]], [CLASSES])

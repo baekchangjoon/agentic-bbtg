@@ -170,7 +170,10 @@ def _refuse_java_in_nested_repository(root: Path, path: str) -> None:
         raise SelectionError(f"작업 폴더 안의 폴더가 아니라 평가하지 않는다: {path}")
     if not os.path.lexists(directory / ".git"):
         return
-    for _folder, subfolders, names in os.walk(directory, followlinks=False):
+    def unreadable(error: OSError) -> None:
+        raise SelectionError(f"안쪽 git 저장소의 폴더를 읽을 수 없어 평가하지 않는다: {path.rstrip('/')}: {error.strerror}")
+
+    for _folder, subfolders, names in os.walk(directory, followlinks=False, onerror=unreadable):
         subfolders[:] = [name for name in subfolders if name != ".git"]
         if any(name.endswith(".java") for name in names):
             raise SelectionError(f"안쪽 git 저장소의 파일은 --base로 고를 수 없다: {path.rstrip('/')}. "

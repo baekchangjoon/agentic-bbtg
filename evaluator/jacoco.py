@@ -8,12 +8,11 @@ fails or prints an unexpected number of sections) and then one `report` per job,
 text is fixed; folders, file names and job members reach it only as arguments. What JaCoCo prints is
 data derived from repository-controlled files. The `execinfo` text never leaves the script: a fixed awk
 program reduces it to a count of class lines per file, and only those counts and the CSV of `report`
-are read, with size limits and validation, before any number is used.
+are read, with size limits and validation, before any number is used. The CSV of `report` stays in the
+script's scratch folder too: a second fixed awk program reduces it to its LINE_MISSED and LINE_COVERED sums.
 """
 from __future__ import annotations
 
-import csv
-import io
 import math
 import os
 import re
@@ -44,6 +43,7 @@ MAX_COUNTS_BYTES = 1024 * 1024
 MAX_CSV_DIGITS = 12
 JAR_OR_JAVA_MISSING = 90
 OUTPUT_TOO_LARGE = 93
+SIZE_UNKNOWN = 94
 NUMBER = re.compile(rf"[0-9]{{1,{MAX_CSV_DIGITS}}}")
 PASSED_ENVIRONMENT = ("PATH", "JAVA_HOME", "HOME", "LANG", "LC_ALL")
 # Usage: bash -c SCRIPT bash <jar> <coverage folder> <output folder> <raw parent> <class folder count> <class folder>...
@@ -53,12 +53,16 @@ PASSED_ENVIRONMENT = ("PATH", "JAVA_HOME", "HOME", "LANG", "LC_ALL")
 # program with a fixed text turns it into info-all.counts ("sections <n>", then "<index> <class lines>" per
 # section; a section starts at a `CLASS ID` header line). info-all.ok is 1 when the call exited 0 and
 # printed exactly one section per file. Otherwise each file gets its own call (info-<position>.{rc,counts})
-# to find the unreadable ones. report-<job>.{csv,log,rc} per job that has at least one readable file.
+# to find the unreadable ones. report-<job>.{counts,log,rc} per job that has at least one readable file;
+# the CSV of `report` stays in the scratch folder and report-<job>.counts holds one line, `lines <missed>
+# <covered>` (sums of the LINE_MISSED and LINE_COVERED columns found in the header), or `malformed header`
+# or `malformed row`.
 # The raw text goes to a folder under <raw parent> (an argument: Python's own scratch folder, or the
 # container's /tmp), which is removed with it on every path. `ulimit -S -f 524288` (512 MiB, in 1 KiB
 # blocks) applies only around the `execinfo` calls: about 5.7 million class lines, far more than 5000
 # files normally print, and a runaway output still cannot fill the disk. Everything else is held to
-# 32 MiB per file (`ulimit -S -f 32768`) and to 256 MiB in all in the output folder (exit 93).
+# 32 MiB per file (`ulimit -S -f 32768`) and to 256 MiB in all in the output folder (exit 93; exit 94
+# when `du` cannot say how much it holds).
 SCRIPT = r'''
 jar=$1; coverage_folder=$2; output_folder=$3; raw_parent=$4; class_count=$5; shift 5
 { [ -f "$jar" ] && command -v java >/dev/null 2>&1; } || exit 90
@@ -69,6 +73,16 @@ count_sections() {
   awk '/^CLASS ID / { sections++; next }
        sections > 0 && length($1) == 16 && $1 ~ /^[0-9a-f]+$/ && $2 ~ /^[0-9]+$/ && $3 == "of" { entries[sections]++ }
        END { print "sections", sections + 0; for (index_ = 1; index_ <= sections; index_++) print index_, entries[index_] + 0 }' "$1"
+}
+reduce_report() {
+  awk -F, 'NR == 1 { n = NF
+                     for (i = 1; i <= NF; i++) { if ($i == "LINE_MISSED") missed_at = n - i; if ($i == "LINE_COVERED") covered_at = n - i }
+                     if (missed_at == "" || covered_at == "") { print "malformed header"; failed = 1; exit }
+                     next }
+           { missed_value = $(NF - missed_at); covered_value = $(NF - covered_at)
+             if (NF < n || missed_value !~ /^[0-9]+$/ || covered_value !~ /^[0-9]+$/ || length(missed_value) > 12 || length(covered_value) > 12) { bad = 1; exit }
+             missed += missed_value; covered += covered_value }
+           END { if (failed) exit; if (bad) print "malformed row"; else printf "lines %.0f %.0f\n", missed, covered }' "$1"
 }
 classes=()
 while [ "$class_count" -gt 0 ]; do classes+=(--classfiles "$1"); shift; class_count=$((class_count - 1)); done
@@ -111,10 +125,22 @@ while [ "$#" -gt 0 ]; do
   done
   [ "$#" -gt 0 ] && shift
   if [ "${#members[@]}" -gt 0 ]; then
-    java -jar "$jar" report "${members[@]}" "${classes[@]}" --csv "$output_folder/report-$job.csv" \
+    java -jar "$jar" report "${members[@]}" "${classes[@]}" --csv "$scratch/report.csv" \
       >"$output_folder/report-$job.log" 2>&1
-    echo "$?" >"$output_folder/report-$job.rc"
-    [ "$(du -sk "$output_folder" | cut -f1)" -le 262144 ] || exit 93
+    status=$?
+    echo "$status" >"$output_folder/report-$job.rc"
+    if [ "$status" -eq 0 ]; then
+      if [ -f "$scratch/report.csv" ]; then
+        reduce_report "$scratch/report.csv" >"$output_folder/report-$job.counts" || echo "malformed row" >"$output_folder/report-$job.counts"
+      else
+        echo "malformed header" >"$output_folder/report-$job.counts"
+      fi
+    fi
+    rm -f "$scratch/report.csv"
+    size=$(du -sk "$output_folder") || exit 94
+    size=${size%%[[:space:]]*}
+    case "$size" in ''|*[!0-9]*) exit 94 ;; esac
+    [ "$size" -le 262144 ] || exit 93
   fi
   job=$((job + 1))
 done
@@ -252,6 +278,8 @@ def _require_script_success(status: int, stderr: str) -> None:
         raise ToolError(f"JaCoCo의 도구를 부를 수 없다: {JACOCO_JAR}나 java가 없다")
     if status == OUTPUT_TOO_LARGE:
         raise ToolError("JaCoCo가 결과 폴더에 256MiB보다 많이 썼다")
+    if status == SIZE_UNKNOWN:
+        raise ToolError("결과 폴더의 크기를 알 수 없다(du가 실패했거나 숫자가 아닌 것을 냈다)")
     if status != 0:
         raise ToolError(f"JaCoCo의 도구를 부르는 스크립트가 종료 코드 {status}로 끝났다: {' '.join(stderr.split())[:300]}")
 
@@ -309,7 +337,7 @@ def _read_inspection(output_folder: Path, exec_names: list[str], jobs: list[list
         if status != 0:
             log = " ".join(_read_output(output_folder / f"report-{number}.log").split())
             raise ToolError(f"JaCoCo의 report가 종료 코드 {status}로 끝났다: {log[:300]}")
-        lines.append(_parse_line_counts(_read_output(output_folder / f"report-{number}.csv")))
+        lines.append(_read_line_counts(output_folder / f"report-{number}.counts"))
     return Inspection(entries, lines)
 
 
@@ -355,19 +383,16 @@ def _read_output(path: Path, limit: int | None = None) -> str:
     return content.decode("utf-8", errors="replace")
 
 
-def _parse_line_counts(text: str) -> LineCounts:
-    """The sums of LINE_COVERED and LINE_MISSED of a `report --csv` file; any deviation is an error."""
-    rows = list(csv.reader(io.StringIO(text)))
-    if not rows or "LINE_COVERED" not in rows[0] or "LINE_MISSED" not in rows[0]:
+def _read_line_counts(path: Path) -> LineCounts:
+    """The line counts a counts file of the script holds: `lines <missed> <covered>`; any deviation is an error."""
+    fields = _read_output(path, MAX_COUNTS_BYTES).split()
+    if fields == ["malformed", "header"]:
         raise ToolError("JaCoCo의 CSV 보고서를 읽을 수 없다: LINE_COVERED, LINE_MISSED 열이 없다")
-    header = rows[0]
-    covered_at, missed_at = header.index("LINE_COVERED"), header.index("LINE_MISSED")
-    covered = missed = 0
-    for row in rows[1:]:
-        if len(row) != len(header) or not NUMBER.fullmatch(row[covered_at]) or not NUMBER.fullmatch(row[missed_at]):
-            raise ToolError("JaCoCo의 CSV 보고서를 읽을 수 없다: 줄 수가 숫자가 아니거나 열의 수가 다르다")
-        covered += int(row[covered_at])
-        missed += int(row[missed_at])
+    if fields == ["malformed", "row"]:
+        raise ToolError("JaCoCo의 CSV 보고서를 읽을 수 없다: 줄 수가 숫자가 아니거나 열의 수가 다르다")
+    if len(fields) != 3 or fields[0] != "lines" or not all(NUMBER.fullmatch(field) for field in fields[1:]):
+        raise ToolError(f"JaCoCo의 줄 집계 파일을 읽을 수 없다: {path.name}")
+    missed, covered = int(fields[1]), int(fields[2])
     if covered + missed == 0:
         raise ToolError("클래스 폴더에 줄 정보가 있는 클래스가 없어 줄 커버리지를 구할 수 없다 "
                         "(디버그 정보 없이 컴파일했거나 클래스 폴더가 맞지 않다)")

@@ -255,6 +255,7 @@ def _real_folder(root: Path, absolute: Path) -> Path:
     command may also have created, replaced or removed what the caller named.
     """
     real_root = Path(os.path.realpath(root))
+    root_identity = _identity(real_root)
     current = Path(absolute.anchor)
     pending = list(absolute.parts[1:])
     inside = False
@@ -265,7 +266,7 @@ def _real_folder(root: Path, absolute: Path) -> Path:
             continue
         if part == "..":
             current = current.parent
-            inside = inside or current.is_relative_to(real_root)
+            inside = inside or _is_inside(current, real_root, root_identity)
             continue
         candidate = current / part
         try:
@@ -292,8 +293,22 @@ def _real_folder(root: Path, absolute: Path) -> Path:
         if not stat.S_ISDIR(status.st_mode):
             raise ToolError(f"폴더가 아니다: {_display(candidate, root)}")
         current = candidate
-        inside = inside or current.is_relative_to(real_root)
+        inside = inside or _is_inside(current, real_root, root_identity)
     return current
+
+
+def _identity(folder: Path) -> tuple[int, int] | None:
+    try:
+        status = os.lstat(folder)
+    except OSError:
+        return None
+    return status.st_dev, status.st_ino
+
+
+def _is_inside(folder: Path, real_root: Path, root_identity: tuple[int, int] | None) -> bool:
+    """The walk has reached the working folder: by its real path, or (another spelling of the same folder,
+    such as a different letter case or macOS's /System/Volumes/Data form) by device and inode."""
+    return folder.is_relative_to(real_root) or (root_identity is not None and _identity(folder) == root_identity)
 
 
 def _case_finding(selection: Selection, key: str, reason: str) -> Finding:
