@@ -18,7 +18,7 @@
 ## 조건
 
 - 워크트리 `~/agentic-bbtg-fresh-eval`, 브랜치 `eval/target-projects`
-- 도구: `fresh/initial-build`(`f8c8d07`)에 `fix/commit-index-and-mounts`(`87cab6d`, `c1ae690`)를 합친 것. 커밋을 작업 폴더로 구성하는 변경(REQ-097)과 폴더를 더 붙이는 정책 항목(REQ-098)이 들어 있다.
+- 도구: `fresh/initial-build`(`f8c8d07`)에 `fix/commit-index-and-mounts`(`87cab6d`, `c1ae690`)를 합친 것. 그 브랜치는 뒤에 지웠고 두 커밋은 `feat/initial-build`의 이력에 있다. 커밋을 작업 폴더로 구성하는 변경(REQ-097)과 폴더를 더 붙이는 정책 항목(REQ-098)이 들어 있다.
 - 모델 `claude-sonnet-5-5`. 선언을 주는 방식은 기본값(`delegate`)이다.
 - 실행당 상한: 1, 2회차는 5달러와 60분, 3회차는 10달러와 120분
 - 대상마다 전용 의존성 캐시를 컨테이너의 `~/.m2`와 `~/.gradle`에 붙였다(`eval/prepare_cache.py`). 이 컴퓨터의 캐시에서 Maven Central 출처의 것만 복제해 채웠다.
@@ -31,7 +31,7 @@
 | 역할 분리 시험 (실행 11) | 출발점 사본 | "이 저장소 상태를 진단하고 행동하라." |
 | 대조 실행 (실행 12) | 출발점 사본 | "이 저장소 상태를 진단하고 행동하라." |
 
-실행 11과 12는 도구가 다르다. `feat/main-judges-only`의 `0b9a80a`를 합친 것(`bd5c7e5`)이고, 실행 11은 `agent.main_role: judge_only`, 실행 12는 `judge_and_work`다. 최종 확인을 깨끗한 컨테이너에서 한 번 더 돌리는 변경과 `judge-tests` 모듈은 이 두 실행 뒤에 들어갔다.
+실행 11과 12는 도구가 다르다. `feat/main-judges-only`의 `0b9a80a`까지를 합친 것이고, 실행 11은 `agent.main_role: judge_only`, 실행 12는 `judge_and_work`다. 최종 확인을 깨끗한 컨테이너에서 한 번 더 돌리는 변경과 `judge-tests` 모듈은 이 두 실행 뒤에 들어갔다.
 
 ### 대상
 
