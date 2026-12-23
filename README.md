@@ -8,7 +8,7 @@ Java/Spring REST 서비스의 블랙박스 API 테스트를 에이전트가 맡�
 - 대상이 없어진 테스트는 지운다.
 - 할 일이 없으면 하지 않는다.
 
-무엇을 할지와 어떻게 할지는 코드가 정하지 않는다. `agent/` 아래의 선언 문서를 읽은 에이전트가 정한다. 코드(`harness/`)는 에이전트를 띄우고, 에이전트가 부른 도구를 실행하고, 정책을 집행하고, 판단 기록을 저장한다.
+무엇을 할지와 어떻게 할지는 코드가 정하지 않는다. `agent/`와 `skills/` 아래의 선언 문서를 읽은 에이전트가 정한다. 코드(`harness/`)는 에이전트를 띄우고, 에이전트가 부른 도구를 실행하고, 정책을 집행하고, 판단 기록을 저장한다.
 
 다루는 테스트는 서비스 프로세스 밖에서 REST Assured로 서비스를 부르는 테스트다. 병렬로 실행되고, DB와 WireMock stub의 전처리와 후처리를 포함한다.
 
@@ -33,7 +33,7 @@ docker build -t bbtg-sandbox:local sandbox/
 
 `uv sync`는 Python 3.12 가상 환경을 만들고 의존성을 설치한다. `docker build`는 에이전트의 명령이 실행될 컨테이너 이미지를 만든다. 이미지에는 JDK 11, 17, 21, Maven, MySQL, PostgreSQL, Redis와 테스트 코드의 정적 검사 도구(Semgrep 1.189.0, `quality-skills`의 `restassured-unslop`과 `restassured-semgrep`), 테스트가 결함을 잡는지 판정하는 방법과 그 결과를 검증하는 스크립트(`quality-skills`의 `judge-tests`)가 들어 있고 크기는 약 2.9GB다. 정적 검사 도구는 이미지를 만들 때 GitHub에서 받으므로 네트워크가 필요하다.
 
-에이전트는 테스트를 만들거나 고치면 커밋 전에 이 도구로 그 코드를 검사한다. 검사를 시키는 것은 `agent/main.md`의 제약과 `agent/modules/check-tests/module.md`의 선언이고, 코드는 강제하지 않는다.
+에이전트는 테스트를 만들거나 고치면 커밋 전에 이 도구로 그 코드를 검사한다. 검사를 시키는 것은 `agent/main.md`의 제약과 `skills/check-tests/SKILL.md`의 선언이고, 코드는 강제하지 않는다.
 
 ## 첫 실행
 
@@ -86,7 +86,7 @@ uv run bbtg run --workdir /path/to/copy --request-file request.txt \
 | `--policy` | 정책 파일. 기본은 `policy/policy.yaml` |
 | `--model` | 런타임에 넘길 모델 이름 |
 | `--runtime` | 런타임 이름. 지금은 `claude`뿐이다 |
-| `--project-root` | `agent/`와 `policy/`가 있는 폴더. 기본은 이 저장소 |
+| `--project-root` | `agent/`, `skills/`, `policy/`가 있는 폴더. 기본은 이 저장소 |
 
 ## 정책 파일
 
@@ -173,12 +173,12 @@ jq -c 'select(.kind == "decision" and .level == "upper") | {subject, chosen, rat
 
 ### 하위 행위 모듈 더하기
 
-하위 행위 모듈은 한 가지 일의 목표와 제약을 적은 문서다. `agent/modules/<이름>/module.md` 파일 하나를 더하면 다음 실행부터 에이전트의 모듈 목록에 나타난다. 코드는 고치지 않는다.
+하위 행위 모듈은 한 가지 일의 목표와 제약을 적은 문서다. `skills/<이름>/SKILL.md` 파일 하나를 더하면 다음 실행부터 에이전트의 모듈 목록에 나타난다. 코드는 고치지 않는다. 형식은 [Agent Skills 명세](https://agentskills.io/specification)를 따른다.
 
 ```markdown
 ---
 name: check-coverage
-summary: 테스트가 어떤 엔드포인트를 다루지 않는지 찾는다
+description: "테스트가 어떤 엔드포인트를 다루지 않는지 찾는다. 쓸 때: 테스트를 더 쓸지 정하기 전에"
 ---
 ## 목표
 ## 받는 것
@@ -186,6 +186,11 @@ summary: 테스트가 어떤 엔드포인트를 다루지 않는지 찾는다
 ## 제약
 ## 조건과 규칙
 ```
+
+- `name`은 폴더 이름과 같아야 한다. 영문 소문자, 숫자, 하이픈으로 64자까지 쓴다.
+- `description`은 "무엇을 한다. 쓸 때: 언제 쓴다"로 1,024자까지 적는다.
+- 이 도구만 읽는 표시는 `metadata` 아래에 문자열로 적는다. `own-session: "true"`는 그 모듈을 항상 별도 세션에서 돌리고, `read-only: "true"`는 그 세션이 읽기만 하게 한다. 값은 `"true"`나 `"false"`만 받는다.
+- 명세에 없는 필드가 있거나 위 규칙에 어긋난 폴더가 `skills/`에 있으면 실행은 세션을 띄우기 전에 거절되고, 어느 폴더가 왜 어긋났는지 알린다. 이전 위치(`agent/modules/<이름>/module.md`)에 남은 파일이 있어도 거절된다.
 
 모듈에는 절차(순서가 있는 단계)를 적지 않는다. 다른 모듈의 이름도 적지 않는다. 그래야 모듈 하나를 고쳐도 다른 모듈을 건드리지 않는다. 메인 에이전트의 선언은 `agent/main.md`, 위임받은 세션의 공통 선언은 `agent/context/subagent.md`다.
 
@@ -230,7 +235,7 @@ BBTG_JUDGEMENT=1 BBTG_MODEL=claude-sonnet-5-5 BBTG_REPEAT=1 BBTG_MAX_COST=20 \
 
 - 에이전트의 명령은 실행마다 새로 뜨는 컨테이너 안에서 돈다. 기본 정책에서는 작업 폴더만 컨테이너에 붙고 Docker 소켓은 붙지 않는다. `execution.mounts`에 적은 폴더가 있으면 함께 붙는다. 실행이 끝나면 컨테이너는 지워진다.
 - 파일 도구는 작업 폴더 밖을 거부하고 심볼릭 링크를 따라가지 않는다.
-- 작업 폴더는 이 저장소(`agent/`, `policy/`, `harness/`가 있는 폴더)와 정책 파일을 품을 수 없다. 에이전트가 정책과 코드를 고칠 수 있게 되기 때문이다. 그런 `--workdir`는 거부된다.
+- 작업 폴더는 이 저장소(`agent/`, `skills/`, `policy/`, `harness/`가 있는 폴더)와 정책 파일을 품을 수 없다. 에이전트가 정책과 코드를 고칠 수 있게 되기 때문이다. 그런 `--workdir`는 거부된다.
 - 커밋은 컨테이너 안에서 하고 git 훅은 돌리지 않는다. 대상 저장소에 설정해 둔 훅과 호스트의 git 서명 설정은 적용되지 않는다.
 - 실행이 끝난 작업 폴더는 에이전트가 쓴 파일을 담고 있다. 그 안에서 빌드나 스크립트를 호스트에서 직접 돌릴 때는 내용을 먼저 확인한다.
 - 실행 중의 기록은 `.run-state/`에 쌓이고, 커밋할 때와 실행이 끝날 때 작업 폴더의 `.bbtg/`로 복사된다.

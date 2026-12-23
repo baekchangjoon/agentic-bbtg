@@ -1,7 +1,6 @@
 ---
 name: analyze-target
-summary: 대상 서비스의 API, DB, 외부 호출을 파악한다
-use_when: 대상 서비스의 엔드포인트, DB, 외부 호출, 띄우는 방법을 알아야 할 때
+description: "대상 서비스의 API, DB, 외부 호출을 파악한다. 쓸 때: 대상 서비스의 엔드포인트, DB, 외부 호출, 띄우는 방법을 알아야 할 때"
 ---
 ## 목표
 

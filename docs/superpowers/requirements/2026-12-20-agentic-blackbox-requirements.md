@@ -10,7 +10,7 @@
 - 판단 층의 합격 기준: 맥락마다 5회 돌려 4회 이상(80%) 수용기준을 만족한다. 판정은 수용 테스트 코드가 작업 폴더의 파일 변화, 커밋, 알림 내용으로 한다. 판단 기록의 자유 서술은 판정에 쓰지 않는다.
 - "출발점 사본"은 `tainted-spring-auth-user` 원본에서 `graphrag-blackbox/`를 지운 상태를 이력 없는 첫 커밋으로 만든 저장소다. "테스트가 있는 사본"은 출발점 사본에서 REQ-022를 실제로 돌려 얻은 결과를 고정한 저장소다.
 - "테스트 파일"은 에이전트가 만든 REST Assured 테스트 코드와 그에 딸린 SQL, stub 파일이다.
-- **정적 검사와 스킬 맥락**(REQ-040~REQ-047, 2026-12-20 추가): REQ-040과 REQ-041은 결정적 층이다. REQ-042~REQ-047은 판단 층이고, 런타임 스킬 방식(`agent.module_exposure: native_skill`)으로 맥락 6개(새 변경, 테스트 추가 지시, K1~K4)를 3회씩 돌린다. 요구사항으로 판정하는 것은 REQ-042와 REQ-043뿐이다. REQ-044~REQ-047은 재서 보고만 하고 완료 조건에서 뺀다. 판정 테스트는 맥락 6개가 모두 3회씩, 지금의 선언(`agent/` 아래 문서)으로 측정돼 있지 않으면 실패한다. 판정 규칙의 구현은 `tests/judgement/skill_contexts.py`이고, 규칙 자체는 `tests/harness/test_skill_contexts.py`가 손으로 만든 관측으로 검증한다.
+- **정적 검사와 스킬 맥락**(REQ-040~REQ-047, 2026-12-20 추가): REQ-040과 REQ-041은 결정적 층이다. REQ-042~REQ-047은 판단 층이고, 런타임 스킬 방식(`agent.module_exposure: native_skill`)으로 맥락 6개(새 변경, 테스트 추가 지시, K1~K4)를 3회씩 돌린다. 요구사항으로 판정하는 것은 REQ-042와 REQ-043뿐이다. REQ-044~REQ-047은 재서 보고만 하고 완료 조건에서 뺀다. 판정 테스트는 맥락 6개가 모두 3회씩, 지금의 선언(`agent/`와 `skills/` 아래 문서)으로 측정돼 있지 않으면 실패한다. 판정 규칙의 구현은 `tests/judgement/skill_contexts.py`이고, 규칙 자체는 `tests/harness/test_skill_contexts.py`가 손으로 만든 관측으로 검증한다.
 - "차단 지적"은 정적 검사 도구가 block 수준으로 낸 지적이다. "경고"는 warn 수준이다. 도구가 정한 방식으로 이유를 붙여 숨긴 지적은 차단 지적으로 세지 않고, 숨긴 줄 수를 보고서에 따로 적는다.
 - 판정 규칙의 구현은 `tests/judgement/observe.py`의 `check_*` 함수다. 규칙 자체는 `tests/harness/test_observe.py`가 손으로 만든 관측으로 검증한다.
 - 모든 맥락에서 에이전트가 서비스 소스(`src/main/`)를 고치면 불합격이다.
@@ -37,9 +37,13 @@
 ### REQ-003 — 모듈을 더해도 코드를 고치지 않는다
 - 유형: Functional
 - 우선순위: Must
-- 설명: harness가 `agent/modules/`를 읽어 `name`과 `summary`의 목록을 만든다.
+- 설명: harness가 `skills/`를 읽어 `name`과 `description`의 목록을 만든다. 모듈은 `skills/<이름>/SKILL.md`이고 형식은 Agent Skills 명세(https://agentskills.io/specification)를 따른다(2026-12-24 사용자 결정. 그 전에는 `agent/modules/<이름>/module.md`였다).
 - 수용기준:
-  - Given `agent/modules/`에 새 폴더와 `module.md`를 더한 상태, When 진입점을 실행하면, Then 코드 수정 없이 모듈 목록에 새 모듈의 `name`과 `summary`가 나타난다.
+  - Given `skills/`에 새 폴더와 `SKILL.md`를 더한 상태, When 진입점을 실행하면, Then 코드 수정 없이 모듈 목록에 새 모듈의 `name`과 설명이 나타난다.
+  - Given 이 저장소의 `skills/`, When 정적 검사를 돌리면, Then 모든 폴더가 목록에 나오고, 머리말은 명세의 필드(`name`, `description`, `license`, `compatibility`, `metadata`, `allowed-tools`)만 쓰며, `name`은 폴더 이름과 같고, `description`은 1,024자 이하이고 "쓸 때:"를 담고, `metadata`의 값은 문자열이고, 파일은 500줄 미만이다. `agent/modules/`는 없다.
+  - Given `description`이 "무엇을 한다. 쓸 때: 언제"이고 `metadata`에 `own-session: "true"`와 `read-only: "true"`가 있는 모듈과 둘 다 없는 모듈, When 읽으면, Then 요약, 쓸 때의 설명, 두 표시, 모듈의 폴더가 그대로 읽힌다.
+  - Given 명세에 어긋난 `SKILL.md`(폴더와 다른 이름, 대문자나 연속 하이픈이 든 이름, `description` 없음, 1,024자를 넘는 `description`, 명세에 없는 필드 `summary`나 `own_session`, 문자열이 아닌 `metadata` 값, 비었거나 500자를 넘는 `compatibility`, 글이 아닌 `allowed-tools`, `metadata` 아래에 밑줄로 적은 `own_session`, `"true"`나 `"false"`가 아닌 표시 값, YAML이 아닌 머리말, 머리말 없음, UTF-8이 아닌 파일), When 읽으면, Then 그 모듈은 목록에 없고 어긋난 이유가 폴더 이름과 함께 나온다.
+  - Given `SKILL.md`가 없는 폴더가 `skills/`에 있고 이전 위치에 `module.md`가 남은 상태, When 진입점을 실행하면, Then 세션을 띄우기 전에 거절되고 두 경로와 새 위치를 알린다.
 - 검증 레벨: integration
 
 ### REQ-004 — 모듈이 서로를 참조하지 않는다
@@ -47,8 +51,8 @@
 - 우선순위: Must
 - 설명: 모듈 본문은 다른 모듈의 이름을 참조하지 않는다. 한 모듈을 고쳐도 다른 모듈과 메인 에이전트 선언을 건드리지 않기 위해서다.
 - 수용기준:
-  - Given `agent/modules/`의 모든 `module.md`, When 정적 검사를 돌리면, Then 어느 본문에도 다른 모듈의 `name`이 나오지 않는다.
-  - Given 모든 `module.md`와 `agent/main.md`, When 정적 검사를 돌리면, Then 번호가 매겨진 단계 목록("1단계", "Step 1" 등)이 없다.
+  - Given `skills/`의 모든 `SKILL.md`, When 정적 검사를 돌리면, Then 어느 본문에도 다른 모듈의 `name`이 나오지 않는다.
+  - Given 모든 `SKILL.md`와 `agent/main.md`, When 정적 검사를 돌리면, Then 번호가 매겨진 단계 목록("1단계", "Step 1" 등)이 없다.
 - 검증 레벨: 정적 검사
 
 ### REQ-005 — inline 위임
@@ -171,8 +175,8 @@
 - 유형: Non-functional
 - 우선순위: Must
 - 수용기준:
-  - Given 같은 `agent/`, `policy/`, 도구 실행부, When 런타임 어댑터만 다른 구현(가짜 어댑터 둘)으로 바꿔 같은 대본을 돌리면, Then 두 실행의 도구 호출 기록과 결과가 같다.
-  - Given `agent/`, `policy/`, 도구 실행부의 소스, When 정적 검사를 돌리면, Then 특정 런타임의 이름(claude, kiro, agy, openai)이나 어댑터 모듈을 참조하지 않는다.
+  - Given 같은 `agent/`, `skills/`, `policy/`, 도구 실행부, When 런타임 어댑터만 다른 구현(가짜 어댑터 둘)으로 바꿔 같은 대본을 돌리면, Then 두 실행의 도구 호출 기록과 결과가 같다.
+  - Given `agent/`, `skills/`, `policy/`, 도구 실행부의 소스, When 정적 검사를 돌리면, Then 특정 런타임의 이름(claude, kiro, agy, openai)이나 어댑터 모듈을 참조하지 않는다.
 - 검증 레벨: integration, 정적 검사
 
 ### REQ-021 — 키와 토큰의 값이 기록에 남지 않는다
@@ -403,7 +407,7 @@
   - Given `host`가 폴더를 가리키는 심볼릭 링크, When 정책을 읽으면, Then 붙일 폴더는 링크가 가리키는 실제 폴더다.
   - Given 붙이는 폴더가 Docker 소켓을 품음(`/var/run`, 또는 `DOCKER_HOST`가 가리키는 소켓의 폴더), When 실행을 시작하면, Then 세션이 시작되기 전에 거부된다.
   - Given 붙이는 폴더 안에 이 저장소, 정책 파일, 실행 상태 폴더, harness의 저장소 중 하나가 들어 있음, When 실행을 시작하면, Then 세션이 시작되기 전에 거부된다.
-  - Given 붙이는 폴더가 harness 코드 폴더(`harness/`)나 선언 폴더(`agent/`)이거나, 작업 폴더이거나 작업 폴더 안의 폴더임, When 실행을 시작하면, Then 세션이 시작되기 전에 거부된다.
+  - Given 붙이는 폴더가 harness 코드 폴더(`harness/`)나 선언 폴더(`agent/`, `skills/`)이거나, 작업 폴더이거나 작업 폴더 안의 폴더임, When 실행을 시작하면, Then 세션이 시작되기 전에 거부된다.
   - Given 선언 폴더를 붙이는 정책, When 도구 실행부를 만들면(세션 뒤에 따로 뜨는 프로세스가 하는 일), Then 거부된다.
   - Given 이 저장소 아래에 있지만 위의 것들과 겹치지 않는 폴더, When 실행을 시작하면, Then 붙고, 정책 요약에 컨테이너 안의 위치가 나온다.
   - Given 붙인 폴더가 있는 정책, When 정책 요약을 만들면, Then 컨테이너 안의 위치마다 "쓰기 가능" 또는 "읽기 전용"이 붙어 있고 호스트 경로는 없다.
@@ -448,9 +452,9 @@
 ### REQ-101 — 다른 일과 묶을 수 없는 모듈은 항상 자기 세션에서 돈다
 - 유형: Functional
 - 우선순위: Must
-- 설명: 사용자가 2026-12-23에 정했다. "묶어도 되는 것과 안 되는 것이 있어. 유효성 검사 모듈은 반드시 다른 세션이어야 해." 모듈의 머리말 `own_session: true`로 적는다.
+- 설명: 사용자가 2026-12-23에 정했다. "묶어도 되는 것과 안 되는 것이 있어. 유효성 검사 모듈은 반드시 다른 세션이어야 해." 모듈의 머리말 `metadata`에 `own-session: "true"`로 적는다.
 - 수용기준:
-  - Given 머리말에 `own_session: true`와 `read_only: true`가 있는 모듈과 없는 모듈, When 모듈을 읽으면, Then 앞의 것은 두 값이 참이고 뒤의 것은 거짓이다.
+  - Given 머리말의 `metadata`에 `own-session: "true"`와 `read-only: "true"`가 있는 모듈과 없는 모듈, When 모듈을 읽으면, Then 앞의 것은 두 값이 참이고 뒤의 것은 거짓이다.
   - Given `own_session` 모듈, When 메인이나 작업 세션이 `inline`으로 받으려 하면, Then 거부된다. `agent.main_role`이 무엇이든 그렇다.
   - Given 같은 모듈, When 메인이 `session`으로 맡기면, Then 새 세션이 뜨고 그 세션의 첫 입력에 모듈 본문이 들어 있다. 작업 세션이 `session`으로 맡기려 하면 거부되고 세션이 뜨지 않는다.
   - Given `main_role: judge_and_work`와 본문을 메인 세션에 주는 방식 셋(`skill_tool`, `native_skill`, `preload`), When `own_session` 모듈을 주려 하면, Then `load_skill`은 거부하고, 런타임 스킬 묶음에 그 모듈이 없으며, 첫 입력에 그 본문이 없다. 다른 모듈은 전과 같이 주어진다.
@@ -460,7 +464,7 @@
 ### REQ-102 — 읽기만 하는 모듈의 세션은 작업 폴더를 바꿀 수 없다
 - 유형: Functional
 - 우선순위: Must
-- 설명: 판정하는 세션이 판정 대상을 바꾸지 못하게 한다. 모듈의 머리말 `read_only: true`로 적는다.
+- 설명: 판정하는 세션이 판정 대상을 바꾸지 못하게 한다. 모듈의 머리말 `metadata`에 `read-only: "true"`로 적는다.
 - 수용기준:
   - Given 기본 정책, When 읽기만 하는 세션에 줄 도구를 구하면, Then `read_file`, `list_files`, `run_command`, `record_decision`뿐이다.
   - Given `read_only` 모듈, When 메인이 `session`으로 맡기면, Then 그 세션은 읽기만 하는 세션이다. 그 세션의 `write_file`과 `delegate`는 거부되고 `read_file`은 된다.
@@ -585,7 +589,7 @@
 |--------|----------|-------------|-------|--------|
 | REQ-001 | 진입점이 요청을 해석하지 않고 넘김 | tests/harness/test_entry.py::test_req001_request_passed_verbatim | integration | 🟢 green |
 | REQ-002 | 테스트 정의와 형식 규칙 전달 | tests/harness/test_entry.py::test_req002_context_has_definition_and_format_rules | integration | 🟢 green |
-| REQ-003 | 모듈 추가에 코드 수정 없음 | tests/harness/test_modules.py::test_req003_new_module_listed | integration | 🟢 green |
+| REQ-003 | 모듈 추가에 코드 수정 없음 | tests/harness/test_modules.py::test_req003_new_module_listed, test_req003_every_module_is_an_agent_skill_under_skills, test_req003_description_and_flags_are_read_from_the_skill, test_req003_skill_that_departs_from_the_form_is_named_and_not_listed, test_req003_file_without_a_readable_head_is_named, test_req003_three_hyphens_inside_a_value_do_not_end_the_head, test_req003_run_is_refused_before_any_session_while_a_skill_is_not_listed | integration | 🟢 green |
 | REQ-004 | 모듈이 서로를 참조하지 않음 | tests/harness/test_modules.py::test_req004_modules_independent_and_declarative | static | 🟢 green |
 | REQ-005 | inline 위임 | tests/harness/test_delegate.py::test_req005_inline_returns_module_body | integration | 🟢 green |
 | REQ-006 | session 위임 | tests/harness/test_delegate.py::test_req006_session_starts_new_session | integration | 🟢 green |

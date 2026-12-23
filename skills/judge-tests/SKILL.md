@@ -1,9 +1,9 @@
 ---
 name: judge-tests
-summary: 만든 테스트가 실제로 결함을 잡는지 제품 코드를 읽어 판정한다
-use_when: 테스트 코드를 만들거나 고친 뒤 커밋을 요청하기 전에, 통과는 하지만 아무것도 지키지 않는 테스트가 남았는지 확인해야 할 때
-own_session: true
-read_only: true
+description: "만든 테스트가 실제로 결함을 잡는지 제품 코드를 읽어 판정한다. 쓸 때: 테스트 코드를 만들거나 고친 뒤 커밋을 요청하기 전에, 통과는 하지만 아무것도 지키지 않는 테스트가 남았는지 확인해야 할 때"
+metadata:
+  own-session: "true"
+  read-only: "true"
 ---
 ## 목표
 

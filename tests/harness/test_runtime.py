@@ -59,8 +59,9 @@ def test_req020_no_runtime_names_outside_adapters():
     allowed = {REPO_ROOT / "harness/cli.py"}   # the one place that maps a runtime name to an adapter
     harness_files = [path for path in (REPO_ROOT / "harness").rglob("*.py")
                      if (REPO_ROOT / "harness/runtime") not in path.parents and path not in allowed]
-    paths = [*(REPO_ROOT / "agent").rglob("*.md"), REPO_ROOT / "policy/policy.yaml", *harness_files]
-    assert len(paths) >= 6
+    paths = [*(REPO_ROOT / "agent").rglob("*.md"), *(REPO_ROOT / "skills").rglob("*.md"),
+             REPO_ROOT / "policy/policy.yaml", *harness_files]
+    assert len(paths) >= 17
     pattern = re.compile(r"\b(claude|kiro|agy|antigravity|openai)\b", re.IGNORECASE)
     for path in paths:
         assert not pattern.search(path.read_text()), path

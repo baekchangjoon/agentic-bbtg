@@ -1,3 +1,4 @@
+import json
 import shutil
 import subprocess
 import uuid
@@ -62,10 +63,14 @@ def write_policy(project_root: Path, **overrides) -> None:
 
 def add_module(project_root: Path, name: str, summary: str, body: str = "## 목표\n시험용\n",
                use_when: str = "", head: str = "") -> None:
-    folder = project_root / "agent/modules" / name
+    folder = project_root / "skills" / name
     folder.mkdir(parents=True, exist_ok=True)
-    extra = (f"use_when: {use_when}\n" if use_when else "") + head
-    (folder / "module.md").write_text(f"---\nname: {name}\nsummary: {summary}\n{extra}---\n{body}")
+    # head keeps the earlier way of asking for a flag ("own_session: true"); it is written as metadata
+    description = f"{summary}. 쓸 때: {use_when}" if use_when else summary
+    flags = [key for key in ("own_session", "read_only") if f"{key}: true" in head]
+    metadata = "metadata:\n" + "".join(f'  {key.replace("_", "-")}: "true"\n' for key in flags) if flags else ""
+    (folder / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: {json.dumps(description, ensure_ascii=False)}\n{metadata}---\n{body}")
 
 
 @pytest.fixture

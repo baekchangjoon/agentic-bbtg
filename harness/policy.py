@@ -162,6 +162,7 @@ def refuse_unsafe_mounts(policy: "Policy", ctx) -> None:
         holds={"project root": ctx.project_root, "policy file": ctx.policy_path, "harness repository": code_root},
         overlaps={"working folder": ctx.workdir, "run state": ctx.state_dir,
                   "harness code": code_root / "harness", "agent declarations": ctx.project_root / "agent",
+                  "skills": ctx.project_root / "skills",
                   "policy folder": ctx.policy_path.parent, "harness repository data": code_root / ".git",
                   "harness environment": code_root / ".venv"})
 

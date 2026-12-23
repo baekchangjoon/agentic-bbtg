@@ -20,7 +20,7 @@ from harness.policy import load_policy
 from harness.records import RecordStore
 from harness.runtime.base import SessionResult, SessionSpec, Usage
 from harness.runtime.mcp_server import SERVER_NAME
-from harness.modules import describe, list_modules
+from harness.modules import list_modules
 from harness.tools.specs import tool_specs
 
 CODE_ROOT = Path(__file__).resolve().parents[2]
@@ -90,12 +90,9 @@ class ClaudeCliSession:
         for module in list_modules(self.spec.ctx.project_root):
             if module.own_session:   # never carried out in the session that holds the other skills
                 continue
-            folder = plugin / "skills" / module.name
-            folder.mkdir(parents=True)
-            # A JSON string is valid YAML: the description may hold colons without further quoting.
-            name, description = module.name, json.dumps(describe(module), ensure_ascii=False)
-            (folder / "SKILL.md").write_text(
-                f"---\nname: {name}\ndescription: {description}\n---\n\n{module.body}", encoding="utf-8")
+            # handed over as it is kept: its folder, with whatever files it holds. The folder is the
+            # project's own, trusted as the harness code is; the working folder is never copied from.
+            shutil.copytree(module.folder, plugin / "skills" / module.name)
         return plugin
 
     def _argv(self, config_path: Path, plugin: Path | None = None) -> list[str]:
