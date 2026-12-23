@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import errno
 import fcntl
+import glob
 import hashlib
 import json
 import os
@@ -75,6 +76,7 @@ from typing import Callable, NamedTuple, TypeVar
 from evaluator.jacoco import JACOCO_BUDGET_S
 from evaluator.leftovers import DOCKER_BUDGET_S
 from evaluator.procgroup import GRACE_S
+from evaluator.selection import SelectionError, _by_base
 from harness.context import RunContext
 from harness.entry import run
 from harness.records import RecordStore
@@ -1442,7 +1444,9 @@ def _apply_patch(tree: Path, patch: bytes) -> bool:
             ["docker", "run", "-i", "--rm", "--name", name, "--network", "none", "--label", "bbtg-observe=1",
              "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-e", "GIT_CEILING_DIRECTORIES=/",
              "-v", f"{Path(tree).resolve()}:/work", "-w", "/work", _sandbox_image(),
-             "git", "-c", "core.hooksPath=/dev/null", "apply", "-p1", "-"],
+             # without safe.bareRepository=explicit git would take committed top-level HEAD, objects/ and refs/ for a
+             # bare repository and run the filters its config names
+             "git", "-c", "safe.bareRepository=explicit", "-c", "core.hooksPath=/dev/null", "apply", "-p1", "-"],
             input=patch, capture_output=True, timeout=300)
     finally:
         warning = _remove_container(name)
@@ -1471,8 +1475,8 @@ def _plain_name(name: str) -> str:
 
 
 def _shown_names(names) -> tuple[list[str], int]:
-    """At most MAX_SHOWN_NAMES plain names, and how many more there were."""
-    shown = sorted(_plain_name(name) for name in names)
+    """At most MAX_SHOWN_NAMES names, the plain ones first, and how many more there were."""
+    shown = sorted((_plain_name(name) for name in names), key=lambda name: (name == WITHHELD_NAME, name))
     return shown[:MAX_SHOWN_NAMES], max(0, len(shown) - MAX_SHOWN_NAMES)
 
 
@@ -1490,16 +1494,32 @@ def _fault_summary(evaluation: dict) -> dict:
     return {"verdict": evaluation.get("verdict"), "exit_code": evaluation.get("exit_code"), "runs": summary_runs}
 
 
-def _test_files(checkout: Path, base: str, head: str) -> list[str]:
-    """The files a fault grade evaluates, chosen by the grader with the trusted git helper on a fresh checkout: changed
-    between the baseline and the graded commit, ending in `.java`, still in the checkout, not under any src/main. On a
-    fresh checkout this is the set `--base` would select: there are no uncommitted or untracked files in it. A path
+def _files_to_evaluate(checkout: Path, base: str) -> list[str]:
+    """The files a fault grade evaluates: the evaluation tool's own `--base` selection (`evaluator.selection`, git in a
+    throwaway container), taken on the fresh checkout while its `.git` still exists, so that both evaluations of a
+    fault grade evaluate what a normal grade evaluates. Each path is escaped, because `--files` reads patterns; a path
     that begins with '-' is given as './<path>', so that the tool never reads it as an option."""
-    chosen = []
-    for path in _changed_files(checkout, base, head):
-        if path.endswith(".java") and not _touches_product_code(path) and (checkout / path).is_file():
-            chosen.append(f"./{path}" if path.startswith("-") else path)
-    return sorted(chosen)
+    try:
+        selected = _by_base(Path(checkout), base)
+    except SelectionError as failure:
+        raise _Refused(f"the files to evaluate could not be selected: {failure}") from failure
+    escaped = [glob.escape(path) for path in selected]
+    return sorted(f"./{path}" if path.startswith("-") else path for path in escaped)
+
+
+def _settle_times(tree: Path, stamp_ns: int) -> None:
+    """Gives every file and folder of the tree (links not followed, the tree itself included) one time, so that the
+    times of the patched files do not tell the fault tree from the control tree. What cannot be changed is left."""
+    def settle(path: str) -> None:
+        try:
+            os.utime(path, ns=(stamp_ns, stamp_ns), follow_symlinks=False)
+        except (OSError, NotImplementedError):
+            pass
+
+    for root, folders, files in os.walk(tree, followlinks=False):
+        for name in (*files, *folders):
+            settle(os.path.join(root, name))
+    settle(str(tree))
 
 
 def _fault_arguments(row: dict, target: Target, files: list[str]) -> list[str]:
@@ -1537,7 +1557,8 @@ def _grade_fault_patch(run: EventRun, target: Target, work: Path, head: str, row
     removals: list[str] = []
     try:
         try:
-            result = _fault_steps(run, target, work, head, row, where, answers, fetch, folders, cache_copies)
+            result = _fault_steps(run, target, work, head, row, where, answers, fetch, folders, cache_copies,
+                                  time.time_ns())
         except _AnswersLeft as refusal:
             result = _fault_result(target, NOT_GRADED, str(refusal), stop_series=True)
         except _Refused as refusal:
@@ -1558,7 +1579,7 @@ def _grade_fault_patch(run: EventRun, target: Target, work: Path, head: str, row
 def _plain_tree(run: EventRun, head: str, checkout: Path, what: str) -> list[str]:
     """A fresh checkout of the graded commit without its `.git`; returns the files to evaluate. Raises `_Refused`."""
     _step(f"{what} checkout", lambda: (checkout.mkdir(parents=True), fresh_checkout(run.workdir, head, checkout)))
-    files = _step(f"{what} files", lambda: _test_files(checkout, run.base, head))
+    files = _step(f"{what} files", lambda: _files_to_evaluate(checkout, run.base))
     if not files:
         raise _Refused("no test file to evaluate among the files the run changed")
     left = _clear_folder(checkout / ".git")
@@ -1568,10 +1589,11 @@ def _plain_tree(run: EventRun, head: str, checkout: Path, what: str) -> list[str
 
 
 def _fault_steps(run: EventRun, target: Target, work: Path, head: str, row: dict, where: str, answers: Answers,
-                 fetch: FetchAnswers, folders: list[Path], cache_copies: list) -> dict:
+                 fetch: FetchAnswers, folders: list[Path], cache_copies: list, stamp_ns: int) -> dict:
     fault_id = PurePosixPath(target.fault_patch).stem
 
     def evaluate(checkout: Path, files: list[str]) -> tuple[dict, int, list[str]] | dict:
+        _settle_times(checkout, stamp_ns)
         try:
             return _evaluate(target, work, where, checkout, _fault_arguments(row, target, files), _time_limit(1),
                              cache_copies, lambda body: guarded_under_lock(target, body))
@@ -1599,10 +1621,24 @@ def _fault_steps(run: EventRun, target: Target, work: Path, head: str, row: dict
     try:   # the control's document is saved only now that the fault part has ended: its presence tells nothing
         result = _fault_part(run, target, head, answers, fetch, fault_id, fault_checkout, evaluate, control_document,
                              control_warnings, work)
-    finally:
-        control_json = _save_evaluation(work, target, run, "grade-control", control_document)
-    result["control"] = {"json": str(control_json), "exit_code": control_code}
+    finally:   # a save that fails never replaces the outcome, `stop_series` or an exception on its way
+        control_json, warning = _save_quietly(work, target, run, "grade-control", control_document)
+        if warning and sys.exc_info()[0] is not None:
+            print(warning, file=sys.stderr)
+    result["control"] = {"json": str(control_json) if control_json else None, "exit_code": control_code}
+    if warning:
+        result["warnings"] = [*result["warnings"], warning]
+        result["reasons"] = [*result["reasons"], warning]
     return result
+
+
+def _save_quietly(work: Path, target: Target, run: EventRun, kind: str, evaluation: dict
+                  ) -> tuple[Path | None, str | None]:
+    """`_save_evaluation` that never raises: the saved path, or a warning."""
+    try:
+        return _save_evaluation(work, target, run, kind, evaluation), None
+    except Exception as failure:   # whatever goes wrong while saving is a warning here
+        return None, f"the control evaluation's document could not be saved: {failure}"
 
 
 def _fault_part(run: EventRun, target: Target, head: str, answers: Answers, fetch: FetchAnswers, fault_id: str,

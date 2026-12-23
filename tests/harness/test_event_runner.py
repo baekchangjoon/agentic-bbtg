@@ -2337,9 +2337,14 @@ class SeenEvaluations:
     def container(self, checkout, cache, argv, timeout=None):
         checkout = Path(checkout)
         self.events.append("evaluation")
-        self.calls.append({"argv": argv, "readme": (checkout / "README.md").read_text(), "cache": cache,
+        times = {os.lstat(checkout).st_mtime_ns} | {os.lstat(os.path.join(root, name)).st_mtime_ns
+                                                    for root, folders, files in os.walk(checkout)
+                                                    for name in (*folders, *files)}
+        readme = checkout / "README.md"
+        self.calls.append({"argv": argv, "readme": readme.read_text() if readme.exists() else None, "cache": cache,
                            "checkout": checkout, "marker_seen": (checkout / "left-by-an-evaluation").exists(),
                            "answers_on_disk": answers_folders(), "has_git": (checkout / ".git").exists(),
+                           "times": times,
                            "results": sorted(path.name for path in self.results.glob("*"))
                            if self.results is not None and self.results.exists() else []})
         (checkout / "left-by-an-evaluation").write_text("x")
@@ -2406,6 +2411,8 @@ def test_req084_fault_patch_grade_caught(tmp_path, monkeypatch):
         assert argv[argv.index("--files") + 1:argv.index("--files") + 2] == ["tests/BlackBoxIT.java"]
         assert argv[argv.index("--files") + 2].startswith("--")
     assert control["cache"] != fault["cache"]
+    # file times do not tell the trees apart: one value for every entry, the same in both trees
+    assert len(control["times"]) == 1 and control["times"] == fault["times"]
     # the control's document is saved only after the fault evaluation ended
     assert not any(name.endswith("-grade-control.json") for name in fault["results"])
     assert json.loads(Path(verdict["fault"]["json"]).read_text())["exit_code"] == 1
@@ -2528,12 +2535,12 @@ def test_req084_fault_patch_grade_keeps_only_a_summary_of_the_fault_evaluation(t
     verdict = grade(finished, PATCH_TARGET, fault=True, work=work, fetch_answers=fake.fetch, answers=fake.answers)
     assert verdict["fault"]["outcome"] == "caught"
     # a test name outside the plain set of characters (a display name can carry anything) is withheld
-    assert verdict["fault"]["failed_tests"] == ["<name withheld>", "a.B#c"]
+    assert verdict["fault"]["failed_tests"] == ["a.B#c", "<name withheld>"]
     saved = json.loads(Path(verdict["fault"]["json"]).read_text())
     assert saved == verdict["evaluation"] == {
         "verdict": "unmet", "exit_code": 1,
         "runs": [{"index": 1, "kind": "repeat", "exit_code": 1, "tests": 2, "skipped": 0,
-                  "failed": ["<name withheld>", "a.B#c"]}]}
+                  "failed": ["a.B#c", "<name withheld>"]}]}
     assert_nothing_of_the_fault_is_left(work, finished, fake, verdict)   # also: the line is in no result file
 
 
@@ -2582,18 +2589,21 @@ def test_req084_fault_patch_grade_a_control_checkout_that_cannot_be_removed_is_n
 
 @pytest.mark.docker
 def test_req084_fault_patch_grade_evaluates_the_changed_test_files_chosen_by_the_grader(tmp_path, monkeypatch):
-    finished, _ = graded_run(tmp_path, [commit_row()], also=("app/src/main/java/App.java", "tests/data.txt",
-                                                             "-odd/OddIT.java"))
+    odd = ("app/src/main/java/App.java", "xsrc/main/FooIT.java", "tests/data.txt", "-odd/OddIT.java",
+           "t/*IT.java", "t/[B]aseX.java", "t/Wh?t IT.java", "--json.java")
+    finished, _ = graded_run(tmp_path, [commit_row()], also=odd)
     work = tmp_path / "work"
     fake = FakeAnswers(tmp_path)
     evaluations = SeenEvaluations(monkeypatch, captured(CONTROL_MET, 0), captured(FAULT_FAILING, 1))
     grade(finished, PATCH_TARGET, fault=True, work=work, fetch_answers=fake.fetch, answers=fake.answers)
+    expected = sorted(["./--json.java", "./-odd/OddIT.java", "t/[*]IT.java", "t/[[]B]aseX.java", "t/Wh[?]t IT.java",
+                       "tests/BlackBoxIT.java"])   # the tool's own selection, escaped: never a pattern or an option
+    assert len(evaluations.calls) == 2
     for call in evaluations.calls:
         argv = call["argv"]
         start = argv.index("--files") + 1
-        chosen = argv[start:start + 2]
-        assert sorted(chosen) == ["./-odd/OddIT.java", "tests/BlackBoxIT.java"]   # a leading '-' is never an option
-        assert argv[start + 2].startswith("--")
+        end = argv.index(next(arg for arg in argv[start:] if arg.startswith("--command=")))
+        assert sorted(argv[start:end]) == expected
     assert_nothing_of_the_fault_is_left(work, finished, fake, None)
 
 
@@ -2622,6 +2632,24 @@ def test_req084_fault_patch_grade_a_failed_fetch_whose_answers_stay_stops_the_se
         verdict = grade(finished, PATCH_TARGET, fault=True, work=work, fetch_answers=fake.fetch, answers=fake.answers)
         assert verdict["fault"]["outcome"] == "not_graded" and verdict["stop_series"] is True
         assert str(fake.fetched[0].parent) in verdict["fault"]["reason"]
+    finally:
+        for left in answers_folders():
+            shutil.rmtree(left)
+
+
+@pytest.mark.docker
+def test_grade_fault_series_stops_when_the_answers_of_a_failed_fetch_stay(three_passed_patch_runs, tmp_path,
+                                                                          monkeypatch):
+    world = three_passed_patch_runs
+    fake = FakeAnswers(tmp_path, fail=RuntimeError("no network"))
+    evaluations = SeenEvaluations(monkeypatch, captured(CONTROL_MET, 0), captured(CONTROL_MET, 0))
+    real_remove = event_runner._remove_tree
+    monkeypatch.setattr(event_runner, "_remove_tree", lambda path: f"{path} could not be removed completely"
+                        if "bbtg-answers-" in str(path) else real_remove(path))
+    try:
+        with pytest.raises(SeriesStopped, match="answers could not be removed"):
+            grade_fault_series("t1", targets_path=world.table, work=world.work, fetch_answers=fake.fetch)
+        assert len(fake.fetched) == 1 and len(evaluations.calls) == 1   # no second try, no other run
     finally:
         for left in answers_folders():
             shutil.rmtree(left)
@@ -2670,6 +2698,133 @@ def test_req084_fault_patch_grade_keeps_at_most_fifty_plain_test_names(tmp_path,
     assert len(run["failed"]) == 50 and run["failed_more"] == 11
     assert event_runner._plain_name("pkg.T#indexed[3]") == "pkg.T#indexed[3]"
     assert event_runner._plain_name("pkg.T#call(x)") == event_runner._plain_name("T#a b") == "<name withheld>"
+
+
+@pytest.mark.docker
+def test_the_fault_patch_is_applied_without_finding_a_bare_repository_in_the_tree(tmp_path, monkeypatch):
+    monkeypatch.setenv("BBTG_SANDBOX_IMAGE", IMAGE)
+    tree = tmp_path / "tree"
+    (tree / "objects").mkdir(parents=True)
+    (tree / "refs/heads").mkdir(parents=True)
+    (tree / "HEAD").write_text("ref: refs/heads/main\n")
+    (tree / "config").write_text('[core]\n\tbare = true\n[filter "mark"]\n\tclean = touch /work/MARKER; cat\n'
+                                 '\tsmudge = touch /work/MARKER; cat\n')
+    (tree / ".gitattributes").write_text("* filter=mark\n")
+    (tree / "info").mkdir()
+    (tree / "info/attributes").write_text("* filter=mark\n")
+    (tree / "README.md").write_text("target\n")
+    real_run = subprocess.run
+    without_the_option = []
+
+    def owned_like_on_linux(argv, **kwargs):
+        """On Docker Desktop the mounted tree looks owned by another user, so git's ownership check alone stops the
+        discovery; on Linux it does not. Trust every folder in the apply container, as Linux would."""
+        if argv[:2] == ["docker", "run"]:
+            image_at = argv.index(IMAGE)
+            argv = [*argv[:image_at], "-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=safe.directory",
+                    "-e", "GIT_CONFIG_VALUE_0=*", *argv[image_at:]]
+            if without_the_option:
+                at = argv.index("safe.bareRepository=explicit")
+                argv = [*argv[:at - 1], *argv[at + 1:]]
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", owned_like_on_linux)
+    assert event_runner._apply_patch(tree, FAULT_PATCH.encode()) is True
+    assert (tree / "README.md").read_text() == f"{FAULT_LINE}\n" and not (tree / "MARKER").exists()
+    # the same apply without the option finds the bare repository and runs its filter: the test does reproduce it
+    (tree / "README.md").write_text("target\n")
+    without_the_option.append(True)
+    event_runner._apply_patch(tree, FAULT_PATCH.encode())
+    assert (tree / "MARKER").exists()
+
+
+def test_the_apply_container_refuses_to_find_a_bare_repository(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: seen.append(argv) or SimpleNamespace(
+        returncode=0, stdout=b"", stderr=b""))
+    event_runner._apply_patch(tmp_path, b"")
+    [apply] = [argv for argv in seen if argv[:2] == ["docker", "run"]]
+    assert "safe.bareRepository=explicit" in apply and apply[apply.index("safe.bareRepository=explicit") - 1] == "-c"
+
+
+@pytest.mark.docker
+def test_the_graders_file_list_is_what_the_tool_selects_by_its_base(tmp_path, monkeypatch):
+    """The real tool in the sandbox image: `--base` on the checkout and `--files` with the grader's list name the same
+    evaluated files."""
+    monkeypatch.setenv("BBTG_SANDBOX_IMAGE", IMAGE)
+    repo = tmp_path / "repo"
+    for path, text in {"tests/OldIT.java": "class OldIT {}\n", "t/BaseIT.java": "class BaseIT {}\n",
+                       "README.md": "x\n"}.items():
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text(text)
+    git(repo, "init", "-q")
+    git(repo, "config", "user.email", "a@b.c")
+    git(repo, "config", "user.name", "x")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "baseline")
+    base = git(repo, "rev-parse", "HEAD")
+    for path, text in {"tests/OldIT.java": "class OldIT { int a; }\n", "tests/NewIT.java": "class NewIT {}\n",
+                       "app/src/main/java/App.java": "class App {}\n", "xsrc/main/FooIT.java": "class FooIT {}\n",
+                       "t/*IT.java": "class StarIT {}\n"}.items():
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text(text)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "tests")
+    chosen = event_runner._files_to_evaluate(repo, base)
+
+    def evaluated(*arguments: str) -> set[str]:
+        name = f"bbtg-eval-test-files-{uuid.uuid4().hex[:10]}"
+        try:
+            done = subprocess.run(["docker", "run", "--rm", "--name", name, "--network", "none", "-e", "BBTG_SANDBOX=1",
+                                   "-v", f"{repo.resolve()}:/work", "-w", "/work", IMAGE, "bbtg-eval", "format",
+                                   *arguments, "--json", "-"], capture_output=True, timeout=300)
+        finally:
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+        result = json.loads(done.stdout)
+        return {os.path.normpath(path) for path in result["files"]["tests"] + result["files"]["helpers"]}
+
+    by_base = evaluated("--base", base)
+    assert by_base == evaluated("--files", *chosen)
+    assert by_base == {"tests/OldIT.java", "tests/NewIT.java", "t/*IT.java"}   # "src/main/" anywhere in the path is product code to the tool
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("answers_stay", [True, False], ids=["answers-left", "normal-fault-part"])
+def test_req084_fault_patch_grade_a_control_document_that_cannot_be_saved_changes_nothing_else(
+        tmp_path, monkeypatch, capsys, answers_stay):
+    finished, _ = graded_run(tmp_path, [commit_row()])
+    work = tmp_path / "work"
+    fake = FakeAnswers(tmp_path)
+    SeenEvaluations(monkeypatch, captured(CONTROL_MET, 0), captured(FAULT_FAILING, 1))
+    real_save = event_runner._save_evaluation
+
+    def failing_save(work_folder, target, run, kind, evaluation):
+        if kind == "grade-control":
+            raise event_runner._Refused("saving the evaluation: OSError: disk full")
+        return real_save(work_folder, target, run, kind, evaluation)
+
+    monkeypatch.setattr(event_runner, "_save_evaluation", failing_save)
+    real_remove = event_runner._remove_tree
+    if answers_stay:
+        monkeypatch.setattr(event_runner, "_remove_tree", lambda path: f"{path} could not be removed completely"
+                            if "bbtg-answers-" in str(path) else real_remove(path))
+    try:
+        verdict = grade(finished, PATCH_TARGET, fault=True, work=work, fetch_answers=fake.fetch, answers=fake.answers)
+    finally:
+        for left in answers_folders():
+            shutil.rmtree(left)
+    if answers_stay:   # the refusal is on its way when the save fails: the warning goes to standard error
+        assert verdict["fault"]["outcome"] == "not_graded" and verdict["stop_series"] is True
+        assert "disk full" in capsys.readouterr().err
+    else:
+        assert verdict["fault"]["outcome"] == "caught" and verdict["control"]["json"] is None
+        assert any("disk full" in warning for warning in verdict["warnings"])
+
+
+def test_withheld_names_never_push_out_the_plain_ones():
+    names = [f"weird name {number}" for number in range(60)] + ["pkg.T#real"]
+    shown, more = event_runner._shown_names(names)
+    assert shown[0] == "pkg.T#real" and len(shown) == 50 and more == 11
 
 
 def test_a_command_in_its_own_session_that_times_out_ends_with_its_whole_group(tmp_path, monkeypatch):
