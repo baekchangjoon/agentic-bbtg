@@ -14,6 +14,7 @@ eval/work/cache/<대상>/ 이 있으면(eval/prepare_cache.py가 만든다) 컨�
     BBTG_EVAL_FROM    이어서 돌릴 때, 출발점으로 삼을 앞선 실행의 번호. 그 실행이 커밋한 상태에서 시작한다.
                       비우면 출발점 사본에서 시작한다.
     BBTG_EVAL_REQUEST 에이전트에게 줄 요청. 비우면 "이 저장소의 변경을 봐 달라."
+    BBTG_EVAL_MAIN_ROLE  메인 에이전트의 역할. 비우면 정책의 기본값(judge_only). judge_and_work 는 이전 방식
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ from harness.entry import run
 from harness.records import RecordStore
 from harness.runtime.claude_cli import ClaudeCliRuntime
 from tests.judgement.observe import SAFE_GIT, check_j1, observe
+from tests.judgement.roles import check_role_split
 from tests.judgement.runner import REPO_ROOT, _policy_file, model
 from tests.judgement.skill_contexts import checker_calls, gate_results
 
@@ -48,6 +50,15 @@ def cache_mounts(name: str) -> dict | None:
         return None
     return {"execution": {"mounts": [{"host": str(cache / "m2"), "container": "/root/.m2"},
                                      {"host": str(cache / "gradle"), "container": "/root/.gradle"}]}}
+
+
+def policy_overrides(name: str) -> dict:
+    """The cache, and the role of the main agent when one is named (BBTG_EVAL_MAIN_ROLE)."""
+    overrides = dict(cache_mounts(name) or {})
+    role = os.environ.get("BBTG_EVAL_MAIN_ROLE")
+    if role:
+        overrides["agent"] = {"main_role": role}
+    return overrides
 
 
 def run_target(name: str, iteration: int, start_from: int | None = None) -> dict | None:
@@ -93,7 +104,7 @@ def run_target(name: str, iteration: int, start_from: int | None = None) -> dict
     run_id = f"eval-{name}-{iteration:02d}-{datetime.now().strftime('%H%M%S')}"
     ctx = RunContext(
         run_id=run_id, workdir=workdir, project_root=REPO_ROOT,
-        policy_path=_policy_file(folder, cache_mounts(name)), runtime_name="claude",
+        policy_path=_policy_file(folder, policy_overrides(name)), runtime_name="claude",
         request=request_text(), state_dir=folder / "state",
         trigger={"kind": "manual", "base": None, "head": head, "pr": None, "repo": None},
     )
@@ -111,6 +122,19 @@ def run_target(name: str, iteration: int, start_from: int | None = None) -> dict
         "target": name, "iteration": iteration, "from_run": start_from, "run_id": run_id, "model": model(),
         "request": request_text(),
         "dependency_cache": cache_mounts(name) is not None,
+        "main_role": os.environ.get("BBTG_EVAL_MAIN_ROLE") or "judge_only",
+        "role_split_problems": check_role_split(rows)[1],
+        "sessions_started": [{"agent": row.get("agent_id"), "parent": row.get("parent_agent_id"),
+                              "module": row.get("role_hint")} for row in rows if row.get("kind") == "session"],
+        "session_costs": {row.get("agent_id"): (row.get("usage") or {}).get("cost_usd")
+                          for row in rows if row.get("kind") == "session_end"},
+        "tool_calls_by_agent": {agent: sum(1 for row in rows if row.get("kind") == "tool_call"
+                                           and row.get("agent_id") == agent)
+                                for agent in sorted({row.get("agent_id") for row in rows
+                                                     if row.get("kind") == "tool_call"})},
+        "refused_for_role": [f'{row.get("agent_id")}:{row.get("tool")}' for row in rows
+                             if row.get("kind") == "tool_call"
+                             and "not available to this agent" in str((row.get("result") or {}).get("error", ""))],
         "upper_decisions": [{key: row.get(key) for key in ("subject", "chosen", "rationale")}
                             for row in rows if row.get("kind") == "decision" and row.get("level") == "upper"],
         "stop_reason": obs.stop_reason, "cost_usd": obs.cost_usd, "sessions": obs.sessions,
