@@ -213,7 +213,7 @@ summary: 테스트가 어떤 엔드포인트를 다루지 않는지 찾는다
 
 ## 테스트
 
-테스트는 두 층이다.
+테스트는 세 층이다.
 
 **harness 테스트.** 대본대로 도구를 부르는 가짜 런타임으로 harness를 검증한다. 비용이 들지 않는다. Docker가 떠 있어야 한다.
 
@@ -222,6 +222,21 @@ uv run pytest tests/harness -q
 ```
 
 Docker 없이 돌릴 수 있는 것만 돌리려면 `-m "not docker"`를 더한다.
+
+**평가 도구 테스트.** 평가 도구(`bbtg-eval`)를 명령으로 불러 검증한다. 비용이 들지 않는다. Docker가 필요한 테스트는 샌드박스 이미지가 있어야 하고, 이미지 이름을 `BBTG_SANDBOX_IMAGE`로 알려 준다. 전부 돌리면 20분쯤 걸린다.
+
+```bash
+BBTG_SANDBOX_IMAGE=bbtg-sandbox:local uv run pytest tests/evaluator -q
+uv run pytest tests/evaluator -q -m "not docker"    # Docker 없이 돌릴 수 있는 빠른 부분만
+```
+
+이미지 안에서 실제 Maven 프로젝트를 평가하는 테스트(`tests/evaluator/test_in_sandbox.py`)는 Maven 의존성을 받아야 한다. 의존성 캐시가 없으면 컨테이너가 Maven Central에서 전부 받으므로 네트워크가 필요하다. 캐시를 미리 만들어 두면 모자란 것만 받는다.
+
+```bash
+uv run python -m tests.support.dep_cache prepare evaluator
+```
+
+캐시는 호스트의 `~/.m2`에서 Central에서 온 것만 복사해 `tests/judgement/work/cache/deps/evaluator/`에 만든다. 이 예제를 처음 돌릴 때 캐시에 없는 나머지를 Central에서 받아 채운다.
 
 **판단 층 테스트.** 실제 런타임으로 시험 대상 서비스의 사본에서 돌린다. 맥락이 다른 요청에 에이전트가 서로 다른 일을 하는지를 본다. 실행마다 비용이 들기 때문에 `BBTG_JUDGEMENT=1`을 줘야 실행된다.
 

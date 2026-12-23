@@ -83,7 +83,8 @@ reduce_report() {
                      next }
            { if (NF != n || $missed_at !~ /^[0-9]+$/ || $covered_at !~ /^[0-9]+$/ || length($missed_at) > 12 || length($covered_at) > 12) { bad = 1; exit }
              missed += $missed_at; covered += $covered_at }
-           END { if (failed) print "malformed header"; else if (bad) print "malformed row"; else printf "lines %.0f %.0f\n", missed, covered }' "$1"
+           NR > 1 { rows++ }
+           END { if (failed) print "malformed header"; else if (bad) print "malformed row"; else if (rows == 0) print "empty"; else printf "lines %.0f %.0f\n", missed, covered }' "$1"
 }
 classes=()
 while [ "$class_count" -gt 0 ]; do classes+=(--classfiles "$1"); shift; class_count=$((class_count - 1)); done
@@ -389,6 +390,8 @@ def _read_line_counts(path: Path) -> LineCounts:
     fields = _read_output(path, MAX_COUNTS_BYTES).split()
     if fields == ["malformed", "header"]:
         raise ToolError("JaCoCo의 CSV 보고서를 읽을 수 없다: LINE_COVERED, LINE_MISSED 열이 없다")
+    if fields == ["empty"]:
+        raise ToolError("JaCoCo의 CSV 보고서가 비어 있다: 헤더 아래에 클래스가 한 줄도 없다 (클래스 폴더가 맞지 않다)")
     if fields == ["malformed", "row"]:
         raise ToolError("JaCoCo의 CSV 보고서를 읽을 수 없다: 줄 수가 숫자가 아니거나 열의 수가 다르다")
     if len(fields) != 3 or fields[0] != "lines" or not all(NUMBER.fullmatch(field) for field in fields[1:]):

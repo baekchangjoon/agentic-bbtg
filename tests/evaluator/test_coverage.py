@@ -909,6 +909,13 @@ def test_a_malformed_csv_row_is_an_error(direct_tool, row, message):
         tool.inspect(FIXTURE, [ONE_EXEC], [[0]], [CLASSES])
 
 
+@pytest.mark.parametrize("body", [': >"$last"', f'echo "{CSV_HEADER}" >"$last"'])
+def test_an_empty_report_is_called_empty(direct_tool, body):
+    tool = direct_tool(EXECINFO_ONE_SECTION + f'for last; do :; done; {body}\n')
+    with pytest.raises(ToolError, match="비어 있다"):
+        tool.inspect(FIXTURE, [ONE_EXEC], [[0]], [CLASSES])
+
+
 def test_a_csv_without_the_line_columns_is_an_error(direct_tool):
     tool = direct_tool(EXECINFO_ONE_SECTION + 'for last; do :; done; echo "GROUP,PACKAGE,CLASS" >"$last"\n')
     with pytest.raises(ToolError, match="LINE_COVERED"):

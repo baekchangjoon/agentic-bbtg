@@ -27,6 +27,30 @@ FULL_ARGS = ["full", *EVAL_ARGS, "--command", "mvn -q -B -f pom.xml verify",
 FORMAT_ARGS = ["format", *EVAL_ARGS, "--json", "/work/result.json"]
 
 
+RESOLUTION_FAILURES = ("Could not resolve", "Could not transfer artifact", "PluginResolutionException",
+                       "Unknown host", "Temporary failure in name resolution")
+CACHE_HINT = ("the Maven build could not fetch its dependencies: the container needs network access to Maven Central, "
+              "and `uv run python -m tests.support.dep_cache prepare evaluator` prepares a cache that makes it fetch "
+              "only what is missing (README, section 테스트)")
+
+
+def build_failure_message(code: int, data: dict | None) -> str:
+    """The assertion message of a build case: one line naming the cause when the build could not resolve its
+    dependencies (the evaluator exits 2 and the command's output tail says so), else the raw result."""
+    if code == 2 and data is not None:
+        tails = " ".join(run.get("output_tail", "") for run in data.get("runs", []))
+        if any(marker in tails for marker in RESOLUTION_FAILURES):
+            return CACHE_HINT
+    return str(data)
+
+
+def test_a_dependency_resolution_failure_is_explained_in_one_line():
+    failed = {"runs": [{"output_tail": "[ERROR] Plugin x could not be resolved: Unknown host repo.maven.apache.org"}]}
+    assert build_failure_message(2, failed) == CACHE_HINT
+    assert build_failure_message(2, {"runs": [{"output_tail": "something else"}]}) != CACHE_HINT
+    assert build_failure_message(1, failed) != CACHE_HINT
+
+
 def docker(*args: str, check: bool = True) -> subprocess.CompletedProcess:
     return subprocess.run(["docker", *args], capture_output=True, text=True, check=check)
 
@@ -66,20 +90,20 @@ def sandbox(tmp_path):
 
 @pytest.mark.docker
 def test_req069_maven_project_in_sandbox(sandbox):
-    code, data = sandbox("compliant", FULL_ARGS, network="none")
-    assert code == 0, data
+    code, data = sandbox("compliant", FULL_ARGS)
+    assert code == 0, build_failure_message(code, data)
     assert data["verdict"] == "met"
 
     code, data = sandbox("offline", FORMAT_ARGS, network="none")
     assert code == 0, data
     assert data["verdict"] == "met"
 
-    code, data = sandbox("rule-violation", FULL_ARGS, variant=RULE_VIOLATION, network="none")
-    assert code == 1, data
+    code, data = sandbox("rule-violation", FULL_ARGS, variant=RULE_VIOLATION)
+    assert code == 1, build_failure_message(code, data)
     assert VIOLATED_RULE in {finding["rule"] for finding in data["findings"]}
 
-    code, data = sandbox("wrong-assertion", FULL_ARGS, variant=WRONG_ASSERTION, network="none")
-    assert code == 1, data
+    code, data = sandbox("wrong-assertion", FULL_ARGS, variant=WRONG_ASSERTION)
+    assert code == 1, build_failure_message(code, data)
     failed = [name for run in data["runs"] for name in run["failed"]]
     assert failed
-    assert {name.split("#")[0] for name in failed} == {TEST_CLASS}
+    assert set(failed) == {f"{TEST_CLASS}#theAppStoresTheOrderOfCustomerA"}

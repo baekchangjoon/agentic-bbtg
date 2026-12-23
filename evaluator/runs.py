@@ -59,6 +59,8 @@ class RunsResult:
     """Checks that could not be made (Docker unusable): reported, never a verdict by themselves."""
     coverage_target: CoverageTarget | None = None
     """None when the coverage rule is off or no repeat could be evaluated."""
+    in_container: bool = False
+    """Decided once, before any command ran: a command running as root can remove the file the answer rests on."""
 
 
 @dataclass
@@ -88,9 +90,11 @@ def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, t
     result = RunsResult([], [], [], {"ran": False, "reason": "", "failed": []}, dict.fromkeys(EVENT_TAGS, 0))
     repeated: list[_Run] = []
     docker = _DockerWatch()
+    result.in_container = container = in_container()
     try:
         for index in range(1, repeats + 1):
-            repeated.append(_run(index, "repeat", root, command, timeout_s, faults, targets, coverage_root, docker))
+            repeated.append(_run(index, "repeat", root, command, timeout_s, faults, targets, coverage_root, docker,
+                                 container))
     except UnsafeFolder as error:
         result.not_evaluated.append(str(error))
     result.runs = [run.record for run in repeated]
@@ -109,7 +113,7 @@ def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, t
         else:
             try:
                 fault_run = _run(repeats + 1, "fault", root, command, timeout_s, faults, targets, coverage_root,
-                                  docker)
+                                  docker, container)
             except UnsafeFolder as error:
                 result.not_evaluated.append(str(error))
                 return result
@@ -197,7 +201,7 @@ def _ancestors(name: str, parents: dict[str, set[str]]) -> set[str]:
 
 
 def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faults: dict[str, str],
-         targets: _Targets, coverage_root: Path | None, docker: _DockerWatch) -> _Run:
+         targets: _Targets, coverage_root: Path | None, docker: _DockerWatch, container: bool) -> _Run:
     """One run of the command. Raises UnsafeFolder, before running anything, when a folder the
     evaluator writes into is now a link (the previous run may have planted one)."""
     run_id = RUN_ID_PREFIX + secrets.token_hex(6)
@@ -214,7 +218,7 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
               "tests": 0, "skipped": 0, "failed": [], "failed_outside": [], "missing_classes": [],
               "not_carried": [], "missing_tests": [], "coverage_dir": "",
               "leftovers": {"containers": [], "networks": [], "volumes": [], "processes": [], "unmarked": [],
-                            "omitted": {}},
+                            "omitted": {}, "container_processes": [], "unreadable_processes": 0},
               "log": (OUTPUT_FOLDER / f"{run_id}.log").as_posix(),
               "reports": 0, "unreadable_reports": [], "output_tail": ""}
     if run_coverage is not None:
@@ -226,13 +230,13 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
         return _Run(record, set(), set(), [], [f"{label}: {error}"])
     log = output_folder / f"{run_id}.log"
     docker_before = _docker_ids_before(docker)
-    processes_before, processes_unreadable = _processes_before()
+    processes_before, processes_unreadable = _processes_before(container)
     outcome = run_group(command, root, environment, timeout_s, log, max_output_bytes=MAX_LOG_BYTES)
     record.update(exit_code=outcome.exit_code, timed_out=outcome.timed_out, output_tail=_tail(log))
     record["leftovers"]["processes"] = list(outcome.survivors)
     processes_lost = _record_container_processes(record, processes_before)
     skipped_checks, docker_lost = _record_docker_leftovers(record, run_id, docker_before, docker)
-    if not in_container():
+    if not container:
         skipped_checks = [PROCESS_CHECK, *skipped_checks]
     leftover_unmet = _leftover_problems(label, record)
     not_evaluated = [f"{label}: {reason}" for reason in (docker_lost, processes_unreadable, processes_lost) if reason]
@@ -269,30 +273,35 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
                 not_evaluated, skipped_checks, run_coverage)
 
 
-def _processes_before() -> tuple[dict[int, tuple[int, str]] | None, str]:
+def _processes_before(container: bool) -> tuple[leftovers.Scan | None, str]:
     """The processes present before a run, and the reason they could not be read. The snapshot is None
     outside a container (the container-wide check is not made there) and when /proc cannot be read."""
-    if not in_container():
+    if not container:
         return None, ""
     try:
-        return leftovers.processes(), ""
+        return leftovers.scan(), ""
     except OSError as error:
         return None, f"컨테이너의 프로세스 목록을 읽지 못했다: 이 실행이 남긴 것을 알 수 없다 ({error.strerror})"
 
 
-def _record_container_processes(record: dict, before: dict[int, tuple[int, str]] | None) -> str:
+def _record_container_processes(record: dict, before: leftovers.Scan | None) -> str:
     """Adds the processes that appeared during the run and are still alive to `record["leftovers"]`; returns
     the reason the run cannot be evaluated, or an empty string. Without a snapshot nothing is compared."""
     if before is None:
         return ""
     try:
-        appeared, omitted = leftovers.new_processes(before)
+        appeared = leftovers.new_processes(before)
     except OSError as error:
         return f"실행 뒤에 컨테이너의 프로세스 목록을 읽지 못했다: 이 실행이 남긴 것을 알 수 없다 ({error.strerror})"
-    known = {entry.split(" ", 1)[0] for entry in record["leftovers"]["processes"]}
-    record["leftovers"]["processes"] += [entry for entry in appeared if entry.split(" ", 1)[0] not in known]
-    if omitted:
-        record["leftovers"]["omitted"]["processes"] = omitted
+    found = record["leftovers"]
+    known = {entry.split(" ", 1)[0] for entry in found["processes"]}
+    found["container_processes"] = [entry for entry in appeared.names if entry.split(" ", 1)[0] not in known]
+    if appeared.omitted:
+        found["omitted"]["container_processes"] = appeared.omitted
+    found["unreadable_processes"] = appeared.unreadable
+    if appeared.unreadable:
+        return (f"실행 뒤 컨테이너에 읽을 수 없는 새 프로세스가 {appeared.unreadable}개 있다: "
+                "남은 프로세스인지 알 수 없다")
     return ""
 
 
@@ -321,7 +330,7 @@ def _record_docker_leftovers(record: dict, run_id: str, before: set[tuple[str, s
         return [], f"실행 전에는 Docker의 목록을 읽었는데 실행 뒤에는 읽지 못했다: 이 실행이 남긴 것을 알 수 없다 ({error})"
     record["leftovers"].update(after.marked)
     record["leftovers"]["unmarked"] = after.unmarked
-    record["leftovers"]["omitted"] = after.omitted
+    record["leftovers"]["omitted"].update(after.omitted)
     return [], ""
 
 
@@ -329,8 +338,13 @@ def _leftover_problems(label: str, record: dict) -> list[str]:
     found = record["leftovers"]
     problems = []
     if found["processes"]:
-        problems.append(f"{label}: 실행 명령이 끝난 뒤에도 프로세스가 남아 있다(묶음에 남은 것은 묶음을 끝냈고, "
-                        f"[container]는 묶음을 떠나 살아 있는 것으로 끝내지 않았다): {_names(found['processes'])}")
+        problems.append(f"{label}: 실행 명령이 끝난 뒤에도 그 프로세스 묶음에 프로세스가 남아 있어 묶음을 끝냈다: "
+                        f"{_names(found['processes'])}")
+    if found["container_processes"]:
+        count = len(found["container_processes"]) + found["omitted"].get("container_processes", 0)
+        problems.append(f"{label}: 실행 중에 생겨 묶음을 떠난 채 컨테이너에 살아 있는 프로세스 {count}개 "
+                        f"({_names(found['container_processes'])}). 끝내지 않았다. 누가 띄웠는지는 가릴 수 없다"
+                        "(같은 컨테이너의 다른 `docker exec`도 여기 든다)")
     parts = [f"{word} {len(found[kind]) + found['omitted'].get(kind, 0)}개 ({_names(found[kind])})"
              for kind, word in (("containers", "컨테이너"), ("networks", "네트워크"), ("volumes", "볼륨"))
              if found[kind]]

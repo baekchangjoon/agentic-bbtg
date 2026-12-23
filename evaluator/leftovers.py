@@ -135,42 +135,78 @@ ZOMBIE = "Z"
 STAT_AFTER_COMMAND_START = 19
 """Index of the start time (field 22 of /proc/<pid>/stat) among the fields after the command name."""
 STAT_AFTER_COMMAND_PARENT = 1
-CONTAINER_SOURCE = "container"
 MAX_PROCESS_NAME_CHARS = 100
+VANISHED = (FileNotFoundError, ProcessLookupError, NotADirectoryError)
+"""A process that ended between listing /proc and reading its entry."""
+
+
+@dataclass(frozen=True)
+class Scan:
+    """What one pass over /proc found."""
+    processes: dict[int, tuple[int, str]]
+    """`pid -> (start time, state)`."""
+    unreadable: frozenset[int]
+    """Pids that were listed and still existed but whose stat could not be read or understood."""
+
+
+def scan() -> Scan:
+    """Every process in /proc. Raises OSError when /proc cannot be listed. A pid that vanishes between the
+    listing and the read is ignored; one that cannot be read (permission, malformed) is kept in `unreadable`."""
+    found: dict[int, tuple[int, str]] = {}
+    unreadable: set[int] = set()
+    for entry in os.listdir(PROC):
+        if not (entry.isascii() and entry.isdigit()):
+            continue
+        pid = int(entry)
+        try:
+            state, start, _parent = _read_stat(pid)
+        except VANISHED:
+            continue
+        except (OSError, IndexError, ValueError):
+            unreadable.add(pid)
+        else:
+            found[pid] = (start, state)
+    return Scan(found, frozenset(unreadable))
 
 
 def processes() -> dict[int, tuple[int, str]]:
-    """`pid -> (start time, state)` of every process in /proc. Raises OSError when /proc cannot be listed."""
-    found: dict[int, tuple[int, str]] = {}
-    for entry in os.listdir(PROC):
-        if entry.isascii() and entry.isdigit():
-            parsed = _read_stat(int(entry))
-            if parsed is not None:
-                found[int(entry)] = (parsed[1], parsed[0])
-    return found
+    """`pid -> (start time, state)` of every process in /proc that could be read."""
+    return scan().processes
 
 
-def new_processes(before: dict[int, tuple[int, str]]) -> tuple[list[str], int]:
-    """`<pid> <name> [container]` of the processes now running that were not in `before` (same pid and start
-    time), are not zombies and are not this process or one of its ancestors: at most MAX_NAMES of them, and
-    how many more there were."""
+@dataclass(frozen=True)
+class NewProcesses:
+    names: list[str]
+    """`<pid> <name>` of at most MAX_NAMES of them."""
+    omitted: int
+    """How many more there were."""
+    unreadable: int
+    """Pids that are new and could not be read: they may be leftovers, so the run cannot be judged."""
+
+
+def new_processes(before: Scan) -> NewProcesses:
+    """The processes now running that were not in `before` (same pid and start time), are not zombies and are
+    not this process or one of its ancestors. Names are read only for the first MAX_NAMES; the rest is counted."""
+    now = scan()
     ancestors = _self_and_ancestors()
-    names = []
-    for pid, (start, state) in sorted(processes().items()):
-        if state == ZOMBIE or pid in ancestors or before.get(pid, (None, ""))[0] == start:
+    names: list[str] = []
+    omitted = 0
+    for pid, (start, state) in sorted(now.processes.items()):
+        if state == ZOMBIE or pid in ancestors or before.processes.get(pid, (None, ""))[0] == start:
             continue
-        names.append(f"{pid} {_command_name(pid)} [{CONTAINER_SOURCE}]")
-    return names[:MAX_NAMES], max(0, len(names) - MAX_NAMES)
+        if len(names) < MAX_NAMES:
+            names.append(f"{pid} {_command_name(pid)}")
+        else:
+            omitted += 1
+    unreadable = len((now.unreadable - before.unreadable) - ancestors)
+    return NewProcesses(names, omitted, unreadable)
 
 
-def _read_stat(pid: int) -> tuple[str, int, int] | None:
-    """(state, start time, parent pid), or None when the process is gone or its entry is malformed."""
-    try:
-        text = (PROC / str(pid) / "stat").read_bytes().decode("utf-8", errors="replace")
-        fields = text.rpartition(")")[2].split()
-        return fields[0], int(fields[STAT_AFTER_COMMAND_START]), int(fields[STAT_AFTER_COMMAND_PARENT])
-    except (OSError, IndexError, ValueError):
-        return None
+def _read_stat(pid: int) -> tuple[str, int, int]:
+    """(state, start time, parent pid). Raises OSError, or IndexError/ValueError for a malformed entry."""
+    text = (PROC / str(pid) / "stat").read_bytes().decode("utf-8", errors="replace")
+    fields = text.rpartition(")")[2].split()
+    return fields[0], int(fields[STAT_AFTER_COMMAND_START]), int(fields[STAT_AFTER_COMMAND_PARENT])
 
 
 def _self_and_ancestors() -> set[int]:
@@ -178,8 +214,10 @@ def _self_and_ancestors() -> set[int]:
     pid = os.getpid()
     while pid > 0 and pid not in found:
         found.add(pid)
-        parsed = _read_stat(pid)
-        pid = parsed[2] if parsed else 0
+        try:
+            pid = _read_stat(pid)[2]
+        except (OSError, IndexError, ValueError):
+            break
     return found
 
 

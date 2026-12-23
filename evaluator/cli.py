@@ -276,7 +276,8 @@ def detect_environment(runs=None) -> dict:
     docker = shutil.which("docker") is not None
     if runs and runs.runs:
         docker = DOCKER_CHECK not in skipped_checks
-    return {"in_container": in_container(), "docker": docker, "skipped_checks": skipped_checks}
+    container = runs.in_container if runs else in_container()
+    return {"in_container": container, "docker": docker, "skipped_checks": skipped_checks}
 
 
 if __name__ == "__main__":
