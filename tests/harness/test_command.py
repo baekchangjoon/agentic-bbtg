@@ -218,3 +218,50 @@ def test_host_output_flood_is_ended_and_reported(tmp_path, monkeypatch):
     done = sandbox.run_on_host("yes x", tmp_path, 30)
     assert done.truncated is True and done.exit_code is None
     assert "output limit" in done.output
+
+
+@pytest.mark.parametrize("swap", [
+    pytest.param('ln -s "$TARGET" "$log"', id="symlink-to-file"),
+    pytest.param('ln -s /dev/zero "$log"', id="symlink-to-dev-zero"),
+    pytest.param('mkfifo "$log"', id="fifo"),
+    pytest.param(":", id="deleted"),
+])
+def test_host_log_replaced_by_the_command_is_not_followed(tmp_path, monkeypatch, swap):
+    import tempfile
+
+    from harness import sandbox
+
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    target = tmp_path / "other.txt"
+    target.write_text("CONTENT-OF-ANOTHER-FILE\n")
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    monkeypatch.setenv("TMPDIR", str(temp))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("TARGET", str(target))
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    command = f'log=$(ls "$TMPDIR"/bbtg-host-*.log); echo before; rm -f "$log"; {swap}; exit 7'
+    started = time.monotonic()
+    done = sandbox.run_on_host(command, workdir, 30)
+    assert time.monotonic() - started < 15
+    assert done.exit_code == 7 and done.timed_out is False
+    assert "before" in done.output and "CONTENT-OF-ANOTHER-FILE" not in done.output
+    assert len(done.output) <= sandbox.OUTPUT_LIMIT
+    assert list(temp.glob("bbtg-host-*")) == []
+
+
+def test_host_process_ended_message_tells_when_the_count_is_not_known(tmp_path, monkeypatch):
+    from evaluator import procgroup
+    from harness import sandbox
+
+    monkeypatch.setattr(procgroup, "GRACE_S", 1)
+    monkeypatch.setattr(procgroup, "_survivors", lambda group_id: ("? (process table unreadable)",))
+    done = sandbox.run_on_host("echo hi", tmp_path, 20)
+    assert "an unknown number of processes" in done.output
+
+    monkeypatch.setattr(procgroup, "_survivors", lambda group_id: tuple(f"{n} sleep" for n in range(procgroup.MAX_SURVIVORS)))
+    done = sandbox.run_on_host("echo hi", tmp_path, 20)
+    assert f"at least {procgroup.MAX_SURVIVORS} processes" in done.output

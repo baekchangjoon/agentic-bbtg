@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from evaluator.procgroup import Terminated
 from harness.limits import read_stop, stop_path, total_usage
 from harness.context import MAIN_AGENT, RunContext, build_first_message, build_system_prompt, effective_exposure
 from harness.modules import list_modules
@@ -30,7 +31,7 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
         message = build_first_message(ctx, policy, list_modules(ctx.project_root))
         result = runtime.start_session(spec).send(message)
         final_text, stop_reason, usage = result.final_text, result.stop_reason, result.usage.to_dict()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, Terminated):
         stop_reason = "interrupted"
     except Exception as failure:
         stop_reason, error = "error", f"{type(failure).__name__}: {failure}"

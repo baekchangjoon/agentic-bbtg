@@ -107,25 +107,31 @@ def run_on_host(command: str, cwd: Path, timeout_s: int = 600) -> CommandResult:
     The folder of this installation's console scripts is put first on PATH after the login shell has
     rebuilt it. Past the time limit the whole group is ended; so is anything of the group still running
     once the shell has returned. The output goes to a file outside the working folder (which belongs
-    to the agent), and the file is removed on every path.
+    to the agent) that is read back through a descriptor held from the start, never by name again, and
+    removed on every path. After a timeout, or when survivors must be ended, the call can exceed the
+    requested limit by up to about 2 x GRACE_S plus the process-table read; background processes that
+    the user's login profile starts inside the command's group are reported and ended like the command's own.
     """
     scripts = shlex.quote(sysconfig.get_path("scripts"))
     shell_command = f'export PATH={scripts}:"$PATH"; {command}'
     descriptor, name = tempfile.mkstemp(prefix="bbtg-host-", suffix=".log")
-    os.close(descriptor)
     log = Path(name)
     try:
         result = procgroup.run_group(shell_command, Path(cwd), dict(os.environ), timeout_s, log,
                                      login_shell=True, max_output_bytes=HOST_OUTPUT_CAP_BYTES)
-        text, truncated = _tail_of(log)
+        text, truncated = _tail_of(descriptor)
     finally:
-        log.unlink(missing_ok=True)
+        os.close(descriptor)
+        try:
+            log.unlink()   # the name only, never what it may have been turned into
+        except OSError:
+            pass
     notes = []
     if result.output_limit_hit:
         notes.append("[output limit reached: the command was ended]")
         truncated = True
     if result.survivors:
-        notes.append(f"[{len(result.survivors)} process(es) of the command were still running "
+        notes.append(f"[{_count_phrase(result.survivors)} of the command were still running "
                      "after it returned and were ended]")
     if notes:
         text = text.rstrip("\n") + "\n" + "\n".join(notes)
@@ -133,11 +139,27 @@ def run_on_host(command: str, cwd: Path, timeout_s: int = 600) -> CommandResult:
     return CommandResult(result.exit_code, text, result.timed_out, truncated)
 
 
-def _tail_of(log: Path) -> tuple[str, bool]:
-    """The last OUTPUT_LIMIT characters of the file, and whether there was more."""
-    with log.open("rb") as handle:
-        size = handle.seek(0, os.SEEK_END)
-        window = OUTPUT_LIMIT * 4   # a character takes at most four bytes
-        handle.seek(max(0, size - window))
-        text = handle.read().decode("utf-8", errors="replace")
-    return text[-OUTPUT_LIMIT:], size > window or len(text) > OUTPUT_LIMIT
+def _count_phrase(survivors: tuple[str, ...]) -> str:
+    if survivors[0].startswith("?"):
+        return "an unknown number of processes"
+    if len(survivors) >= procgroup.MAX_SURVIVORS:
+        return f"at least {procgroup.MAX_SURVIVORS} processes"
+    return f"{len(survivors)} process(es)"
+
+
+def _tail_of(descriptor: int) -> tuple[str, bool]:
+    """The last OUTPUT_LIMIT characters of the file behind the descriptor, and whether there was more."""
+    size = os.fstat(descriptor).st_size
+    window = OUTPUT_LIMIT * 4   # a character takes at most four bytes
+    start = max(0, size - window)
+    os.lseek(descriptor, start, os.SEEK_SET)
+    chunks = []
+    remaining = size - start
+    while remaining > 0:
+        chunk = os.read(descriptor, min(remaining, 1 << 20))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    text = b"".join(chunks).decode("utf-8", errors="replace")
+    return text[-OUTPUT_LIMIT:], start > 0 or len(text) > OUTPUT_LIMIT

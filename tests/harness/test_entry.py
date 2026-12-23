@@ -132,3 +132,15 @@ def test_req098_mount_is_checked_again_where_the_container_is_made(make_ctx, pro
     write_policy(project_root, mounts=[{"host": str(project_root / "agent"), "container": "/cache"}])
     with pytest.raises(ValueError, match="agent declarations"):
         build_executor(make_ctx(), AgentRef("main", None, 0), FakeRuntime([]), None)
+
+
+def test_sigterm_during_a_command_is_an_interrupted_run(make_ctx, fake_runtime):
+    from evaluator.procgroup import Terminated
+
+    def terminated(tools, message):
+        raise Terminated("SIGTERM")
+
+    ctx = make_ctx()
+    record = run(ctx, fake_runtime([terminated]))
+    assert record["stop_reason"] == "interrupted"
+    assert (ctx.state_dir / "runs" / f"{ctx.run_id}.json").exists()
