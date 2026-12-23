@@ -3,10 +3,12 @@
 Inside the sandbox image the tool is called directly. Anywhere else (the host, a CI job) it runs in a
 throwaway container of the sandbox image: no network, the coverage folder and the class folders mounted
 read-only, a folder the evaluator made outside the evaluated folder as the only place it can write.
-One call handles every file: `inspect` runs `execinfo` on each file and then one `report` per job, in
-one bash script whose text is fixed; folders, file names and job members reach it only as arguments.
-What JaCoCo prints is data derived from repository-controlled files: it is read with size limits and
-validated before any number is used.
+One call handles every file: `inspect` runs one `execinfo` over all files (per-file calls only when that
+fails or prints an unexpected number of sections) and then one `report` per job, in one bash script whose
+text is fixed; folders, file names and job members reach it only as arguments. What JaCoCo prints is
+data derived from repository-controlled files. The `execinfo` text never leaves the script: a fixed awk
+program reduces it to a count of class lines per file, and only those counts and the CSV of `report`
+are read, with size limits and validation, before any number is used.
 """
 from __future__ import annotations
 
@@ -36,26 +38,35 @@ JACOCO_BUDGET_S = 900
 """All JaCoCo work of one evaluation, whatever the number of files: past it the container is removed and
 the evaluation is not evaluated."""
 MAX_OUTPUT_BYTES = 32 * 1024 * 1024
-"""The most of any one JaCoCo output file that is read."""
-MAX_FILE_BLOCKS_KIB = 65536
-"""`ulimit -f` of the script: no output file grows beyond 64 MiB, whatever the class files make JaCoCo print."""
+"""The most of a `report` CSV, log or status file that is read."""
+MAX_COUNTS_BYTES = 1024 * 1024
+"""The most of a counts file that is read (about 10 bytes per file, at most MAX_FILES_INSPECTED files)."""
 MAX_CSV_DIGITS = 12
 JAR_OR_JAVA_MISSING = 90
-CLASS_LINE = re.compile(r"^[0-9a-f]{16}\s+\d+ of\s+\d+\s+\S", re.MULTILINE)
 NUMBER = re.compile(rf"[0-9]{{1,{MAX_CSV_DIGITS}}}")
 PASSED_ENVIRONMENT = ("PATH", "JAVA_HOME", "HOME", "LANG", "LC_ALL")
 # Usage: bash -c SCRIPT bash <coverage folder> <output folder> <class folder count> <class folder>...
 #        <exec file name>... -- <job> -- <job> -- ...
 # A job is a list of positions in the exec file list. Exit 90: the JAR or `java` is missing.
-# One `execinfo` call reads every file (info-all.txt, one `CLASS ID` section per file, in order; info-all.ok
-# is 1 when it exited 0 and printed exactly one section per file). Otherwise each file gets its own call
-# (info-<position>.{txt,err,rc}) to find the unreadable ones. report-<job>.{csv,log,rc} per job that has
-# at least one readable file. The script always exits 0 otherwise.
+# One `execinfo` call reads every file; its raw text goes to a scratch file inside the script and an awk
+# program with a fixed text turns it into info-all.counts ("sections <n>", then "<index> <class lines>" per
+# section; a section starts at a `CLASS ID` header line). info-all.ok is 1 when the call exited 0 and
+# printed exactly one section per file. Otherwise each file gets its own call (info-<position>.{rc,counts})
+# to find the unreadable ones. report-<job>.{csv,log,rc} per job that has at least one readable file.
+# `ulimit -f 524288` (512 MiB, in 1 KiB blocks) bounds the raw text: about 5.7 million class lines, far
+# more than 5000 files normally print, and a runaway output still cannot fill the disk.
 SCRIPT = r'''
 jar=/opt/jacoco/jacococli.jar
 coverage_folder=$1; output_folder=$2; class_count=$3; shift 3
 { [ -f "$jar" ] && command -v java >/dev/null 2>&1; } || exit 90
-ulimit -f 65536
+ulimit -f 524288
+scratch=$(mktemp -d) || exit 92
+trap 'rm -rf "$scratch"' EXIT
+count_sections() {
+  awk '/^CLASS ID / { sections++; next }
+       sections > 0 && length($1) == 16 && $1 ~ /^[0-9a-f]+$/ && $2 ~ /^[0-9]+$/ && $3 == "of" { entries[sections]++ }
+       END { print "sections", sections + 0; for (index_ = 1; index_ <= sections; index_++) print index_, entries[index_] + 0 }' "$1"
+}
 classes=()
 while [ "$class_count" -gt 0 ]; do classes+=(--classfiles "$1"); shift; class_count=$((class_count - 1)); done
 cd "$coverage_folder" || exit 91
@@ -65,19 +76,23 @@ readable=()
 if [ "${#names[@]}" -gt 0 ]; then
   paths=()
   for name in "${names[@]}"; do paths+=("./$name"); done
-  java -jar "$jar" execinfo "${paths[@]}" >"$output_folder/info-all.txt" 2>"$output_folder/info-all.err"
+  java -jar "$jar" execinfo "${paths[@]}" >"$scratch/all.txt" 2>"$output_folder/info-all.err"
   status=$?
-  headers=$(grep -c '^CLASS ID' "$output_folder/info-all.txt")
-  if [ "$status" -eq 0 ] && [ "$headers" -eq "${#names[@]}" ]; then
+  count_sections "$scratch/all.txt" >"$output_folder/info-all.counts"
+  read -r _ sections <"$output_folder/info-all.counts"
+  rm -f "$scratch/all.txt"
+  if [ "$status" -eq 0 ] && [ "$sections" -eq "${#names[@]}" ]; then
     echo 1 >"$output_folder/info-all.ok"
     for name in "${names[@]}"; do readable+=(1); done
   else
     echo 0 >"$output_folder/info-all.ok"
     position=0
     for name in "${names[@]}"; do
-      java -jar "$jar" execinfo "./$name" >"$output_folder/info-$position.txt" 2>"$output_folder/info-$position.err"
+      java -jar "$jar" execinfo "./$name" >"$scratch/one.txt" 2>"$output_folder/info-$position.err"
       status=$?
       echo "$status" >"$output_folder/info-$position.rc"
+      count_sections "$scratch/one.txt" >"$output_folder/info-$position.counts"
+      rm -f "$scratch/one.txt"
       if [ "$status" -eq 0 ]; then readable+=(1); else readable+=(0); fi
       position=$((position + 1))
     done
@@ -261,17 +276,20 @@ def _end_group(process: subprocess.Popen) -> None:
 
 
 def _read_inspection(output_folder: Path, exec_names: list[str], jobs: list[list[int]]) -> Inspection:
-    if not exec_names:
-        entries: list[int | None] = []
-    elif _read_status(output_folder / "info-all.ok", "execinfo") == 1:
-        entries = _class_entries_by_section(_read_output(output_folder / "info-all.txt"))
-    else:
-        entries = []
+    entries: list[int | None] = []
+    if exec_names and _read_status(output_folder / "info-all.ok", "execinfo") == 1:
+        entries = list(_read_counts(output_folder / "info-all.counts"))
+        if len(entries) != len(exec_names):
+            raise ToolError(f"JaCoCo의 execinfo가 파일 {len(exec_names)}개에 구역 {len(entries)}개를 냈다")
+    elif exec_names:
         for position in range(len(exec_names)):
             if _read_status(output_folder / f"info-{position}.rc", "execinfo") != 0:
                 entries.append(None)
-            else:
-                entries.append(len(CLASS_LINE.findall(_read_output(output_folder / f"info-{position}.txt"))))
+                continue
+            counts = _read_counts(output_folder / f"info-{position}.counts")
+            if len(counts) != 1:
+                raise ToolError(f"JaCoCo의 execinfo가 파일 하나에 구역 {len(counts)}개를 냈다")
+            entries.append(counts[0])
     lines: list[LineCounts | None] = []
     for number, members in enumerate(jobs):
         if all(entries[position] is None for position in members):
@@ -285,15 +303,22 @@ def _read_inspection(output_folder: Path, exec_names: list[str], jobs: list[list
     return Inspection(entries, lines)
 
 
-def _class_entries_by_section(text: str) -> list[int | None]:
-    """Class lines per `CLASS ID` section of one combined `execinfo` output, in the order of the files.
-
-    The script has already checked that there are exactly as many sections as files. Class names in the
-    output come from the files; text in one that looks like a header only adds a section, which the
-    script's count check turns into per-file calls.
-    """
-    sections = re.split(r"^CLASS ID .*$", text, flags=re.MULTILINE)[1:]
-    return [len(CLASS_LINE.findall(section)) for section in sections]
+def _read_counts(path: Path) -> list[int]:
+    """The class-line counts of a counts file the script wrote: `sections <n>`, then `<1..n> <count>` lines."""
+    malformed = ToolError(f"JaCoCo의 execinfo 집계 파일을 읽을 수 없다: {path.name}")
+    lines = _read_output(path, MAX_COUNTS_BYTES).splitlines()
+    header = lines[0].split() if lines else []
+    if len(header) != 2 or header[0] != "sections" or not NUMBER.fullmatch(header[1]):
+        raise malformed
+    counts = []
+    for expected, line in enumerate(lines[1:], start=1):
+        fields = line.split()
+        if len(fields) != 2 or not all(NUMBER.fullmatch(field) for field in fields) or int(fields[0]) != expected:
+            raise malformed
+        counts.append(int(fields[1]))
+    if len(counts) != int(header[1]):
+        raise malformed
+    return counts
 
 
 def _read_status(path: Path, what: str) -> int:
@@ -303,18 +328,20 @@ def _read_status(path: Path, what: str) -> int:
     return int(text)
 
 
-def _read_output(path: Path) -> str:
-    """A file the tool script wrote: a regular file (not followed if it is a link), at most MAX_OUTPUT_BYTES."""
+def _read_output(path: Path, limit: int | None = None) -> str:
+    """A file the tool script wrote: a regular file (not followed if it is a link), at most `limit` bytes
+    (MAX_OUTPUT_BYTES unless given)."""
+    limit = MAX_OUTPUT_BYTES if limit is None else limit
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
         with os.fdopen(descriptor, "rb") as handle:
             if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                 raise ToolError(f"JaCoCo의 결과가 일반 파일이 아니다: {path.name}")
-            content = handle.read(MAX_OUTPUT_BYTES + 1)
+            content = handle.read(limit + 1)
     except OSError as error:
         raise ToolError(f"JaCoCo의 결과를 읽을 수 없다: {path.name}: {error.strerror}") from error
-    if len(content) > MAX_OUTPUT_BYTES:
-        raise ToolError(f"JaCoCo의 결과가 {MAX_OUTPUT_BYTES // (1024 * 1024)}MB보다 커서 읽지 않는다: {path.name}")
+    if len(content) > limit:
+        raise ToolError(f"JaCoCo의 결과가 {limit}바이트보다 커서 읽지 않는다: {path.name}")
     return content.decode("utf-8", errors="replace")
 
 

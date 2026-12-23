@@ -229,38 +229,47 @@ def _verified_folder(root: Path, folder: Path) -> Path:
 def _verified_classes(root: Path, arguments: list[Path]) -> tuple[list[Path], list[str]]:
     """The class folders to give JaCoCo, checked now that the command has run, or no folder and the reasons.
 
-    Inside the working folder no part of a path may be a link; outside it, the last part may not be a link.
-    The command may have created, replaced or removed what the caller named. One unusable folder drops all
-    numbers (a mix would be a wrong denominator).
+    One unusable folder drops all numbers (a mix would be a wrong denominator).
     """
     folders: list[Path] = []
     problems: list[str] = []
     for argument in arguments:
         try:
-            absolute = Path(os.path.normpath(root / argument))
-            _require_real_folders(root, absolute)
-            resolved = absolute.resolve()
-            require_mountable(resolved)
+            folder = _real_folder(root, Path(os.path.normpath(root / argument)))
+            require_mountable(folder)
         except ToolError as error:
             problems.append(f"--classes {argument}: {error}")
         else:
-            folders.append(resolved)
+            folders.append(folder)
     return ([], problems) if problems else (folders, [])
 
 
-def _require_real_folders(root: Path, absolute: Path) -> None:
-    if absolute.is_relative_to(root):
-        parts = absolute.relative_to(root).parts
-        chain = [root.joinpath(*parts[:length]) for length in range(1, len(parts) + 1)]
-    else:
-        chain = [absolute]
-    for current in chain:
+def _real_folder(root: Path, absolute: Path) -> Path:
+    """The real folder `absolute` names, walking it component by component (`root` is resolved).
+
+    A link on the way is followed only while the walk is still outside the working folder (an alias of
+    the folder, or of a folder around it) and never as the last part; once inside, a link anywhere is
+    refused: the command may have planted it. The command may also have created, replaced or removed
+    the folder the caller named.
+    """
+    current = Path(absolute.anchor)
+    inside = False
+    last = len(absolute.parts) - 1
+    for index, part in enumerate(absolute.parts[1:], start=1):
+        candidate = current / part
         try:
-            status = os.lstat(current)
+            status = os.lstat(candidate)
         except OSError as error:
             raise ToolError(f"클래스 폴더를 읽을 수 없다(실행 명령이 만들지 않았나?): {error.strerror}") from error
-        if not stat.S_ISDIR(status.st_mode):
-            raise ToolError(f"링크이거나 폴더가 아니다: {_display(current, root)}")
+        if stat.S_ISLNK(status.st_mode):
+            if inside or index == last:
+                raise ToolError(f"링크라서 쓰지 않는다: {_display(candidate, root)}")
+            candidate = Path(os.path.realpath(candidate))
+        elif not stat.S_ISDIR(status.st_mode):
+            raise ToolError(f"폴더가 아니다: {_display(candidate, root)}")
+        current = candidate
+        inside = inside or current.is_relative_to(root)
+    return current
 
 
 def _case_finding(selection: Selection, key: str, reason: str) -> Finding:

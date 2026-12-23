@@ -321,6 +321,7 @@ THRESHOLD_FINDING_FILE = "src/test/java/fixture/CaseIT.java"
 
 @pytest.mark.docker
 def test_req091_record_or_threshold(tmp_path):
+    before = set(tool_containers())
     repo = repo_with(tmp_path)
     classes = ("--classes", str(CLASSES))
 
@@ -382,7 +383,7 @@ def test_req091_record_or_threshold(tmp_path):
                              env={"BBTG_SANDBOX_IMAGE": "bbtg-missing:none"})
     assert missing_image.code == 2, missing_image.stdout
     assert "bbtg-missing:none" in "".join(missing_image.data["problems"])
-    assert tool_containers() == []  # no container started by the tool is left after the evaluations
+    assert set(tool_containers()) - before == set()  # no container the tool started is left
 
 
 @pytest.mark.docker
@@ -581,6 +582,17 @@ def test_req091_reports_per_case_are_bounded_and_say_so(tmp_path, monkeypatch):
     assert str(1) in block["note"]
 
 
+def wait_for_no_new_containers(before: set[str], seconds: float = 20) -> set[str]:
+    """The containers labelled bbtg-eval-tool that appeared since `before` and are still there; the daemon may
+    create one a moment after the client that asked for it was killed, so this polls until none is left."""
+    deadline = time.monotonic() + seconds
+    while True:
+        left = set(tool_containers()) - before
+        if not left or time.monotonic() > deadline:
+            return left
+        time.sleep(0.5)
+
+
 @pytest.mark.docker
 def test_jacoco_work_has_one_overall_budget(tmp_path, monkeypatch):
     before = set(tool_containers())
@@ -588,7 +600,97 @@ def test_jacoco_work_has_one_overall_budget(tmp_path, monkeypatch):
     tool = jacoco.Jacoco.prepare(tmp_path)
     with pytest.raises(ToolError, match="예산"):
         tool.inspect(FIXTURE, [ONE_EXEC, TWO_EXEC], [[0, 1]], [CLASSES])
-    assert set(tool_containers()) - before == set()
+    assert wait_for_no_new_containers(before) == set()
+
+
+@pytest.mark.docker
+def test_jacoco_budget_overrun_is_exit_2_through_the_cli(tmp_path, monkeypatch):
+    from evaluator import cli
+    before = set(tool_containers())
+    monkeypatch.setattr(jacoco, "JACOCO_BUDGET_S", 0.2)
+    repo = repo_with(tmp_path)
+    monkeypatch.chdir(repo)
+    json_path = tmp_path / "result.json"
+    code = cli.main(["full", "--files", TEST_GLOB, "--rules", str(rules(tmp_path)), "--repeats", "1",
+                     "--command", fake_command(tmp_path, {"runs": [run(BOTH)]}), "--json", str(json_path)])
+    assert code == 2
+    assert any("예산" in problem for problem in json.loads(json_path.read_text(encoding="utf-8"))["problems"])
+    assert wait_for_no_new_containers(before) == set()
+
+
+def counts_file(path: Path, counts: list[int], sections: int | None = None) -> Path:
+    path.write_text(f"sections {len(counts) if sections is None else sections}\n"
+                    + "".join(f"{index} {count}\n" for index, count in enumerate(counts, start=1)), encoding="utf-8")
+    return path
+
+
+def test_the_counts_of_many_sections_are_read(tmp_path):
+    counts = [number % 7 for number in range(20000)]
+    assert jacoco._read_counts(counts_file(tmp_path / "counts", counts)) == counts
+
+
+@pytest.mark.parametrize("text", ["", "sections x\n", "sections 2\n1 3\n", "sections 1\n2 3\n",
+                                  "sections 1\n1 -3\n", "sections 1\n1 3\n1 4\n", "sections 1\n1 3 4\n"])
+def test_a_malformed_counts_file_is_an_error(tmp_path, text):
+    path = tmp_path / "counts"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ToolError):
+        jacoco._read_counts(path)
+
+
+def test_a_section_count_that_differs_from_the_file_count_is_an_error_not_an_index_error(tmp_path):
+    (tmp_path / "info-all.ok").write_text("1\n")
+    counts_file(tmp_path / "info-all.counts", [1])
+    with pytest.raises(ToolError, match="2"):
+        jacoco._read_inspection(tmp_path, ["a.exec", "b.exec"], [])
+
+
+@pytest.mark.docker
+def test_only_counts_cross_the_container_boundary(tmp_path, monkeypatch):
+    monkeypatch.setattr(jacoco, "MAX_OUTPUT_BYTES", 200)  # the raw execinfo text of the two files is larger
+    tool = jacoco.Jacoco.prepare(tmp_path)
+    inspection = tool.inspect(FIXTURE, [ONE_EXEC, TWO_EXEC, "empty.exec"], [], [])
+    assert inspection.class_entries == [1, 2, 0]
+
+
+@pytest.mark.docker
+def test_a_malformed_counts_file_from_the_tool_is_exit_2_through_the_cli(tmp_path, monkeypatch):
+    from evaluator import cli
+    monkeypatch.setattr(jacoco, "SCRIPT", 'echo 1 >"$2/info-all.ok"; echo garbage >"$2/info-all.counts"; exit 0')
+    repo = repo_with(tmp_path)
+    monkeypatch.chdir(repo)
+    json_path = tmp_path / "result.json"
+    code = cli.main(["full", "--files", TEST_GLOB, "--rules", str(rules(tmp_path)), "--repeats", "1",
+                     "--command", fake_command(tmp_path, {"runs": [run(BOTH)]}), "--json", str(json_path)])
+    assert code == 2
+    assert json.loads(json_path.read_text(encoding="utf-8"))["verdict"] == "not_evaluated"
+
+
+def test_a_threshold_with_more_than_two_decimals_is_a_configuration_error(tmp_path):
+    repo = repo_with(tmp_path)
+    too_fine = run_eval(repo, "format", "--files", TEST_GLOB, "--rules",
+                        str(rules(tmp_path, mode="threshold", threshold=79.994)))
+    assert too_fine.code == 2, too_fine.stdout
+    assert "79.994" in too_fine.stdout
+    fine = run_eval(repo, "format", "--files", TEST_GLOB, "--rules",
+                    str(rules(tmp_path, mode="threshold", threshold=79.99)))
+    assert fine.code == 0, fine.stdout
+
+
+@pytest.mark.docker
+def test_req091_classes_path_through_an_alias_is_checked_in_the_working_folder(tmp_path):
+    repo = repo_with(tmp_path)
+    alias = tmp_path / "alias"
+    alias.symlink_to(repo.resolve())
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "classes").parent.mkdir()
+    shutil.copytree(CLASSES, elsewhere / "classes")
+    plant_link = f'ln -s "{elsewhere}" build'
+    result = evaluate(repo, tmp_path, {"runs": [run(BOTH, shell=plant_link)]},
+                      "--classes", str(alias / "build" / "classes"))
+    assert result.code == 2, result.stdout
+    assert any("classes" in problem and "링크" in problem for problem in result.data["problems"]), result.data["problems"]
+    assert result.data["coverage"]["line_pct"] is None
 
 
 def test_threshold_is_compared_exactly_and_rounding_never_shows_the_threshold():

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 
 import yaml
@@ -87,6 +88,8 @@ def _check_entry(rule_id: str, entry: dict) -> None:
         threshold = entry["threshold"]
         if isinstance(threshold, bool) or not isinstance(threshold, int | float) or not 0 <= threshold <= 100:
             raise ConfigError(f"{rule_id}: 기준값은 0~100의 수여야 한다: {threshold!r}")
+        if (Fraction(str(threshold)) * 100).denominator != 1:
+            raise ConfigError(f"{rule_id}: 기준값은 소수 둘째 자리까지만 쓸 수 있다(보이는 수치가 두 자리다): {threshold!r}")
 
 
 def _check_patterns(rule_id: str, key: str, patterns: object) -> None:
