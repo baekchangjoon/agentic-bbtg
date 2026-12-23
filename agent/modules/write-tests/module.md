@@ -1,7 +1,7 @@
 ---
 name: write-tests
 summary: 테스트의 정의를 만족하는 블랙박스 API 테스트 코드를 쓴다
-use_when: 블랙박스 API 테스트 코드를 새로 쓰거나 더 써야 할 때
+use_when: HTTP API의 요청과 응답을 검증하는 블랙박스 API 테스트 코드를 새로 쓰거나 더 써야 할 때
 ---
 ## 목표
 

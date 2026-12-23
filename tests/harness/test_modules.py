@@ -30,7 +30,8 @@ def test_req004_modules_independent_and_declarative():
     headings = ("## 목표", "## 받는 것", "## 돌려주는 것", "## 제약", "## 조건과 규칙")
     for module in modules:
         others = [other.name for other in modules if other.name != module.name]
-        assert not any(name in module.body for name in others), module.name
+        # A whole name, not a part of a longer word or path (Maven's `surefire-reports` folder is not `report`).
+        assert not any(re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", module.body) for name in others), module.name
         assert module.summary, module.name
         for heading in headings:
             assert heading in module.body, (module.name, heading)

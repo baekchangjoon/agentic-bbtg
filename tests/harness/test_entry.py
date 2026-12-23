@@ -1,3 +1,5 @@
+import re
+
 import pytest
 
 from harness.entry import run
@@ -168,10 +170,12 @@ def test_req075_event_declarations_delivered(make_ctx, fake_runtime, project_roo
     # Given the default policy, the agent's context holds the definition of event-driven behaviour tests.
     prompt, _ = _real_run(make_ctx, fake_runtime, policy_path)
     definition = prompt.split("# 다루는 테스트의 정의", 1)[1]
-    assert "이벤트 기반 동작 테스트" in definition
+    assert "## 이벤트 기반 동작 테스트" in definition
+    event_definition = definition.split("## 이벤트 기반 동작 테스트", 1)[1].split("\n## ", 1)[0]
     for event in ("시간", "API 호출", "프로세스 실행", "비동기 메시지 수신"):
-        assert event in definition, event
-    assert "프로세스 밖" in definition and "DB의 실제값" in definition and "기대값" in definition
+        assert event in event_definition, event
+    assert "프로세스 밖" in event_definition and "DB의 실제값" in event_definition and "기대값" in event_definition
+    assert "병렬 실행을 켠" in event_definition
     assert "REST Assured로 구현한 API 테스트" in definition   # the first definition stays
 
     # Given delegate, the module list names the module that writes such tests and the one that evaluates them.
@@ -198,12 +202,17 @@ def test_req075_event_declarations_delivered(make_ctx, fake_runtime, project_roo
         # The verify command runs the tests and is never a call to the evaluation tool.
         assert "확인용 명령은 테스트를 돌리는 명령이고 평가 도구를 부르는 명령을 쓰지 않는다" in constraints
         assert "REST Assured를 쓰는 테스트 코드" in constraints
+        # Nothing to do is judged by the target's behaviour seen from outside, not by its API alone.
+        doable = _section(main, "## 할 수 있는 일")
+        assert "밖에서 보이는 동작과 무관하면" in doable and "API의 동작" not in doable
 
     # No module names another module.
     modules = list_modules(REPO_ROOT)
     for module in modules:
         others = [other.name for other in modules if other.name != module.name]
-        assert not [name for name in others if name in module.body], module.name
+        # A whole name, not a part of a longer word or path (Maven's `surefire-reports` folder is not `report`).
+        named = [name for name in others if re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", module.body)]
+        assert not named, (module.name, named)
 
     # The existing modules are adjusted: static checks are for REST Assured tests, running covers the host and a
     # process that runs once and ends, analysis covers the events the target receives and how it is started.
@@ -217,6 +226,8 @@ def test_req075_event_declarations_delivered(make_ctx, fake_runtime, project_roo
     # and that verification is not weakened to pass.
     evaluation = get_module(REPO_ROOT, "evaluate-tests").body
     for text in ("bbtg-eval format", "bbtg-eval full", "bbtg-eval rules", "bbtg-eval:ignore",
+                 "**/target/surefire-reports/TEST-*.xml", "**/target/failsafe-reports/TEST-*.xml",
+                 "**/build/test-results/**/TEST-*.xml",
                  "평가 도구를 통과시키려고 검증을 약하게 만들지 않는다"):
         assert text in evaluation, text
     for code, meaning in (("0", "충족"), ("1", "미충족"), ("2", "평가하지 못")):
@@ -238,7 +249,8 @@ def test_req092_named_tools_declared(make_ctx, fake_runtime, project_root):
     # the result file's name and where it goes.
     for text in ("저장소와 중간 장치", "대역", "stub", "설정을 넣어", "곧 동작하게 한다", "테스트 케이스마다",
                  "`<테스트 클래스의 전체 이름>#<메서드 이름>.exec`", "`BBTG_EVAL_COVERAGE_DIR`",
-                 "`event-time`", "`event-api`", "`event-process`", "`event-message`"):
+                 "`event-time`", "`event-api`", "`event-process`", "`event-message`", "병렬 실행을 켠",
+                 "`bbtg-eval rules`", "JUnit XML 결과 보고서"):
         assert text in body, text
 
     # Given preload, the first message holds that body.
