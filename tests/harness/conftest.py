@@ -61,7 +61,7 @@ def write_policy(project_root: Path, **overrides) -> None:
     path.write_text(yaml.safe_dump(data, allow_unicode=True))
 
 
-def add_module(project_root: Path, name: str, summary: str, body: str = "## 목표\n시험용\n",
+def add_skill(project_root: Path, name: str, summary: str, body: str = "## 목표\n시험용\n",
                use_when: str = "", head: str = "") -> None:
     folder = project_root / "skills" / name
     folder.mkdir(parents=True, exist_ok=True)
@@ -91,7 +91,7 @@ def project_root(tmp_path: Path) -> Path:
         definition.read_text() if definition.exists() else "REST Assured\n"
     )
     (root / "agent/main.md").write_text("# 메인 에이전트 (시험용)\n")
-    add_module(root, "sample-module", "시험용 모듈")
+    add_skill(root, "sample-skill", "시험용 스킬")
     return root
 
 

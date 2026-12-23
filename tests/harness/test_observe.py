@@ -220,7 +220,7 @@ def test_experiment_measures_loads_and_quality():
 
     rows = [{"kind": "tool_call", "tool": "load_skill", "args": {"name": "write-tests"}},
             {"kind": "tool_call", "tool": "Skill", "args": {"skill": "bbtg:run-tests"}},
-            {"kind": "tool_call", "tool": "delegate", "args": {"mode": "inline", "module": "report"}},
+            {"kind": "tool_call", "tool": "delegate", "args": {"mode": "inline", "skill": "report"}},
             {"kind": "tool_call", "tool": "read_file", "args": {"path": "x"}}]
     assert loaded("skill_tool", rows) == ["write-tests"]
     assert loaded("native_skill", rows) == ["run-tests"]

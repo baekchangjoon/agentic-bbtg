@@ -12,17 +12,17 @@ notify:
   channel: github_comment   # 통로를 더하면 여기 값으로 고른다
   options: {}
 
-# 하위 행위 모듈의 선언을 에이전트에게 주는 방식.
+# 하위 행위 스킬의 선언을 에이전트에게 주는 방식.
 #   delegate     이름과 요약을 알려 주고, 본문은 delegate 도구로 받는다 (기본)
 #   skill_tool   이름과 설명을 알려 주고, 본문은 load_skill 도구로 받는다
 #   native_skill 런타임의 스킬 기능으로 준다
 #   preload      본문을 처음부터 모두 준다
 agent:
-  module_exposure: delegate
+  skill_exposure: delegate
   # 메인 에이전트의 역할.
   #   judge_only      맥락을 보고 이번에 할 일을 정하기만 한다. 개별 작업은 별도 세션에 맡긴다 (기본)
   #   judge_and_work  메인 세션이 작업도 직접 한다. 모든 세션이 모든 도구를 갖는다 (이전 방식, 비교용)
-  # judge_only 에서는 module_exposure 가 delegate 여야 한다.
+  # judge_only 에서는 skill_exposure 가 delegate 여야 한다.
   main_role: judge_only
 
 # 커밋 전 최종 확인. 켜면 커밋 전에 확인용 명령을 한 번 더 돌린다.

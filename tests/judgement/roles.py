@@ -10,7 +10,7 @@ from pathlib import Path
 
 from tests.judgement.observe import Observation, check_j1
 
-JUDGE_MODULE = "judge-tests"
+JUDGE_SKILL = "judge-tests"
 
 
 def read_rows(state_dir: Path) -> list[dict]:
@@ -38,18 +38,18 @@ def check_role_split(rows: list[dict], judged: bool = False) -> tuple[bool, list
         problems.append("a session other than the main agent committed")
     if not judged:
         return (not problems, problems)
-    judges = {row.get("agent_id") for row in sessions if row.get("role_hint") == JUDGE_MODULE}
+    judges = {row.get("agent_id") for row in sessions if row.get("role_hint") == JUDGE_SKILL}
     if any(row.get("parent_agent_id") != "main" for row in sessions if row.get("agent_id") in judges):
-        problems.append(f"a {JUDGE_MODULE} session was started by a session other than the main agent")
+        problems.append(f"a {JUDGE_SKILL} session was started by a session other than the main agent")
     if not judges:
-        problems.append(f"{JUDGE_MODULE} was not handed to a session")
+        problems.append(f"{JUDGE_SKILL} was not handed to a session")
     elif judges & wrote:
         problems.append("the session that judged the tests also wrote files")
     elif commits:
         ended = [index for index, row in enumerate(rows)
                  if row.get("kind") == "session_end" and row.get("agent_id") in judges]
         if not ended or ended[0] > commits[-1]:
-            problems.append(f"no {JUDGE_MODULE} session had ended before the commit")
+            problems.append(f"no {JUDGE_SKILL} session had ended before the commit")
     return (not problems, problems)
 
 

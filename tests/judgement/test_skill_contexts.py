@@ -32,7 +32,7 @@ def test_a_run_context(context):
         if measured.exists() and json.loads(measured.read_text()).get("declarations") == told:
             continue   # measured with these declarations: a re-run after an interruption does not pay twice
         obs, workdir = run_once(f"ctx-{context}", iteration, base=base, patch=patch, request=request_text(request),
-                                policy_overrides={"agent": {"module_exposure": EXPOSURE, "main_role": "judge_and_work"}})
+                                policy_overrides={"agent": {"skill_exposure": EXPOSURE, "main_role": "judge_and_work"}})
         start = json.loads((folder / "start.json").read_text())["head"]
         measured.write_text(json.dumps({"declarations": told, "gates": gate_results(workdir, start)},
                                        ensure_ascii=False))

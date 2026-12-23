@@ -8,11 +8,11 @@ import yaml
 
 from harness.context import AgentRef
 from harness.entry import run
-from harness.modules import get_module, list_modules
+from harness.skills import get_skill, list_skills
 from harness.policy import load_policy
 from harness.tools.executor import build_executor
 from harness.tools.specs import tool_specs
-from tests.harness.conftest import REPO_ROOT, add_module, git, write_policy
+from tests.harness.conftest import REPO_ROOT, add_skill, git, write_policy
 
 MAIN = AgentRef("main", None, 0)
 WORKER = AgentRef("w1", "main", 1)
@@ -21,7 +21,7 @@ READER = AgentRef("r1", "main", 1, read_only=True)
 
 @pytest.fixture
 def judge_only(project_root):
-    write_policy(project_root, agent={"module_exposure": "delegate", "main_role": "judge_only"})
+    write_policy(project_root, agent={"skill_exposure": "delegate", "main_role": "judge_only"})
     return project_root
 
 
@@ -42,7 +42,7 @@ def names(policy, agent):
 
 def test_req103_shipped_policy_makes_the_main_agent_judge_only():
     policy = load_policy(REPO_ROOT / "policy/policy.yaml")
-    assert policy.main_role == "judge_only" and policy.module_exposure == "delegate"
+    assert policy.main_role == "judge_only" and policy.skill_exposure == "delegate"
     assert "main_role" in policy.summary()
 
 
@@ -56,9 +56,9 @@ def test_req103_role_missing_from_the_policy_means_judge_only(project_root):
 
 @pytest.mark.parametrize("agent, word", [
     ({"main_role": "boss"}, "main_role"),
-    ({"main_role": "judge_only", "module_exposure": "native_skill"}, "module_exposure"),
-    ({"main_role": "judge_only", "module_exposure": "skill_tool"}, "module_exposure"),
-    ({"main_role": "judge_only", "module_exposure": "preload"}, "module_exposure"),
+    ({"main_role": "judge_only", "skill_exposure": "native_skill"}, "skill_exposure"),
+    ({"main_role": "judge_only", "skill_exposure": "skill_tool"}, "skill_exposure"),
+    ({"main_role": "judge_only", "skill_exposure": "preload"}, "skill_exposure"),
 ])
 def test_req103_wrong_role_settings_are_refused(project_root, agent, word):
     write_policy(project_root, agent=agent)
@@ -88,12 +88,12 @@ def test_req099_main_agent_calling_write_file_is_refused(sessions):
     assert not (main.ctx.workdir / "FooIT.java").exists()
 
 
-def test_req099_main_agent_cannot_take_a_module_into_its_own_session(sessions, judge_only):
-    add_module(judge_only, "m1", "요약", body="## 목표\n값을 구한다\n")
+def test_req099_main_agent_cannot_take_a_skill_into_its_own_session(sessions, judge_only):
+    add_skill(judge_only, "m1", "요약", body="## 목표\n값을 구한다\n")
     main, worker, _ = sessions
-    out = main.call("delegate", {"mode": "inline", "module": "m1"})
+    out = main.call("delegate", {"mode": "inline", "skill": "m1"})
     assert out["ok"] is False and "session" in out["error"]
-    assert worker.call("delegate", {"mode": "inline", "module": "m1"})["ok"] is True
+    assert worker.call("delegate", {"mode": "inline", "skill": "m1"})["ok"] is True
 
 
 def test_req099_main_agent_cannot_run_commands_on_the_host(judge_only, make_ctx, fake_runtime):
@@ -186,44 +186,44 @@ def test_req100_work_done_in_a_session_is_committed_by_the_main_agent(judge_only
     assert runtime.specs[1].agent.depth == 1 and runtime.specs[1].agent.read_only is False
 
 
-# --- REQ-101: a module that must have a session of its own -----------------------------------
+# --- REQ-101: a skill that must have a session of its own -----------------------------------
 
-def test_req101_module_flags_are_read_from_its_head(project_root):
-    add_module(project_root, "apart", "요약", head="own_session: true\nread_only: true\n")
-    add_module(project_root, "plain", "요약")
-    apart, plain = get_module(project_root, "apart"), get_module(project_root, "plain")
+def test_req101_skill_flags_are_read_from_its_head(project_root):
+    add_skill(project_root, "apart", "요약", head="own_session: true\nread_only: true\n")
+    add_skill(project_root, "plain", "요약")
+    apart, plain = get_skill(project_root, "apart"), get_skill(project_root, "plain")
     assert apart.own_session is True and apart.read_only is True
     assert plain.own_session is False and plain.read_only is False
 
 
 @pytest.mark.parametrize("role", ["judge_only", "judge_and_work"])
-def test_req101_own_session_module_cannot_be_taken_inline_by_anyone(project_root, make_ctx, fake_runtime, role):
+def test_req101_own_session_skill_cannot_be_taken_inline_by_anyone(project_root, make_ctx, fake_runtime, role):
     write_policy(project_root, agent={"main_role": role})
-    add_module(project_root, "apart", "요약", head="own_session: true\n")
+    add_skill(project_root, "apart", "요약", head="own_session: true\n")
     ctx = make_ctx()
     for agent in (MAIN, WORKER):
-        out = build_executor(ctx, agent, fake_runtime([]), None).call("delegate", {"mode": "inline", "module": "apart"})
+        out = build_executor(ctx, agent, fake_runtime([]), None).call("delegate", {"mode": "inline", "skill": "apart"})
         assert out["ok"] is False and "own session" in out["error"]
 
 
-def test_req101_only_the_main_agent_hands_out_an_own_session_module(judge_only, make_ctx, fake_runtime):
-    add_module(judge_only, "apart", "요약", head="own_session: true\n")
+def test_req101_only_the_main_agent_hands_out_an_own_session_skill(judge_only, make_ctx, fake_runtime):
+    add_skill(judge_only, "apart", "요약", head="own_session: true\n")
     runtime = fake_runtime([])
     out = build_executor(make_ctx(), WORKER, runtime, None).call(
-        "delegate", {"mode": "session", "module": "apart", "task": "판정해라"})
+        "delegate", {"mode": "session", "skill": "apart", "task": "판정해라"})
     assert out["ok"] is False and "main agent only" in out["error"] and runtime.specs == []
 
 
 @pytest.mark.parametrize("mode", ["skill_tool", "native_skill", "preload"])
-def test_req101_own_session_module_is_kept_out_of_the_other_ways_of_giving_modules(project_root, make_ctx,
+def test_req101_own_session_skill_is_kept_out_of_the_other_ways_of_giving_skills(project_root, make_ctx,
                                                                                     fake_runtime, tmp_path, mode):
     from harness.context import build_first_message
     from harness.runtime.base import SessionSpec
     from harness.runtime.claude_cli import ClaudeCliRuntime
 
-    write_policy(project_root, agent={"main_role": "judge_and_work", "module_exposure": mode})
-    add_module(project_root, "apart", "요약", body="## 목표\nBODY-APART\n", head="own_session: true\n")
-    add_module(project_root, "plain", "요약", body="## 목표\nBODY-PLAIN\n")
+    write_policy(project_root, agent={"main_role": "judge_and_work", "skill_exposure": mode})
+    add_skill(project_root, "apart", "요약", body="## 목표\nBODY-APART\n", head="own_session: true\n")
+    add_skill(project_root, "plain", "요약", body="## 목표\nBODY-PLAIN\n")
     ctx = make_ctx()
     policy = load_policy(ctx.policy_path)
     if mode == "skill_tool":
@@ -235,16 +235,16 @@ def test_req101_own_session_module_is_kept_out_of_the_other_ways_of_giving_modul
         plugin = session._write_skill_plugin(tmp_path / "scratch")
         assert (plugin / "skills/plain/SKILL.md").exists() and not (plugin / "skills/apart").exists()
     else:
-        message = build_first_message(ctx, policy, list_modules(project_root))
+        message = build_first_message(ctx, policy, list_skills(project_root))
         assert "BODY-PLAIN" in message and "BODY-APART" not in message and "별도 세션 전용" in message
 
 
-def test_req101_own_session_module_starts_a_new_session(judge_only, make_ctx, fake_runtime):
-    add_module(judge_only, "apart", "요약", body="## 목표\n판정한다\n", head="own_session: true\n")
+def test_req101_own_session_skill_starts_a_new_session(judge_only, make_ctx, fake_runtime):
+    add_skill(judge_only, "apart", "요약", body="## 목표\n판정한다\n", head="own_session: true\n")
     seen = {}
 
     def main(tools, message):
-        seen["out"] = tools.call("delegate", {"mode": "session", "module": "apart", "task": "판정해라"})
+        seen["out"] = tools.call("delegate", {"mode": "session", "skill": "apart", "task": "판정해라"})
         return "done"
 
     runtime = fake_runtime([main, lambda tools, message: "판정 결과"])
@@ -252,19 +252,19 @@ def test_req101_own_session_module_starts_a_new_session(judge_only, make_ctx, fa
     assert seen["out"]["final_text"] == "판정 결과" and "판정한다" in runtime.specs[1].system_prompt
 
 
-# --- REQ-102: a module whose session only reads ------------------------------------------------
+# --- REQ-102: a skill whose session only reads ------------------------------------------------
 
 def test_req102_read_only_session_is_offered_reading_tools_only(judge_only):
     policy = load_policy(judge_only / "policy/policy.yaml")
     assert names(policy, READER) == {"read_file", "list_files", "run_command", "record_decision"}
 
 
-def test_req102_session_of_a_read_only_module_is_read_only(judge_only, make_ctx, fake_runtime):
-    add_module(judge_only, "judge", "요약", head="own_session: true\nread_only: true\n")
+def test_req102_session_of_a_read_only_skill_is_read_only(judge_only, make_ctx, fake_runtime):
+    add_skill(judge_only, "judge", "요약", head="own_session: true\nread_only: true\n")
     seen = {}
 
     def main(tools, message):
-        tools.call("delegate", {"mode": "session", "module": "judge", "task": "판정해라"})
+        tools.call("delegate", {"mode": "session", "skill": "judge", "task": "판정해라"})
         return "done"
 
     def judge(tools, message):
@@ -303,8 +303,8 @@ def test_req104_main_declaration_says_it_judges_and_hands_work_over():
     assert "스스로 수행한다" not in text
 
 
-def test_req104_first_message_tells_which_modules_need_their_own_session(judge_only, make_ctx, fake_runtime):
-    add_module(judge_only, "apart", "요약", use_when="판정이 필요할 때", head="own_session: true\nread_only: true\n")
+def test_req104_first_message_tells_which_skills_need_their_own_session(judge_only, make_ctx, fake_runtime):
+    add_skill(judge_only, "apart", "요약", use_when="판정이 필요할 때", head="own_session: true\nread_only: true\n")
     runtime = fake_runtime([lambda tools, message: "done"])
     run(make_ctx(), runtime)
     line = next(line for line in runtime.messages[0].splitlines() if line.startswith("- apart:"))
@@ -321,14 +321,14 @@ def test_req104_judge_and_work_uses_the_earlier_main_declaration(project_root, m
     assert "이전 방식" in runtime.specs[0].system_prompt
 
 
-def test_req104_judge_tests_module_is_declared_apart_and_read_only():
-    module = get_module(REPO_ROOT, "judge-tests")
-    assert module is not None and module.own_session is True and module.read_only is True
+def test_req104_judge_tests_skill_is_declared_apart_and_read_only():
+    skill = get_skill(REPO_ROOT, "judge-tests")
+    assert skill is not None and skill.own_session is True and skill.read_only is True
     for heading in ("## 목표", "## 받는 것", "## 돌려주는 것", "## 제약", "## 조건과 규칙"):
-        assert heading in module.body
-    assert "/opt/quality-skills/judge-tests/SKILL.md" in module.body and "judge_report.py" in module.body
-    assert "--root /work" in module.body and "/tmp/judge.json" in module.body   # nothing written in the working folder
-    others = [m.name for m in list_modules(REPO_ROOT) if (m.own_session or m.read_only) and m.name != "judge-tests"]
+        assert heading in skill.body
+    assert "/opt/quality-skills/judge-tests/SKILL.md" in skill.body and "judge_report.py" in skill.body
+    assert "--root /work" in skill.body and "/tmp/judge.json" in skill.body   # nothing written in the working folder
+    others = [m.name for m in list_skills(REPO_ROOT) if (m.own_session or m.read_only) and m.name != "judge-tests"]
     assert others == []
 
 
@@ -344,18 +344,18 @@ def test_req104_shared_declaration_of_working_sessions_says_they_do_not_commit()
     assert "request_commit" in text and "메인" in text
 
 
-def test_req104_working_session_is_told_the_modules_and_a_reading_session_is_not(judge_only, make_ctx, fake_runtime):
-    add_module(judge_only, "apart", "요약", head="own_session: true\nread_only: true\n")
+def test_req104_working_session_is_told_the_skills_and_a_reading_session_is_not(judge_only, make_ctx, fake_runtime):
+    add_skill(judge_only, "apart", "요약", head="own_session: true\nread_only: true\n")
 
     def main(tools, message):
         tools.call("delegate", {"mode": "session", "task": "테스트를 만들어라"})
-        tools.call("delegate", {"mode": "session", "module": "apart", "task": "판정해라"})
+        tools.call("delegate", {"mode": "session", "skill": "apart", "task": "판정해라"})
         return "done"
 
     runtime = fake_runtime([main, lambda tools, message: "a", lambda tools, message: "b"])
     run(make_ctx(), runtime)
-    assert "- sample-module:" in runtime.specs[1].system_prompt and "별도 세션 전용" in runtime.specs[1].system_prompt
-    assert "- sample-module:" not in runtime.specs[2].system_prompt
+    assert "- sample-skill:" in runtime.specs[1].system_prompt and "별도 세션 전용" in runtime.specs[1].system_prompt
+    assert "- sample-skill:" not in runtime.specs[2].system_prompt
 
 
 # --- what the reviews of 2026-12-23 found ------------------------------------------------------
@@ -450,13 +450,13 @@ def test_req103_limits_that_leave_no_room_for_a_second_session_are_refused(proje
     load_policy(project_root / "policy/policy.yaml")   # the earlier role needs no second session
 
 
-def test_req104_no_module_tells_a_working_session_to_use_a_tool_it_lacks():
-    """A module may name request_action only as something to use when the tool is there."""
-    for module in list_modules(REPO_ROOT):
-        assert "request_commit" not in module.body, module.name
-        for line in module.body.splitlines():
+def test_req104_no_skill_tells_a_working_session_to_use_a_tool_it_lacks():
+    """A skill may name request_action only as something to use when the tool is there."""
+    for skill in list_skills(REPO_ROOT):
+        assert "request_commit" not in skill.body, skill.name
+        for line in skill.body.splitlines():
             if "request_action" in line:
-                assert "도구가 있으면" in line and "과제 설명" in line, (module.name, line)
+                assert "도구가 있으면" in line and "과제 설명" in line, (skill.name, line)
 
 
 def test_req104_reading_session_gets_its_own_shared_declaration(judge_only, make_ctx, fake_runtime):
@@ -464,11 +464,11 @@ def test_req104_reading_session_gets_its_own_shared_declaration(judge_only, make
 
     shutil.copy(REPO_ROOT / "agent/context/subagent-read-only.md", judge_only / "agent/context/subagent-read-only.md")
     shutil.copy(REPO_ROOT / "agent/context/subagent.md", judge_only / "agent/context/subagent.md")
-    add_module(judge_only, "apart", "요약", head="own_session: true\nread_only: true\n")
+    add_skill(judge_only, "apart", "요약", head="own_session: true\nread_only: true\n")
 
     def main(tools, message):
         tools.call("delegate", {"mode": "session", "task": "테스트를 만들어라"})
-        tools.call("delegate", {"mode": "session", "module": "apart", "task": "판정해라"})
+        tools.call("delegate", {"mode": "session", "skill": "apart", "task": "판정해라"})
         return "done"
 
     runtime = fake_runtime([main, lambda tools, message: "a", lambda tools, message: "b"])
@@ -661,10 +661,10 @@ def test_req108_declaration_says_when_a_failing_test_may_be_set_apart(path):
     assert '"set_apart_for_defects"' in text and '"basis"' in text
 
 
-def test_req108_modules_ask_for_the_basis_of_an_expectation():
-    report = get_module(REPO_ROOT, "report").body
+def test_req108_skills_ask_for_the_basis_of_an_expectation():
+    report = get_skill(REPO_ROOT, "report").body
     assert "근거가 어디서 왔는지" in report and "결함 의심" in report and "따로 둔 테스트" in report
-    assert "계약 문서, 서비스 코드, 일반적인 관례" in get_module(REPO_ROOT, "diagnose-failure").body
+    assert "계약 문서, 서비스 코드, 일반적인 관례" in get_skill(REPO_ROOT, "diagnose-failure").body
 
 
 @pytest.mark.parametrize("path", ["agent/main.md", "agent/context/main-judge-and-work.md"])
@@ -678,9 +678,9 @@ def test_req108_manifest_example_holds_every_part_the_rule_asks_for(path):
     assert "@Disabled" in text and "실행할 수 있는 채로" in text   # what the mark may not be
 
 
-def test_req106_module_names_where_the_result_goes_and_what_of_the_skill_holds():
-    module = get_module(REPO_ROOT, "judge-tests")
-    assert "/tmp/judge-run.json" in module.body and "명령으로" in module.body
-    assert "판정 모드를 따른다" in module.body and "한 번" in module.body
+def test_req106_skill_names_where_the_result_goes_and_what_of_the_skill_holds():
+    skill = get_skill(REPO_ROOT, "judge-tests")
+    assert "/tmp/judge-run.json" in skill.body and "명령으로" in skill.body
+    assert "판정 모드를 따른다" in skill.body and "한 번" in skill.body
     read_only = (REPO_ROOT / "agent/context/subagent-read-only.md").read_text(encoding="utf-8")
     assert "`/tmp`" in read_only

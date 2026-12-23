@@ -49,7 +49,7 @@ def test_req105_rule_refuses_a_main_agent_that_wrote_a_file():
 def test_req105_rule_needs_the_judging_session_only_when_asked():
     rows = [row for row in GOOD if row.get("agent_id") != "j1"]
     assert "judge-tests was not handed" in problems(rows)
-    assert problems(rows, judged=False) == ""   # until the judging module exists
+    assert problems(rows, judged=False) == ""   # until the judging skill exists
 
 
 def test_req105_rule_needs_the_judging_session_to_be_started_by_the_main_agent():

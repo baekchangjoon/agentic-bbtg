@@ -1,4 +1,4 @@
-"""Lists lower-action modules. A module is an Agent Skill: the folder skills/<name>/ with a SKILL.md.
+"""Lists lower-action skills. A skill is an Agent Skill: the folder skills/<name>/ with a SKILL.md.
 
 The form is the one of https://agentskills.io/specification. `name` (the folder's name) and
 `description` (what it does and when to use it) are required; `license`, `compatibility`,
@@ -9,7 +9,7 @@ whose values are strings:
     read-only: "true"     its session reads; it has no tool that changes the working folder
 
 A folder under skills/ that does not meet the form is not listed, and a run is refused while
-one is there (check_skills): a module that silently went missing would cost a run to find out.
+one is there (check_skills): a skill that silently went missing would cost a run to find out.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ import yaml
 
 SKILLS_DIR = "skills"
 SKILL_FILE = "SKILL.md"
-OLD_PLACE = ("agent/modules", "module.md")   # where modules were kept before; nothing is read from there
+OLD_PLACE = ("agent/modules", "module.md")   # where skills were kept before; nothing is read from there
 WHEN = ". 쓸 때: "   # a description reads "<what it does>. 쓸 때: <when to use it>"
 FIELDS = {"name", "description", "license", "compatibility", "metadata", "allowed-tools"}
 NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")   # lower-case letters, digits and single hyphens between them
@@ -31,7 +31,7 @@ FLAGS = ("own-session", "read-only")   # this tool's own marks under metadata: "
 
 
 @dataclass(frozen=True)
-class ModuleInfo:
+class SkillInfo:
     name: str
     summary: str
     body: str
@@ -107,45 +107,45 @@ def _folders(project_root: Path) -> list[Path]:
 
 
 def problems(project_root: Path) -> list[str]:
-    """Every skill folder that would not be listed, and every module left in the earlier place."""
+    """Every skill folder that would not be listed, and every skill left in the earlier place."""
     found = [f"{SKILLS_DIR}/{folder.name}: {problem}"
              for folder in _folders(project_root) for problem in skill_problems(folder)]
     old_folder, old_file = OLD_PLACE
-    found += [f"{old_folder}/{path.parent.name}/{old_file}: modules are kept as {SKILLS_DIR}/<name>/{SKILL_FILE} now"
+    found += [f"{old_folder}/{path.parent.name}/{old_file}: skills are kept as {SKILLS_DIR}/<name>/{SKILL_FILE} now"
               for path in sorted((Path(project_root) / old_folder).glob(f"*/{old_file}"))]
     return found
 
 
 def check_skills(project_root: Path) -> None:
-    """Refuses a run that would start with a module missing from the list."""
+    """Refuses a run that would start with a skill missing from the list."""
     found = problems(project_root)
     if found:
         raise ValueError("skills that do not meet the Agent Skills form: " + "; ".join(found))
 
 
-def _parse(folder: Path) -> ModuleInfo | None:
+def _parse(folder: Path) -> SkillInfo | None:
     read = _read(folder)
     if isinstance(read, str) or _head_problems(read[0], folder):
         return None
     head, body = read
     summary, _, use_when = head["description"].partition(WHEN)
     metadata = head.get("metadata", {})
-    return ModuleInfo(head["name"], summary, body, use_when,
+    return SkillInfo(head["name"], summary, body, use_when,
                       metadata.get(FLAGS[0]) == "true", metadata.get(FLAGS[1]) == "true", folder)
 
 
-def describe(module: ModuleInfo) -> str:
+def describe(skill: SkillInfo) -> str:
     """One line for a skill listing: what it does and when to use it."""
-    return f"{module.summary}{WHEN}{module.use_when}" if module.use_when else module.summary
+    return f"{skill.summary}{WHEN}{skill.use_when}" if skill.use_when else skill.summary
 
 
-def list_modules(project_root: Path) -> list[ModuleInfo]:
+def list_skills(project_root: Path) -> list[SkillInfo]:
     found = [_parse(folder) for folder in _folders(project_root)]
-    return [module for module in found if module is not None]
+    return [skill for skill in found if skill is not None]
 
 
-def get_module(project_root: Path, name: str) -> ModuleInfo | None:
-    for module in list_modules(project_root):
-        if module.name == name:
-            return module
+def get_skill(project_root: Path, name: str) -> SkillInfo | None:
+    for skill in list_skills(project_root):
+        if skill.name == name:
+            return skill
     return None

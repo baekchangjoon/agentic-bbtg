@@ -4,54 +4,54 @@ import pytest
 import yaml
 
 from harness.entry import run
-from harness.modules import FIELDS, describe, get_module, list_modules, problems, skill_problems
-from tests.harness.conftest import REPO_ROOT, add_module
+from harness.skills import FIELDS, describe, get_skill, list_skills, problems, skill_problems
+from tests.harness.conftest import REPO_ROOT, add_skill
 
 
-def test_req003_new_module_listed(make_ctx, fake_runtime, project_root):
-    add_module(project_root, "brand-new", "새 모듈의 요약")
+def test_req003_new_skill_listed(make_ctx, fake_runtime, project_root):
+    add_skill(project_root, "brand-new", "새 스킬의 요약")
     runtime = fake_runtime([lambda tools, message: "done"])
     run(make_ctx(), runtime)
-    assert "brand-new" in runtime.messages[0] and "새 모듈의 요약" in runtime.messages[0]
+    assert "brand-new" in runtime.messages[0] and "새 스킬의 요약" in runtime.messages[0]
 
 
-def test_module_body_excludes_front_matter(project_root):
-    add_module(project_root, "m1", "요약", body="## 목표\n값을 구한다\n")
-    module = get_module(project_root, "m1")
-    assert module.name == "m1" and module.summary == "요약"
-    assert module.body.strip() == "## 목표\n값을 구한다" and "description:" not in module.body
-    assert get_module(project_root, "missing") is None
-    assert [m.name for m in list_modules(project_root)] == ["m1", "sample-module"]
+def test_skill_body_excludes_front_matter(project_root):
+    add_skill(project_root, "m1", "요약", body="## 목표\n값을 구한다\n")
+    skill = get_skill(project_root, "m1")
+    assert skill.name == "m1" and skill.summary == "요약"
+    assert skill.body.strip() == "## 목표\n값을 구한다" and "description:" not in skill.body
+    assert get_skill(project_root, "missing") is None
+    assert [m.name for m in list_skills(project_root)] == ["m1", "sample-skill"]
 
 
-def test_req004_modules_independent_and_declarative():
+def test_req004_skills_independent_and_declarative():
     import re
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[2]
-    modules = list_modules(root)
-    assert len(modules) >= 5
+    skills = list_skills(root)
+    assert len(skills) >= 5
     headings = ("## 목표", "## 받는 것", "## 돌려주는 것", "## 제약", "## 조건과 규칙")
-    for module in modules:
-        others = [other.name for other in modules if other.name != module.name]
-        # as a word of its own: a file name such as judge_report.py does not name the module "report"
-        named = [name for name in others if re.search(rf"(?<![\w./-]){re.escape(name)}(?![\w./-])", module.body)]
-        assert not named, (module.name, named)
-        assert module.summary, module.name
+    for skill in skills:
+        others = [other.name for other in skills if other.name != skill.name]
+        # as a word of its own: a file name such as judge_report.py does not name the skill "report"
+        named = [name for name in others if re.search(rf"(?<![\w./-]){re.escape(name)}(?![\w./-])", skill.body)]
+        assert not named, (skill.name, named)
+        assert skill.summary, skill.name
         for heading in headings:
-            assert heading in module.body, (module.name, heading)
-        assert (root / "skills" / module.name / "SKILL.md").exists(), "folder name must equal module name"
-    texts = [module.body for module in modules]
+            assert heading in skill.body, (skill.name, heading)
+        assert (root / "skills" / skill.name / "SKILL.md").exists(), "folder name must equal skill name"
+    texts = [skill.body for skill in skills]
     texts += [(root / "agent/main.md").read_text(), (root / "agent/context/subagent.md").read_text()]
     numbered = re.compile(r"(?m)^\s*(\d+[.)]\s|Step\s*\d+|\d+\s*단계|단계\s*\d+)")
     for text in texts:
         assert not numbered.search(text), numbered.search(text).group(0)
 
 
-def test_req003_every_module_is_an_agent_skill_under_skills():
+def test_req003_every_skill_is_an_agent_skill_under_skills():
     """The form of https://agentskills.io/specification, read here without the harness's own reader."""
     folders = sorted(path for path in (REPO_ROOT / "skills").iterdir() if path.is_dir())
-    assert len(folders) >= 11 and [module.name for module in list_modules(REPO_ROOT)] == [f.name for f in folders]
+    assert len(folders) >= 11 and [skill.name for skill in list_skills(REPO_ROOT)] == [f.name for f in folders]
     assert problems(REPO_ROOT) == [] and not (REPO_ROOT / "agent/modules").exists()
     for folder in folders:
         text = (folder / "SKILL.md").read_text(encoding="utf-8")
@@ -66,9 +66,9 @@ def test_req003_every_module_is_an_agent_skill_under_skills():
 
 
 def test_req003_description_and_flags_are_read_from_the_skill(project_root):
-    add_module(project_root, "apart", "판정한다", use_when="커밋 전에", head="own_session: true\nread_only: true\n")
-    add_module(project_root, "plain", "쓴다")
-    apart, plain = (get_module(project_root, name) for name in ("apart", "plain"))
+    add_skill(project_root, "apart", "판정한다", use_when="커밋 전에", head="own_session: true\nread_only: true\n")
+    add_skill(project_root, "plain", "쓴다")
+    apart, plain = (get_skill(project_root, name) for name in ("apart", "plain"))
     assert (apart.summary, apart.use_when, apart.own_session, apart.read_only) == ("판정한다", "커밋 전에", True, True)
     assert describe(apart) == "판정한다. 쓸 때: 커밋 전에"
     assert (plain.summary, plain.use_when, plain.own_session, plain.read_only) == ("쓴다", "", False, False)
@@ -102,7 +102,7 @@ def test_req003_skill_that_departs_from_the_form_is_named_and_not_listed(project
     folder.mkdir(parents=True)
     (folder / "SKILL.md").write_text(f"---\n{head}---\n## 목표\n")
     assert any(word in problem for problem in skill_problems(folder)), skill_problems(folder)
-    assert get_module(project_root, "a-skill") is None
+    assert get_skill(project_root, "a-skill") is None
     assert any(problem.startswith("skills/a-skill: ") for problem in problems(project_root))
 
 
@@ -114,13 +114,13 @@ def test_req003_file_without_a_readable_head_is_named(project_root, text, word):
     folder = project_root / "skills/a-skill"
     folder.mkdir(parents=True)
     (folder / "SKILL.md").write_bytes(text if isinstance(text, bytes) else text.encode())
-    assert word in skill_problems(folder)[0] and get_module(project_root, "a-skill") is None
+    assert word in skill_problems(folder)[0] and get_skill(project_root, "a-skill") is None
 
 
 def test_req003_three_hyphens_inside_a_value_do_not_end_the_head(project_root):
-    add_module(project_root, "dashed", "앞 --- 뒤", body="## 목표\n본문의\n---\n줄도 남는다\n")
-    module = get_module(project_root, "dashed")
-    assert module.summary == "앞 --- 뒤" and module.body == "## 목표\n본문의\n---\n줄도 남는다\n"
+    add_skill(project_root, "dashed", "앞 --- 뒤", body="## 목표\n본문의\n---\n줄도 남는다\n")
+    skill = get_skill(project_root, "dashed")
+    assert skill.summary == "앞 --- 뒤" and skill.body == "## 목표\n본문의\n---\n줄도 남는다\n"
 
 
 def test_req003_run_is_refused_before_any_session_while_a_skill_is_not_listed(make_ctx, fake_runtime, project_root):

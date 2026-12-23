@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from harness.modules import describe, get_module
+from harness.skills import describe, get_skill
 from harness.policy import load_policy
 from tests.harness.conftest import REPO_ROOT, git
 
@@ -49,12 +49,12 @@ class CarefulIT {
 
 
 def test_req040_check_declaration_reaches_the_agent():
-    module = get_module(REPO_ROOT, "check-tests")
-    assert module is not None
-    assert module.use_when and "커밋" in describe(module)
+    skill = get_skill(REPO_ROOT, "check-tests")
+    assert skill is not None
+    assert skill.use_when and "커밋" in describe(skill)
     for tool in ("restassured-unslop/scripts/unslop_gate.py", "restassured-semgrep/scripts/semgrep_gate.py",
                  "restassured-unslop/scripts/rules-any-java.tsv"):
-        assert f"/opt/quality-skills/{tool}" in module.body
+        assert f"/opt/quality-skills/{tool}" in skill.body
     main = (REPO_ROOT / "agent/main.md").read_text(encoding="utf-8")
     constraints = main.split("## 제약", 1)[1].split("\n## ", 1)[0]
     assert "정적 검사" in constraints and "커밋을 요청하기 전에" in constraints
@@ -113,7 +113,7 @@ def test_req041_sandbox_runs_both_checkers_offline(workdir):
 
 @pytest.mark.docker
 def test_req106_judging_runs_to_the_end_in_the_container_of_a_read_only_session(tmp_path):
-    """What the judge-tests module asks for can be done with what a read-only session has.
+    """What the judge-tests skill asks for can be done with what a read-only session has.
 
     Such a session has no tool that writes files. It writes the result with a command, under /tmp,
     in the container the harness gives it: no network, a read-only root, the working folder

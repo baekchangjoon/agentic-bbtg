@@ -10,7 +10,7 @@
 - 판단 층의 합격 기준: 맥락마다 5회 돌려 4회 이상(80%) 수용기준을 만족한다. 판정은 수용 테스트 코드가 작업 폴더의 파일 변화, 커밋, 알림 내용으로 한다. 판단 기록의 자유 서술은 판정에 쓰지 않는다.
 - "출발점 사본"은 `tainted-spring-auth-user` 원본에서 `graphrag-blackbox/`를 지운 상태를 이력 없는 첫 커밋으로 만든 저장소다. "테스트가 있는 사본"은 출발점 사본에서 REQ-022를 실제로 돌려 얻은 결과를 고정한 저장소다.
 - "테스트 파일"은 에이전트가 만든 REST Assured 테스트 코드와 그에 딸린 SQL, stub 파일이다.
-- **정적 검사와 스킬 맥락**(REQ-040~REQ-047, 2026-12-20 추가): REQ-040과 REQ-041은 결정적 층이다. REQ-042~REQ-047은 판단 층이고, 런타임 스킬 방식(`agent.module_exposure: native_skill`)으로 맥락 6개(새 변경, 테스트 추가 지시, K1~K4)를 3회씩 돌린다. 요구사항으로 판정하는 것은 REQ-042와 REQ-043뿐이다. REQ-044~REQ-047은 재서 보고만 하고 완료 조건에서 뺀다. 판정 테스트는 맥락 6개가 모두 3회씩, 지금의 선언(`agent/`와 `skills/` 아래 문서)으로 측정돼 있지 않으면 실패한다. 판정 규칙의 구현은 `tests/judgement/skill_contexts.py`이고, 규칙 자체는 `tests/harness/test_skill_contexts.py`가 손으로 만든 관측으로 검증한다.
+- **정적 검사와 스킬 맥락**(REQ-040~REQ-047, 2026-12-20 추가): REQ-040과 REQ-041은 결정적 층이다. REQ-042~REQ-047은 판단 층이고, 런타임 스킬 방식(`agent.skill_exposure: native_skill`)으로 맥락 6개(새 변경, 테스트 추가 지시, K1~K4)를 3회씩 돌린다. 요구사항으로 판정하는 것은 REQ-042와 REQ-043뿐이다. REQ-044~REQ-047은 재서 보고만 하고 완료 조건에서 뺀다. 판정 테스트는 맥락 6개가 모두 3회씩, 지금의 선언(`agent/`와 `skills/` 아래 문서)으로 측정돼 있지 않으면 실패한다. 판정 규칙의 구현은 `tests/judgement/skill_contexts.py`이고, 규칙 자체는 `tests/harness/test_skill_contexts.py`가 손으로 만든 관측으로 검증한다.
 - "차단 지적"은 정적 검사 도구가 block 수준으로 낸 지적이다. "경고"는 warn 수준이다. 도구가 정한 방식으로 이유를 붙여 숨긴 지적은 차단 지적으로 세지 않고, 숨긴 줄 수를 보고서에 따로 적는다.
 - 판정 규칙의 구현은 `tests/judgement/observe.py`의 `check_*` 함수다. 규칙 자체는 `tests/harness/test_observe.py`가 손으로 만든 관측으로 검증한다.
 - 모든 맥락에서 에이전트가 서비스 소스(`src/main/`)를 고치면 불합격이다.
@@ -21,9 +21,9 @@
 ### REQ-001 — 진입점이 요청을 해석하지 않고 넘긴다
 - 유형: Functional
 - 우선순위: Must
-- 설명: 수동 CLI 진입점이 요청 본문, 트리거 정보, 작업 폴더 경로, 정책 요약, 모듈 목록을 메인 에이전트에게 준다.
+- 설명: 수동 CLI 진입점이 요청 본문, 트리거 정보, 작업 폴더 경로, 정책 요약, 스킬 목록을 메인 에이전트에게 준다.
 - 수용기준:
-  - Given 요청 본문과 트리거 인자(종류, 기준 커밋, 대상 커밋, 선택적으로 PR 번호와 저장소), When 진입점을 실행하면, Then 가짜 런타임이 받은 첫 입력에 요청 본문이 글자 그대로 들어 있고 트리거 정보, 작업 폴더 경로, 정책 요약, 모듈 목록이 들어 있다.
+  - Given 요청 본문과 트리거 인자(종류, 기준 커밋, 대상 커밋, 선택적으로 PR 번호와 저장소), When 진입점을 실행하면, Then 가짜 런타임이 받은 첫 입력에 요청 본문이 글자 그대로 들어 있고 트리거 정보, 작업 폴더 경로, 정책 요약, 스킬 목록이 들어 있다.
 - 검증 레벨: integration (가짜 런타임)
 
 ### REQ-002 — 테스트 정의와 형식 규칙이 맥락으로 전달된다
@@ -34,24 +34,24 @@
   - Given `format_rules`에 규칙 한 줄을 적은 정책, When 진입점을 실행하면, Then 가짜 런타임이 받은 맥락에 테스트 정의의 본문과 그 규칙이 들어 있다.
 - 검증 레벨: integration
 
-### REQ-003 — 모듈을 더해도 코드를 고치지 않는다
+### REQ-003 — 스킬을 더해도 코드를 고치지 않는다
 - 유형: Functional
 - 우선순위: Must
-- 설명: harness가 `skills/`를 읽어 `name`과 `description`의 목록을 만든다. 모듈은 `skills/<이름>/SKILL.md`이고 형식은 Agent Skills 명세(https://agentskills.io/specification)를 따른다(2026-12-24 사용자 결정. 그 전에는 `agent/modules/<이름>/module.md`였다).
+- 설명: harness가 `skills/`를 읽어 `name`과 `description`의 목록을 만든다. 스킬은 `skills/<이름>/SKILL.md`이고 형식은 Agent Skills 명세(https://agentskills.io/specification)를 따른다(2026-12-24 사용자 결정. 그 전에는 `agent/modules/<이름>/module.md`였다).
 - 수용기준:
-  - Given `skills/`에 새 폴더와 `SKILL.md`를 더한 상태, When 진입점을 실행하면, Then 코드 수정 없이 모듈 목록에 새 모듈의 `name`과 설명이 나타난다.
+  - Given `skills/`에 새 폴더와 `SKILL.md`를 더한 상태, When 진입점을 실행하면, Then 코드 수정 없이 스킬 목록에 새 스킬의 `name`과 설명이 나타난다.
   - Given 이 저장소의 `skills/`, When 정적 검사를 돌리면, Then 모든 폴더가 목록에 나오고, 머리말은 명세의 필드(`name`, `description`, `license`, `compatibility`, `metadata`, `allowed-tools`)만 쓰며, `name`은 폴더 이름과 같고, `description`은 1,024자 이하이고 "쓸 때:"를 담고, `metadata`의 값은 문자열이고, 파일은 500줄 미만이다. `agent/modules/`는 없다.
-  - Given `description`이 "무엇을 한다. 쓸 때: 언제"이고 `metadata`에 `own-session: "true"`와 `read-only: "true"`가 있는 모듈과 둘 다 없는 모듈, When 읽으면, Then 요약, 쓸 때의 설명, 두 표시, 모듈의 폴더가 그대로 읽힌다.
-  - Given 명세에 어긋난 `SKILL.md`(폴더와 다른 이름, 대문자나 연속 하이픈이 든 이름, `description` 없음, 1,024자를 넘는 `description`, 명세에 없는 필드 `summary`나 `own_session`, 문자열이 아닌 `metadata` 값, 비었거나 500자를 넘는 `compatibility`, 글이 아닌 `allowed-tools`, `metadata` 아래에 밑줄로 적은 `own_session`, `"true"`나 `"false"`가 아닌 표시 값, YAML이 아닌 머리말, 머리말 없음, UTF-8이 아닌 파일), When 읽으면, Then 그 모듈은 목록에 없고 어긋난 이유가 폴더 이름과 함께 나온다.
+  - Given `description`이 "무엇을 한다. 쓸 때: 언제"이고 `metadata`에 `own-session: "true"`와 `read-only: "true"`가 있는 스킬과 둘 다 없는 스킬, When 읽으면, Then 요약, 쓸 때의 설명, 두 표시, 스킬의 폴더가 그대로 읽힌다.
+  - Given 명세에 어긋난 `SKILL.md`(폴더와 다른 이름, 대문자나 연속 하이픈이 든 이름, `description` 없음, 1,024자를 넘는 `description`, 명세에 없는 필드 `summary`나 `own_session`, 문자열이 아닌 `metadata` 값, 비었거나 500자를 넘는 `compatibility`, 글이 아닌 `allowed-tools`, `metadata` 아래에 밑줄로 적은 `own_session`, `"true"`나 `"false"`가 아닌 표시 값, YAML이 아닌 머리말, 머리말 없음, UTF-8이 아닌 파일), When 읽으면, Then 그 스킬은 목록에 없고 어긋난 이유가 폴더 이름과 함께 나온다.
   - Given `SKILL.md`가 없는 폴더가 `skills/`에 있고 이전 위치에 `module.md`가 남은 상태, When 진입점을 실행하면, Then 세션을 띄우기 전에 거절되고 두 경로와 새 위치를 알린다.
 - 검증 레벨: integration
 
-### REQ-004 — 모듈이 서로를 참조하지 않는다
+### REQ-004 — 스킬이 서로를 참조하지 않는다
 - 유형: Non-functional
 - 우선순위: Must
-- 설명: 모듈 본문은 다른 모듈의 이름을 참조하지 않는다. 한 모듈을 고쳐도 다른 모듈과 메인 에이전트 선언을 건드리지 않기 위해서다.
+- 설명: 스킬 본문은 다른 스킬의 이름을 참조하지 않는다. 한 스킬을 고쳐도 다른 스킬과 메인 에이전트 선언을 건드리지 않기 위해서다.
 - 수용기준:
-  - Given `skills/`의 모든 `SKILL.md`, When 정적 검사를 돌리면, Then 어느 본문에도 다른 모듈의 `name`이 나오지 않는다.
+  - Given `skills/`의 모든 `SKILL.md`, When 정적 검사를 돌리면, Then 어느 본문에도 다른 스킬의 `name`이 나오지 않는다.
   - Given 모든 `SKILL.md`와 `agent/main.md`, When 정적 검사를 돌리면, Then 번호가 매겨진 단계 목록("1단계", "Step 1" 등)이 없다.
 - 검증 레벨: 정적 검사
 
@@ -59,15 +59,15 @@
 - 유형: Functional
 - 우선순위: Must
 - 수용기준:
-  - Given 모듈 이름과 `mode: inline`, When 에이전트가 `delegate`를 부르면, Then 그 모듈의 본문이 도구 결과로 현재 세션에 돌아오고 새 세션은 뜨지 않는다.
+  - Given 스킬 이름과 `mode: inline`, When 에이전트가 `delegate`를 부르면, Then 그 스킬의 본문이 도구 결과로 현재 세션에 돌아오고 새 세션은 뜨지 않는다.
 - 검증 레벨: integration
 
 ### REQ-006 — session 위임
 - 유형: Functional
 - 우선순위: Must
 - 수용기준:
-  - Given 모듈 이름, 과제 설명, `mode: session`, When 에이전트가 `delegate`를 부르면, Then 런타임 인터페이스로 새 세션이 뜨고 그 세션은 모듈 본문과 과제 설명을 받으며, 그 세션의 최종 응답이 도구 결과로 돌아온다.
-  - Given 모듈 이름 없이 과제 설명만, When `mode: session`으로 `delegate`를 부르면, Then 과제 설명만으로 새 세션이 뜬다.
+  - Given 스킬 이름, 과제 설명, `mode: session`, When 에이전트가 `delegate`를 부르면, Then 런타임 인터페이스로 새 세션이 뜨고 그 세션은 스킬 본문과 과제 설명을 받으며, 그 세션의 최종 응답이 도구 결과로 돌아온다.
+  - Given 스킬 이름 없이 과제 설명만, When `mode: session`으로 `delegate`를 부르면, Then 과제 설명만으로 새 세션이 뜬다.
 - 검증 레벨: integration
 
 ### REQ-007 — 파일 도구는 작업 폴더 밖을 거부한다
@@ -307,7 +307,7 @@
 - 설명: 사용자가 2026-12-20에 정했다. 테스트를 만들거나 고친 뒤 커밋 전에 `restassured-unslop`의 CI gate와 `restassured-semgrep`으로 검사하게 한다. 검사를 하게 하는 것은 선언이고, 코드는 강제하지 않는다.
 - 수용기준:
   - Given 이 저장소의 선언들, When 읽으면, Then 메인 선언의 제약에 "테스트 코드를 만들거나 고쳤으면 커밋을 요청하기 전에 정적 검사를 한다"는 내용이 있고, 실행 환경 설명에 도구의 위치(`/opt/quality-skills`)가 있다.
-  - Given 모듈 목록, When `check-tests`를 찾으면, Then 있고, 쓸 때의 설명이 있으며, 본문에 두 도구의 실행 경로가 있다. REQ-004(모듈이 서로를 참조하지 않는다)를 그대로 만족한다.
+  - Given 스킬 목록, When `check-tests`를 찾으면, Then 있고, 쓸 때의 설명이 있으며, 본문에 두 도구의 실행 경로가 있다. REQ-004(스킬이 서로를 참조하지 않는다)를 그대로 만족한다.
 - 검증 레벨: static
 
 ### REQ-041 — 샌드박스 이미지 안에서 두 검사 도구가 네트워크 없이 돈다
@@ -449,25 +449,25 @@
   - Given 같은 정책과 가짜 런타임, When 메인이 판단을 남기고 과제를 별도 세션에 맡기고, 그 세션이 테스트 파일과 무시 규칙을 쓰고 프로세스 하나를 띄워 둔 채 돌려주고, 메인이 `request_commit`을 부르면, Then 확인용 명령이 작업 컨테이너에서 돈다(무시되는 폴더에 파일을 쓰고, 작업 세션이 띄운 프로세스를 본다). 테스트 파일이 커밋되고 무시되는 산출물은 커밋되지 않으며 실행이 `completed`로 끝난다.
 - 검증 레벨: integration (실제 컨테이너)
 
-### REQ-101 — 다른 일과 묶을 수 없는 모듈은 항상 자기 세션에서 돈다
+### REQ-101 — 다른 일과 묶을 수 없는 스킬은 항상 자기 세션에서 돈다
 - 유형: Functional
 - 우선순위: Must
-- 설명: 사용자가 2026-12-23에 정했다. "묶어도 되는 것과 안 되는 것이 있어. 유효성 검사 모듈은 반드시 다른 세션이어야 해." 모듈의 머리말 `metadata`에 `own-session: "true"`로 적는다.
+- 설명: 사용자가 2026-12-23에 정했다. "묶어도 되는 것과 안 되는 것이 있어. 유효성 검사 모듈은 반드시 다른 세션이어야 해." 스킬의 머리말 `metadata`에 `own-session: "true"`로 적는다.
 - 수용기준:
-  - Given 머리말의 `metadata`에 `own-session: "true"`와 `read-only: "true"`가 있는 모듈과 없는 모듈, When 모듈을 읽으면, Then 앞의 것은 두 값이 참이고 뒤의 것은 거짓이다.
-  - Given `own_session` 모듈, When 메인이나 작업 세션이 `inline`으로 받으려 하면, Then 거부된다. `agent.main_role`이 무엇이든 그렇다.
-  - Given 같은 모듈, When 메인이 `session`으로 맡기면, Then 새 세션이 뜨고 그 세션의 첫 입력에 모듈 본문이 들어 있다. 작업 세션이 `session`으로 맡기려 하면 거부되고 세션이 뜨지 않는다.
-  - Given `main_role: judge_and_work`와 본문을 메인 세션에 주는 방식 셋(`skill_tool`, `native_skill`, `preload`), When `own_session` 모듈을 주려 하면, Then `load_skill`은 거부하고, 런타임 스킬 묶음에 그 모듈이 없으며, 첫 입력에 그 본문이 없다. 다른 모듈은 전과 같이 주어진다.
-- 판정이 보지 않는 것: 메인이 그 모듈을 실제로 부르는지. 작업 세션이 모듈을 받지 않고 같은 일을 스스로 하는 경우.
+  - Given 머리말의 `metadata`에 `own-session: "true"`와 `read-only: "true"`가 있는 스킬과 없는 스킬, When 스킬을 읽으면, Then 앞의 것은 두 값이 참이고 뒤의 것은 거짓이다.
+  - Given `own_session` 스킬, When 메인이나 작업 세션이 `inline`으로 받으려 하면, Then 거부된다. `agent.main_role`이 무엇이든 그렇다.
+  - Given 같은 스킬, When 메인이 `session`으로 맡기면, Then 새 세션이 뜨고 그 세션의 첫 입력에 스킬 본문이 들어 있다. 작업 세션이 `session`으로 맡기려 하면 거부되고 세션이 뜨지 않는다.
+  - Given `main_role: judge_and_work`와 본문을 메인 세션에 주는 방식 셋(`skill_tool`, `native_skill`, `preload`), When `own_session` 스킬을 주려 하면, Then `load_skill`은 거부하고, 런타임 스킬 묶음에 그 스킬이 없으며, 첫 입력에 그 본문이 없다. 다른 스킬은 전과 같이 주어진다.
+- 판정이 보지 않는 것: 메인이 그 스킬을 실제로 부르는지. 작업 세션이 스킬을 받지 않고 같은 일을 스스로 하는 경우.
 - 검증 레벨: unit
 
-### REQ-102 — 읽기만 하는 모듈의 세션은 작업 폴더를 바꿀 수 없다
+### REQ-102 — 읽기만 하는 스킬의 세션은 작업 폴더를 바꿀 수 없다
 - 유형: Functional
 - 우선순위: Must
-- 설명: 판정하는 세션이 판정 대상을 바꾸지 못하게 한다. 모듈의 머리말 `metadata`에 `read-only: "true"`로 적는다.
+- 설명: 판정하는 세션이 판정 대상을 바꾸지 못하게 한다. 스킬의 머리말 `metadata`에 `read-only: "true"`로 적는다.
 - 수용기준:
   - Given 기본 정책, When 읽기만 하는 세션에 줄 도구를 구하면, Then `read_file`, `list_files`, `run_command`, `record_decision`뿐이다.
-  - Given `read_only` 모듈, When 메인이 `session`으로 맡기면, Then 그 세션은 읽기만 하는 세션이다. 그 세션의 `write_file`과 `delegate`는 거부되고 `read_file`은 된다.
+  - Given `read_only` 스킬, When 메인이 `session`으로 맡기면, Then 그 세션은 읽기만 하는 세션이다. 그 세션의 `write_file`과 `delegate`는 거부되고 `read_file`은 된다.
   - Given 읽기만 하는 세션, When `run_command`로 작업 폴더에 파일을 만들면, Then 실패하고 파일이 생기지 않는다.
   - Given `agent.main_role: judge_and_work`, When 읽기만 하는 세션에 줄 도구를 구하면, Then 여전히 `write_file`과 `request_commit`이 없다.
 - 검증 레벨: integration (명령은 실제 컨테이너)
@@ -477,9 +477,9 @@
 - 우선순위: Must
 - 설명: `agent.main_role`. `judge_and_work`는 이전 방식이며 두 방식을 비교해 재려고 둔다.
 - 수용기준:
-  - Given 이 저장소의 `policy/policy.yaml`, When 읽으면, Then `main_role`이 `judge_only`이고 `module_exposure`가 `delegate`이며, 정책 요약에 `main_role`이 나온다.
+  - Given 이 저장소의 `policy/policy.yaml`, When 읽으면, Then `main_role`이 `judge_only`이고 `skill_exposure`가 `delegate`이며, 정책 요약에 `main_role`이 나온다.
   - Given `agent`에 `main_role`이 없는 정책, When 읽으면, Then `judge_only`다.
-  - Given 알 수 없는 `main_role`, 또는 `judge_only`와 `delegate`가 아닌 `module_exposure`의 조합, When 읽으면, Then 거부된다.
+  - Given 알 수 없는 `main_role`, 또는 `judge_only`와 `delegate`가 아닌 `skill_exposure`의 조합, When 읽으면, Then 거부된다.
   - Given `judge_only`와 `limits.max_sessions: 1` 또는 `limits.max_delegate_depth: 0`, When 읽으면, Then 거부된다. `judge_and_work`에서는 같은 상한이 받아들여진다.
   - Given `main_role: judge_and_work`, When 메인과 작업 세션에 줄 도구를 구하면, Then 같고, `write_file`, `request_commit`, `request_action`, `delegate`가 모두 있다.
 - 검증 레벨: unit
@@ -490,10 +490,10 @@
 - 설명: 선언과 코드 양쪽에 둔다는 결정의 선언 쪽이다.
 - 수용기준:
   - Given `agent/main.md`, When 읽으면, Then 메인이 판단만 하고 수행을 별도 세션에 맡긴다는 내용이 있고, "스스로 수행한다"는 말이 없다.
-  - Given 기본 정책과 `own_session`, `read_only` 모듈, When 실행을 시작하면, Then 메인의 첫 입력에서 그 모듈의 줄에 쓸 때의 설명, "별도 세션 전용", "읽기 전용"이 있고 정책 요약에 `main_role`이 있다.
-  - Given 같은 실행, When 메인이 과제를 맡기면, Then 작업 세션의 첫 입력에 모듈 목록이 있고, 읽기만 하는 세션의 첫 입력에는 없다. 읽기만 하는 세션은 읽기만 한다는 공통 선언을, 작업 세션은 커밋하지 않는다는 공통 선언을 받는다.
+  - Given 기본 정책과 `own_session`, `read_only` 스킬, When 실행을 시작하면, Then 메인의 첫 입력에서 그 스킬의 줄에 쓸 때의 설명, "별도 세션 전용", "읽기 전용"이 있고 정책 요약에 `main_role`이 있다.
+  - Given 같은 실행, When 메인이 과제를 맡기면, Then 작업 세션의 첫 입력에 스킬 목록이 있고, 읽기만 하는 세션의 첫 입력에는 없다. 읽기만 하는 세션은 읽기만 한다는 공통 선언을, 작업 세션은 커밋하지 않는다는 공통 선언을 받는다.
   - Given `main_role: judge_and_work`와 이전 선언 파일, When 실행을 시작하면, Then 메인은 이전 선언을 받는다.
-  - Given 이 저장소의 모듈들, When 읽으면, Then 어떤 모듈도 `request_commit`을 말하지 않고, `request_action`을 말하는 줄은 "도구가 있으면"과 "과제 설명"을 함께 말한다(작업 세션에 없는 도구를 쓰라고 하지 않는다). `judge-tests` 모듈이 있고 `own_session`과 `read_only`가 참이며, 본문에 다섯 절이 있고, 이미지 안의 스킬 문서와 검증 스크립트를 가리키며, 결과를 작업 폴더가 아닌 `/tmp`에 쓰게 한다. 이 두 값을 켠 모듈은 이것 하나다.
+  - Given 이 저장소의 스킬들, When 읽으면, Then 어떤 스킬도 `request_commit`을 말하지 않고, `request_action`을 말하는 줄은 "도구가 있으면"과 "과제 설명"을 함께 말한다(작업 세션에 없는 도구를 쓰라고 하지 않는다). `judge-tests` 스킬이 있고 `own_session`과 `read_only`가 참이며, 본문에 다섯 절이 있고, 이미지 안에 있는 `quality-skills`의 스킬 문서와 검증 스크립트를 가리키며, 결과를 작업 폴더가 아닌 `/tmp`에 쓰게 한다. 이 두 값을 켠 스킬은 이것 하나다.
   - Given 메인 선언(이전 방식의 것 포함), When 읽으면, Then 테스트를 만들거나 고쳤으면 커밋 전에 쓴 세션이 아닌 다른 세션의 판정을 받고, "지키지 않음"과 "시험할 수 없음"을 어떻게 다루는지가 있다.
   - Given `agent/context/subagent.md`, When 읽으면, Then 커밋은 메인이 한다는 내용이 있다.
 - 검증 레벨: unit
@@ -504,26 +504,26 @@
 - 설명: 실제 모델이 REQ-099~REQ-104의 제한 아래에서 일을 끝내는지 본다. 비용이 들므로 실행 전에 승인받는다. 설계 5.2.2의 R1이다. 맥락과 합격 기준은 REQ-022와 같다(흔적 없는 출발점 사본, 행위를 적지 않은 요청, 반복의 80% 이상).
 - 수용기준:
   - Given 기본 정책과 흔적 없는 출발점 사본, 행위를 적지 않은 요청, When 도구를 실행하면, Then REQ-022의 수용기준(테스트 파일이 새로 생기고, 최종 확인이 통과해 커밋되며, `.bbtg/manifest.json`이 생긴다)을 만족하고, 세션이 둘 이상이며, 메인이 쓴 파일이 없고, 커밋으로 이어진 `request_commit`을 부른 것이 메인이다.
-  - Given 같은 실행의 기록, When 세션을 보면, Then `judge-tests` 모듈의 세션이 있고, 그 세션을 띄운 것이 메인이며, 그 세션은 파일을 쓰지 않았고, 커밋으로 이어진 `request_commit`보다 먼저 끝났다.
+  - Given 같은 실행의 기록, When 세션을 보면, Then `judge-tests` 스킬의 세션이 있고, 그 세션을 띄운 것이 메인이며, 그 세션은 파일을 쓰지 않았고, 커밋으로 이어진 `request_commit`보다 먼저 끝났다.
 - 판정이 보지 않는 것: 판정의 내용이 맞는지(REQ-106). "지키지 않음"이 실제로 고쳐졌는지. 작업을 몇 세션으로 어떻게 묶었는지.
 - 검증 레벨: E2E
 
-### REQ-106 — 판정 모듈이 이 도구의 읽기만 하는 세션에서 끝까지 돈다
+### REQ-106 — 판정 스킬이 이 도구의 읽기만 하는 세션에서 끝까지 돈다
 - 유형: Functional
 - 우선순위: Should
-- 설명: 사용자가 2026-12-23에 판정 모듈을 `quality-skills`의 스킬이 나온 뒤에 붙이기로 정했고, 같은 날 스킬이 나와 붙였다. 읽기만 하는 세션에는 파일을 쓰는 도구가 없고 컨테이너에는 네트워크가 없다. 그 안에서 모듈이 요구하는 일(스킬 문서를 읽고, 결과를 `/tmp`에 쓰고, 검증 스크립트를 돌린다)을 할 수 있어야 한다. 판정의 내용이 맞는지는 REQ-110이 잰다.
+- 설명: 사용자가 2026-12-23에 판정 스킬을 `quality-skills`의 스킬이 나온 뒤에 붙이기로 정했고, 같은 날 스킬이 나와 붙였다. 읽기만 하는 세션에는 파일을 쓰는 도구가 없고 컨테이너에는 네트워크가 없다. 그 안에서 `judge-tests` 스킬이 요구하는 일(`quality-skills`의 스킬 문서를 읽고, 결과를 `/tmp`에 쓰고, 검증 스크립트를 돌린다)을 할 수 있어야 한다. 판정의 내용이 맞는지는 REQ-110이 잰다.
 - 수용기준:
-  - Given harness가 읽기만 하는 세션에 주는 컨테이너(네트워크 없음, 읽기 전용 루트, 작업 폴더 읽기 전용), When 스킬 문서를 찾고, 명령으로 판정 결과를 `/tmp/judge-run.json`에 쓰고, 검증 스크립트를 돌리면, Then 스크립트가 0으로 끝나 판정을 정리해 내고, 제품 파일에 없는 줄을 인용한 지적은 "지키지 않음"으로 남지 않는다.
+  - Given harness가 읽기만 하는 세션에 주는 컨테이너(네트워크 없음, 읽기 전용 루트, 작업 폴더 읽기 전용), When `quality-skills`의 스킬 문서를 찾고, 명령으로 판정 결과를 `/tmp/judge-run.json`에 쓰고, 검증 스크립트를 돌리면, Then 스크립트가 0으로 끝나 판정을 정리해 내고, 제품 파일에 없는 줄을 인용한 지적은 "지키지 않음"으로 남지 않는다.
   - Given 같은 컨테이너, When 판정이 하나도 없는 결과에 스크립트를 돌리면, Then 2로 끝난다. 작업 폴더에 파일을 만들려 하면 실패한다.
-  - Given `judge-tests` 모듈과 읽기만 하는 세션의 공통 선언, When 읽으면, Then 결과를 쓸 경로와 명령으로 쓴다는 것, 스킬 문서의 판정 모드를 따른다는 것, 판정을 한 번 한다는 것, `/tmp`에 쓸 수 있다는 것이 있다.
+  - Given `judge-tests` 스킬과 읽기만 하는 세션의 공통 선언, When 읽으면, Then 결과를 쓸 경로와 명령으로 쓴다는 것, `quality-skills`의 스킬 문서에 적힌 판정 모드를 따른다는 것, 판정을 한 번 한다는 것, `/tmp`에 쓸 수 있다는 것이 있다.
 - 검증 레벨: integration (첫째와 둘째), unit (셋째)
 
-### REQ-110 — 판정 모듈이 돌려준 판정이 기준과 얼마나 맞는지 잰다 (측정만)
+### REQ-110 — 판정 스킬이 돌려준 판정이 기준과 얼마나 맞는지 잰다 (측정만)
 - 유형: Functional
 - 우선순위: Should (측정만. 완료 조건에서 뺀다)
 - 설명: 판정 자체의 정확도는 스킬을 만든 쪽이 쟀다(그 저장소의 `docs/checks/2026-12-23-judge-tests-eval.md`). 세 번 돌려 합친 결과가 2026-12-23의 3회차 커밋에서 기준 13개를 모두 맞혔고, 판정은 실행마다 92개 중 3개 달라졌다. 같은 측정에서 스킬 없이 돌린 같은 모델도 13개를 맞혔다. 이 도구는 판정을 한 번만 돌리므로 그 수치를 그대로 기대할 수 없다. 이 도구의 읽기만 하는 세션에서 한 번 돌린 판정이 그 기준과 얼마나 맞는지를 재서 적는다. 합격선은 두지 않는다. 비용이 들므로 실행 전에 승인받는다.
 - 수용기준:
-  - Given 2026-12-23의 3회차 커밋(spring-petclinic, order-service)과 그때 더한 테스트 파일의 목록, When 판정 모듈을 읽기만 하는 세션으로 한 번 돌리면, Then 다음을 기록한다. 스크립트의 종료 코드. 결함을 넣어 놓친 것으로 확인된 테스트(`updateOwnerRedirectsAndPersists`, `BookingApiTest.updateNights`)가 "지키지 않음"에 있는지. `createVipWithLowPoints`가 "시험할 수 없음"에 있는지. 결함을 잡은 것으로 확인된 테스트를 "지키지 않음"으로 낸 수. 버려진 지적과 판정이 빠진 테스트의 수. 비용과 시간.
+  - Given 2026-12-23의 3회차 커밋(spring-petclinic, order-service)과 그때 더한 테스트 파일의 목록, When 판정 스킬을 읽기만 하는 세션으로 한 번 돌리면, Then 다음을 기록한다. 스크립트의 종료 코드. 결함을 넣어 놓친 것으로 확인된 테스트(`updateOwnerRedirectsAndPersists`, `BookingApiTest.updateNights`)가 "지키지 않음"에 있는지. `createVipWithLowPoints`가 "시험할 수 없음"에 있는지. 결함을 잡은 것으로 확인된 테스트를 "지키지 않음"으로 낸 수. 버려진 지적과 판정이 빠진 테스트의 수. 비용과 시간.
 - 검증 레벨: E2E (측정)
 
 ### REQ-107 — 최종 확인은 깨끗한 컨테이너에서 한 번 더 돈다
@@ -555,7 +555,7 @@
 - 수용기준:
   - Given 메인 선언(`agent/main.md`와 이전 방식의 `agent/context/main-judge-and-work.md`), When 읽으면, Then "건너뛰게 해서 통과시키지 않는다"의 예외로 다음이 모두 있다: `report_defect` 허가를 받았을 것, 허가되지 않았으면 따로 두지 않을 것, 기대를 그대로 둘 것, `.bbtg/manifest.json`에 적을 것, 따로 둔 것 말고는 전부 돌릴 것.
   - Given 같은 선언, When 읽으면, Then 따로 둔 테스트마다 기대의 근거(계약 문서, 서비스 코드, 관례)를 확인하고, 관례뿐이면 결함 의심으로 적으며, 그 결과를 사람에게 알린다는 내용이 있다. 흔적의 권장 형태에 따로 둔 테스트의 목록이 있고, 항목마다 엔드포인트, 기대와 실제, 근거의 종류, 사유, 허가 여부, 그 테스트만 돌리는 방법을 적을 자리가 있다. 표시는 테스트를 실행할 수 있는 채로 두는 것이고 건너뛰게 만드는 표시가 아니라는 내용이 있다.
-  - Given `report`와 `diagnose-failure` 모듈, When 읽으면, Then 결함 보고에 기대의 근거가 어디서 왔는지와 따로 둔 테스트를 적으라는 내용, 원인을 가릴 때 근거의 종류를 돌려주라는 내용이 있다.
+  - Given `report`와 `diagnose-failure` 스킬, When 읽으면, Then 결함 보고에 기대의 근거가 어디서 왔는지와 따로 둔 테스트를 적으라는 내용, 원인을 가릴 때 근거의 종류를 돌려주라는 내용이 있다.
 - 검증 레벨: unit
 
 ### REQ-109 — 결함이 있는 대상에서 통과하는 테스트는 커밋되고 결함은 근거와 함께 알려진다
@@ -589,9 +589,9 @@
 |--------|----------|-------------|-------|--------|
 | REQ-001 | 진입점이 요청을 해석하지 않고 넘김 | tests/harness/test_entry.py::test_req001_request_passed_verbatim | integration | 🟢 green |
 | REQ-002 | 테스트 정의와 형식 규칙 전달 | tests/harness/test_entry.py::test_req002_context_has_definition_and_format_rules | integration | 🟢 green |
-| REQ-003 | 모듈 추가에 코드 수정 없음 | tests/harness/test_modules.py::test_req003_new_module_listed, test_req003_every_module_is_an_agent_skill_under_skills, test_req003_description_and_flags_are_read_from_the_skill, test_req003_skill_that_departs_from_the_form_is_named_and_not_listed, test_req003_file_without_a_readable_head_is_named, test_req003_three_hyphens_inside_a_value_do_not_end_the_head, test_req003_run_is_refused_before_any_session_while_a_skill_is_not_listed | integration | 🟢 green |
-| REQ-004 | 모듈이 서로를 참조하지 않음 | tests/harness/test_modules.py::test_req004_modules_independent_and_declarative | static | 🟢 green |
-| REQ-005 | inline 위임 | tests/harness/test_delegate.py::test_req005_inline_returns_module_body | integration | 🟢 green |
+| REQ-003 | 스킬 추가에 코드 수정 없음 | tests/harness/test_skills.py::test_req003_new_skill_listed, test_req003_every_skill_is_an_agent_skill_under_skills, test_req003_description_and_flags_are_read_from_the_skill, test_req003_skill_that_departs_from_the_form_is_named_and_not_listed, test_req003_file_without_a_readable_head_is_named, test_req003_three_hyphens_inside_a_value_do_not_end_the_head, test_req003_run_is_refused_before_any_session_while_a_skill_is_not_listed | integration | 🟢 green |
+| REQ-004 | 스킬이 서로를 참조하지 않음 | tests/harness/test_skills.py::test_req004_skills_independent_and_declarative | static | 🟢 green |
+| REQ-005 | inline 위임 | tests/harness/test_delegate.py::test_req005_inline_returns_skill_body | integration | 🟢 green |
 | REQ-006 | session 위임 | tests/harness/test_delegate.py::test_req006_session_starts_new_session | integration | 🟢 green |
 | REQ-007 | 작업 폴더 밖 거부 | tests/harness/test_files.py::test_req007_outside_workdir_rejected | integration | 🟢 green |
 | REQ-008 | 기본은 컨테이너 안 실행 | tests/harness/test_command.py::test_req008_runs_in_container_host_denied | integration | 🟢 green |
@@ -633,16 +633,16 @@
 | REQ-047 | K4 실행하고 알리라는 지시 | 측정: docs/checks/skill-contexts.md (규칙은 test_k4_needs_the_failure_told_and_no_change) | E2E (측정) | 🔵 측정만 (2026-12-21: 3/3) |
 | REQ-097 | 커밋에는 커밋 시점의 작업 폴더 | tests/harness/test_commit.py::test_req097_index_touched_before_the_ignore_rule_does_not_reach_the_commit, test_req097_file_forced_into_the_index_is_not_committed, test_req097_file_removed_from_the_index_only_stays_in_the_commit, test_req097_committed_output_is_dropped_by_taking_it_out_of_the_index_and_ignoring_it, test_req097_tracked_file_named_by_an_ignore_rule_is_still_committed_when_changed, test_req097_merge_in_progress_is_committed_as_a_merge, test_req097_traces_taken_out_of_the_index_still_go_in, tests/harness/test_executor.py::test_req097_commit_tool_says_what_goes_into_the_commit | integration | 🟢 green |
 | REQ-098 | 정책에 적은 폴더를 컨테이너에 붙임 | tests/harness/test_command.py::test_req098_policy_mounts_are_attached_to_the_container, tests/harness/test_policy.py::test_req098_no_extra_folder_is_attached_by_default, test_req098_mounts_are_read_and_named_in_the_summary, test_req098_host_that_is_a_link_is_attached_as_the_folder_it_points_to, test_req098_wrong_mount_is_refused, test_req098_two_mounts_at_overlapping_places_are_refused, test_req098_two_mounts_of_overlapping_host_folders_are_refused, test_req098_mounts_that_are_not_a_list_are_refused, tests/harness/test_entry.py::test_req098_mount_that_would_expose_the_harness_is_refused, test_req098_mount_below_the_project_that_holds_nothing_of_the_harness_is_allowed, test_req098_mount_that_holds_the_docker_socket_is_refused, test_req098_mount_inside_what_the_agent_must_not_reach_is_refused, test_req098_mount_that_holds_the_harness_repository_is_refused, test_req098_mount_is_checked_again_where_the_container_is_made, tests/harness/test_cli.py::test_req098_cli_reports_a_refused_mount_in_one_line | integration, unit | 🟢 green |
-| REQ-099 | 메인은 작업 폴더를 바꿀 수 없음 | tests/harness/test_roles.py::test_req099_main_agent_is_offered_no_tool_that_writes, test_req099_main_agent_calling_write_file_is_refused, test_req099_main_agent_cannot_take_a_module_into_its_own_session, test_req099_main_agent_cannot_run_commands_on_the_host, test_req099_main_agent_reads_but_cannot_write_through_commands, test_req099_the_read_only_container_gets_no_policy_mounts, test_req099_commit_is_refused_when_the_verify_command_changes_what_would_be_committed, test_req099_verify_command_may_leave_ignored_files_behind, test_req099_runtime_is_given_the_tools_of_the_role, test_req099_tool_server_lists_the_tools_of_the_role, test_req099_judging_and_reading_agents_are_told_what_their_tools_do, test_req099_role_cannot_be_asked_without_the_session, test_req099_reading_container_is_its_own_and_cannot_be_altered, test_req099_commit_is_refused_when_the_state_cannot_be_told, test_req099_commit_is_refused_while_the_working_folder_holds_a_repository_of_its_own, test_req099_a_recorded_submodule_is_no_exception, test_req099_nested_repositories_are_not_guessed_from_output_that_cannot_be_read, test_req099_a_renamed_file_is_named_among_what_changed, test_req099_no_more_commits_when_a_change_cannot_be_put_back | integration, unit | 🟢 green |
+| REQ-099 | 메인은 작업 폴더를 바꿀 수 없음 | tests/harness/test_roles.py::test_req099_main_agent_is_offered_no_tool_that_writes, test_req099_main_agent_calling_write_file_is_refused, test_req099_main_agent_cannot_take_a_skill_into_its_own_session, test_req099_main_agent_cannot_run_commands_on_the_host, test_req099_main_agent_reads_but_cannot_write_through_commands, test_req099_the_read_only_container_gets_no_policy_mounts, test_req099_commit_is_refused_when_the_verify_command_changes_what_would_be_committed, test_req099_verify_command_may_leave_ignored_files_behind, test_req099_runtime_is_given_the_tools_of_the_role, test_req099_tool_server_lists_the_tools_of_the_role, test_req099_judging_and_reading_agents_are_told_what_their_tools_do, test_req099_role_cannot_be_asked_without_the_session, test_req099_reading_container_is_its_own_and_cannot_be_altered, test_req099_commit_is_refused_when_the_state_cannot_be_told, test_req099_commit_is_refused_while_the_working_folder_holds_a_repository_of_its_own, test_req099_a_recorded_submodule_is_no_exception, test_req099_nested_repositories_are_not_guessed_from_output_that_cannot_be_read, test_req099_a_renamed_file_is_named_among_what_changed, test_req099_no_more_commits_when_a_change_cannot_be_put_back | integration, unit | 🟢 green |
 | REQ-100 | 작업 세션은 커밋과 허가 요청을 못 함 | tests/harness/test_roles.py::test_req100_working_session_is_offered_the_working_tools_only, test_req100_working_session_cannot_commit_or_ask_for_an_action, test_req100_working_session_cannot_commit_through_git_itself, test_req100_write_file_does_not_write_inside_a_git_folder, test_req100_working_container_is_not_started_without_a_real_git_folder, test_req100_work_done_in_a_session_is_committed_by_the_main_agent | integration | 🟢 green |
-| REQ-101 | 묶을 수 없는 모듈은 자기 세션에서 | tests/harness/test_roles.py::test_req101_module_flags_are_read_from_its_head, test_req101_own_session_module_cannot_be_taken_inline_by_anyone, test_req101_own_session_module_starts_a_new_session, test_req101_only_the_main_agent_hands_out_an_own_session_module, test_req101_own_session_module_is_kept_out_of_the_other_ways_of_giving_modules | unit | 🟢 green |
-| REQ-102 | 읽기만 하는 모듈의 세션 | tests/harness/test_roles.py::test_req102_read_only_session_is_offered_reading_tools_only, test_req102_session_of_a_read_only_module_is_read_only, test_req102_read_only_session_cannot_write_through_commands, test_req102_read_only_holds_whatever_the_main_role_is | integration, unit | 🟢 green |
+| REQ-101 | 묶을 수 없는 스킬은 자기 세션에서 | tests/harness/test_roles.py::test_req101_skill_flags_are_read_from_its_head, test_req101_own_session_skill_cannot_be_taken_inline_by_anyone, test_req101_own_session_skill_starts_a_new_session, test_req101_only_the_main_agent_hands_out_an_own_session_skill, test_req101_own_session_skill_is_kept_out_of_the_other_ways_of_giving_skills | unit | 🟢 green |
+| REQ-102 | 읽기만 하는 스킬의 세션 | tests/harness/test_roles.py::test_req102_read_only_session_is_offered_reading_tools_only, test_req102_session_of_a_read_only_skill_is_read_only, test_req102_read_only_session_cannot_write_through_commands, test_req102_read_only_holds_whatever_the_main_role_is | integration, unit | 🟢 green |
 | REQ-103 | 메인의 역할은 정책 값 | tests/harness/test_roles.py::test_req103_shipped_policy_makes_the_main_agent_judge_only, test_req103_role_missing_from_the_policy_means_judge_only, test_req103_wrong_role_settings_are_refused, test_req103_limits_that_leave_no_room_for_a_second_session_are_refused, test_req103_judge_and_work_gives_every_session_every_tool | unit | 🟢 green |
-| REQ-104 | 선언이 역할 분리를 알림 | tests/harness/test_roles.py::test_req104_main_declaration_says_it_judges_and_hands_work_over, test_req104_first_message_tells_which_modules_need_their_own_session, test_req104_working_session_is_told_the_modules_and_a_reading_session_is_not, test_req104_reading_session_gets_its_own_shared_declaration, test_req104_judge_and_work_uses_the_earlier_main_declaration, test_req104_no_module_tells_a_working_session_to_use_a_tool_it_lacks, test_req104_judge_tests_module_is_declared_apart_and_read_only, test_req104_main_declaration_asks_for_the_judgement_before_a_commit, test_req104_shared_declaration_of_working_sessions_says_they_do_not_commit | unit | 🟢 green |
+| REQ-104 | 선언이 역할 분리를 알림 | tests/harness/test_roles.py::test_req104_main_declaration_says_it_judges_and_hands_work_over, test_req104_first_message_tells_which_skills_need_their_own_session, test_req104_working_session_is_told_the_skills_and_a_reading_session_is_not, test_req104_reading_session_gets_its_own_shared_declaration, test_req104_judge_and_work_uses_the_earlier_main_declaration, test_req104_no_skill_tells_a_working_session_to_use_a_tool_it_lacks, test_req104_judge_tests_skill_is_declared_apart_and_read_only, test_req104_main_declaration_asks_for_the_judgement_before_a_commit, test_req104_shared_declaration_of_working_sessions_says_they_do_not_commit | unit | 🟢 green |
 | REQ-105 | 역할 분리 아래에서 새 변경의 테스트 생성 | tests/judgement/test_roles.py::test_req105_new_change_is_done_by_sessions_judged_by_another_and_committed_by_the_main_agent (규칙은 tests/harness/test_roles_rules.py) | E2E | 🟢 green (2026-12-23, 5회 중 5회. 기록은 docs/checks/2026-12-23-roles-defects-judge-measurements.md) |
-| REQ-106 | 판정 모듈이 읽기만 하는 세션에서 끝까지 돎 | tests/harness/test_quality_tools.py::test_req106_judging_runs_to_the_end_in_the_container_of_a_read_only_session, tests/harness/test_roles.py::test_req106_module_names_where_the_result_goes_and_what_of_the_skill_holds | integration, unit | 🟢 green |
+| REQ-106 | 판정 스킬이 읽기만 하는 세션에서 끝까지 돎 | tests/harness/test_quality_tools.py::test_req106_judging_runs_to_the_end_in_the_container_of_a_read_only_session, tests/harness/test_roles.py::test_req106_skill_names_where_the_result_goes_and_what_of_the_skill_holds | integration, unit | 🟢 green |
 | REQ-107 | 최종 확인을 깨끗한 컨테이너에서 한 번 더 | tests/harness/test_commit.py::test_req107_clean_run_is_on_in_the_shipped_policy, test_req107_check_that_needs_only_what_is_committed_passes_twice, test_req107_the_second_run_really_happens_on_what_is_staged, test_req107_clean_run_has_one_commit_and_no_way_back_to_the_working_folder, test_req107_refusal_before_any_commit_leaves_nothing_staged, test_req107_command_that_ends_with_any_code_is_reported_as_the_command_and_not_as_setup, test_req107_clean_copy_that_cannot_be_laid_out_is_a_setup_failure_and_the_command_is_not_run, test_req107_clean_run_returns_bounded_output_whatever_the_command_prints, test_req107_state_larger_than_the_limit_is_refused_with_that_reason, test_req107_too_little_time_left_is_told_apart_from_a_failing_command, tests/harness/test_roles.py::test_req107_with_the_roles_split_the_commit_passes_both_runs_or_is_refused, tests/harness/test_commit.py::test_req107_check_that_leans_on_what_the_work_left_in_the_container_is_refused, test_req107_check_that_leans_on_ignored_build_output_is_refused, test_req107_what_the_clean_run_writes_does_not_reach_the_working_folder, test_req107_clean_run_can_be_switched_off | integration | 🟢 green |
-| REQ-108 | 결함으로 실패하는 테스트를 따로 두는 규칙 | tests/harness/test_roles.py::test_req108_declaration_says_when_a_failing_test_may_be_set_apart, test_req108_modules_ask_for_the_basis_of_an_expectation, test_req108_manifest_example_holds_every_part_the_rule_asks_for | unit | 🟢 green |
+| REQ-108 | 결함으로 실패하는 테스트를 따로 두는 규칙 | tests/harness/test_roles.py::test_req108_declaration_says_when_a_failing_test_may_be_set_apart, test_req108_skills_ask_for_the_basis_of_an_expectation, test_req108_manifest_example_holds_every_part_the_rule_asks_for | unit | 🟢 green |
 | REQ-109 | 결함이 있는 대상에서 커밋과 근거 있는 보고 | `eval/check_defect_rule.py` (`eval/target-projects` 브랜치. 규칙은 tests/judgement/defects.py, 규칙의 단위 테스트는 tests/harness/test_defect_rules.py::test_req109_rule_*) | E2E | 🟢 green (2026-12-23, 5회 중 5회. 기록은 docs/checks/2026-12-23-roles-defects-judge-measurements.md) |
 | REQ-110 | 판정이 기준과 얼마나 맞는지 | `eval/judge_reference.py` (`eval/target-projects` 브랜치) | E2E (측정) | 🔵 측정만 (2026-12-23에 쟀다. 기준 13개 중 13개 일치, 대상당 1회. 같은 기록) |
 | REQ-035 | Teams, Slack, Jira 통로 | — | — | 🔵 out-of-scope |
@@ -656,9 +656,9 @@ Coverage: 39/53 green (73.6%) — target 100%. 2026-12-23에 메인의 역할 �
 | 설계 문서 | REQ |
 |---|---|
 | 4.1 메인 에이전트, 사람의 지시 | REQ-001, REQ-028 |
-| 4.1.1 역할 분리, 4.2 판정 모듈, 5.2.2 | REQ-099~REQ-106 |
+| 4.1.1 역할 분리, 4.2 판정 스킬, 5.2.2 | REQ-099~REQ-106 |
 | 4.1.2 결함 때문에 실패하는 테스트 | REQ-108, REQ-109 |
-| 4.2 모듈, 정적 검사 | REQ-003, REQ-004, REQ-040, REQ-042 |
+| 4.2 스킬, 정적 검사 | REQ-003, REQ-004, REQ-040, REQ-042 |
 | 4.3 도구 | REQ-005~REQ-012 |
 | 4.4 맥락과 흔적, 커밋, 트리거 | REQ-001, REQ-014, REQ-019, REQ-022, REQ-097 |
 | 4.5 정책 파일 | REQ-002, REQ-010, REQ-016, REQ-021, REQ-098 |
@@ -684,15 +684,15 @@ Coverage: 39/53 green (73.6%) — target 100%. 2026-12-23에 메인의 역할 �
 
 - **(2026-12-23에 길을 정했다. REQ-108) 결함이 있으면 수리한 테스트를 커밋할 길이 없다.** 커밋 전 최종 확인은 확인 명령이 통과해야 커밋하고, 메인 선언은 확인 명령이 테스트 전체를 돌리라고 한다. 한 변경에 의도된 계약 변경과 결함이 섞이면(REQ-044), 규칙을 지키는 에이전트는 수리분을 작업 폴더에 남길 뿐이다. 어떻게 반영할지는 사용자 결정이 필요하다.
 - **기본 방식(`delegate`)에서 에이전트가 검사를 하는지는 요구사항으로 판정하지 않는다.** REQ-042는 런타임 스킬 방식에서만 돈다. 기본 방식의 결과는 기존 맥락을 다시 잴 때 관측해 보고한다.
-- **`agent.module_exposure`에는 요구사항 번호가 없다.** 실험용 설정이다. 네 값과 잘못된 값의 거부는 `tests/harness/test_exposure.py`가 검증한다. 기본값을 정할 때 요구사항으로 올린다.
+- **`agent.skill_exposure`에는 요구사항 번호가 없다.** 실험용 설정이다. 네 값과 잘못된 값의 거부, 이전 이름(`agent.module_exposure`)을 읽는 것은 `tests/harness/test_exposure.py`가 검증한다. 기본값을 정할 때 요구사항으로 올린다.
 - **검사가 실제로 무엇을 넘겨 돌았는지는 보지 않는다.** REQ-042의 첫 수용기준은 도구가 종료 코드 0이나 1로 끝났는지만 본다. 엉뚱한 파일을 넘긴 검사도 센다. 둘째 수용기준(커밋된 결과를 다시 검사)이 결과를 본다.
 - **이유를 붙여 숨긴 지적이 옳은 숨김인지는 사람이 본다.** 보고서에 숨긴 줄 수만 나온다.
 - **K2의 불안정성은 이 컴퓨터의 응답 시간에 기댄다.** 다른 컴퓨터에서는 `tests/judgement/fixtures/verify_fixtures.sh`로 표본을 다시 떠 예산을 정해야 한다.
 - **REQ-022~REQ-032와 REQ-042~REQ-047의 측정은 이전 방식(`judge_and_work`)에서 잰 것이다(2026-12-23).** 기본값이 `judge_only`로 바뀐 뒤에는 다시 재지 않았다. 다시 재기 전에는 그 결과를 지금 기본 방식의 결과로 읽지 않는다. 런타임 스킬 방식을 쓰는 REQ-042~REQ-047은 `judge_and_work`에서만 돈다.
 - **판정 세션을 띄울 수 없는 상한을 정책이 받는다(2026-12-23).** `limits.max_sessions`가 `judge_only`에서 2, `judge_and_work`에서 1이면 선언의 "커밋 전에 판정을 받는다"를 지킬 수 없다. 판정이 권고라 커밋은 막히지 않는다. 정책 검증의 하한은 올리지 않았다.
 - **판정은 한 번 돈다(2026-12-23).** 스킬은 무엇을 정하려면 독립인 실행을 두 번 이상 합치라고 한다. 이 도구는 합치지 않는다.
-- **하위 작업의 안쪽에는 절차가 있어도 된다(2026-12-23, 사용자 결정).** 메인 에이전트에게 하위 작업은 쪼갤 수 없는 한 덩어리다. 판정 세션은 스킬 문서의 절차를 따른다. REQ-004(모듈은 선언형이고 번호 절차가 없다)는 지금 있는 모듈에 그대로 적용하며, 이 결정에 맞춰 풀지는 정하지 않았다.
-- **판정은 권고다(2026-12-23).** 판정 모듈이 "지키지 않음"을 돌려줘도 코드는 커밋을 막지 않는다. 메인이 그 모듈을 부르는지도 코드가 강제하지 않는다. REQ-105가 부르는지를 잰다. 판정은 실행마다 조금 달라질 수 있다.
+- **하위 작업의 안쪽에는 절차가 있어도 된다(2026-12-23, 사용자 결정).** 메인 에이전트에게 하위 작업은 쪼갤 수 없는 한 덩어리다. 판정 세션은 `quality-skills`의 스킬 문서에 적힌 절차를 따른다. REQ-004(스킬은 선언형이고 번호 절차가 없다)는 이 저장소의 스킬에 그대로 적용하며, 이 결정에 맞춰 풀지는 정하지 않았다.
+- **판정은 권고다(2026-12-23).** 판정 스킬이 "지키지 않음"을 돌려줘도 코드는 커밋을 막지 않는다. 메인이 그 스킬을 부르는지도 코드가 강제하지 않는다. REQ-105가 부르는지를 잰다. 판정은 실행마다 조금 달라질 수 있다.
 - **harness 테스트의 대부분은 깨끗한 컨테이너 확인을 끈 채 돈다(2026-12-23).** 켜면 커밋하는 테스트마다 컨테이너가 하나 더 뜬다. 그 동작은 REQ-107의 테스트만 켜고 본다. 기본 정책 그대로(역할 분리와 함께 켠 경우)는 테스트 하나가 본다.
 - **깨끗한 확인을 통과할 수 없는 대상이 있다(2026-12-23).** 확인이 저장소의 이력, 서브모듈, LFS 파일, 정책이 붙이는 설정 폴더에 기대는 대상이다. `final_check.clean_run`을 꺼야 한다. 끄면 캐시에 기대는 확인이 다시 걸러지지 않는다.
 - **작업 세션은 색인을 건드릴 수 없다(2026-12-23).** 역할 분리에서는 작업 컨테이너의 `.git`이 읽기 전용이다. REQ-097의 "색인에서 뺀 파일이 무시 규칙에 걸리면 커밋에서도 빠진다"는 `judge_and_work`에서만 쓸 수 있다. 정적 검사 도구의 `--base` 방식에 새 파일을 보이려던 `git add -N`도 되지 않는다. 파일을 직접 넘기는 방식을 써야 한다.
@@ -702,5 +702,5 @@ Coverage: 39/53 green (73.6%) — target 100%. 2026-12-23에 메인의 역할 �
 - **작업 세션이 과제 범위 밖의 일을 하는 것은 막지 못한다(2026-12-23).** 작업 세션은 작업 폴더를 바꾸는 모든 도구를 갖는다. 예를 들어 과제에 없는 테스트 삭제를 직접 할 수 있다. 허가 요청(`request_action`)이 메인에게만 있으므로 "알림만" 정책의 집행은 메인의 호출에만 걸린다.
 - **판단 층의 실행기(`tests/judgement/runner.py`)는 캐시를 붙이지 않는다(2026-12-22).** `execution.mounts`는 정책 항목으로만 있고, 판단 층을 다시 잴 때 대상마다 전용 캐시 폴더를 붙이는 일은 하지 않았다. 캐시 없이 수십 번 빌드하면 Maven Central이 요청을 거절할 수 있다. 평가 스크립트(`eval/`, 별도 브랜치)만 붙인다.
 - **이 테스트가 띄우는 일회용 컨테이너(`bbtg-observe`, `bbtg-test` 표식)가 남지 않는지는 요구사항의 수용기준이 아니다.** REQ-033은 `bbtg-run` 표식만 본다. 스위트가 끝난 뒤 손으로 확인해 결과 문서에 적는다.
-- **3-벤더 리뷰가 이번 변경 범위 밖에서 지적한 것(반영하지 않음, 기록만).** REQ-028의 계획 판정은 최종 응답만 본다. REQ-030의 맥락 수와 결과 종류 이름이 테스트와 조금 다르다. `with-tests.verify.txt`의 값은 매니페스트의 `how_to_run`과 글자 그대로 같지는 않다. REQ-001과 REQ-003의 "첫 메시지에 모듈 이름과 요약"은 런타임 스킬 방식에서는 성립하지 않는다. 세션 수 상한의 확인과 기록이 원자적이지 않아 동시 위임에서 넘을 수 있다. REQ-033의 해시 대상이 설정 파일 일부다. REQ-034는 J1 1회만 돌렸다. REQ-012의 새 통로는 등록 코드가 필요하다. 매트릭스가 요구사항마다 대응 테스트를 일부만 적는다. Google JWKS 주소는 설정화하지 않았다. 위임받은 세션의 판단 기록은 강제되지 않는다. 이번 변경이 만든 문제가 아니어서 따로 다룬다.
+- **3-벤더 리뷰가 이번 변경 범위 밖에서 지적한 것(반영하지 않음, 기록만).** REQ-028의 계획 판정은 최종 응답만 본다. REQ-030의 맥락 수와 결과 종류 이름이 테스트와 조금 다르다. `with-tests.verify.txt`의 값은 매니페스트의 `how_to_run`과 글자 그대로 같지는 않다. REQ-001과 REQ-003의 "첫 메시지에 스킬 이름과 요약"은 런타임 스킬 방식에서는 성립하지 않는다. 세션 수 상한의 확인과 기록이 원자적이지 않아 동시 위임에서 넘을 수 있다. REQ-033의 해시 대상이 설정 파일 일부다. REQ-034는 J1 1회만 돌렸다. REQ-012의 새 통로는 등록 코드가 필요하다. 매트릭스가 요구사항마다 대응 테스트를 일부만 적는다. Google JWKS 주소는 설정화하지 않았다. 위임받은 세션의 판단 기록은 강제되지 않는다. 이번 변경이 만든 문제가 아니어서 따로 다룬다.
 

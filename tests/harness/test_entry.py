@@ -17,7 +17,7 @@ def test_req001_request_passed_verbatim(make_ctx, fake_runtime):
     assert "a1b2c3" in message and "d4e5f6" in message and "owner/repo" in message
     assert str(ctx.workdir) in message
     assert "final_check" in message
-    assert "sample-module" in message and "시험용 모듈" in message
+    assert "sample-skill" in message and "시험용 스킬" in message
     assert record["stop_reason"] == "completed" and record["request"] == request
 
 

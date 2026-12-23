@@ -15,7 +15,7 @@ from pathlib import Path
 from harness import safe_fs
 from harness.context import AgentRef, RunContext, build_sub_prompt
 from harness.limits import check_limits, read_stop, write_stop, remaining_wall_seconds
-from harness.modules import get_module, list_modules
+from harness.skills import get_skill, list_skills
 from harness.notify.base import get_notifier
 from harness.policy import Policy, load_policy, refuse_unsafe_mounts
 from harness.records import RecordStore
@@ -89,36 +89,39 @@ class ToolExecutor:
     # --- delegation --------------------------------------------------------------
 
     def _tool_delegate(self, args: dict) -> dict:
-        module = None
-        if args.get("module"):
-            module = get_module(self.ctx.project_root, args["module"])
-            if module is None:
-                names = ", ".join(m.name for m in list_modules(self.ctx.project_root))
-                return {"ok": False, "error": f"no such module: {args['module']}. available: {names}"}
+        if "module" in args:
+            # the name this argument had before; ignored, it would start a session without the skill
+            return {"ok": False, "error": "the argument module is named skill now: pass skill"}
+        skill = None
+        if args.get("skill"):
+            skill = get_skill(self.ctx.project_root, args["skill"])
+            if skill is None:
+                names = ", ".join(m.name for m in list_skills(self.ctx.project_root))
+                return {"ok": False, "error": f"no such skill: {args['skill']}. available: {names}"}
         if args["mode"] == "inline":
-            if module is not None and module.own_session:
-                return {"ok": False, "error": f"module {module.name} runs only in its own session: "
+            if skill is not None and skill.own_session:
+                return {"ok": False, "error": f"skill {skill.name} runs only in its own session: "
                                               "it cannot be taken into this one"}
             if self.role == "judge":
-                return {"ok": False, "error": "the main agent does not carry out a module itself: "
+                return {"ok": False, "error": "the main agent does not carry out a skill itself: "
                                               "hand it over with mode session"}
-            if module is None:
-                return {"ok": False, "error": "inline delegation needs a module"}
-            return {"ok": True, "mode": "inline", "module": module.name, "body": module.body}
+            if skill is None:
+                return {"ok": False, "error": "inline delegation needs a skill"}
+            return {"ok": True, "mode": "inline", "skill": skill.name, "body": skill.body}
         if not args.get("task"):
             return {"ok": False, "error": "session delegation needs a task"}
-        if module is not None and module.own_session and self.role == "work":
-            # what such a module returns goes to the main agent, not through the session it judges
-            return {"ok": False, "error": f"module {module.name} is handed out by the main agent only: "
+        if skill is not None and skill.own_session and self.role == "work":
+            # what such a skill returns goes to the main agent, not through the session it judges
+            return {"ok": False, "error": f"skill {skill.name} is handed out by the main agent only: "
                                           "return that it is needed"}
         child = AgentRef(uuid.uuid4().hex[:8], self.agent.agent_id, self.agent.depth + 1,
-                         read_only=bool(module and module.read_only))
+                         read_only=bool(skill and skill.read_only))
         reason = check_limits(self.policy, self.records, new_session_depth=child.depth)
         if reason:
             return self._stopped(reason)
-        self.records.append_session(child, module.name if module else None, None)
-        prompt = build_sub_prompt(self.ctx, self.policy, module.body if module else None,
-                                  modules=[] if child.read_only else list_modules(self.ctx.project_root),
+        self.records.append_session(child, skill.name if skill else None, None)
+        prompt = build_sub_prompt(self.ctx, self.policy, skill.body if skill else None,
+                                  skills=[] if child.read_only else list_skills(self.ctx.project_root),
                                   read_only=child.read_only)
         spec = SessionSpec(prompt, self.ctx.workdir, child, self.ctx)
         try:
@@ -132,16 +135,16 @@ class ToolExecutor:
                 "final_text": result.final_text, "stop_reason": result.stop_reason}
 
     def _tool_load_skill(self, args: dict) -> dict:
-        if self.policy.module_exposure != "skill_tool":
+        if self.policy.skill_exposure != "skill_tool":
             return {"ok": False, "error": "tool load_skill is not available"}
-        module = get_module(self.ctx.project_root, args["name"])
-        if module is None:
-            names = ", ".join(m.name for m in list_modules(self.ctx.project_root))
+        skill = get_skill(self.ctx.project_root, args["name"])
+        if skill is None:
+            names = ", ".join(m.name for m in list_skills(self.ctx.project_root))
             return {"ok": False, "error": f"no such skill: {args['name']}. available: {names}"}
-        if module.own_session:
-            return {"ok": False, "error": f"skill {module.name} runs only in its own session: "
+        if skill.own_session:
+            return {"ok": False, "error": f"skill {skill.name} runs only in its own session: "
                                           "hand it over with delegate, mode session"}
-        return {"ok": True, "name": module.name, "body": module.body}
+        return {"ok": True, "name": skill.name, "body": skill.body}
 
     # --- commit -------------------------------------------------------------------
 

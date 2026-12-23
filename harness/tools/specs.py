@@ -52,14 +52,14 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "delegate",
-        "하위 행위를 맡긴다. mode가 inline이면 모듈의 선언을 돌려받아 지금 세션에서 직접 수행한다. "
+        "하위 행위를 맡긴다. mode가 inline이면 스킬의 선언을 돌려받아 지금 세션에서 직접 수행한다. "
         "mode가 session이면 별도 세션을 띄워 맡기고 그 결과를 돌려받는다. "
-        "module은 모듈 이름이고, task는 맡길 과제의 설명이다. session에서는 module 없이 task만 줄 수도 있다. "
+        "skill은 스킬 이름이고, task는 맡길 과제의 설명이다. session에서는 skill 없이 task만 줄 수도 있다. "
         "별도 세션은 지금 세션의 맥락을 모르므로 필요한 것은 task에 적는다.",
         _schema(
             {
                 "mode": {"type": "string", "enum": ["inline", "session"]},
-                "module": STRING,
+                "skill": STRING,
                 "task": STRING,
             },
             ["mode"],
@@ -69,7 +69,7 @@ TOOL_SPECS: list[ToolSpec] = [
         "record_decision",
         "판단을 기록한다. subject는 사안, background는 배경, rationale은 판단 근거, chosen은 고른 것, "
         "rejected는 고르지 않은 대안과 그 이유의 목록이다. level은 upper(이번 요청에 무엇을 할지) 또는 "
-        "lower(그것을 어떻게 할지)다. agent_role은 main 또는 맡은 모듈의 이름이다. "
+        "lower(그것을 어떻게 할지)다. agent_role은 main 또는 맡은 스킬의 이름이다. "
         "parent_decision_id는 이 판단이 어느 판단의 하위 작업인지다.",
         _schema(
             {
@@ -132,7 +132,7 @@ READ_TOOLS = ("read_file", "list_files", "run_command", "record_decision")
 
 
 # What a judging or reading agent is told about the tools it keeps: their general descriptions
-# speak of a writable working folder, of the host and of carrying a module out in this session.
+# speak of a writable working folder, of the host and of carrying a skill out in this session.
 _READING_COMMAND = ToolSpec(
     "run_command",
     "셸 명령을 실행한다. 작업 폴더가 /work에 읽기 전용으로 붙은 컨테이너 안에서 돈다. 파일과 git 이력을 읽는 데 쓴다. "
@@ -141,9 +141,9 @@ _READING_COMMAND = ToolSpec(
 )
 _JUDGE_DELEGATE = ToolSpec(
     "delegate",
-    "일을 별도 세션에 맡기고 그 결과를 돌려받는다. mode는 session이다. module은 모듈 이름이고, task는 맡길 과제의 설명이다. "
-    "module 없이 task만 줄 수도 있다. 별도 세션은 지금 세션의 맥락을 모르므로 필요한 것은 task에 적는다.",
-    _schema({"mode": {"type": "string", "enum": ["session"]}, "module": STRING, "task": STRING}, ["mode", "task"]),
+    "일을 별도 세션에 맡기고 그 결과를 돌려받는다. mode는 session이다. skill은 스킬 이름이고, task는 맡길 과제의 설명이다. "
+    "skill 없이 task만 줄 수도 있다. 별도 세션은 지금 세션의 맥락을 모르므로 필요한 것은 task에 적는다.",
+    _schema({"mode": {"type": "string", "enum": ["session"]}, "skill": STRING, "task": STRING}, ["mode", "task"]),
 )
 _FOR_ROLE = {"judge": {"run_command": _READING_COMMAND, "delegate": _JUDGE_DELEGATE},
              "read": {"run_command": _READING_COMMAND}}
@@ -167,7 +167,7 @@ def tool_specs(policy, agent) -> list[ToolSpec]:
     """The tools offered to this session under this policy."""
     role = role_of(policy, agent)
     if role == "all":
-        return [*TOOL_SPECS, LOAD_SKILL] if policy.module_exposure == "skill_tool" else list(TOOL_SPECS)
+        return [*TOOL_SPECS, LOAD_SKILL] if policy.skill_exposure == "skill_tool" else list(TOOL_SPECS)
     allowed = {"judge": JUDGE_TOOLS, "work": WORK_TOOLS, "read": READ_TOOLS}[role]
     return [_FOR_ROLE.get(role, {}).get(spec.name, spec) for spec in TOOL_SPECS if spec.name in allowed]
 

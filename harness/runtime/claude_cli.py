@@ -20,7 +20,7 @@ from harness.policy import load_policy
 from harness.records import RecordStore
 from harness.runtime.base import SessionResult, SessionSpec, Usage
 from harness.runtime.mcp_server import SERVER_NAME
-from harness.modules import list_modules
+from harness.skills import list_skills
 from harness.tools.specs import tool_specs
 
 CODE_ROOT = Path(__file__).resolve().parents[2]
@@ -79,20 +79,20 @@ class ClaudeCliSession:
     def _native_skills(self) -> bool:
         """Skills go to the main session only, through the runtime's own skill feature."""
         policy = load_policy(self.spec.ctx.policy_path)
-        return policy.module_exposure == "native_skill" and self.spec.agent.depth == 0
+        return policy.skill_exposure == "native_skill" and self.spec.agent.depth == 0
 
     def _write_skill_plugin(self, scratch: Path) -> Path:
-        """A throwaway plugin holding one skill per module. Nothing is installed anywhere."""
+        """A throwaway plugin holding the project's skills. Nothing is installed anywhere."""
         plugin = scratch / "bbtg-skills"
         (plugin / ".claude-plugin").mkdir(parents=True)
         manifest = {"name": PLUGIN_NAME, "version": "0.0.1", "description": "lower-action declarations"}
         (plugin / ".claude-plugin" / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
-        for module in list_modules(self.spec.ctx.project_root):
-            if module.own_session:   # never carried out in the session that holds the other skills
+        for skill in list_skills(self.spec.ctx.project_root):
+            if skill.own_session:   # never carried out in the session that holds the other skills
                 continue
             # handed over as it is kept: its folder, with whatever files it holds. The folder is the
             # project's own, trusted as the harness code is; the working folder is never copied from.
-            shutil.copytree(module.folder, plugin / "skills" / module.name)
+            shutil.copytree(skill.folder, plugin / "skills" / skill.name)
         return plugin
 
     def _argv(self, config_path: Path, plugin: Path | None = None) -> list[str]:
