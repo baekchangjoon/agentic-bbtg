@@ -2382,6 +2382,11 @@ def test_req084_fault_patch_grade_caught(tmp_path, monkeypatch):
     assert control["answers_on_disk"] == [] and fault["answers_on_disk"] == []
     # two checkouts: what the control run left is not in the fault copy; the patch was there before the fault run
     assert control["checkout"] != fault["checkout"] and fault["marker_seen"] is False
+    # both at paths of the same shape: sibling folders whose names differ only by a random id of the same length
+    assert control["checkout"].name == fault["checkout"].name == "repo"
+    assert control["checkout"].parent.parent == fault["checkout"].parent.parent
+    assert len(control["checkout"].parent.name) == len(fault["checkout"].parent.name)
+    assert control["checkout"].parent.name.rsplit("-", 1)[0] == fault["checkout"].parent.name.rsplit("-", 1)[0]
     assert control["readme"] == "target\n" and fault["readme"] == f"{FAULT_LINE}\n"
     # nothing of the answers is mounted into any container
     answers_path = str(fake.fetched[0].parent)
@@ -2424,9 +2429,16 @@ NOT_GRADED = {
     "patch-does-not-apply": (dict(patch="--- a/none.txt\n+++ b/none.txt\n@@ -1 +1 @@\n-a\n+b\n"), None,
                              [CONTROL], "the patch F01 does not apply", 1, 1),
     "garbled-fault-result": (dict(), None, [CONTROL, event_runner.Captured(1, b"garbage")],
-                             "no result from the fault evaluation", 2, 1),
+                             "no result from the fault evaluation (not one JSON document)", 2, 1),
     "fault-evaluation-fails": (dict(), None, [CONTROL, RuntimeError("the evaluation timed out")],
-                               "no result from the fault evaluation", 2, 1),
+                               "no result from the fault evaluation (other)", 2, 1),
+    "fault-evaluation-times-out": (dict(), None, [CONTROL, subprocess.TimeoutExpired("bbtg-eval", 1)],
+                                   "no result from the fault evaluation (timeout)", 2, 1),
+    "fault-document-disagrees": (dict(), None, [CONTROL, event_runner.Captured(0, json.dumps(
+        {"verdict": FAULT_LINE, "exit_code": 0}).encode())],
+                                 "no result from the fault evaluation (exit code and document disagree)", 2, 1),
+    "fault-evaluation-prints-nothing": (dict(), None, [CONTROL, event_runner.Captured(1, b"")],
+                                        "no result from the fault evaluation (no output)", 2, 1),
 }
 
 
@@ -2496,15 +2508,60 @@ def test_req084_fault_patch_grade_keeps_only_a_summary_of_the_fault_evaluation(t
     fake = FakeAnswers(tmp_path)
     talkative = {**MET, "problems": [f"expected {FAULT_LINE}"], "findings": [{"message": FAULT_LINE}],
                  "runs": [{"index": 1, "kind": "repeat", "exit_code": 1, "tests": 2, "skipped": 0,
-                           "failed": ["a.B#c"], "output_tail": f"AssertionError: {FAULT_LINE}"}]}
+                           "failed": ["a.B#c", f'a.B#d[expected = "{FAULT_LINE}"]'],
+                           "output_tail": f"AssertionError: {FAULT_LINE}"}]}
     SeenEvaluations(monkeypatch, captured(CONTROL_MET, 0), captured(talkative, 1))
     verdict = grade(finished, PATCH_TARGET, fault=True, work=work, fetch_answers=fake.fetch, answers=fake.answers)
     assert verdict["fault"]["outcome"] == "caught"
+    # a test name outside the plain set of characters (a display name can carry anything) is withheld
+    assert verdict["fault"]["failed_tests"] == ["<name withheld>", "a.B#c"]
     saved = json.loads(Path(verdict["fault"]["json"]).read_text())
     assert saved == verdict["evaluation"] == {
         "verdict": "unmet", "exit_code": 1,
-        "runs": [{"index": 1, "kind": "repeat", "exit_code": 1, "tests": 2, "skipped": 0, "failed": ["a.B#c"]}]}
+        "runs": [{"index": 1, "kind": "repeat", "exit_code": 1, "tests": 2, "skipped": 0,
+                  "failed": ["<name withheld>", "a.B#c"]}]}
     assert_nothing_of_the_fault_is_left(work, finished, fake, verdict)   # also: the line is in no result file
+
+
+@pytest.mark.docker
+def test_req084_fault_patch_grade_answers_that_cannot_be_removed_stop_the_series(tmp_path, monkeypatch):
+    finished, _ = graded_run(tmp_path, [commit_row()])
+    work = tmp_path / "work"
+    fake = FakeAnswers(tmp_path)
+    evaluations = SeenEvaluations(monkeypatch, captured(CONTROL_MET, 0), captured(FAULT_FAILING, 1))
+    real_remove = event_runner._remove_tree
+    monkeypatch.setattr(event_runner, "_remove_tree", lambda path: f"{path} could not be removed completely"
+                        if "bbtg-answers-" in str(path) else real_remove(path))
+    try:
+        verdict = grade(finished, PATCH_TARGET, fault=True, work=work, fetch_answers=fake.fetch, answers=fake.answers)
+        folder = str(fake.fetched[0].parent)
+        assert verdict["fault"]["outcome"] == "not_graded" and verdict["stop_series"] is True
+        assert folder in verdict["fault"]["reason"] and len(evaluations.calls) == 1   # no fault evaluation
+    finally:
+        for left in answers_folders():
+            shutil.rmtree(left)
+    assert not event_runner.lock_path(work).exists()
+
+
+@pytest.mark.docker
+def test_req084_fault_patch_grade_a_control_checkout_that_cannot_be_removed_is_not_graded(tmp_path, monkeypatch):
+    finished, _ = graded_run(tmp_path, [commit_row()])
+    work = tmp_path / "work"
+    fake = FakeAnswers(tmp_path)
+    evaluations = SeenEvaluations(monkeypatch, captured(CONTROL_MET, 0), captured(FAULT_FAILING, 1))
+    real_clear = event_runner._clear_folder
+    cleared = []
+
+    def stubborn_once(folder):
+        cleared.append(folder)
+        problem = real_clear(folder)
+        return problem or (f"{folder} could not be removed completely" if len(cleared) == 1 else None)
+
+    monkeypatch.setattr(event_runner, "_clear_folder", stubborn_once)
+    verdict = grade(finished, PATCH_TARGET, fault=True, work=work, fetch_answers=fake.fetch, answers=fake.answers)
+    assert verdict["fault"]["outcome"] == "not_graded" and str(cleared[0]) in verdict["fault"]["reason"]
+    assert fake.fetched == [] and len(evaluations.calls) == 1
+    assert_nothing_of_the_fault_is_left(work, finished, fake, verdict)
 
 
 def test_a_command_in_its_own_session_that_times_out_ends_with_its_whole_group(tmp_path, monkeypatch):
@@ -2559,9 +2616,28 @@ def test_req084_fault_patch_grade_applies_the_patch_to_a_fresh_copy_only(tmp_pat
     failing = document(FAULT_FAILING, 1).decode()
     fake_evaluation(monkeypatch, f"if grep -q {FAULT_LINE} README.md; then echo '{failing}'; exit 1; "
                                  f"else echo '{control}'; exit 0; fi")
+    states = []
+    real_container = event_runner._run_in_container
+
+    def looking(checkout, cache, argv, timeout=None):   # the git state each evaluation starts from
+        states.append({"status": git(checkout, "status", "--porcelain"),
+                       "count": git(checkout, "rev-list", "--count", "HEAD"),
+                       "parent": git(checkout, "rev-parse", "HEAD~1"),
+                       "log": git(checkout, "log", "-1", "--format=%an|%ae|%ad|%cd|%s"),
+                       "readme": git(checkout, "show", "HEAD:README.md"), "head": git(checkout, "rev-parse", "HEAD")})
+        return real_container(checkout, cache, argv, timeout)
+
+    monkeypatch.setattr(event_runner, "_run_in_container", looking)
     verdict = grade(finished, PATCH_TARGET, fault=True, work=work, fetch_answers=fake.fetch, answers=fake.answers)
     assert verdict["fault"]["outcome"] == "caught", verdict
     assert verdict["control"]["exit_code"] == 0 and verdict["exit_code"] == 1
+    # the fault checkout looks like the control's: clean, same history shape and commit data; only HEAD's id and tree
+    control_state, fault_state = states
+    assert control_state["status"] == fault_state["status"] == ""
+    assert control_state["count"] == fault_state["count"] and control_state["parent"] == fault_state["parent"]
+    assert control_state["log"] == fault_state["log"]
+    assert control_state["head"] == head != fault_state["head"]
+    assert control_state["readme"] == "target" and fault_state["readme"] == FAULT_LINE
     assert git(finished.workdir, "rev-parse", "HEAD") == head and git(finished.workdir, "status", "--porcelain") == ""
     assert_nothing_of_the_fault_is_left(work, finished, fake, verdict)
 

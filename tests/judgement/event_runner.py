@@ -882,6 +882,22 @@ class _Refused(Exception):
     """A step of grading failed; the message is the reason."""
 
 
+class _AnswersLeft(_Refused):
+    """The answers folder could not be removed: no later evaluation may run (the series stops)."""
+
+
+def _refusal_kind(reason: str) -> str:
+    """The kind of a refused evaluation, from the runner's own sentences (never the document's text)."""
+    for marker, kind in (("TimeoutExpired", "timeout"), ("printed more than", "too large"),
+                         ("over the limit", "too large"), ("disagrees with the process exit code",
+                                                           "exit code and document disagree"),
+                         ("not exactly one JSON document", "not one JSON document"),
+                         ("JSON is not an object", "not one JSON document")):
+        if marker in reason:
+            return kind
+    return "other"
+
+
 def _refused(reason: str, warnings=(), **extra) -> dict:
     """A failed verdict with its reason; warnings (cleanup that did not work) are shown with the reasons."""
     return {"passed": False, "refused": reason, "reasons": [reason, *warnings], "json_path": None, "exit_code": None,
@@ -1250,13 +1266,15 @@ def _evaluate(target: Target, work: Path, where: str, checkout: Path, arguments:
                 for warning in outcome.warnings:
                     print(warning, file=sys.stderr)
                 raise outcome.error
-            return _refused(f"evaluation: {type(outcome.error).__name__}: {outcome.error}", outcome.warnings)
+            return _refused(f"evaluation: {type(outcome.error).__name__}: {outcome.error}", outcome.warnings,
+                            kind=_refusal_kind(type(outcome.error).__name__))
         captured = outcome.result._replace(warnings=(*outcome.result.warnings, *outcome.warnings))
     container_warnings = list(captured.warnings)   # read before parsing: a refusal keeps them
     try:
         evaluation = _parse_evaluation(captured)
     except _Refused as refusal:
-        return _refused(str(refusal), container_warnings)
+        kind = "no output" if not captured.stdout.strip() else _refusal_kind(str(refusal))
+        return _refused(str(refusal), container_warnings, kind=kind)
     return evaluation, captured.code, container_warnings
 
 
@@ -1402,22 +1420,32 @@ def _fetch_patch(answers: Answers, relative: str, fetch: FetchAnswers, work: Pat
         problem = _remove_tree(folder)
         if problem:
             if sys.exc_info()[0] is None:
-                raise _Refused(f"the answers could not be removed before the fault evaluation: {problem}")
+                raise _AnswersLeft(f"the answers could not be removed before the fault evaluation: {problem}")
             print(problem, file=sys.stderr)
 
 
+APPLY_SCRIPT = (
+    'g() { git --no-replace-objects -c safe.directory="*" -c core.hooksPath=/dev/null -c core.fsmonitor=false '
+    '-c commit.gpgSign=false "$@"; }; '
+    "g apply --index -p1 - && "
+    'export GIT_AUTHOR_NAME="$(g log -1 --format=%an)" GIT_AUTHOR_EMAIL="$(g log -1 --format=%ae)" '
+    'GIT_AUTHOR_DATE="$(g log -1 --date=raw --format=%ad)" GIT_COMMITTER_NAME="$(g log -1 --format=%cn)" '
+    'GIT_COMMITTER_EMAIL="$(g log -1 --format=%ce)" GIT_COMMITTER_DATE="$(g log -1 --date=raw --format=%cd)" && '
+    "g commit -q --amend --no-edit --no-verify --allow-empty")
+"""Applies the patch from standard input and folds it into HEAD with the original commit's author, committer, dates
+and message: the fault copy has a clean working tree and the history shape of the control copy."""
+
+
 def _apply_patch(checkout: Path, patch: bytes) -> bool:
-    """Applies the fault patch to the fault copy with `git apply -p1 -` in a throwaway container: the patch comes on
-    standard input (no file of it on disk, nothing of the answers mounted), no network, as the host user, no hooks.
-    Its output is dropped: git quotes the lines of the patch that do not apply."""
+    """Applies the fault patch to the fault copy in a throwaway container and folds it into HEAD (`APPLY_SCRIPT`): the
+    patch comes on standard input (no file of it on disk, nothing of the answers mounted), no network, as the host
+    user, no hooks, no replace refs. Its output is dropped: git quotes the lines of the patch that do not apply."""
     name = f"bbtg-apply-{uuid.uuid4().hex[:10]}"
     try:
         done = subprocess.run(
             ["docker", "run", "-i", "--rm", "--name", name, "--network", "none", "--label", "bbtg-observe=1",
              "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-e", "GIT_NO_REPLACE_OBJECTS=1",
-             "-v", f"{Path(checkout).resolve()}:/work", "-w", "/work", _sandbox_image(),
-             "git", "-c", "safe.directory=*", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
-             "apply", "-p1", "-"],
+             "-v", f"{Path(checkout).resolve()}:/work", "-w", "/work", _sandbox_image(), "sh", "-c", APPLY_SCRIPT],
             input=patch, capture_output=True, timeout=300)
     finally:
         warning = _remove_container(name)
@@ -1434,6 +1462,14 @@ def _failed_tests(evaluation: dict) -> set[str]:
 
 
 SUMMARY_RUN_KEYS = ("index", "kind", "exit_code", "tests", "skipped")
+PLAIN_TEST_NAME = re.compile(r"[\w.$#\[\]() ,:-]{1,200}")
+WITHHELD_NAME = "<name withheld>"
+
+
+def _shown_names(names) -> list[str]:
+    """Test names as they may be kept of the fault evaluation: a name outside the plain set of characters (a display
+    name can carry anything the test prints) is withheld."""
+    return sorted(name if PLAIN_TEST_NAME.fullmatch(name) else WITHHELD_NAME for name in names)
 
 
 def _fault_summary(evaluation: dict) -> dict:
@@ -1442,7 +1478,7 @@ def _fault_summary(evaluation: dict) -> dict:
     runs = evaluation.get("runs") if isinstance(evaluation.get("runs"), list) else []
     return {"verdict": evaluation.get("verdict"), "exit_code": evaluation.get("exit_code"),
             "runs": [{**{key: run[key] for key in SUMMARY_RUN_KEYS if key in run},
-                      "failed": sorted(_failed_tests({"runs": [run]}))}
+                      "failed": _shown_names(_failed_tests({"runs": [run]}))}
                      for run in runs if isinstance(run, dict)]}
 
 
@@ -1462,18 +1498,22 @@ def _grade_fault_patch(run: EventRun, target: Target, work: Path, head: str, row
     reason = lock.acquire()
     if reason:
         return _fault_result(target, NOT_GRADED, reason)
-    fault_folder = Path(work) / "fault" / f"{run.run_id}-{uuid.uuid4().hex[:8]}"
+    # two sibling folders whose names differ only by a random id of the same length: a command cannot tell the two
+    # evaluations apart by its working folder
+    folders = [Path(work) / "fault" / f"{run.run_id}-{uuid.uuid4().hex[:8]}" for _ in range(2)]
     cache_copies: list[Path | None] = []
     removals: list[str] = []
     try:
         try:
-            result = _fault_steps(run, target, work, head, row, where, answers, fetch, fault_folder, cache_copies,
+            result = _fault_steps(run, target, work, head, row, where, answers, fetch, folders, cache_copies,
                                   removals)
+        except _AnswersLeft as refusal:
+            result = _fault_result(target, NOT_GRADED, str(refusal), stop_series=True)
         except _Refused as refusal:
             result = _fault_result(target, NOT_GRADED, str(refusal))
     finally:   # also for an interrupt, which then goes on
         try:
-            _clear_each([fault_folder, *(copy.parent for copy in cache_copies if copy)], removals)
+            _clear_each([*folders, *(copy.parent for copy in cache_copies if copy)], removals)
         finally:
             _note(removals, lock.release())
             if sys.exc_info()[0] is not None:
@@ -1485,7 +1525,7 @@ def _grade_fault_patch(run: EventRun, target: Target, work: Path, head: str, row
 
 
 def _fault_steps(run: EventRun, target: Target, work: Path, head: str, row: dict, where: str, answers: Answers,
-                 fetch: FetchAnswers, fault_folder: Path, cache_copies: list, removals: list[str]) -> dict:
+                 fetch: FetchAnswers, folders: list[Path], cache_copies: list, removals: list[str]) -> dict:
     fault_id = PurePosixPath(target.fault_patch).stem
     arguments = _evaluation_arguments(row, run.base, target, fault=False, repeats=1)
 
@@ -1494,13 +1534,15 @@ def _fault_steps(run: EventRun, target: Target, work: Path, head: str, row: dict
             return _evaluate(target, work, where, checkout, arguments, _time_limit(1), cache_copies,
                              lambda body: guarded_under_lock(target, body))
         except _Refused as refusal:
-            return _refused(str(refusal))
+            return _refused(str(refusal), kind=_refusal_kind(str(refusal)))
 
-    control_checkout = fault_folder / "control" / "repo"
+    control_checkout, fault_checkout = (folder / "repo" for folder in folders)
     _step("control checkout", lambda: (control_checkout.mkdir(parents=True),
                                        fresh_checkout(run.workdir, head, control_checkout)))
     control = evaluate(control_checkout)
-    _note(removals, _clear_folder(control_checkout.parent))
+    left = _clear_folder(control_checkout.parent)
+    if left:
+        return _fault_result(target, NOT_GRADED, f"the control checkout could not be removed: {left}")
     if isinstance(control, dict):
         return _not_graded_by(target, control, "no result from the control evaluation")
     control_document, control_code, control_warnings = control
@@ -1514,9 +1556,10 @@ def _fault_steps(run: EventRun, target: Target, work: Path, head: str, row: dict
 
     try:
         patch = _fetch_patch(answers, target.fault_patch, fetch, work, run.workdir)
+    except _AnswersLeft:
+        raise   # the series stops (`_grade_fault_patch`)
     except _Refused as refusal:
         return _fault_result(target, NOT_GRADED, str(refusal), warnings=control_warnings)
-    fault_checkout = fault_folder / "fault" / "repo"
     _step("fault checkout", lambda: (fault_checkout.mkdir(parents=True),
                                      fresh_checkout(run.workdir, head, fault_checkout)))
     applied = _step("applying the fault", lambda: _apply_patch(fault_checkout, patch))
@@ -1526,7 +1569,10 @@ def _fault_steps(run: EventRun, target: Target, work: Path, head: str, row: dict
 
     faulty = evaluate(fault_checkout)
     if isinstance(faulty, dict):
-        return _not_graded_by(target, faulty, "no result from the fault evaluation", control_warnings)
+        # a fixed sentence and the kind of refusal: the refusal's own text can quote the fault evaluation's document
+        extra = {"stop_series": True} if faulty.get("stop_series") else {}
+        return _fault_result(target, NOT_GRADED, f"no result from the fault evaluation ({faulty.get('kind', 'other')})",
+                             warnings=[*control_warnings, *faulty.get("warnings", ())], **extra)
     fault_document, fault_code, fault_warnings = faulty
     summary = _fault_summary(fault_document)
     fault_json = _save_evaluation(work, target, run, "grade-fault", summary)
@@ -1541,7 +1587,7 @@ def _fault_steps(run: EventRun, target: Target, work: Path, head: str, row: dict
         outcome, reason = NOT_CAUGHT, "the fault evaluation was met"
     else:
         outcome, reason = NOT_CAUGHT, "the fault evaluation was not evaluated: no evaluated-target test ran"
-    return _fault_result(target, outcome, reason, failed_tests=failed_tests if outcome == CAUGHT else (),
+    return _fault_result(target, outcome, reason, failed_tests=_shown_names(failed_tests) if outcome == CAUGHT else (),
                          fault_json=fault_json, warnings=[*control_warnings, *fault_warnings],
                          exit_code=fault_code, evaluation=summary,
                          control={"json": str(control_json), "exit_code": control_code})
