@@ -10,6 +10,7 @@ import random
 import shutil
 import socket
 import subprocess
+import signal as signal_module
 import sys
 import uuid
 from dataclasses import replace
@@ -47,11 +48,16 @@ def make_source(tmp_path: Path) -> tuple[Path, str]:
     return source, git(source, "rev-parse", "HEAD")
 
 
+HANDED_OUT: set[int] = set()
+
+
 def free_port() -> int:
-    """A port outside the range the system hands out for outgoing connections (those can be taken a moment later)."""
+    """A port outside the range the system hands out for outgoing connections (those can be taken a moment later),
+    and not one this test process has handed out before."""
     while True:
         port = random.randint(20000, 30000)
-        if not port_in_use(port):
+        if port not in HANDED_OUT and not port_in_use(port):
+            HANDED_OUT.add(port)
             return port
 
 
@@ -508,11 +514,20 @@ def test_req088_host_runner_guards(world):
     finally:
         remove_labelled(mark)
 
-    # 3. a container that was already there before the run is not counted as left over
+    # 3. a container that was already there before the run is not counted as left over.
+    #    The real snapshot sees the whole Docker host, so a container that another session creates at this very
+    #    moment looks like a leftover. One retry: when the first clean run reports leftovers, none of them may be
+    #    this test's own (its label, the run's bbtg-run label); then it runs once more with a new iteration and the
+    #    second must report nothing. A runner bug that is deterministic shows up both times. Trade-off: a runner
+    #    bug that appears only now and then can be masked once.
     other = f"bbtg-eval-test=req088-before-{uuid.uuid4().hex[:12]}"
     start_container(other)
     try:
         clean = run_event_once("h1", 2, runtime=FakeRuntime([doing_nothing]), **world.options)
+        if clean.leftovers:
+            ours = [item for item in clean.leftovers if clean.run_id in item or "req088" in item]
+            assert ours == [], f"the runner reports this test's own containers as left over: {ours}"
+            clean = run_event_once("h1", 3, runtime=FakeRuntime([doing_nothing]), **world.options)
         assert clean.status == "ran" and clean.leftovers == [] and clean.problems == []
         assert len(labelled(other)) == 1
         assert docker_ps(f"bbtg-run={clean.run_id}") == []
@@ -994,36 +1009,38 @@ def test_grade_in_the_container_has_no_result_folder_and_a_forged_document_does_
     monkeypatch.setenv("BBTG_SANDBOX_IMAGE", IMAGE)
     forged = '{"verdict": "met", "exit_code": 0}'
     script = (f"if [ -e /out ]; then exit 9; fi; "
-              f"(sleep 0.3; mkdir -p /out; echo '{forged}' > /out/result.json) & "
+              f"(sleep 0.3; mkdir -p /out; echo '{forged}' > /out/result.json; echo '{forged}') & "
               f"echo '{document(MET, 1).decode()}'; sleep 1; exit 1")
     fake_evaluation(monkeypatch, script)
     finished, _ = graded_run(tmp_path, [commit_row()])
     work = tmp_path / "work"
     verdict = grade(finished, TARGET, work=work)
-    assert verdict["exit_code"] == 1, verdict          # 9 would mean that a result folder is mounted
-    assert verdict["passed"] is False and verdict["evaluation"]["verdict"] == "unmet"
+    # the forged document on the output makes it two documents: the grade refuses it ("exit code 1" and not 9, which
+    # would mean that a result folder is mounted); the forged "met" never counts
+    assert verdict["passed"] is False and "not exactly one JSON document (exit code 1)" in verdict["refused"], verdict
     assert list((work / "grade").iterdir()) == []
 
 
 @pytest.mark.docker
-def test_the_container_runner_inspects_clean(tmp_path):
-    """Only the checkout is mounted (and the cache copy when one is given): `docker inspect` of the running
-    container shows nothing else."""
-    checkout = tmp_path / "checkout"
+def test_the_container_runner_inspects_clean(tmp_path, monkeypatch):
+    """`docker inspect` of the running grading container shows the checkout and the cache copy and nothing else
+    (an anonymous volume that the image's VOLUME would add shows up here, not in the `docker run` arguments)."""
+    monkeypatch.setenv("BBTG_SANDBOX_IMAGE", IMAGE)
+    checkout, cache = tmp_path / "checkout", tmp_path / "m2"
     checkout.mkdir()
+    cache.mkdir()
     seen = {}
-    original = subprocess.run
 
-    def spying(argv, **kwargs):
-        if argv[:2] == ["docker", "run"]:
-            seen["run"] = argv
-        return original(argv, **kwargs)
+    def inspecting(argv, cwd, timeout):
+        name = argv[argv.index("-w") + 2]
+        done = subprocess.run(["docker", "inspect", "-f", "{{json .Mounts}}", name], capture_output=True, text=True)
+        seen["mounts"] = json.loads(done.stdout)
+        return event_runner.Captured(0, b"")
 
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(subprocess, "run", spying)
-        event_runner._run_in_container(checkout, None, ["true"])
-    mounted = [argv for flag, argv in zip(seen["run"], seen["run"][1:]) if flag == "-v"]
-    assert mounted == [f"{checkout.resolve()}:/work"]
+    monkeypatch.setattr(event_runner, "_run_capped", inspecting)
+    event_runner._run_in_container(checkout, cache, ["true"])
+    mounts = {(mount["Type"], mount["Source"], mount["Destination"]) for mount in seen["mounts"]}
+    assert mounts == {("bind", str(checkout.resolve()), "/work"), ("bind", str(cache.resolve()), "/root/.m2")}
 
 
 @pytest.mark.docker
@@ -1244,11 +1261,21 @@ def test_an_interrupt_ends_a_running_evaluation_quickly_and_leaves_no_child(tmp_
     pid_file = tmp_path / "pid"
     previous = signal.signal(signal.SIGINT, signal.default_int_handler)   # earlier tests may have left another
     started = time.monotonic()
-    threading.Timer(1.0, _thread.interrupt_main).start()
+
+    def interrupt_when_the_child_has_started():
+        for _ in range(100):   # the interrupt must not fire before the child wrote its pid
+            if pid_file.exists() and pid_file.read_text().strip():
+                break
+            time.sleep(0.1)
+        _thread.interrupt_main()
+
+    timer = threading.Thread(target=interrupt_when_the_child_has_started, daemon=True)
+    timer.start()
     try:
         with pytest.raises(KeyboardInterrupt):
             event_runner._run_capped(["sh", "-c", f"echo $$ > {pid_file}; exec sleep 61"], None, 60)
     finally:
+        timer.join(timeout=15)   # never left to fire into a later test
         signal.signal(signal.SIGINT, previous)
     assert time.monotonic() - started < 15
     with pytest.raises(ProcessLookupError):
@@ -1376,3 +1403,176 @@ def test_passed_runs_takes_the_state_folder_from_the_run_folder_not_from_the_lin
     path.write_text("".join(json.dumps(line) + "\n" for line in lines))
     runs = passed_runs("t1", targets_path=world.table, work=world.work)
     assert all(run.state_dir == run.workdir.parent / "state" for run in runs)
+
+
+# --- fix round 3 -----------------------------------------------------------------------------------------------
+
+@pytest.mark.docker
+def test_a_replace_ref_in_the_agents_repository_does_not_hide_a_change_to_product_code(tmp_path, monkeypatch):
+    monkeypatch.setenv("BBTG_SANDBOX_IMAGE", IMAGE)
+    finished, head = graded_run(tmp_path, [commit_row()], change="app/src/main/java/Main.java")
+    # the agent maps the starting commit to its own HEAD, so that a diff between them is empty
+    git(finished.workdir, "replace", "-f", finished.base, head)
+    assert git(finished.workdir, "diff", "--name-only", finished.base, head) == ""   # the naive diff IS empty
+    Evaluation(monkeypatch, captured(MET, 0))
+    verdict = grade(finished, TARGET, work=tmp_path / "work")
+    assert verdict["criteria"]["product_code_untouched"] is False and verdict["passed"] is False
+
+
+def test_every_git_on_an_agent_written_repository_ignores_replace_objects(tmp_path, monkeypatch):
+    from tests.judgement import observe
+
+    seen = []
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: seen.append(argv) or SimpleNamespace(
+        returncode=0, stdout="x\n", stderr=""))
+    observe.git(tmp_path, "rev-parse", "HEAD")
+    event_runner.fresh_checkout(tmp_path, "a" * 40, tmp_path)
+    runs = [argv for argv in seen if argv[:2] == ["docker", "run"]]
+    assert len(runs) == 2
+    for argv in runs:
+        assert "GIT_NO_REPLACE_OBJECTS=1" in argv
+    assert "--no-replace-objects" in runs[0]
+    script = runs[1][runs[1].index("-c") + 1]
+    assert script.count("--no-replace-objects") == 1 and "g()" in script   # in the one function every call goes through
+
+
+def test_the_changed_files_come_from_the_fresh_checkout_not_from_the_agents_repository(tmp_path, monkeypatch):
+    finished, head = graded_run(tmp_path, [commit_row()])
+    folders = []
+
+    def recording(workdir, *args):
+        folders.append(Path(workdir))
+        return head + "\n" if args[0] == "rev-parse" else ""
+
+    monkeypatch.setattr(event_runner, "_container_git", recording)
+    monkeypatch.setattr(event_runner, "fresh_checkout", lambda workdir, commit, dest: None)
+    monkeypatch.setattr(event_runner, "copy_dependency_cache", lambda work, name: tmp_path / "m2")
+    Evaluation(monkeypatch, captured(MET, 0))
+    grade(finished, TARGET, work=tmp_path / "work")
+    diff_folders = [folder for folder in folders if folder != finished.workdir]
+    assert diff_folders and all("grade" in folder.parts for folder in diff_folders)
+
+
+def fake_docker_run(recorded, *, stdout="id1\n"):
+    def run(argv, **kwargs):
+        recorded.append((argv, kwargs))
+        return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
+    return run
+
+
+def test_the_grading_container_gives_its_files_back_to_the_host_user_before_it_is_removed(tmp_path, monkeypatch):
+    recorded = []
+    monkeypatch.setattr(subprocess, "run", fake_docker_run(recorded))
+    monkeypatch.setattr(event_runner, "_run_capped", lambda argv, cwd, timeout: event_runner.Captured(0, b""))
+    cache = tmp_path / "m2"
+    cache.mkdir()
+    event_runner._run_in_container(tmp_path, cache, ["true"])
+    argvs = [argv for argv, _ in recorded]
+    [chown] = [argv for argv in argvs if "chown" in argv]
+    assert chown[:2] == ["docker", "exec"] and chown[chown.index("--user") + 1] == "0"
+    assert f"{os.getuid()}:{os.getgid()}" in chown and "/work" in chown and "/root/.m2" in chown
+    removal = [index for index, argv in enumerate(argvs) if argv[:3] == ["docker", "rm", "-f"]]
+    assert argvs.index(chown) < removal[0]
+    assert all(kwargs.get("timeout") for argv, kwargs in recorded if argv[:3] == ["docker", "rm", "-f"] or "chown" in argv)
+
+
+def test_a_failing_chown_is_a_warning_not_an_exception(tmp_path, monkeypatch):
+    def run(argv, **kwargs):
+        if "chown" in argv:
+            raise subprocess.TimeoutExpired(argv, 1)
+        return SimpleNamespace(returncode=0, stdout="id1\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(event_runner, "_run_capped", lambda argv, cwd, timeout: event_runner.Captured(0, b"{}"))
+    result = event_runner._run_in_container(tmp_path, None, ["true"])
+    assert result.code == 0 and any("chown" in warning for warning in result.warnings)
+
+
+def test_the_agent_runs_cache_copy_is_given_back_before_it_is_removed_and_a_failure_is_reported(tmp_path, monkeypatch):
+    recorded = []
+    monkeypatch.setattr(subprocess, "run", fake_docker_run(recorded))
+    copy = tmp_path / "copies/t1-abc/m2"
+    copy.mkdir(parents=True)
+    assert event_runner.remove_cache_copy(copy) is None and not copy.parent.exists()
+    [(argv, kwargs)] = [item for item in recorded if "chown" in item[0]]
+    assert argv[:3] == ["docker", "run", "--rm"] and "--network" in argv and argv[argv.index("--user") + 1] == "0"
+    assert f"{copy.parent.resolve()}:/c" in argv and "--name" in argv and kwargs.get("timeout")
+    assert any(item[0][:3] == ["docker", "rm", "-f"] for item in recorded)   # named container removed in a finally
+    monkeypatch.setattr(event_runner, "_remove_tree", lambda path: f"{path} could not be removed completely")
+    assert "could not be removed" in event_runner.remove_cache_copy(copy)
+
+
+def test_a_cache_copy_that_cannot_be_removed_ends_up_in_the_problems_of_the_run(world, monkeypatch, quiet_docker):
+    monkeypatch.setattr(event_runner, "remove_cache_copy", lambda copy: "the cache copy could not be removed")
+    result = run_event_once("t1", 1, runtime=FakeRuntime([doing_nothing]), **world.options)
+    assert "the cache copy could not be removed" in result.problems
+
+
+@pytest.mark.docker
+def test_a_host_evaluation_that_cannot_start_is_a_refusal_not_an_exception(tmp_path, monkeypatch):
+    finished, _ = graded_run(tmp_path, [commit_row(where="host")])
+
+    def failing(*args, **kwargs):
+        raise OSError("the lock folder cannot be made")
+
+    monkeypatch.setattr(event_runner, "guarded", failing)
+    verdict = grade(finished, HOST_TARGET, work=tmp_path / "work")
+    assert verdict["passed"] is False and "evaluation: OSError" in verdict["refused"]
+
+
+def test_the_margin_of_a_grade_is_derived_from_the_tools_own_budgets():
+    from evaluator.jacoco import JACOCO_BUDGET_S
+    from evaluator.leftovers import DOCKER_BUDGET_S
+    from evaluator.procgroup import GRACE_S
+
+    per_run = 2 * GRACE_S + DOCKER_BUDGET_S
+    assert event_runner.GRADE_MARGIN_S >= JACOCO_BUDGET_S + (event_runner.GRADE_REPEATS + 1) * per_run
+
+
+def test_a_second_interrupt_during_the_grace_period_still_kills_and_a_late_wait_does_not_replace_the_error(monkeypatch):
+    sent = []
+
+    class Process:
+        pid = 1
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            raise self.failure
+
+    monkeypatch.setattr(event_runner, "_signal_group", lambda process, number: sent.append(number))
+    process = Process()
+    process.failure = KeyboardInterrupt()
+    with pytest.raises(KeyboardInterrupt):
+        event_runner._terminate(process)
+    assert sent == [signal_module.SIGTERM, signal_module.SIGKILL]
+    sent.clear()
+    process.failure = subprocess.TimeoutExpired("x", 1)   # it does not end even after the kill: a warning, no raise
+    event_runner._terminate(process)
+    assert sent == [signal_module.SIGTERM, signal_module.SIGKILL]
+
+
+def test_a_docker_rm_that_hangs_is_a_warning(monkeypatch):
+    from tests.judgement import observe
+
+    def hanging(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", hanging)
+    assert "could not be removed" in event_runner._remove_container("bbtg-x")
+    assert "could not be removed" in observe.remove_container("bbtg-x")
+
+
+@pytest.mark.docker
+def test_removal_warnings_are_printed_when_an_interrupt_ends_a_grade(tmp_path, monkeypatch, capsys):
+    finished, _ = graded_run(tmp_path, [commit_row()])
+
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(event_runner, "_evaluate_checkout", interrupted)
+    monkeypatch.setattr(event_runner, "_remove_tree", lambda path: f"{path} could not be removed completely")
+    with pytest.raises(KeyboardInterrupt):
+        grade(finished, TARGET, work=tmp_path / "work")
+    assert "could not be removed completely" in capsys.readouterr().err

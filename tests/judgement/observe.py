@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -22,15 +23,30 @@ SAFE_GIT = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null
 TEST_MARKERS = ("io.restassured", "RestAssured")
 
 
+def remove_container(name: str) -> str | None:
+    """Removes a container of ours by name; returns a warning when that did not work (never raises)."""
+    try:
+        done = subprocess.run(["docker", "rm", "-f", name], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as failure:
+        return f"container {name} could not be removed: {failure}"
+    if done.returncode != 0 and "No such container" not in done.stderr:
+        return f"container {name} could not be removed: {done.stderr.strip()[-200:]}"
+    return None
+
+
 def _git_in_container(workdir: Path, *args: str, image: str = OBSERVE_IMAGE) -> subprocess.CompletedProcess:
     name = f"bbtg-observe-{uuid.uuid4().hex[:10]}"   # named, so that a timeout of the docker command can remove it
+    # the agent can add refs/replace/* to make git show other objects than the ones that are there: never honoured
     argv = ["docker", "run", "--rm", "--name", name, "--network", "none", "--label", "bbtg-observe=1",
-            "-v", f"{Path(workdir).resolve()}:/work:ro", image,
-            "git", "-c", "safe.directory=/work", "-c", "core.hooksPath=/dev/null", "-C", "/work", *args]
+            "-e", "GIT_NO_REPLACE_OBJECTS=1", "-v", f"{Path(workdir).resolve()}:/work:ro", image,
+            "git", "--no-replace-objects", "-c", "safe.directory=/work", "-c", "core.hooksPath=/dev/null",
+            "-C", "/work", *args]
     try:
         return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=300)
     finally:
-        subprocess.run(["docker", "rm", "-f", name], capture_output=True, text=True)
+        warning = remove_container(name)
+        if warning:
+            print(warning, file=sys.stderr)
 
 
 def git(workdir: Path, *args: str, image: str = OBSERVE_IMAGE) -> str:

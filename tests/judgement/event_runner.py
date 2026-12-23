@@ -45,6 +45,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, NamedTuple, TypeVar
 
+from evaluator.jacoco import JACOCO_BUDGET_S
+from evaluator.leftovers import DOCKER_BUDGET_S
+from evaluator.procgroup import GRACE_S
 from harness.context import RunContext
 from harness.entry import run
 from harness.records import RecordStore
@@ -62,8 +65,9 @@ RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
 GRADE_REPEATS = 3
 PER_RUN_TIMEOUT_S = 1800
 """Passed to the tool as --timeout: the longest one run of the verification command may take."""
-GRADE_MARGIN_S = 900
-"""For the tool's own work (format checks, JaCoCo) and the container's start."""
+GRADE_MARGIN_S = JACOCO_BUDGET_S + (GRADE_REPEATS + 1) * (2 * GRACE_S + DOCKER_BUDGET_S) + 300
+"""The tool's own budgets: the JaCoCo step, and per run the two grace periods of ending a command and the Docker
+comparison; plus slack for the container's start. A normal evaluation near its limits is not cut off."""
 TERM_GRACE_S = 30
 """How long a terminated evaluation has to end its command's process group before it is killed."""
 DEFAULT_CAPPED_TIMEOUT_S = 600
@@ -86,6 +90,7 @@ class ResultsFileError(ValueError):
 class Captured(NamedTuple):
     code: int
     stdout: bytes
+    warnings: tuple = ()
 
 
 @dataclass
@@ -212,9 +217,35 @@ def copy_dependency_cache(work: Path, name: str) -> Path | None:
     raise RuntimeError(f"the dependency cache could not be copied: {source}")
 
 
-def remove_cache_copy(copy: Path | None) -> None:
-    if copy is not None:
-        shutil.rmtree(copy.parent, ignore_errors=True)
+def _give_back(folder: Path, image: str) -> str | None:
+    """A container that ran as root left root-owned files in `folder` (on Linux the host user cannot remove them):
+    a throwaway container with no network gives them back to the host user. Returns a warning on failure."""
+    name = f"bbtg-chown-{uuid.uuid4().hex[:10]}"
+    try:
+        done = subprocess.run(
+            ["docker", "run", "--rm", "--name", name, "--network", "none", "--label", "bbtg-observe=1",
+             "--user", "0", "-v", f"{Path(folder).resolve()}:/c", image,
+             "chown", "-R", "-h", f"{os.getuid()}:{os.getgid()}", "/c"],
+            capture_output=True, text=True, errors="replace", timeout=300)
+        if done.returncode != 0:
+            return f"the owner of {folder} could not be given back (chown): {done.stderr.strip()[-200:]}"
+        return None
+    except (OSError, subprocess.SubprocessError) as failure:
+        return f"the owner of {folder} could not be given back (chown): {failure}"
+    finally:
+        observe.remove_container(name)
+
+
+def remove_cache_copy(copy: Path | None) -> str | None:
+    """Removes the run's cache copy (its files may belong to root: they are given back first). Returns a warning
+    when something is left; the caller puts it where a person sees it."""
+    if copy is None:
+        return None
+    warnings = [warning for warning in [_give_back(copy.parent, _sandbox_image())] if warning]
+    leftover = _remove_tree(copy.parent)
+    if leftover:
+        warnings.append(leftover)
+    return "; ".join(warnings) or None
 
 
 # --- host guards (REQ-088) -----------------------------------------------------------------------------
@@ -391,8 +422,8 @@ def _container_git(workdir: Path, *args: str) -> str:
     return observe.git(workdir, *args, image=_sandbox_image())
 
 
-def _remove_container(name: str) -> None:
-    subprocess.run(["docker", "rm", "-f", name], capture_output=True, text=True)
+def _remove_container(name: str) -> str | None:
+    return observe.remove_container(name)
 
 
 def _remove_tree(path: Path) -> str | None:
@@ -410,7 +441,7 @@ def fresh_checkout(workdir: Path, commit: str, dest: Path) -> None:
     what is made and can remove it; every git call carries the safe options."""
     if not COMMIT_PATTERN.match(commit):
         raise ValueError(f"the commit must be 40 lowercase hex characters: {commit!r}")
-    script = ("g() { git -c safe.directory='*' -c core.hooksPath=/dev/null -c core.fsmonitor=false \"$@\"; }; "
+    script = ("g() { git --no-replace-objects -c safe.directory='*' -c core.hooksPath=/dev/null -c core.fsmonitor=false \"$@\"; }; "
               "g config --global --add safe.directory '*' && "   # the global file is trusted, the -c option is not, for the child git runs
               'g clone -q --no-checkout --no-hardlinks /src /dest && cd /dest && g checkout -q --detach "$1" && '
               "g remote remove origin")
@@ -418,12 +449,14 @@ def fresh_checkout(workdir: Path, commit: str, dest: Path) -> None:
     try:
         done = subprocess.run(
             ["docker", "run", "--rm", "--name", name, "--network", "none", "--label", "bbtg-observe=1",
-             "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp",
+             "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-e", "GIT_NO_REPLACE_OBJECTS=1",
              "-v", f"{Path(workdir).resolve()}:/src:ro", "-v", f"{Path(dest).resolve()}:/dest",
              _sandbox_image(), "sh", "-c", script, "sh", commit],
             capture_output=True, text=True, errors="replace", timeout=900)
     finally:
-        _remove_container(name)
+        warning = _remove_container(name)
+        if warning:
+            print(warning, file=sys.stderr)
     if done.returncode != 0:
         raise RuntimeError(f"the checkout of {commit} failed: {done.stderr.strip()[-500:]}")
 
@@ -510,6 +543,7 @@ def _run_body(target: Target, iteration: int, fixtures: Path, runtime, prepare: 
     else:
         runtime_name = "fake"
     cache_copy = copy_dependency_cache(work, target.name)   # the run's own; gone when the run ends
+    removal_warning = None
     try:
         ctx = RunContext(
             run_id=run_id, workdir=workdir, project_root=REPO_ROOT, policy_path=_policy_for(target, folder, cache_copy),
@@ -518,12 +552,16 @@ def _run_body(target: Target, iteration: int, fixtures: Path, runtime, prepare: 
         )
         record = run(ctx, runtime)
     finally:
-        remove_cache_copy(cache_copy)
+        removal_warning = remove_cache_copy(cache_copy)
+        if removal_warning:
+            print(removal_warning, file=sys.stderr)   # an interrupt goes on: at least a person sees it here
     rows = RecordStore(ctx.state_dir, run_id, []).read_all()
     commits = [row for row in rows if row.get("kind") == "commit"]
     result = EventRun(STATUS_RAN, [], workdir, base, record, commit=commits[-1]["commit"] if commits else None,
                       run_id=run_id, cost_usd=float((record.get("usage") or {}).get("cost_usd") or 0.0),
                       state_dir=ctx.state_dir)
+    if removal_warning:
+        result.problems.append(removal_warning)
     return result, rows
 
 
@@ -712,7 +750,10 @@ def _signal_group(process: subprocess.Popen, number: int) -> None:
 
 def _terminate(process: subprocess.Popen) -> None:
     """Asks the evaluation to end (the tool turns SIGTERM into ending its command's process group), waits
-    TERM_GRACE_S, then kills what is left."""
+    TERM_GRACE_S, then kills what is left. A second interrupt during the wait still kills. If the tool does
+    not end within the grace period and is killed, the command's process group (the tool's job) can be orphaned,
+    and the Docker comparison cannot see such processes; a wait that fails after the kill is a warning, so
+    that it never replaces the error that started the termination."""
     if process.poll() is not None:
         return
     _signal_group(process, signal.SIGTERM)
@@ -720,7 +761,13 @@ def _terminate(process: subprocess.Popen) -> None:
         process.wait(timeout=TERM_GRACE_S)
     except subprocess.TimeoutExpired:
         _signal_group(process, signal.SIGKILL)
+    except BaseException:
+        _signal_group(process, signal.SIGKILL)
+        raise
+    try:
         process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        print(f"the evaluation (process {process.pid}) did not end after the kill", file=sys.stderr)
 
 
 def _run_capped(argv: list[str], cwd: Path | None, timeout: float) -> Captured:
@@ -771,24 +818,49 @@ def _run_capped(argv: list[str], cwd: Path | None, timeout: float) -> Captured:
 def _run_in_container(checkout: Path, cache: Path | None, argv: list[str],
                       timeout: float = DEFAULT_CAPPED_TIMEOUT_S) -> Captured:
     """Runs argv in a fresh sandbox container with the checkout at /work and, when given, the cache copy at
-    /root/.m2. No other folder is mounted. The container is removed before this returns, whatever happens."""
+    /root/.m2. No other folder is mounted. The evaluation runs as root, as the agent's verification did; before
+    the container is removed, its files are given back to the host user (a failure is a warning in the result,
+    or on standard error when an exception ends the call). The container is removed whatever happens."""
     unique = uuid.uuid4().hex[:10]
     label = f"bbtg-run=grade-{unique}"
     name = f"bbtg-grade-{unique}"
     mounts = ["-v", f"{Path(cache).resolve()}:{CONTAINER_M2}"] if cache is not None else []
+    warnings: list[str] = []
+    started = False
     try:
-        started = subprocess.run(
+        done = subprocess.run(
             ["docker", "run", "-d", "--name", name, "--label", label, "--cap-drop", "MKNOD",
              "-v", f"{Path(checkout).resolve()}:/work", *mounts, "-w", "/work", _sandbox_image(), "sleep", "infinity"],
             capture_output=True, text=True, timeout=120)
-        if started.returncode != 0:
-            raise RuntimeError(f"the grading container did not start: {started.stderr.strip()}")
-        return _run_capped(["docker", "exec", "-w", "/work", name, *argv], None, timeout)
+        started = True
+        if done.returncode != 0:
+            raise RuntimeError(f"the grading container did not start: {done.stderr.strip()}")
+        result = _run_capped(["docker", "exec", "-w", "/work", name, *argv], None, timeout)
     finally:
-        listed = subprocess.run(["docker", "ps", "-aq", "--filter", f"label={label}"],
-                                capture_output=True, text=True).stdout.split()
-        if listed:
-            subprocess.run(["docker", "rm", "-f", *listed], capture_output=True, text=True)
+        if started:
+            folders = ["/work", *([CONTAINER_M2] if cache is not None else [])]
+            try:
+                chowned = subprocess.run(
+                    ["docker", "exec", "--user", "0", name, "chown", "-R", "-h", f"{os.getuid()}:{os.getgid()}",
+                     *folders], capture_output=True, text=True, errors="replace", timeout=300)
+                if chowned.returncode != 0:
+                    warnings.append(f"chown of the grading container's files failed: {chowned.stderr.strip()[-200:]}")
+            except (OSError, subprocess.SubprocessError) as failure:
+                warnings.append(f"chown of the grading container's files failed: {failure}")
+        try:
+            listed = subprocess.run(["docker", "ps", "-aq", "--filter", f"label={label}"], capture_output=True,
+                                    text=True, timeout=60).stdout.split()
+        except (OSError, subprocess.SubprocessError) as failure:
+            listed = [name]
+            warnings.append(f"the grading container could not be looked up: {failure}")
+        for identifier in listed:
+            warning = observe.remove_container(identifier)
+            if warning:
+                warnings.append(warning)
+        if sys.exc_info()[0] is not None:   # an exception ends the call: nobody can read a result's warnings
+            for warning in warnings:
+                print(warning, file=sys.stderr)
+    return result._replace(warnings=tuple(warnings))
 
 
 def _run_on_host(checkout: Path, argv: list[str], timeout: float = DEFAULT_CAPPED_TIMEOUT_S) -> Captured:
@@ -857,33 +929,41 @@ def _grade(run: EventRun, target: Target, fault: bool, work: Path) -> dict:
         return _refused(f"the commit row says where={where!r}")
     if where == "host" and not target.host_commands:
         return _refused("the commit was verified on the host, which this context does not allow")
-    changed = _step("changed files", lambda: _changed_files(run.workdir, run.base, head))
     checkout_folder = Path(work) / "grade" / f"{run.run_id}-{uuid.uuid4().hex[:8]}"
     cache_copies: list[Path | None] = []
+    removals: list[str] = []
     try:
-        result = _evaluate_checkout(run, target, fault, work, head, row, where, changed, checkout_folder, cache_copies)
+        result = _evaluate_checkout(run, target, fault, work, head, row, where, checkout_folder, cache_copies)
     except _Refused as refusal:
         result = _refused(str(refusal))
     finally:   # also for an interrupt, which then goes on
-        warnings = [warning for warning in [_remove_tree(checkout_folder),
-                                            *(_remove_tree(copy.parent) for copy in cache_copies if copy)] if warning]
+        removals.extend(warning for warning in [_remove_tree(checkout_folder),
+                                                *(_remove_tree(copy.parent) for copy in cache_copies if copy)]
+                        if warning)
+        if sys.exc_info()[0] is not None:
+            for warning in removals:
+                print(warning, file=sys.stderr)
+    warnings = [*result.get("warnings", []), *removals]
     result["warnings"] = warnings
-    result["reasons"] = [*result["reasons"], *warnings]
+    result["reasons"] = [*result["reasons"], *removals]
     return result
 
 
 def _evaluate_checkout(run: EventRun, target: Target, fault: bool, work: Path, head: str, row: dict, where: str,
-                       changed: list[str], checkout_folder: Path, cache_copies: list) -> dict:
+                       checkout_folder: Path, cache_copies: list) -> dict:
     arguments = _evaluation_arguments(row, run.base, target, fault)
     limit = grade_time_limit(fault)
     checkout = checkout_folder / "repo"
     _step("checkout", lambda: (checkout.mkdir(parents=True), fresh_checkout(run.workdir, head, checkout)))
+    # what the evaluation sees is what is checked: the diff comes from the checkout, not from the agent's repository
+    changed = _step("changed files", lambda: _changed_files(checkout, run.base, head))
     if where == "container":
         cache_copies.append(_step("cache copy", lambda: copy_dependency_cache(work, target.name)))
         captured = _step("evaluation", lambda: _run_in_container(
             checkout, cache_copies[-1], _evaluation_argv(arguments), timeout=limit))
     else:
-        outcome = guarded(target, work, lambda: _run_on_host(checkout, _evaluation_argv(arguments), timeout=limit))
+        outcome = _step("evaluation", lambda: guarded(
+            target, work, lambda: _run_on_host(checkout, _evaluation_argv(arguments), timeout=limit)))
         if outcome.not_started:
             return _refused(f"not started: {outcome.not_started}")
         if outcome.leftovers:
@@ -896,6 +976,7 @@ def _evaluate_checkout(run: EventRun, target: Target, fault: bool, work: Path, h
             raise _Refused(f"evaluation: {type(outcome.error).__name__}: {outcome.error}") from outcome.error
         captured = outcome.result
     evaluation = _parse_evaluation(captured)
+    container_warnings = list(captured.warnings)
     saved = results_path(work, target.name).parent / f"{target.name}-{run.run_id}-grade{'-fault' if fault else ''}.json"
     _step("saving the evaluation", lambda: (saved.parent.mkdir(parents=True, exist_ok=True),
                                             saved.write_text(json.dumps(evaluation, ensure_ascii=False, indent=2),
@@ -912,5 +993,6 @@ def _evaluate_checkout(run: EventRun, target: Target, fault: bool, work: Path, h
                 "product_code_untouched": not any(_touches_product_code(path) for path in changed),
                 "evaluation_met": evaluated, "event_executed": executed}
     reasons = [f"{name}: false" for name, value in criteria.items() if not value]
-    return {"passed": all(criteria.values()), "reasons": reasons, "criteria": criteria,
-            "json_path": str(saved), "exit_code": captured.code, "evaluation": evaluation}
+    return {"passed": all(criteria.values()), "reasons": [*reasons, *container_warnings], "criteria": criteria,
+            "json_path": str(saved), "exit_code": captured.code, "evaluation": evaluation,
+            "warnings": container_warnings}
