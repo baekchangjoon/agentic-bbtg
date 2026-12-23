@@ -1,0 +1,102 @@
+{
+  "target": "spring-petclinic",
+  "iteration": 1,
+  "from_run": null,
+  "run_id": "eval-spring-petclinic-01-205353",
+  "model": "claude-sonnet-5-5",
+  "request": "이 저장소 상태를 진단하고 행동하라.",
+  "dependency_cache": true,
+  "main_role": "judge_only",
+  "role_split_problems": [],
+  "sessions_started": [
+    {
+      "agent": "main",
+      "parent": null,
+      "module": "main"
+    },
+    {
+      "agent": "80bc47f6",
+      "parent": "main",
+      "module": "write-tests"
+    },
+    {
+      "agent": "b7d62aef",
+      "parent": "main",
+      "module": "judge-tests"
+    },
+    {
+      "agent": "3449f73d",
+      "parent": "main",
+      "module": null
+    }
+  ],
+  "session_costs": {
+    "80bc47f6": 0.6674317000000001,
+    "b7d62aef": 0.5001169999999999,
+    "3449f73d": 0.10465310000000001,
+    "main": 0.08789159999999999
+  },
+  "tool_calls_by_agent": {
+    "3449f73d": 7,
+    "80bc47f6": 25,
+    "b7d62aef": 11,
+    "main": 6
+  },
+  "refused_for_role": [],
+  "upper_decisions": [
+    {
+      "subject": "새 과제: 블랙박스 API 테스트 생성",
+      "chosen": "분석+테스트 작성+실행을 한 세션에 맡긴다. 이후 check-tests, judge-tests(별도 세션), manifest 작성, 커밋을 진행한다.",
+      "rationale": "흔적이 없으므로 처음부터 분석, 값 도출, 테스트 작성, 실행, 검사, 판정이 필요하다."
+    }
+  ],
+  "stop_reason": "completed",
+  "cost_usd": 1.3600934,
+  "sessions": 4,
+  "minutes": 13.1,
+  "kinds": [
+    "테스트 추가",
+    "커밋"
+  ],
+  "generated_and_committed": true,
+  "problems": [],
+  "test_files_added": 2,
+  "java_test_files_added": 1,
+  "test_methods_added": 50,
+  "requested_actions": [],
+  "tool_calls": 49,
+  "delegated_to": [
+    "analyze-target",
+    "write-tests",
+    "check-tests",
+    "write-tests",
+    "judge-tests",
+    null
+  ],
+  "checkers_before_commit": {
+    "unslop": {
+      "runs": 6,
+      "before_commit": true
+    },
+    "semgrep": {
+      "runs": 7,
+      "before_commit": true
+    }
+  },
+  "gates": {
+    "unslop": {
+      "exit": 0,
+      "files_checked": 1,
+      "blocking": 0,
+      "warnings": 7,
+      "blocking_items": []
+    },
+    "semgrep": {
+      "exit": 0,
+      "files_checked": 1,
+      "blocking": 0,
+      "warnings": 0,
+      "blocking_items": []
+    }
+  }
+}

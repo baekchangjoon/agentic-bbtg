@@ -1,0 +1,108 @@
+{
+  "target": "error-envelope-service",
+  "iteration": 1,
+  "from_run": null,
+  "run_id": "eval-error-envelope-service-01-204458",
+  "model": "claude-sonnet-5-5",
+  "request": "이 저장소 상태를 진단하고 행동하라.",
+  "dependency_cache": true,
+  "main_role": "judge_only",
+  "role_split_problems": [],
+  "sessions_started": [
+    {
+      "agent": "main",
+      "parent": null,
+      "module": "main"
+    },
+    {
+      "agent": "e63d2c36",
+      "parent": "main",
+      "module": "write-tests"
+    },
+    {
+      "agent": "81410134",
+      "parent": "main",
+      "module": "check-tests"
+    },
+    {
+      "agent": "bb709bad",
+      "parent": "main",
+      "module": "judge-tests"
+    },
+    {
+      "agent": "9345551a",
+      "parent": "main",
+      "module": null
+    }
+  ],
+  "session_costs": {
+    "e63d2c36": 0.25046559999999995,
+    "81410134": 0.1278646,
+    "bb709bad": 0.17641800000000002,
+    "9345551a": 0.03268309999999999,
+    "main": 0.12110680000000001
+  },
+  "tool_calls_by_agent": {
+    "81410134": 9,
+    "9345551a": 3,
+    "bb709bad": 6,
+    "e63d2c36": 12,
+    "main": 8
+  },
+  "refused_for_role": [],
+  "upper_decisions": [
+    {
+      "subject": "새 과제: 블랙박스 API 테스트 최초 작성",
+      "chosen": "분석·작성·실행을 한 세션에 맡기고, 이어서 check-tests, judge-tests(별도 세션), 커밋 진행",
+      "rationale": "새 과제이므로 분석→값 도출→테스트 작성→실행→정적검사→judge-tests→manifest→커밋의 순서가 필요하다. \"항상 HTTP 200\"은 코드에 명시된 설계라 결함이 아니다."
+    }
+  ],
+  "stop_reason": "completed",
+  "cost_usd": 0.7085381,
+  "sessions": 5,
+  "minutes": 8.7,
+  "kinds": [
+    "테스트 추가",
+    "커밋"
+  ],
+  "generated_and_committed": true,
+  "problems": [],
+  "test_files_added": 1,
+  "java_test_files_added": 1,
+  "test_methods_added": 13,
+  "requested_actions": [],
+  "tool_calls": 38,
+  "delegated_to": [
+    "write-tests",
+    "check-tests",
+    "check-tests",
+    "judge-tests",
+    null
+  ],
+  "checkers_before_commit": {
+    "unslop": {
+      "runs": 3,
+      "before_commit": true
+    },
+    "semgrep": {
+      "runs": 2,
+      "before_commit": true
+    }
+  },
+  "gates": {
+    "unslop": {
+      "exit": 0,
+      "files_checked": 2,
+      "blocking": 0,
+      "warnings": 2,
+      "blocking_items": []
+    },
+    "semgrep": {
+      "exit": 0,
+      "files_checked": 2,
+      "blocking": 0,
+      "warnings": 0,
+      "blocking_items": []
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "target": "error-envelope-service",
+  "exit": 0,
+  "seconds": 174,
+  "command": "cd /work && ./gradlew test --rerun-tasks",
+  "branch": {
+    "covered": 4,
+    "total": 4,
+    "percent": 100.0
+  },
+  "line": {
+    "covered": 34,
+    "total": 38,
+    "percent": 89.5
+  },
+  "method": {
+    "covered": 17,
+    "total": 18,
+    "percent": 94.4
+  }
+}

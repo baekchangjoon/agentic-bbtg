@@ -1,0 +1,317 @@
+{
+  "files": [
+    "src/test/java/blackbox/AuthApiTest.java",
+    "src/test/java/blackbox/Env.java",
+    "src/test/java/blackbox/OrderApiTest.java",
+    "src/test/java/blackbox/SignupApiTest.java",
+    "src/test/java/blackbox/TransferApiTest.java"
+  ],
+  "unslop": {
+    "exit": 0,
+    "files_checked": 5,
+    "findings": [
+      {
+        "rule": "S19",
+        "level": "warn",
+        "file": "src/test/java/blackbox/AuthApiTest.java",
+        "line": 14
+      },
+      {
+        "rule": "S19",
+        "level": "warn",
+        "file": "src/test/java/blackbox/AuthApiTest.java",
+        "line": 22
+      },
+      {
+        "rule": "S19",
+        "level": "warn",
+        "file": "src/test/java/blackbox/AuthApiTest.java",
+        "line": 29
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/AuthApiTest.java",
+        "line": 31
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/AuthApiTest.java",
+        "line": 37
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/AuthApiTest.java",
+        "line": 43
+      },
+      {
+        "rule": "S21",
+        "level": "warn",
+        "file": "src/test/java/blackbox/Env.java",
+        "line": 44
+      },
+      {
+        "rule": "S21",
+        "level": "warn",
+        "file": "src/test/java/blackbox/Env.java",
+        "line": 55
+      },
+      {
+        "rule": "S21",
+        "level": "warn",
+        "file": "src/test/java/blackbox/Env.java",
+        "line": 56
+      },
+      {
+        "rule": "W13",
+        "level": "warn",
+        "file": "src/test/java/blackbox/Env.java",
+        "line": 100
+      },
+      {
+        "rule": "S19",
+        "level": "warn",
+        "file": "src/test/java/blackbox/Env.java",
+        "line": 111
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/OrderApiTest.java",
+        "line": 65
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/OrderApiTest.java",
+        "line": 71
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/OrderApiTest.java",
+        "line": 78
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/OrderApiTest.java",
+        "line": 84
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/OrderApiTest.java",
+        "line": 85
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/OrderApiTest.java",
+        "line": 86
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/OrderApiTest.java",
+        "line": 92
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/OrderApiTest.java",
+        "line": 112
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/OrderApiTest.java",
+        "line": 121
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/OrderApiTest.java",
+        "line": 129
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/OrderApiTest.java",
+        "line": 137
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/OrderApiTest.java",
+        "line": 145
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/OrderApiTest.java",
+        "line": 153
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/OrderApiTest.java",
+        "line": 177
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/OrderApiTest.java",
+        "line": 211
+      },
+      {
+        "rule": "S19",
+        "level": "warn",
+        "file": "src/test/java/blackbox/SignupApiTest.java",
+        "line": 14
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/SignupApiTest.java",
+        "line": 27
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/SignupApiTest.java",
+        "line": 32
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/SignupApiTest.java",
+        "line": 37
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/SignupApiTest.java",
+        "line": 42
+      },
+      {
+        "rule": "S19",
+        "level": "warn",
+        "file": "src/test/java/blackbox/SignupApiTest.java",
+        "line": 42
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/SignupApiTest.java",
+        "line": 47
+      },
+      {
+        "rule": "S19",
+        "level": "warn",
+        "file": "src/test/java/blackbox/SignupApiTest.java",
+        "line": 47
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/TransferApiTest.java",
+        "line": 64
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/TransferApiTest.java",
+        "line": 71
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/TransferApiTest.java",
+        "line": 78
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/TransferApiTest.java",
+        "line": 86
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/TransferApiTest.java",
+        "line": 92
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/TransferApiTest.java",
+        "line": 99
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/blackbox/TransferApiTest.java",
+        "line": 108
+      }
+    ]
+  },
+  "semgrep": {
+    "exit": 0,
+    "files_checked": 5,
+    "findings": [
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/blackbox/AuthApiTest.java",
+        "line": 36
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/blackbox/AuthApiTest.java",
+        "line": 42
+      },
+      {
+        "rule": "ra-no-error-case-in-class",
+        "level": "warn",
+        "file": "src/test/java/blackbox/Env.java",
+        "line": 28
+      },
+      {
+        "rule": "ra-thread-sleep",
+        "level": "warn",
+        "file": "src/test/java/blackbox/Env.java",
+        "line": 100
+      },
+      {
+        "rule": "ra-no-error-case-in-class",
+        "level": "warn",
+        "file": "src/test/java/blackbox/Env.java",
+        "line": 127
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/blackbox/OrderApiTest.java",
+        "line": 153
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/blackbox/OrderApiTest.java",
+        "line": 177
+      }
+    ]
+  },
+  "counted": {
+    "test_methods": 40,
+    "status_checks": 43,
+    "response_body_or_header_checks": 13,
+    "junit_or_assertj_asserts": 5,
+    "methods_checking_status_alone": 25,
+    "methods_with_no_check_of_their_own": 0
+  }
+}

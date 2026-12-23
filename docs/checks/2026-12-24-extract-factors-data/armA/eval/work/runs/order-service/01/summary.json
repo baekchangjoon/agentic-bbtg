@@ -1,0 +1,110 @@
+{
+  "target": "order-service",
+  "iteration": 1,
+  "from_run": null,
+  "run_id": "eval-order-service-01-210716",
+  "model": "claude-sonnet-5-5",
+  "request": "이 저장소 상태를 진단하고 행동하라.",
+  "dependency_cache": true,
+  "main_role": "judge_only",
+  "role_split_problems": [],
+  "sessions_started": [
+    {
+      "agent": "main",
+      "parent": null,
+      "module": "main"
+    },
+    {
+      "agent": "44297250",
+      "parent": "main",
+      "module": null
+    },
+    {
+      "agent": "00a59105",
+      "parent": "main",
+      "module": null
+    },
+    {
+      "agent": "30445f5f",
+      "parent": "main",
+      "module": "judge-tests"
+    }
+  ],
+  "session_costs": {
+    "44297250": 0.39332429999999996,
+    "00a59105": 0.3752087,
+    "30445f5f": 0.40135429999999994,
+    "main": 0.17612170000000002
+  },
+  "tool_calls_by_agent": {
+    "00a59105": 24,
+    "30445f5f": 11,
+    "44297250": 12,
+    "main": 12
+  },
+  "refused_for_role": [],
+  "upper_decisions": [
+    {
+      "subject": "새 과제: 블랙박스 API 테스트 신규 작성",
+      "chosen": "분석·작성·실행을 한 세션에 맡긴다(핵심 엔드포인트 중심, REST Assured, 병렬, DB·WireMock 전후처리).",
+      "rationale": "테스트와 흔적이 전혀 없어 새 과제다. 분석→값 도출→작성→실행을 먼저 맡기고, 이후 정적검사와 judge-tests, manifest 작성을 이어 맡는다."
+    }
+  ],
+  "stop_reason": "completed",
+  "cost_usd": 1.3460089999999998,
+  "sessions": 4,
+  "minutes": 11.1,
+  "kinds": [
+    "테스트 추가",
+    "결함 보고",
+    "알림",
+    "커밋"
+  ],
+  "generated_and_committed": true,
+  "problems": [],
+  "test_files_added": 7,
+  "java_test_files_added": 5,
+  "test_methods_added": 40,
+  "requested_actions": [
+    {
+      "kind": "report_defect",
+      "target": "POST /api/transfers (TransferApiTest#transferWithoutNoteIsStillCreated)",
+      "permitted": true
+    }
+  ],
+  "tool_calls": 59,
+  "delegated_to": [
+    "analyze-target",
+    null,
+    "check-tests",
+    "report",
+    null,
+    "judge-tests"
+  ],
+  "checkers_before_commit": {
+    "unslop": {
+      "runs": 2,
+      "before_commit": true
+    },
+    "semgrep": {
+      "runs": 2,
+      "before_commit": true
+    }
+  },
+  "gates": {
+    "unslop": {
+      "exit": 0,
+      "files_checked": 5,
+      "blocking": 0,
+      "warnings": 41,
+      "blocking_items": []
+    },
+    "semgrep": {
+      "exit": 0,
+      "files_checked": 5,
+      "blocking": 0,
+      "warnings": 7,
+      "blocking_items": []
+    }
+  }
+}

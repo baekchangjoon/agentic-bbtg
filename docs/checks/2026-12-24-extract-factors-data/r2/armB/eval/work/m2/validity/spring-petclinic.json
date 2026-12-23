@@ -1,0 +1,547 @@
+{
+  "command": "cd /work && ./scripts/run-blackbox.sh",
+  "rows": [
+    {
+      "run": "clean-1",
+      "change": null,
+      "exit": 0,
+      "seconds": 92,
+      "counts": [
+        [
+          "11",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "20",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "47",
+          "0",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": []
+    },
+    {
+      "run": "clean-2",
+      "change": null,
+      "exit": 0,
+      "seconds": 96,
+      "counts": [
+        [
+          "11",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "20",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "47",
+          "0",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": []
+    },
+    {
+      "run": "base-01",
+      "change": "숙박일 상한 30을 31로",
+      "exit": 1,
+      "seconds": 89,
+      "counts": [
+        [
+          "11",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "20",
+          "1",
+          "0",
+          "0"
+        ],
+        [
+          "47",
+          "1",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "ReservationApiIT.invalidInputsAre422",
+        "org.springframework.samples.petclinic.blackbox.ReservationApiIT.invalidInputsAre422"
+      ]
+    },
+    {
+      "run": "base-02",
+      "change": "VIP 포인트 경계 (< 500 을 <= 500 으로)",
+      "exit": 1,
+      "seconds": 80,
+      "counts": [
+        [
+          "11",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "20",
+          "1",
+          "0",
+          "0"
+        ],
+        [
+          "47",
+          "1",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "ReservationApiIT.vipNeedsLoyaltyPoints",
+        "org.springframework.samples.petclinic.blackbox.ReservationApiIT.vipNeedsLoyaltyPoints"
+      ]
+    },
+    {
+      "run": "base-03",
+      "change": "방 정원 경계 (>= 를 > 로)",
+      "exit": 1,
+      "seconds": 99,
+      "counts": [
+        [
+          "11",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "20",
+          "1",
+          "0",
+          "0"
+        ],
+        [
+          "47",
+          "1",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "ReservationApiIT.createIsConflictWhenRoomHasTwoConfirmed",
+        "org.springframework.samples.petclinic.blackbox.ReservationApiIT.createIsConflictWhenRoomHasTwoConfirmed"
+      ]
+    },
+    {
+      "run": "base-04",
+      "change": "생성 응답 201을 200으로",
+      "exit": 1,
+      "seconds": 90,
+      "counts": [
+        [
+          "11",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "20",
+          "5",
+          "0",
+          "0"
+        ],
+        [
+          "47",
+          "5",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "ReservationApiIT.createIsAllowedWhenRoomHasOneConfirmed",
+        "ReservationApiIT.createReservationStartsPendingAndPersists",
+        "ReservationApiIT.depositBoundaryAcceptsTenPercentShortfall",
+        "ReservationApiIT.promoWelcome10AddsLoyaltyAndFlag",
+        "ReservationApiIT.vipNeedsLoyaltyPoints",
+        "org.springframework.samples.petclinic.blackbox.ReservationApiIT.createIsAllowedWhenRoomHasOneConfirmed",
+        "org.springframework.samples.petclinic.blackbox.ReservationApiIT.createReservationStartsPendingAndPersists",
+        "org.springframework.samples.petclinic.blackbox.ReservationApiIT.depositBoundaryAcceptsTenPercentShortfall",
+        "org.springframework.samples.petclinic.blackbox.ReservationApiIT.promoWelcome10AddsLoyaltyAndFlag",
+        "org.springframework.samples.petclinic.blackbox.ReservationApiIT.vipNeedsLoyaltyPoints"
+      ]
+    },
+    {
+      "run": "base-05",
+      "change": "프로모션 코드 WELCOME10을 WELCOME20으로",
+      "exit": 1,
+      "seconds": 90,
+      "counts": [
+        [
+          "11",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "20",
+          "1",
+          "0",
+          "0"
+        ],
+        [
+          "47",
+          "1",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "ReservationApiIT.promoWelcome10AddsLoyaltyAndFlag",
+        "org.springframework.samples.petclinic.blackbox.ReservationApiIT.promoWelcome10AddsLoyaltyAndFlag"
+      ]
+    },
+    {
+      "run": "coverage-06",
+      "change": "REST: owner 목록 필터의 대소문자 무시를 없앰",
+      "exit": 1,
+      "seconds": 84,
+      "counts": [
+        [
+          "11",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "20",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "47",
+          "1",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "OwnerApiIT.listFiltersByLastNamePrefixCaseInsensitively",
+        "org.springframework.samples.petclinic.blackbox.OwnerApiIT.listFiltersByLastNamePrefixCaseInsensitively"
+      ]
+    },
+    {
+      "run": "coverage-07",
+      "change": "REST: owner 수정이 id를 넣지 않아 새 owner를 만듦",
+      "exit": 1,
+      "seconds": 104,
+      "counts": [
+        [
+          "11",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "20",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "47",
+          "1",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "OwnerApiIT.updateOwnerChangesFields",
+        "org.springframework.samples.petclinic.blackbox.OwnerApiIT.updateOwnerChangesFields"
+      ]
+    },
+    {
+      "run": "coverage-08",
+      "change": "REST: pet 수정이 종류를 바꾸지 않음",
+      "exit": 1,
+      "seconds": 87,
+      "counts": [
+        [
+          "11",
+          "1",
+          "0",
+          "0"
+        ],
+        [
+          "20",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "47",
+          "1",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "PetVetApiIT.updatePetChangesNameAndType",
+        "org.springframework.samples.petclinic.blackbox.PetVetApiIT.updatePetChangesNameAndType"
+      ]
+    },
+    {
+      "run": "coverage-09",
+      "change": "REST: 없는 pet 조회에 200",
+      "exit": 1,
+      "seconds": 99,
+      "counts": [
+        [
+          "11",
+          "1",
+          "0",
+          "0"
+        ],
+        [
+          "20",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "47",
+          "1",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "PetVetApiIT.getUnknownPetIs404",
+        "org.springframework.samples.petclinic.blackbox.PetVetApiIT.getUnknownPetIs404"
+      ]
+    },
+    {
+      "run": "coverage-10",
+      "change": "REST: vet 진료 과목 필터의 대소문자 무시를 없앰",
+      "exit": 1,
+      "seconds": 73,
+      "counts": [
+        [
+          "11",
+          "1",
+          "0",
+          "0"
+        ],
+        [
+          "20",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "47",
+          "1",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "PetVetApiIT.vetListFiltersBySpecialty",
+        "org.springframework.samples.petclinic.blackbox.PetVetApiIT.vetListFiltersBySpecialty"
+      ]
+    },
+    {
+      "run": "coverage-11",
+      "change": "폼: 미래 생일의 pet을 받아들임",
+      "exit": 0,
+      "seconds": 77,
+      "counts": [
+        [
+          "11",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "20",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "47",
+          "0",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": []
+    },
+    {
+      "run": "coverage-12",
+      "change": "폼: 같은 이름의 pet을 받아들임",
+      "exit": 0,
+      "seconds": 83,
+      "counts": [
+        [
+          "11",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "20",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "47",
+          "0",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": []
+    },
+    {
+      "run": "coverage-13",
+      "change": "폼: 한 명만 찾아도 상세로 보내지 않음",
+      "exit": 0,
+      "seconds": 84,
+      "counts": [
+        [
+          "11",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "20",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "47",
+          "0",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": []
+    },
+    {
+      "run": "coverage-14",
+      "change": "폼: owner 수정을 저장하지 않음 (놓칠 것으로 본 것: 수정 뒤 값을 확인하지 않는다)",
+      "exit": 0,
+      "seconds": 82,
+      "counts": [
+        [
+          "11",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "20",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "47",
+          "0",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": []
+    },
+    {
+      "run": "coverage-15",
+      "change": "폼: 전화번호 형식 검사를 없앰",
+      "exit": 0,
+      "seconds": 98,
+      "counts": [
+        [
+          "11",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "20",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "47",
+          "0",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": []
+    },
+    {
+      "run": "coverage-16",
+      "change": "폼: 진료 예약을 저장하지 않음",
+      "exit": 0,
+      "seconds": 78,
+      "counts": [
+        [
+          "11",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "20",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "47",
+          "0",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": []
+    }
+  ]
+}

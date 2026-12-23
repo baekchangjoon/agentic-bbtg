@@ -1,0 +1,21 @@
+{
+  "target": "order-service",
+  "exit": 0,
+  "seconds": 166,
+  "command": "cd /work && bash scripts/blackbox.sh",
+  "branch": {
+    "covered": 45,
+    "total": 336,
+    "percent": 13.4
+  },
+  "line": {
+    "covered": 232,
+    "total": 637,
+    "percent": 36.4
+  },
+  "method": {
+    "covered": 94,
+    "total": 245,
+    "percent": 38.4
+  }
+}

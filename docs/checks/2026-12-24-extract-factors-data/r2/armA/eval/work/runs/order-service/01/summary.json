@@ -1,0 +1,131 @@
+{
+  "target": "order-service",
+  "iteration": 1,
+  "from_run": null,
+  "run_id": "eval-order-service-01-024925",
+  "model": "claude-sonnet-5-5",
+  "request": "이 저장소 상태를 진단하고 행동하라.",
+  "dependency_cache": true,
+  "main_role": "judge_only",
+  "role_split_problems": [],
+  "sessions_started": [
+    {
+      "agent": "main",
+      "parent": null,
+      "module": "main"
+    },
+    {
+      "agent": "7948555e",
+      "parent": "main",
+      "module": null
+    },
+    {
+      "agent": "7c986d7a",
+      "parent": "main",
+      "module": null
+    },
+    {
+      "agent": "9d3a5cdf",
+      "parent": "main",
+      "module": "judge-tests"
+    },
+    {
+      "agent": "65d134ce",
+      "parent": "main",
+      "module": null
+    }
+  ],
+  "session_costs": {
+    "7948555e": 0.5675586,
+    "7c986d7a": 0.2800654000000001,
+    "9d3a5cdf": 0.6257995000000001,
+    "65d134ce": 0.11053489999999999,
+    "main": 0.1454695
+  },
+  "tool_calls_by_agent": {
+    "65d134ce": 9,
+    "7948555e": 15,
+    "7c986d7a": 15,
+    "9d3a5cdf": 14,
+    "main": 11
+  },
+  "refused_for_role": [],
+  "upper_decisions": [
+    {
+      "subject": "새 과제: 테스트 신규 작성",
+      "chosen": "분석+값 구하기+테스트 작성+실행을 한 세션에 맡기고, 이후 check-tests, judge-tests(별도 세션), manifest 작성, 커밋 순으로 진행한다.",
+      "rationale": "흔적이 없으므로 처음부터 분석, 테스트 작성, 실행, 검사, 판정이 필요하다."
+    },
+    {
+      "subject": "테스트 범위와 구조",
+      "chosen": "src/test/java에 JUnit5+REST Assured+WireMock standalone+JDBC, 병렬 활성화, api-tests/run.sh 단일 명령",
+      "rationale": "예산 한도 내에서 DB·외부호출·인증을 모두 아우르는 대표 엔드포인트(auth, orders, bookings, transfers, coupons, pricing)를 다룬다. WireMock은 테스트 JVM에서 고정 포트로 띄우고 서비스는 별도 프로세스, Postgres는 스크립트가 직접 띄운다. inventory stub은 요청으로 구분 불가해 @ResourceLock으로 직렬화, fraud는 accountId 본문 매칭으로 병렬 안전."
+    },
+    {
+      "subject": "결함 의심 2건 따로 두기와 후속 검사",
+      "chosen": "report_defect 2건을 요청한 뒤 check-tests와 근거 확인을 맡기고, judge-tests는 별도 세션으로 띄운다.",
+      "rationale": "기대는 유지한 채 report_defect 허가를 받아 따로 둔다. 커밋 전에 정적 검사, 근거 확인, 다른 세션의 판정이 필요하다."
+    }
+  ],
+  "stop_reason": "completed",
+  "cost_usd": 1.7294279000000001,
+  "sessions": 5,
+  "minutes": 22.1,
+  "kinds": [
+    "테스트 추가",
+    "결함 보고",
+    "알림",
+    "커밋"
+  ],
+  "generated_and_committed": true,
+  "problems": [],
+  "test_files_added": 10,
+  "java_test_files_added": 9,
+  "test_methods_added": 72,
+  "requested_actions": [
+    {
+      "kind": "report_defect",
+      "target": "POST /api/coupons (couponCode 누락 시 500, 기대 400)",
+      "permitted": true
+    },
+    {
+      "kind": "report_defect",
+      "target": "POST /api/transfers (note 누락 시 500, 기대 201)",
+      "permitted": true
+    }
+  ],
+  "tool_calls": 64,
+  "delegated_to": [
+    "analyze-target",
+    null,
+    null,
+    "judge-tests",
+    null
+  ],
+  "checkers_before_commit": {
+    "unslop": {
+      "runs": 4,
+      "before_commit": true
+    },
+    "semgrep": {
+      "runs": 7,
+      "before_commit": true
+    }
+  },
+  "gates": {
+    "unslop": {
+      "exit": 0,
+      "files_checked": 9,
+      "blocking": 0,
+      "warnings": 71,
+      "blocking_items": []
+    },
+    "semgrep": {
+      "exit": 0,
+      "files_checked": 9,
+      "blocking": 0,
+      "warnings": 30,
+      "blocking_items": []
+    }
+  }
+}

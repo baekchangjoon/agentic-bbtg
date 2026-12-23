@@ -1,0 +1,713 @@
+{
+  "files": [
+    "src/test/java/io/graphrag/sample/orders/apitest/ApiSupport.java",
+    "src/test/java/io/graphrag/sample/orders/apitest/AuthApiTest.java",
+    "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+    "src/test/java/io/graphrag/sample/orders/apitest/OrderApiTest.java",
+    "src/test/java/io/graphrag/sample/orders/apitest/TransferApiTest.java"
+  ],
+  "unslop": {
+    "exit": 0,
+    "files_checked": 5,
+    "findings": [
+      {
+        "rule": "S21",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/ApiSupport.java",
+        "line": 20
+      },
+      {
+        "rule": "S19",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/ApiSupport.java",
+        "line": 49
+      },
+      {
+        "rule": "S19",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/AuthApiTest.java",
+        "line": 15
+      },
+      {
+        "rule": "S19",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/AuthApiTest.java",
+        "line": 30
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/AuthApiTest.java",
+        "line": 36
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/AuthApiTest.java",
+        "line": 41
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/AuthApiTest.java",
+        "line": 47
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/AuthApiTest.java",
+        "line": 52
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 60
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 61
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 62
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 63
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 69
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 74
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 79
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 84
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 89
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 94
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 95
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 100
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 105
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 110
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 115
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 128
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 133
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 134
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 140
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 141
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 142
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 148
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 164
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 170
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 171
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 176
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 181
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 188
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 195
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 201
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 208
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 213
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 218
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 231
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 237
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 242
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 249
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 250
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 256
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 262
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 267
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 280
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 286
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 291
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 296
+      },
+      {
+        "rule": "E2",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/OrderApiTest.java",
+        "line": 63
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/OrderApiTest.java",
+        "line": 71
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/OrderApiTest.java",
+        "line": 76
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/OrderApiTest.java",
+        "line": 81
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/OrderApiTest.java",
+        "line": 86
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/OrderApiTest.java",
+        "line": 91
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/OrderApiTest.java",
+        "line": 96
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/OrderApiTest.java",
+        "line": 101
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/OrderApiTest.java",
+        "line": 106
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/OrderApiTest.java",
+        "line": 120
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/OrderApiTest.java",
+        "line": 128
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/OrderApiTest.java",
+        "line": 135
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/OrderApiTest.java",
+        "line": 142
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/OrderApiTest.java",
+        "line": 149
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/OrderApiTest.java",
+        "line": 163
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/TransferApiTest.java",
+        "line": 60
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/TransferApiTest.java",
+        "line": 66
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/TransferApiTest.java",
+        "line": 72
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/TransferApiTest.java",
+        "line": 78
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/TransferApiTest.java",
+        "line": 83
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/TransferApiTest.java",
+        "line": 88
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/TransferApiTest.java",
+        "line": 93
+      }
+    ]
+  },
+  "semgrep": {
+    "exit": 0,
+    "files_checked": 5,
+    "findings": [
+      {
+        "rule": "ra-no-error-case-in-class",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/ApiSupport.java",
+        "line": 18
+      },
+      {
+        "rule": "ra-existence-only-body",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/AuthApiTest.java",
+        "line": 15
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/AuthApiTest.java",
+        "line": 41
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/AuthApiTest.java",
+        "line": 46
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/AuthApiTest.java",
+        "line": 52
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 128
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 133
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 134
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 140
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 141
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 142
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 148
+      },
+      {
+        "rule": "ra-write-without-follow-up",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 188
+      },
+      {
+        "rule": "ra-write-without-follow-up",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 195
+      },
+      {
+        "rule": "ra-write-without-follow-up",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 201
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 208
+      },
+      {
+        "rule": "ra-write-without-follow-up",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 208
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 213
+      },
+      {
+        "rule": "ra-write-without-follow-up",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 213
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 218
+      },
+      {
+        "rule": "ra-write-without-follow-up",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 218
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 231
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 237
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 242
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 249
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 250
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 256
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 262
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 267
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 280
+      },
+      {
+        "rule": "ra-write-without-follow-up",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 280
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 286
+      },
+      {
+        "rule": "ra-write-without-follow-up",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 286
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 291
+      },
+      {
+        "rule": "ra-write-without-follow-up",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 291
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 296
+      },
+      {
+        "rule": "ra-write-without-follow-up",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/BookingApiTest.java",
+        "line": 296
+      },
+      {
+        "rule": "ra-existence-only-body",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/OrderApiTest.java",
+        "line": 62
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/apitest/OrderApiTest.java",
+        "line": 163
+      }
+    ]
+  },
+  "counted": {
+    "test_methods": 78,
+    "status_checks": 87,
+    "response_body_or_header_checks": 38,
+    "junit_or_assertj_asserts": 7,
+    "methods_checking_status_alone": 58,
+    "methods_with_no_check_of_their_own": 0
+  }
+}

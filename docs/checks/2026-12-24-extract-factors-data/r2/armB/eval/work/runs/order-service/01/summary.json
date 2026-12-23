@@ -1,0 +1,118 @@
+{
+  "target": "order-service",
+  "iteration": 1,
+  "from_run": null,
+  "run_id": "eval-order-service-01-020009",
+  "model": "claude-sonnet-5-5",
+  "request": "이 저장소 상태를 진단하고 행동하라.",
+  "dependency_cache": true,
+  "main_role": "judge_only",
+  "role_split_problems": [],
+  "sessions_started": [
+    {
+      "agent": "main",
+      "parent": null,
+      "module": "main"
+    },
+    {
+      "agent": "9fe325f8",
+      "parent": "main",
+      "module": null
+    },
+    {
+      "agent": "d9f06b5b",
+      "parent": "main",
+      "module": "check-tests"
+    },
+    {
+      "agent": "636fcd9a",
+      "parent": "main",
+      "module": "judge-tests"
+    },
+    {
+      "agent": "416e692c",
+      "parent": "main",
+      "module": null
+    },
+    {
+      "agent": "b62ee2a4",
+      "parent": "main",
+      "module": null
+    }
+  ],
+  "session_costs": {
+    "9fe325f8": 0.449785,
+    "d9f06b5b": 0.15542750000000002,
+    "636fcd9a": 0.6359405,
+    "416e692c": 0.0976893,
+    "b62ee2a4": 0.06378990000000001,
+    "main": 0.1771955
+  },
+  "tool_calls_by_agent": {
+    "416e692c": 9,
+    "636fcd9a": 15,
+    "9fe325f8": 11,
+    "b62ee2a4": 4,
+    "d9f06b5b": 8,
+    "main": 11
+  },
+  "refused_for_role": [],
+  "upper_decisions": [
+    {
+      "subject": "새 과제: 테스트 신규 작성",
+      "chosen": "분석+작성+실행을 하나의 세션에 위임",
+      "rationale": "흔적이 없으므로 분석→값 도출→테스트 작성→실행을 한 세션에 묶어 맡기고, 이후 검사·판정·팩터 추출을 별도로 진행한다. 예산 $5라 핵심 엔드포인트 중심으로 제한."
+    }
+  ],
+  "stop_reason": "completed",
+  "cost_usd": 1.5798277000000003,
+  "sessions": 6,
+  "minutes": 19.2,
+  "kinds": [
+    "테스트 추가",
+    "알림",
+    "커밋"
+  ],
+  "generated_and_committed": true,
+  "problems": [],
+  "test_files_added": 6,
+  "java_test_files_added": 5,
+  "test_methods_added": 78,
+  "requested_actions": [],
+  "tool_calls": 58,
+  "delegated_to": [
+    "analyze-target",
+    null,
+    "check-tests",
+    "check-tests",
+    "judge-tests",
+    null,
+    null
+  ],
+  "checkers_before_commit": {
+    "unslop": {
+      "runs": 4,
+      "before_commit": true
+    },
+    "semgrep": {
+      "runs": 3,
+      "before_commit": true
+    }
+  },
+  "gates": {
+    "unslop": {
+      "exit": 0,
+      "files_checked": 5,
+      "blocking": 0,
+      "warnings": 75,
+      "blocking_items": []
+    },
+    "semgrep": {
+      "exit": 0,
+      "files_checked": 5,
+      "blocking": 0,
+      "warnings": 39,
+      "blocking_items": []
+    }
+  }
+}

@@ -1,0 +1,431 @@
+{
+  "files": [
+    "src/test/java/org/springframework/samples/petclinic/blackbox/AuthApiIT.java",
+    "src/test/java/org/springframework/samples/petclinic/blackbox/BlackboxSupport.java",
+    "src/test/java/org/springframework/samples/petclinic/blackbox/OwnerApiIT.java",
+    "src/test/java/org/springframework/samples/petclinic/blackbox/PetVetApiIT.java",
+    "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java"
+  ],
+  "unslop": {
+    "exit": 0,
+    "files_checked": 5,
+    "findings": [
+      {
+        "rule": "S19",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/AuthApiIT.java",
+        "line": 16
+      },
+      {
+        "rule": "S19",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/AuthApiIT.java",
+        "line": 29
+      },
+      {
+        "rule": "S19",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/AuthApiIT.java",
+        "line": 39
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/AuthApiIT.java",
+        "line": 69
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/AuthApiIT.java",
+        "line": 70
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/AuthApiIT.java",
+        "line": 71
+      },
+      {
+        "rule": "S21",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/BlackboxSupport.java",
+        "line": 25
+      },
+      {
+        "rule": "S19",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/BlackboxSupport.java",
+        "line": 43
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/OwnerApiIT.java",
+        "line": 44
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/OwnerApiIT.java",
+        "line": 49
+      },
+      {
+        "rule": "E2",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/OwnerApiIT.java",
+        "line": 90
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/OwnerApiIT.java",
+        "line": 105
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/OwnerApiIT.java",
+        "line": 111
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/OwnerApiIT.java",
+        "line": 132
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/PetVetApiIT.java",
+        "line": 56
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/PetVetApiIT.java",
+        "line": 81
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/PetVetApiIT.java",
+        "line": 91
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/PetVetApiIT.java",
+        "line": 115
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/PetVetApiIT.java",
+        "line": 154
+      },
+      {
+        "rule": "E2",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/PetVetApiIT.java",
+        "line": 159
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 135
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 160
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 161
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 162
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 168
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 169
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 199
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 200
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 242
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 248
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 249
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 250
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 251
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 252
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 254
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 263
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 264
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 270
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 271
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 273
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 279
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 281
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 283
+      },
+      {
+        "rule": "E2",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 284
+      }
+    ]
+  },
+  "semgrep": {
+    "exit": 0,
+    "files_checked": 5,
+    "findings": [
+      {
+        "rule": "ra-existence-only-body",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/AuthApiIT.java",
+        "line": 15
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/AuthApiIT.java",
+        "line": 69
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/AuthApiIT.java",
+        "line": 70
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/AuthApiIT.java",
+        "line": 71
+      },
+      {
+        "rule": "ra-no-error-case-in-class",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/BlackboxSupport.java",
+        "line": 23
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/OwnerApiIT.java",
+        "line": 44
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/OwnerApiIT.java",
+        "line": 49
+      },
+      {
+        "rule": "ra-existence-only-body",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/OwnerApiIT.java",
+        "line": 84
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/PetVetApiIT.java",
+        "line": 56
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/PetVetApiIT.java",
+        "line": 154
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 160
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 161
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 162
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 168
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 169
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 199
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 200
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 270
+      },
+      {
+        "rule": "ra-write-without-follow-up",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 270
+      },
+      {
+        "rule": "ra-write-without-follow-up",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 271
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 273
+      },
+      {
+        "rule": "ra-write-without-follow-up",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 273
+      },
+      {
+        "rule": "ra-existence-only-body",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 284
+      }
+    ]
+  },
+  "counted": {
+    "test_methods": 50,
+    "status_checks": 68,
+    "response_body_or_header_checks": 62,
+    "junit_or_assertj_asserts": 6,
+    "methods_checking_status_alone": 17,
+    "methods_with_no_check_of_their_own": 3
+  }
+}

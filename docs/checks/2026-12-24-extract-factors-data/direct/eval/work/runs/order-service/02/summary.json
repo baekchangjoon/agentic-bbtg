@@ -1,0 +1,70 @@
+{
+  "target": "order-service",
+  "iteration": 2,
+  "from_run": 1,
+  "run_id": "eval-order-service-02-212235",
+  "model": "claude-sonnet-5-5",
+  "request": "이 저장소에 이미 있는 블랙박스 API 테스트에서 팩터와 값을 역추출해, 빠진 값과 조합을 찾고 보강할 입력 후보를 판정과 함께 알려 달라. 테스트는 더하거나 고치지 말라. 최종 응답에 후보를 판정별로 빠짐없이 적어 달라.",
+  "dependency_cache": true,
+  "main_role": "judge_only",
+  "role_split_problems": [],
+  "sessions_started": [
+    {
+      "agent": "main",
+      "parent": null,
+      "module": "main"
+    },
+    {
+      "agent": "c53a65c5",
+      "parent": "main",
+      "module": "extract-factors"
+    }
+  ],
+  "session_costs": {
+    "c53a65c5": 0.5525471000000001,
+    "main": 0.12619039999999998
+  },
+  "tool_calls_by_agent": {
+    "c53a65c5": 27,
+    "main": 5
+  },
+  "refused_for_role": [],
+  "upper_decisions": [
+    {
+      "subject": "기존 테스트에서 팩터/값 역추출만 수행",
+      "chosen": "extract-factors 세션 하나에 읽기 위주로 맡기고 작업 폴더는 바꾸지 않게 한다.",
+      "rationale": "적힌 행위가 extract-factors뿐이므로 그것만 맡긴다. 테스트 변경이 없으니 커밋, 정적검사, judge, 실행은 불필요."
+    }
+  ],
+  "stop_reason": "completed",
+  "cost_usd": 0.6787375,
+  "sessions": 2,
+  "minutes": 4.4,
+  "kinds": [
+    "변화 없음"
+  ],
+  "generated_and_committed": false,
+  "problems": [
+    "no test file was added",
+    "nothing was committed"
+  ],
+  "test_files_added": 0,
+  "java_test_files_added": 0,
+  "test_methods_added": 0,
+  "requested_actions": [],
+  "tool_calls": 32,
+  "delegated_to": [
+    "extract-factors"
+  ],
+  "checkers_before_commit": {
+    "unslop": {
+      "runs": 0,
+      "before_commit": false
+    },
+    "semgrep": {
+      "runs": 0,
+      "before_commit": false
+    }
+  },
+  "gates": {}
+}

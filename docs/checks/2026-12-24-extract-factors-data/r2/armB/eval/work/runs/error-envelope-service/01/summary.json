@@ -1,0 +1,123 @@
+{
+  "target": "error-envelope-service",
+  "iteration": 1,
+  "from_run": null,
+  "run_id": "eval-error-envelope-service-01-022002",
+  "model": "claude-sonnet-5-5",
+  "request": "이 저장소 상태를 진단하고 행동하라.",
+  "dependency_cache": true,
+  "main_role": "judge_only",
+  "role_split_problems": [],
+  "sessions_started": [
+    {
+      "agent": "main",
+      "parent": null,
+      "module": "main"
+    },
+    {
+      "agent": "2b034cee",
+      "parent": "main",
+      "module": null
+    },
+    {
+      "agent": "67451beb",
+      "parent": "main",
+      "module": "check-tests"
+    },
+    {
+      "agent": "055f095f",
+      "parent": "main",
+      "module": "judge-tests"
+    },
+    {
+      "agent": "9ea95233",
+      "parent": "main",
+      "module": "judge-tests"
+    },
+    {
+      "agent": "6c9ea922",
+      "parent": "main",
+      "module": "extract-factors"
+    }
+  ],
+  "session_costs": {
+    "2b034cee": 0.1867652,
+    "67451beb": 0.1353115,
+    "055f095f": 0.0800484,
+    "9ea95233": 0.15331129999999998,
+    "6c9ea922": 0.2098887,
+    "main": 0.150295
+  },
+  "tool_calls_by_agent": {
+    "055f095f": 6,
+    "2b034cee": 8,
+    "67451beb": 9,
+    "6c9ea922": 21,
+    "9ea95233": 7,
+    "main": 12
+  },
+  "refused_for_role": [],
+  "upper_decisions": [
+    {
+      "subject": "새 과제: 블랙박스 API 테스트 생성",
+      "chosen": "analyze-target, derive-values, write-tests, run-tests를 한 세션에 위임",
+      "rationale": "흔적이 없으므로 분석→작성→실행→검사→판정→보강후보 순으로 진행. 일단 작성·실행까지 한 세션에 묶어 맡긴다."
+    },
+    {
+      "subject": "커밋 요청, 보강은 보류",
+      "chosen": "./gradlew test 로 커밋 확인 후 커밋",
+      "rationale": "결함 없음. 보강 추천 2건(errorCode 우선, amount null)은 낮은 위험이라 이후로 미룸. TestEnv 수정 후 재실행은 커밋 확인 명령이 수행."
+    }
+  ],
+  "stop_reason": "completed",
+  "cost_usd": 0.9156201000000002,
+  "sessions": 6,
+  "minutes": 11.4,
+  "kinds": [
+    "테스트 추가",
+    "알림",
+    "커밋"
+  ],
+  "generated_and_committed": true,
+  "problems": [],
+  "test_files_added": 2,
+  "java_test_files_added": 2,
+  "test_methods_added": 9,
+  "requested_actions": [],
+  "tool_calls": 63,
+  "delegated_to": [
+    "analyze-target",
+    null,
+    "check-tests",
+    "check-tests",
+    "judge-tests",
+    "judge-tests",
+    "extract-factors"
+  ],
+  "checkers_before_commit": {
+    "unslop": {
+      "runs": 3,
+      "before_commit": true
+    },
+    "semgrep": {
+      "runs": 3,
+      "before_commit": true
+    }
+  },
+  "gates": {
+    "unslop": {
+      "exit": 0,
+      "files_checked": 2,
+      "blocking": 0,
+      "warnings": 6,
+      "blocking_items": []
+    },
+    "semgrep": {
+      "exit": 0,
+      "files_checked": 2,
+      "blocking": 0,
+      "warnings": 5,
+      "blocking_items": []
+    }
+  }
+}

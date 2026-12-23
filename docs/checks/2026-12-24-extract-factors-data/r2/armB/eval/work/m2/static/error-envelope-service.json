@@ -1,0 +1,92 @@
+{
+  "files": [
+    "src/test/java/io/graphrag/sample/envelope/ItemApiTest.java",
+    "src/test/java/io/graphrag/sample/envelope/support/TestEnv.java"
+  ],
+  "unslop": {
+    "exit": 0,
+    "files_checked": 2,
+    "findings": [
+      {
+        "rule": "S21",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/ItemApiTest.java",
+        "line": 38
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/ItemApiTest.java",
+        "line": 95
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/ItemApiTest.java",
+        "line": 133
+      },
+      {
+        "rule": "S21",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/support/TestEnv.java",
+        "line": 78
+      },
+      {
+        "rule": "S21",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/support/TestEnv.java",
+        "line": 87
+      },
+      {
+        "rule": "W13",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/support/TestEnv.java",
+        "line": 97
+      }
+    ]
+  },
+  "semgrep": {
+    "exit": 0,
+    "files_checked": 2,
+    "findings": [
+      {
+        "rule": "ra-hardcoded-base-uri",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/ItemApiTest.java",
+        "line": 38
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/ItemApiTest.java",
+        "line": 95
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/ItemApiTest.java",
+        "line": 133
+      },
+      {
+        "rule": "ra-no-error-case-in-class",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/support/TestEnv.java",
+        "line": 21
+      },
+      {
+        "rule": "ra-thread-sleep",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/support/TestEnv.java",
+        "line": 97
+      }
+    ]
+  },
+  "counted": {
+    "test_methods": 9,
+    "status_checks": 9,
+    "response_body_or_header_checks": 19,
+    "junit_or_assertj_asserts": 0,
+    "methods_checking_status_alone": 2,
+    "methods_with_no_check_of_their_own": 0
+  }
+}

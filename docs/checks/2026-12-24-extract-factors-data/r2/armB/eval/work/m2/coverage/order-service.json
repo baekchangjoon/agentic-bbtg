@@ -1,0 +1,21 @@
+{
+  "target": "order-service",
+  "exit": 0,
+  "seconds": 194,
+  "command": "cd /work && ./run-api-tests.sh",
+  "branch": {
+    "covered": 115,
+    "total": 336,
+    "percent": 34.2
+  },
+  "line": {
+    "covered": 321,
+    "total": 637,
+    "percent": 50.4
+  },
+  "method": {
+    "covered": 116,
+    "total": 245,
+    "percent": 47.3
+  }
+}

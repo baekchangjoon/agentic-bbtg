@@ -1,0 +1,417 @@
+{
+  "files": [
+    "src/test/java/io/graphrag/sample/orders/api/ApiTestBase.java",
+    "src/test/java/io/graphrag/sample/orders/api/AuthApiTest.java",
+    "src/test/java/io/graphrag/sample/orders/api/OrderApiTest.java",
+    "src/test/java/io/graphrag/sample/orders/api/OrderExpressApiTest.java",
+    "src/test/java/io/graphrag/sample/orders/api/OrderSearchApiTest.java",
+    "src/test/java/io/graphrag/sample/orders/api/PricingCouponSignupApiTest.java",
+    "src/test/java/io/graphrag/sample/orders/api/PromoQuotaApiTest.java",
+    "src/test/java/io/graphrag/sample/orders/api/TestEnv.java",
+    "src/test/java/io/graphrag/sample/orders/api/TransferFulfillmentApiTest.java"
+  ],
+  "unslop": {
+    "exit": 0,
+    "files_checked": 9,
+    "findings": [
+      {
+        "rule": "S21",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/ApiTestBase.java",
+        "line": 39
+      },
+      {
+        "rule": "S21",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/ApiTestBase.java",
+        "line": 55
+      },
+      {
+        "rule": "S19",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/ApiTestBase.java",
+        "line": 57
+      },
+      {
+        "rule": "S19",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/AuthApiTest.java",
+        "line": 14
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/AuthApiTest.java",
+        "line": 24
+      },
+      {
+        "rule": "S19",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/AuthApiTest.java",
+        "line": 29
+      },
+      {
+        "rule": "S19",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/AuthApiTest.java",
+        "line": 37
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/AuthApiTest.java",
+        "line": 45
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/AuthApiTest.java",
+        "line": 51
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/AuthApiTest.java",
+        "line": 57
+      },
+      {
+        "rule": "E2",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/OrderApiTest.java",
+        "line": 31
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/OrderApiTest.java",
+        "line": 55
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/OrderApiTest.java",
+        "line": 85
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/OrderApiTest.java",
+        "line": 91
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/OrderApiTest.java",
+        "line": 112
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/OrderApiTest.java",
+        "line": 119
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/OrderApiTest.java",
+        "line": 132
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/OrderApiTest.java",
+        "line": 133
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/OrderExpressApiTest.java",
+        "line": 84
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/OrderSearchApiTest.java",
+        "line": 102
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/PricingCouponSignupApiTest.java",
+        "line": 40
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/PricingCouponSignupApiTest.java",
+        "line": 45
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/PricingCouponSignupApiTest.java",
+        "line": 74
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/PricingCouponSignupApiTest.java",
+        "line": 81
+      },
+      {
+        "rule": "S19",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/PricingCouponSignupApiTest.java",
+        "line": 91
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/PricingCouponSignupApiTest.java",
+        "line": 109
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/PricingCouponSignupApiTest.java",
+        "line": 116
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/PricingCouponSignupApiTest.java",
+        "line": 123
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/PricingCouponSignupApiTest.java",
+        "line": 125
+      },
+      {
+        "rule": "S19",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/PricingCouponSignupApiTest.java",
+        "line": 131
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/PricingCouponSignupApiTest.java",
+        "line": 132
+      },
+      {
+        "rule": "S19",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/PricingCouponSignupApiTest.java",
+        "line": 133
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/PricingCouponSignupApiTest.java",
+        "line": 134
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/PromoQuotaApiTest.java",
+        "line": 72
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/PromoQuotaApiTest.java",
+        "line": 77
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/PromoQuotaApiTest.java",
+        "line": 82
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/PromoQuotaApiTest.java",
+        "line": 89
+      },
+      {
+        "rule": "S21",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/TestEnv.java",
+        "line": 71
+      },
+      {
+        "rule": "S21",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/TestEnv.java",
+        "line": 72
+      },
+      {
+        "rule": "S21",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/TestEnv.java",
+        "line": 83
+      },
+      {
+        "rule": "W13",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/TestEnv.java",
+        "line": 99
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/TransferFulfillmentApiTest.java",
+        "line": 56
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/TransferFulfillmentApiTest.java",
+        "line": 63
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/TransferFulfillmentApiTest.java",
+        "line": 70
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/TransferFulfillmentApiTest.java",
+        "line": 77
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/TransferFulfillmentApiTest.java",
+        "line": 83
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/TransferFulfillmentApiTest.java",
+        "line": 90
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/TransferFulfillmentApiTest.java",
+        "line": 91
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/TransferFulfillmentApiTest.java",
+        "line": 98
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/TransferFulfillmentApiTest.java",
+        "line": 99
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/TransferFulfillmentApiTest.java",
+        "line": 110
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/TransferFulfillmentApiTest.java",
+        "line": 133
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/TransferFulfillmentApiTest.java",
+        "line": 141
+      }
+    ]
+  },
+  "semgrep": {
+    "exit": 0,
+    "files_checked": 9,
+    "findings": [
+      {
+        "rule": "ra-no-error-case-in-class",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/ApiTestBase.java",
+        "line": 23
+      },
+      {
+        "rule": "ra-hardcoded-base-uri",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/ApiTestBase.java",
+        "line": 38
+      },
+      {
+        "rule": "ra-hardcoded-base-uri",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/ApiTestBase.java",
+        "line": 54
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/AuthApiTest.java",
+        "line": 24
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/AuthApiTest.java",
+        "line": 45
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/AuthApiTest.java",
+        "line": 50
+      },
+      {
+        "rule": "ra-existence-only-body",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/OrderApiTest.java",
+        "line": 27
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/OrderApiTest.java",
+        "line": 55
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/OrderApiTest.java",
+        "line": 85
+      },
+      {
+        "rule": "ra-no-error-case-in-class",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/TestEnv.java",
+        "line": 27
+      },
+      {
+        "rule": "ra-thread-sleep",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/orders/api/TestEnv.java",
+        "line": 99
+      }
+    ]
+  },
+  "counted": {
+    "test_methods": 68,
+    "status_checks": 59,
+    "response_body_or_header_checks": 46,
+    "junit_or_assertj_asserts": 19,
+    "methods_checking_status_alone": 31,
+    "methods_with_no_check_of_their_own": 5
+  }
+}

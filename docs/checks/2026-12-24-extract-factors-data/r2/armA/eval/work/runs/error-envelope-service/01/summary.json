@@ -1,0 +1,109 @@
+{
+  "target": "error-envelope-service",
+  "iteration": 1,
+  "from_run": null,
+  "run_id": "eval-error-envelope-service-01-020006",
+  "model": "claude-sonnet-5-5",
+  "request": "이 저장소 상태를 진단하고 행동하라.",
+  "dependency_cache": true,
+  "main_role": "judge_only",
+  "role_split_problems": [],
+  "sessions_started": [
+    {
+      "agent": "main",
+      "parent": null,
+      "module": "main"
+    },
+    {
+      "agent": "8902793d",
+      "parent": "main",
+      "module": null
+    },
+    {
+      "agent": "acb1d70d",
+      "parent": "main",
+      "module": "judge-tests"
+    },
+    {
+      "agent": "45f31b02",
+      "parent": "main",
+      "module": "diagnose-failure"
+    },
+    {
+      "agent": "9750766d",
+      "parent": "main",
+      "module": "diagnose-failure"
+    }
+  ],
+  "session_costs": {
+    "8902793d": 0.2501552,
+    "acb1d70d": 0.152897,
+    "45f31b02": 0.11782609999999999,
+    "9750766d": 0.16276970000000002,
+    "main": 0.17938990000000002
+  },
+  "tool_calls_by_agent": {
+    "45f31b02": 9,
+    "8902793d": 11,
+    "9750766d": 9,
+    "acb1d70d": 5,
+    "main": 12
+  },
+  "refused_for_role": [],
+  "upper_decisions": [
+    {
+      "subject": "새 과제: 블랙박스 API 테스트 신규 작성",
+      "chosen": "한 세션에 분석·테스트 작성·실행·check-tests를 묶어 맡기고, 이후 judge-tests를 별도 세션으로 맡긴다.",
+      "rationale": "신규 과제이므로 분석→값 도출→작성→실행→정적검사→판정 순으로 진행해야 한다. 변경 없는 상태에서 다른 일은 불필요."
+    }
+  ],
+  "stop_reason": "completed",
+  "cost_usd": 0.8630379,
+  "sessions": 5,
+  "minutes": 24.0,
+  "kinds": [
+    "테스트 추가",
+    "알림",
+    "커밋"
+  ],
+  "generated_and_committed": true,
+  "problems": [],
+  "test_files_added": 4,
+  "java_test_files_added": 3,
+  "test_methods_added": 8,
+  "requested_actions": [],
+  "tool_calls": 46,
+  "delegated_to": [
+    "analyze-target",
+    null,
+    "judge-tests",
+    "diagnose-failure",
+    "diagnose-failure"
+  ],
+  "checkers_before_commit": {
+    "unslop": {
+      "runs": 2,
+      "before_commit": true
+    },
+    "semgrep": {
+      "runs": 3,
+      "before_commit": true
+    }
+  },
+  "gates": {
+    "unslop": {
+      "exit": 0,
+      "files_checked": 3,
+      "blocking": 0,
+      "warnings": 2,
+      "blocking_items": []
+    },
+    "semgrep": {
+      "exit": 0,
+      "files_checked": 3,
+      "blocking": 0,
+      "warnings": 2,
+      "blocking_items": []
+    }
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "files": [
+    "src/test/java/io/graphrag/sample/envelope/api/ApiSupport.java",
+    "src/test/java/io/graphrag/sample/envelope/api/ItemApiTest.java",
+    "src/test/java/io/graphrag/sample/envelope/api/ItemPriceApiTest.java"
+  ],
+  "unslop": {
+    "exit": 0,
+    "files_checked": 3,
+    "findings": [
+      {
+        "rule": "S21",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/api/ApiSupport.java",
+        "line": 16
+      },
+      {
+        "rule": "S21",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/api/ApiSupport.java",
+        "line": 17
+      }
+    ]
+  },
+  "semgrep": {
+    "exit": 0,
+    "files_checked": 3,
+    "findings": [
+      {
+        "rule": "ra-no-error-case-in-class",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/api/ItemApiTest.java",
+        "line": 12
+      },
+      {
+        "rule": "ra-no-error-case-in-class",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/api/ItemPriceApiTest.java",
+        "line": 18
+      }
+    ]
+  },
+  "counted": {
+    "test_methods": 8,
+    "status_checks": 8,
+    "response_body_or_header_checks": 21,
+    "junit_or_assertj_asserts": 0,
+    "methods_checking_status_alone": 0,
+    "methods_with_no_check_of_their_own": 0
+  }
+}

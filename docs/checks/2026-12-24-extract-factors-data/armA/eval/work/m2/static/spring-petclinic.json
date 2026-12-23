@@ -1,0 +1,66 @@
+{
+  "files": [
+    "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java"
+  ],
+  "unslop": {
+    "exit": 0,
+    "files_checked": 1,
+    "findings": [
+      {
+        "rule": "S21",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 49
+      },
+      {
+        "rule": "S19",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 54
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 446
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 492
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 710
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 718
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/org/springframework/samples/petclinic/blackbox/ReservationApiIT.java",
+        "line": 763
+      }
+    ]
+  },
+  "semgrep": {
+    "exit": 0,
+    "files_checked": 1,
+    "findings": []
+  },
+  "counted": {
+    "test_methods": 50,
+    "status_checks": 52,
+    "response_body_or_header_checks": 73,
+    "junit_or_assertj_asserts": 24,
+    "methods_checking_status_alone": 1,
+    "methods_with_no_check_of_their_own": 5
+  }
+}

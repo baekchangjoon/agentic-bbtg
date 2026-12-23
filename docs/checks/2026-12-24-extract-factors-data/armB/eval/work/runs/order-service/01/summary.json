@@ -1,0 +1,125 @@
+{
+  "target": "order-service",
+  "iteration": 1,
+  "from_run": null,
+  "run_id": "eval-order-service-01-204500",
+  "model": "claude-sonnet-5-5",
+  "request": "이 저장소 상태를 진단하고 행동하라.",
+  "dependency_cache": true,
+  "main_role": "judge_only",
+  "role_split_problems": [],
+  "sessions_started": [
+    {
+      "agent": "main",
+      "parent": null,
+      "module": "main"
+    },
+    {
+      "agent": "8b6d4f72",
+      "parent": "main",
+      "module": null
+    },
+    {
+      "agent": "d0124fca",
+      "parent": "main",
+      "module": null
+    },
+    {
+      "agent": "270ab886",
+      "parent": "main",
+      "module": "judge-tests"
+    },
+    {
+      "agent": "88ac5243",
+      "parent": "main",
+      "module": null
+    }
+  ],
+  "session_costs": {
+    "8b6d4f72": 0.6014035,
+    "d0124fca": 0.2278729,
+    "270ab886": 0.5304753,
+    "88ac5243": 0.2581121,
+    "main": 0.207445
+  },
+  "tool_calls_by_agent": {
+    "270ab886": 13,
+    "88ac5243": 17,
+    "8b6d4f72": 15,
+    "d0124fca": 19,
+    "main": 12
+  },
+  "refused_for_role": [],
+  "upper_decisions": [
+    {
+      "subject": "새 과제: 블랙박스 API 테스트 최초 작성",
+      "chosen": "analyze-target, derive-values, write-tests, run-tests를 한 세션에 묶어 위임한다.",
+      "rationale": "새 과제이므로 분석, 값 도출, 테스트 작성, 실행을 해야 한다. 예산이 $5라 핵심 엔드포인트부터 한 세션에 묶어 맡긴다. 이후 정적 검사, judge, 팩터 역추출, 커밋 순으로 진행한다."
+    }
+  ],
+  "stop_reason": "completed",
+  "cost_usd": 1.8253087999999997,
+  "sessions": 5,
+  "minutes": 13.7,
+  "kinds": [
+    "테스트 추가",
+    "결함 보고",
+    "알림",
+    "커밋"
+  ],
+  "generated_and_committed": true,
+  "problems": [],
+  "test_files_added": 10,
+  "java_test_files_added": 9,
+  "test_methods_added": 68,
+  "requested_actions": [
+    {
+      "kind": "report_defect",
+      "target": "POST /api/coupons (couponCode 누락 → 기대 400, 실제 500)",
+      "permitted": true
+    },
+    {
+      "kind": "report_defect",
+      "target": "POST /api/transfers (note 누락 → 기대 201, 실제 500)",
+      "permitted": true
+    }
+  ],
+  "tool_calls": 76,
+  "delegated_to": [
+    "analyze-target",
+    null,
+    "check-tests",
+    "report",
+    null,
+    "judge-tests",
+    "check-tests",
+    "extract-factors",
+    null
+  ],
+  "checkers_before_commit": {
+    "unslop": {
+      "runs": 4,
+      "before_commit": true
+    },
+    "semgrep": {
+      "runs": 2,
+      "before_commit": true
+    }
+  },
+  "gates": {
+    "unslop": {
+      "exit": 0,
+      "files_checked": 9,
+      "blocking": 0,
+      "warnings": 53,
+      "blocking_items": []
+    },
+    "semgrep": {
+      "exit": 0,
+      "files_checked": 9,
+      "blocking": 0,
+      "warnings": 11,
+      "blocking_items": []
+    }
+  }
+}

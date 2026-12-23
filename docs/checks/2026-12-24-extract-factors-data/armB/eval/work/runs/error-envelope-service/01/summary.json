@@ -1,0 +1,107 @@
+{
+  "target": "error-envelope-service",
+  "iteration": 1,
+  "from_run": null,
+  "run_id": "eval-error-envelope-service-01-205906",
+  "model": "claude-sonnet-5-5",
+  "request": "이 저장소 상태를 진단하고 행동하라.",
+  "dependency_cache": true,
+  "main_role": "judge_only",
+  "role_split_problems": [],
+  "sessions_started": [
+    {
+      "agent": "main",
+      "parent": null,
+      "module": "main"
+    },
+    {
+      "agent": "cdcadf0e",
+      "parent": "main",
+      "module": null
+    },
+    {
+      "agent": "f0fe34d2",
+      "parent": "main",
+      "module": null
+    },
+    {
+      "agent": "42e25a1d",
+      "parent": "main",
+      "module": "judge-tests"
+    }
+  ],
+  "session_costs": {
+    "cdcadf0e": 0.18576869999999998,
+    "f0fe34d2": 0.1517678,
+    "42e25a1d": 0.1573256,
+    "main": 0.10352480000000001
+  },
+  "tool_calls_by_agent": {
+    "42e25a1d": 7,
+    "cdcadf0e": 9,
+    "f0fe34d2": 10,
+    "main": 8
+  },
+  "refused_for_role": [],
+  "upper_decisions": [
+    {
+      "subject": "새 과제: 테스트 생성",
+      "chosen": "분석과 테스트 작성·실행을 한 세션에 맡긴다",
+      "rationale": "새 과제이므로 분석→작성→실행→검사→판정→팩터 보강 순으로 진행해야 한다"
+    },
+    {
+      "subject": "보강 후보 미채택, 커밋 요청",
+      "chosen": "추가 테스트 없이 커밋 요청",
+      "rationale": "근거 없는 기대를 추측으로 굳히지 않는다. 결함 확정 건이 없어 report_defect 불필요. TestEnv 수정 후 재실행은 확인 명령이 커버"
+    }
+  ],
+  "stop_reason": "completed",
+  "cost_usd": 0.5983869,
+  "sessions": 4,
+  "minutes": 6.6,
+  "kinds": [
+    "테스트 추가",
+    "커밋"
+  ],
+  "generated_and_committed": true,
+  "problems": [],
+  "test_files_added": 4,
+  "java_test_files_added": 3,
+  "test_methods_added": 9,
+  "requested_actions": [],
+  "tool_calls": 34,
+  "delegated_to": [
+    "analyze-target",
+    null,
+    "check-tests",
+    "extract-factors",
+    null,
+    "judge-tests"
+  ],
+  "checkers_before_commit": {
+    "unslop": {
+      "runs": 2,
+      "before_commit": true
+    },
+    "semgrep": {
+      "runs": 2,
+      "before_commit": true
+    }
+  },
+  "gates": {
+    "unslop": {
+      "exit": 0,
+      "files_checked": 3,
+      "blocking": 0,
+      "warnings": 7,
+      "blocking_items": []
+    },
+    "semgrep": {
+      "exit": 0,
+      "files_checked": 3,
+      "blocking": 0,
+      "warnings": 5,
+      "blocking_items": []
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "target": "spring-petclinic",
+  "exit": 0,
+  "seconds": 76,
+  "command": "cd /work && ./scripts/run-blackbox.sh",
+  "branch": {
+    "covered": 127,
+    "total": 253,
+    "percent": 50.2
+  },
+  "line": {
+    "covered": 338,
+    "total": 660,
+    "percent": 51.2
+  },
+  "method": {
+    "covered": 122,
+    "total": 220,
+    "percent": 55.5
+  }
+}

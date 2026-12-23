@@ -1,0 +1,72 @@
+{
+  "command": "cd /work && ./scripts/run-api-tests.sh",
+  "rows": [
+    {
+      "run": "clean-1",
+      "change": null,
+      "exit": 0,
+      "seconds": 96,
+      "counts": [],
+      "branch_coverage": [],
+      "failed_tests": []
+    },
+    {
+      "run": "clean-2",
+      "change": null,
+      "exit": 0,
+      "seconds": 146,
+      "counts": [],
+      "branch_coverage": [],
+      "failed_tests": [],
+      "ran_again": true
+    },
+    {
+      "run": "base-01",
+      "change": "없는 항목의 오류 코드 404를 500으로",
+      "exit": 1,
+      "seconds": 122,
+      "counts": [
+        [
+          "9",
+          "1"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "ItemLookupApiTest.missingItemReturnsErrorEnvelope"
+      ]
+    },
+    {
+      "run": "base-02",
+      "change": "가격에 1을 더함",
+      "exit": 1,
+      "seconds": 103,
+      "counts": [
+        [
+          "9",
+          "1"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "ItemPriceApiTest.priceIsReturnedFromPricingSystem"
+      ]
+    },
+    {
+      "run": "base-03",
+      "change": "상류의 오류 상세를 버림",
+      "exit": 1,
+      "seconds": 116,
+      "counts": [
+        [
+          "9",
+          "1"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "ItemPriceApiTest.pricingErrorIsMappedToErrorEnvelope"
+      ]
+    }
+  ]
+}

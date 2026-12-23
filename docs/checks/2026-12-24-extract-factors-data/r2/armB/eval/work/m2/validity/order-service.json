@@ -1,0 +1,281 @@
+{
+  "command": "cd /work && ./run-api-tests.sh",
+  "rows": [
+    {
+      "run": "clean-1",
+      "change": null,
+      "exit": 0,
+      "seconds": 257,
+      "counts": [],
+      "branch_coverage": [],
+      "failed_tests": []
+    },
+    {
+      "run": "clean-2",
+      "change": null,
+      "exit": 0,
+      "seconds": 208,
+      "counts": [],
+      "branch_coverage": [],
+      "failed_tests": []
+    },
+    {
+      "run": "base-01",
+      "change": "금액 0을 받아들임 (<= 0 을 < 0 으로)",
+      "exit": 1,
+      "seconds": 235,
+      "counts": [
+        [
+          "78",
+          "1"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "OrderApiTest.create_zeroAmount_returns400"
+      ]
+    },
+    {
+      "run": "base-02",
+      "change": "재고와 금액이 같으면 거절 (< 를 <= 로)",
+      "exit": 1,
+      "seconds": 160,
+      "counts": [
+        [
+          "78",
+          "1"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "OrderApiTest.create_express_standardModeEnoughStock_returns201"
+      ]
+    },
+    {
+      "run": "base-03",
+      "change": "새 주문의 상태 PENDING을 CREATED로",
+      "exit": 1,
+      "seconds": 194,
+      "counts": [
+        [
+          "78",
+          "2"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "OrderApiTest.create_express_standardModeEnoughStock_returns201",
+        "OrderApiTest.create_standardType_returns201AndPersistsPendingOrder"
+      ]
+    },
+    {
+      "run": "base-04",
+      "change": "없는 사용자에 404 대신 400",
+      "exit": 1,
+      "seconds": 118,
+      "counts": [
+        [
+          "78",
+          "1"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "OrderApiTest.create_unknownUser_returns404"
+      ]
+    },
+    {
+      "run": "coverage-05",
+      "change": "예약: nights 상한 30을 31로",
+      "exit": 1,
+      "seconds": 119,
+      "counts": [
+        [
+          "78",
+          "1"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "BookingApiTest.create_nightsBoundaries"
+      ]
+    },
+    {
+      "run": "coverage-06",
+      "change": "예약: 포인트 식의 7을 8로",
+      "exit": 1,
+      "seconds": 103,
+      "counts": [
+        [
+          "78",
+          "3"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "BookingApiTest.create_nightsBoundaries",
+        "BookingApiTest.create_valid_returns201AndPersists",
+        "BookingApiTest.create_vipWithEnoughLoyalty_returns201"
+      ]
+    },
+    {
+      "run": "coverage-07",
+      "change": "예약: VIP 포인트 하한 500을 50으로 (놓칠 것으로 본 것: 다른 규칙도 같은 422를 낸다)",
+      "exit": 0,
+      "seconds": 106,
+      "counts": [],
+      "branch_coverage": [],
+      "failed_tests": []
+    },
+    {
+      "run": "coverage-08",
+      "change": "예약: 지난 예약을 숨기는 조건을 뒤집음",
+      "exit": 1,
+      "seconds": 125,
+      "counts": [
+        [
+          "78",
+          "1"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "BookingApiTest.get_staleExcluded_returns404_butIncludedByDefault"
+      ]
+    },
+    {
+      "run": "coverage-09",
+      "change": "예약: 확정된 예약도 삭제됨",
+      "exit": 1,
+      "seconds": 144,
+      "counts": [
+        [
+          "78",
+          "1"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "BookingApiTest.delete_confirmed_returns409"
+      ]
+    },
+    {
+      "run": "coverage-10",
+      "change": "예약: 수정을 저장하지 않음 (놓칠 것으로 본 것: 수정 응답만 확인한다)",
+      "exit": 1,
+      "seconds": 132,
+      "counts": [
+        [
+          "78",
+          "1"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "BookingApiTest.update_nightsAndStatus_persists"
+      ]
+    },
+    {
+      "run": "coverage-11",
+      "change": "예약: 확정이 아니어도 VIP면 premium",
+      "exit": 1,
+      "seconds": 108,
+      "counts": [
+        [
+          "78",
+          "1"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "BookingApiTest.premiumEligible_pendingVip_returns404"
+      ]
+    },
+    {
+      "run": "coverage-12",
+      "change": "이체: 잔액과 같은 금액을 거절",
+      "exit": 1,
+      "seconds": 110,
+      "counts": [
+        [
+          "78",
+          "1"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "TransferApiTest.transfer_exactBalance_isAllowed"
+      ]
+    },
+    {
+      "run": "coverage-13",
+      "change": "이체: CLEAR가 아닌 판정도 통과",
+      "exit": 1,
+      "seconds": 141,
+      "counts": [
+        [
+          "78",
+          "1"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": [
+        "TransferApiTest.transfer_fraudFlagged_returns409"
+      ]
+    },
+    {
+      "run": "coverage-14",
+      "change": "이행: 최대 무게와 같으면 거절",
+      "exit": 0,
+      "seconds": 154,
+      "counts": [],
+      "branch_coverage": [],
+      "failed_tests": []
+    },
+    {
+      "run": "coverage-15",
+      "change": "쿠폰: GOLD 접두사를 GOLDEN으로",
+      "exit": 0,
+      "seconds": 130,
+      "counts": [],
+      "branch_coverage": [],
+      "failed_tests": []
+    },
+    {
+      "run": "coverage-16",
+      "change": "견적: 하한 99.5를 거절",
+      "exit": 0,
+      "seconds": 125,
+      "counts": [],
+      "branch_coverage": [],
+      "failed_tests": []
+    },
+    {
+      "run": "coverage-17",
+      "change": "청구서: 합계가 모자라도 통과",
+      "exit": 0,
+      "seconds": 139,
+      "counts": [],
+      "branch_coverage": [],
+      "failed_tests": []
+    },
+    {
+      "run": "coverage-18",
+      "change": "폼: 수량 상한 100을 1000으로",
+      "exit": 0,
+      "seconds": 143,
+      "counts": [],
+      "branch_coverage": [],
+      "failed_tests": []
+    },
+    {
+      "run": "coverage-19",
+      "change": "배치: 금액 0인 항목도 만듦",
+      "exit": 0,
+      "seconds": 148,
+      "counts": [],
+      "branch_coverage": [],
+      "failed_tests": []
+    }
+  ]
+}

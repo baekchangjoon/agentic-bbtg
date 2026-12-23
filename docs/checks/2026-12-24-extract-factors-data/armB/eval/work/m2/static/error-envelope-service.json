@@ -1,0 +1,99 @@
+{
+  "files": [
+    "src/test/java/io/graphrag/sample/envelope/api/ItemLookupApiTest.java",
+    "src/test/java/io/graphrag/sample/envelope/api/ItemPriceApiTest.java",
+    "src/test/java/io/graphrag/sample/envelope/api/TestEnv.java"
+  ],
+  "unslop": {
+    "exit": 0,
+    "files_checked": 3,
+    "findings": [
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/api/ItemLookupApiTest.java",
+        "line": 52
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/api/ItemPriceApiTest.java",
+        "line": 70
+      },
+      {
+        "rule": "E1",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/api/ItemPriceApiTest.java",
+        "line": 76
+      },
+      {
+        "rule": "S21",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/api/TestEnv.java",
+        "line": 48
+      },
+      {
+        "rule": "S21",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/api/TestEnv.java",
+        "line": 66
+      },
+      {
+        "rule": "W13",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/api/TestEnv.java",
+        "line": 73
+      },
+      {
+        "rule": "S21",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/api/TestEnv.java",
+        "line": 85
+      }
+    ]
+  },
+  "semgrep": {
+    "exit": 0,
+    "files_checked": 3,
+    "findings": [
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/api/ItemLookupApiTest.java",
+        "line": 51
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/api/ItemPriceApiTest.java",
+        "line": 69
+      },
+      {
+        "rule": "ra-status-only",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/api/ItemPriceApiTest.java",
+        "line": 75
+      },
+      {
+        "rule": "ra-no-error-case-in-class",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/api/TestEnv.java",
+        "line": 21
+      },
+      {
+        "rule": "ra-thread-sleep",
+        "level": "warn",
+        "file": "src/test/java/io/graphrag/sample/envelope/api/TestEnv.java",
+        "line": 73
+      }
+    ]
+  },
+  "counted": {
+    "test_methods": 9,
+    "status_checks": 9,
+    "response_body_or_header_checks": 17,
+    "junit_or_assertj_asserts": 0,
+    "methods_checking_status_alone": 3,
+    "methods_with_no_check_of_their_own": 0
+  }
+}

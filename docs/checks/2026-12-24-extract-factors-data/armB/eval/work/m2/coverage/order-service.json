@@ -1,0 +1,21 @@
+{
+  "target": "order-service",
+  "exit": 0,
+  "seconds": 157,
+  "command": "cd /work && ./gradlew clean test --console=plain",
+  "branch": {
+    "covered": 103,
+    "total": 336,
+    "percent": 30.7
+  },
+  "line": {
+    "covered": 294,
+    "total": 637,
+    "percent": 46.2
+  },
+  "method": {
+    "covered": 113,
+    "total": 245,
+    "percent": 46.1
+  }
+}

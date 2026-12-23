@@ -1,0 +1,37 @@
+{
+  "files": [
+    "src/apiTest/java/io/graphrag/sample/envelope/apitest/Env.java",
+    "src/apiTest/java/io/graphrag/sample/envelope/apitest/ItemApiTest.java"
+  ],
+  "unslop": {
+    "exit": 0,
+    "files_checked": 2,
+    "findings": [
+      {
+        "rule": "S21",
+        "level": "warn",
+        "file": "src/apiTest/java/io/graphrag/sample/envelope/apitest/Env.java",
+        "line": 12
+      },
+      {
+        "rule": "S19",
+        "level": "warn",
+        "file": "src/apiTest/java/io/graphrag/sample/envelope/apitest/Env.java",
+        "line": 15
+      }
+    ]
+  },
+  "semgrep": {
+    "exit": 0,
+    "files_checked": 2,
+    "findings": []
+  },
+  "counted": {
+    "test_methods": 13,
+    "status_checks": 13,
+    "response_body_or_header_checks": 23,
+    "junit_or_assertj_asserts": 12,
+    "methods_checking_status_alone": 0,
+    "methods_with_no_check_of_their_own": 0
+  }
+}
