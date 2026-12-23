@@ -161,11 +161,13 @@ def coverage(vr, evaldir: Path, targets: list[str]) -> None:
 
 CHECK = r'''
 git config --global --add safe.directory /work; git config --global core.hooksPath /dev/null
-git diff --name-only __BASE__ HEAD -- '*.java' | grep -v '^src/main/' > /tmp/tests.txt
-python3 - <<'PY'
+git diff --name-only __BASE__ HEAD -- '*.java' | grep -v '^src/main/' | sed 's|^|/work/|' > /tmp/tests.txt
+# The repository was written by an agent. Nothing is run from inside it: the interpreter starts in /tmp,
+# in isolated mode, so a json.py or re.py planted in the repository is never imported.
+cd /tmp && python3 -I - <<'PY'
 import json, re, subprocess
 files = [line.strip() for line in open("/tmp/tests.txt") if line.strip()]
-out = {"files": files}
+out = {"files": [path.removeprefix("/work/") for path in files]}
 tools = {
   "unslop": ["python3", "/opt/quality-skills/restassured-unslop/scripts/unslop_gate.py", "--rules",
              "/opt/quality-skills/restassured-unslop/scripts/rules-any-java.tsv", "--format", "json", "--files", *files],
@@ -173,7 +175,7 @@ tools = {
               "--targets", "/tmp/tests.txt", *files],
 }
 for name, command in tools.items():
-    done = subprocess.run(command, capture_output=True, text=True)
+    done = subprocess.run(command, capture_output=True, text=True, cwd="/tmp")
     try:
         data = json.loads(done.stdout)
     except Exception:
@@ -183,7 +185,8 @@ for name, command in tools.items():
     out[name] = {"exit": done.returncode,
                  "files_checked": data["files_checked"] if "files_checked" in data else len(data.get("files") or []),
                  "findings": [{"rule": item.get("id") or item.get("rule"), "level": item.get("level"),
-                               "file": item.get("file"), "line": item.get("line")} for item in findings]}
+                               "file": str(item.get("file") or "").removeprefix("..").removeprefix("/work/"), "line": item.get("line")}
+                              for item in findings]}
 def body_of(text, start):
     """The method that follows an annotation: from its first brace to the brace that closes it."""
     opened = text.find("{", start)
