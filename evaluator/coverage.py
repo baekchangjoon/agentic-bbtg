@@ -28,6 +28,12 @@ RULE = "coverage-per-test"
 MAX_ENTRIES = 100_000
 """Entries of a coverage folder that are looked at; more than this and the folder is not understood."""
 MAX_EXEC_BYTES = 200 * 1024 * 1024
+MAX_FILES_PER_TEST = 1000
+"""More coverage files than this for one test: none of them is inspected (a finding for that test)."""
+MAX_FILES_INSPECTED = 5000
+"""Files given to JaCoCo in one evaluation; more than this and the evaluation is not evaluated."""
+MAX_CASE_REPORTS = 500
+"""Per-test line coverage is computed for this many tests; for the others the number is null (see `note`)."""
 MAX_SHOWN = 5
 EXEC_SUFFIX = ".exec"
 INVOCATION_FILE = re.compile(r"(?s)(.+)\[[0-9]+\]\.exec")
@@ -49,21 +55,18 @@ class Listing:
     """For each wanted key: names of entries that match but are links or not regular files."""
 
 
-def prepare(config: RuleConfig, class_arguments: list[Path], root: Path) -> tuple[Jacoco, list[Path]]:
-    """Run before the command: the class folders and JaCoCo must be usable. Raises ToolError naming the cause."""
+def prepare(config: RuleConfig, class_arguments: list[Path], root: Path) -> Jacoco:
+    """Run before the command: threshold mode needs `--classes`, and JaCoCo must be callable.
+
+    The class folders themselves are checked after the command (it usually builds them).
+    Raises ToolError naming the cause.
+    """
     if config.options(RULE).get("mode", "record") == "threshold" and not class_arguments:
         raise ToolError(f"{RULE}: 방식이 threshold이면 --classes <클래스 폴더>...가 꼭 있어야 한다")
-    classes = []
-    for argument in class_arguments:
-        folder = (root / argument).resolve()
-        if not folder.is_dir():
-            raise ToolError(f"--classes: 있는 폴더가 아니다: {argument}")
-        require_mountable(folder)
-        classes.append(folder)
-    return Jacoco.prepare(root), classes
+    return Jacoco.prepare(root)
 
 
-def check(runs: RunsResult, selection: Selection, config: RuleConfig, classes: list[Path],
+def check(runs: RunsResult, selection: Selection, config: RuleConfig, class_arguments: list[Path],
           jacoco: Jacoco) -> tuple[list[Finding], dict, list[str]]:
     """The findings, the JSON `coverage` block and the problems (what makes the verdict "not evaluated").
 
@@ -78,10 +81,11 @@ def check(runs: RunsResult, selection: Selection, config: RuleConfig, classes: l
         return [], block, []
     root = jacoco.root
     folder = _verified_folder(root, target.folder)
+    classes, class_problems = _verified_classes(root, class_arguments)
+    problems = list(class_problems)
     listing = list_coverage_folder(folder, root, set(target.executed))
     cases = sorted(target.executed)
     reasons: dict[str, list[str]] = {key: [] for key in cases}
-    problems = []
     to_inspect: list[str] = []
     for key in cases:
         files = sorted(listing.files.get(key, []), key=lambda listed: listed.name)
@@ -92,6 +96,9 @@ def check(runs: RunsResult, selection: Selection, config: RuleConfig, classes: l
         if not files:
             reasons[key].append(f"결과 파일이 없다 (`{_shown(key)}.exec`나 `{_shown(key)}[<호출 번호>].exec`가 "
                                 f"{_display(folder, root)}에 있어야 한다)")
+        if len(files) > MAX_FILES_PER_TEST:
+            reasons[key].append(f"결과 파일이 {len(files)}개로 너무 많아 읽지 않았다(한 테스트에 {MAX_FILES_PER_TEST}개까지)")
+            continue
         for listed in files:
             if UNPASSABLE in listed.name:
                 reasons[key].append(f"이름에 줄바꿈이 있어 JaCoCo에 넘길 수 없는 결과 파일: {_shown(listed.name)}")
@@ -99,6 +106,8 @@ def check(runs: RunsResult, selection: Selection, config: RuleConfig, classes: l
                 reasons[key].append(f"실행 기록이 없는 결과 파일(0바이트): {_shown(listed.name)}")
             else:
                 to_inspect.append(listed.name)
+    if len(to_inspect) > MAX_FILES_INSPECTED:
+        raise ToolError(f"JaCoCo에 넘길 결과 파일이 {len(to_inspect)}개로 {MAX_FILES_INSPECTED}개를 넘는다")
     positions = {name: position for position, name in enumerate(to_inspect)}
     case_positions = {key: [positions[listed.name] for listed in listing.files.get(key, [])
                             if listed.name in positions] for key in cases}
@@ -107,9 +116,12 @@ def check(runs: RunsResult, selection: Selection, config: RuleConfig, classes: l
     if classes and to_inspect:
         jobs.append(list(range(len(to_inspect))))
         for key in cases:
-            if case_positions[key]:
+            if case_positions[key] and len(job_of) < MAX_CASE_REPORTS:
                 job_of[key] = len(jobs)
                 jobs.append(case_positions[key])
+        if len(job_of) < sum(1 for key in cases if case_positions[key]):
+            block["note"] = (f"테스트별 줄 커버리지는 앞의 {MAX_CASE_REPORTS}개만 계산했다. "
+                             "나머지의 수치는 null이고 합친 수치는 모두를 합쳐 구했다")
     entries: list[int | None] = []
     lines: list[LineCounts | None] = []
     if to_inspect:
@@ -131,18 +143,20 @@ def check(runs: RunsResult, selection: Selection, config: RuleConfig, classes: l
         block["cases"][key] = {"present": not reasons[key], "files": len(listing.files.get(key, [])),
                                "line_pct": counts.percent if counts else None}
     findings = [_case_finding(selection, key, "; ".join(reasons[key])) for key in cases if reasons[key]]
-    if classes and lines and lines[0] is not None:
-        block["line_pct"] = lines[0].percent
-    if mode == "threshold" and selection.tests:
-        measured = block["line_pct"]
-        if measured is None:
+    merged = lines[0] if classes and lines else None
+    if merged is not None:
+        rounds_up_to_threshold = (threshold is not None and not merged.at_least(threshold)
+                                  and merged.percent >= threshold)
+        block["line_pct"] = merged.floor_percent if rounds_up_to_threshold else merged.percent
+    if mode == "threshold" and selection.tests and not (class_arguments and not classes):
+        if merged is None:
             findings.append(file_finding(
                 RULE, selection.tests[0],
                 f"합칠 수 있는 결과 파일이 없어 줄 커버리지를 구하지 못했다 (기준값 {threshold:g}%)"))
-        elif measured < threshold:
+        elif not merged.at_least(threshold):
             findings.append(file_finding(
                 RULE, selection.tests[0],
-                f"합친 줄 커버리지 {measured:g}%가 기준값 {threshold:g}%에 못 미친다 "
+                f"합친 줄 커버리지 {block['line_pct']:g}%가 기준값 {threshold:g}%에 못 미친다 "
                 f"(마지막 정상 반복의 평가 대상 테스트 케이스 {len(cases)}개의 결과를 합쳤다)"))
     return findings, block, problems
 
@@ -210,6 +224,43 @@ def _verified_folder(root: Path, folder: Path) -> Path:
             raise ToolError(f"커버리지 폴더가 링크이거나 폴더가 아니다(실행 명령이 바꾸었을 수 있다): "
                             f"{_display(current, root)}")
     return absolute
+
+
+def _verified_classes(root: Path, arguments: list[Path]) -> tuple[list[Path], list[str]]:
+    """The class folders to give JaCoCo, checked now that the command has run, or no folder and the reasons.
+
+    Inside the working folder no part of a path may be a link; outside it, the last part may not be a link.
+    The command may have created, replaced or removed what the caller named. One unusable folder drops all
+    numbers (a mix would be a wrong denominator).
+    """
+    folders: list[Path] = []
+    problems: list[str] = []
+    for argument in arguments:
+        try:
+            absolute = Path(os.path.normpath(root / argument))
+            _require_real_folders(root, absolute)
+            resolved = absolute.resolve()
+            require_mountable(resolved)
+        except ToolError as error:
+            problems.append(f"--classes {argument}: {error}")
+        else:
+            folders.append(resolved)
+    return ([], problems) if problems else (folders, [])
+
+
+def _require_real_folders(root: Path, absolute: Path) -> None:
+    if absolute.is_relative_to(root):
+        parts = absolute.relative_to(root).parts
+        chain = [root.joinpath(*parts[:length]) for length in range(1, len(parts) + 1)]
+    else:
+        chain = [absolute]
+    for current in chain:
+        try:
+            status = os.lstat(current)
+        except OSError as error:
+            raise ToolError(f"클래스 폴더를 읽을 수 없다(실행 명령이 만들지 않았나?): {error.strerror}") from error
+        if not stat.S_ISDIR(status.st_mode):
+            raise ToolError(f"링크이거나 폴더가 아니다: {_display(current, root)}")
 
 
 def _case_finding(selection: Selection, key: str, reason: str) -> Finding:

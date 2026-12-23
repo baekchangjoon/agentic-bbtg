@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 import os
 import re
 import shutil
@@ -21,6 +22,7 @@ import subprocess
 import tempfile
 import uuid
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 
 from evaluator.environment import in_sandbox
@@ -30,9 +32,9 @@ from evaluator.selection import (DEFAULT_SANDBOX_IMAGE, DOCKER_FAILURES, TOOL_LA
                                  SelectionError, remove_containers, require_image)
 
 JACOCO_JAR = "/opt/jacoco/jacococli.jar"
-BASE_TIMEOUT_SECONDS = 300
-SECONDS_PER_PROCESS = 4
-"""Each `execinfo` and each `report` starts a JVM."""
+JACOCO_BUDGET_S = 900
+"""All JaCoCo work of one evaluation, whatever the number of files: past it the container is removed and
+the evaluation is not evaluated."""
 MAX_OUTPUT_BYTES = 32 * 1024 * 1024
 """The most of any one JaCoCo output file that is read."""
 MAX_FILE_BLOCKS_KIB = 65536
@@ -45,8 +47,10 @@ PASSED_ENVIRONMENT = ("PATH", "JAVA_HOME", "HOME", "LANG", "LC_ALL")
 # Usage: bash -c SCRIPT bash <coverage folder> <output folder> <class folder count> <class folder>...
 #        <exec file name>... -- <job> -- <job> -- ...
 # A job is a list of positions in the exec file list. Exit 90: the JAR or `java` is missing.
-# Writes info-<position>.{txt,err,rc} per exec file, and report-<job>.{csv,log,rc} per job that has at
-# least one exec file JaCoCo could read (`execinfo` exit 0). The script always exits 0 otherwise.
+# One `execinfo` call reads every file (info-all.txt, one `CLASS ID` section per file, in order; info-all.ok
+# is 1 when it exited 0 and printed exactly one section per file). Otherwise each file gets its own call
+# (info-<position>.{txt,err,rc}) to find the unreadable ones. report-<job>.{csv,log,rc} per job that has
+# at least one readable file. The script always exits 0 otherwise.
 SCRIPT = r'''
 jar=/opt/jacoco/jacococli.jar
 coverage_folder=$1; output_folder=$2; class_count=$3; shift 3
@@ -55,15 +59,30 @@ ulimit -f 65536
 classes=()
 while [ "$class_count" -gt 0 ]; do classes+=(--classfiles "$1"); shift; class_count=$((class_count - 1)); done
 cd "$coverage_folder" || exit 91
-names=(); readable=(); position=0
-while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
-  names+=("$1")
-  java -jar "$jar" execinfo "./$1" >"$output_folder/info-$position.txt" 2>"$output_folder/info-$position.err"
+names=()
+while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do names+=("$1"); shift; done
+readable=()
+if [ "${#names[@]}" -gt 0 ]; then
+  paths=()
+  for name in "${names[@]}"; do paths+=("./$name"); done
+  java -jar "$jar" execinfo "${paths[@]}" >"$output_folder/info-all.txt" 2>"$output_folder/info-all.err"
   status=$?
-  echo "$status" >"$output_folder/info-$position.rc"
-  if [ "$status" -eq 0 ]; then readable+=(1); else readable+=(0); fi
-  position=$((position + 1)); shift
-done
+  headers=$(grep -c '^CLASS ID' "$output_folder/info-all.txt")
+  if [ "$status" -eq 0 ] && [ "$headers" -eq "${#names[@]}" ]; then
+    echo 1 >"$output_folder/info-all.ok"
+    for name in "${names[@]}"; do readable+=(1); done
+  else
+    echo 0 >"$output_folder/info-all.ok"
+    position=0
+    for name in "${names[@]}"; do
+      java -jar "$jar" execinfo "./$name" >"$output_folder/info-$position.txt" 2>"$output_folder/info-$position.err"
+      status=$?
+      echo "$status" >"$output_folder/info-$position.rc"
+      if [ "$status" -eq 0 ]; then readable+=(1); else readable+=(0); fi
+      position=$((position + 1))
+    done
+  fi
+fi
 [ "$#" -gt 0 ] && shift
 job=0
 while [ "$#" -gt 0 ]; do
@@ -91,8 +110,17 @@ class LineCounts:
 
     @property
     def percent(self) -> float:
-        """Rounded to two decimals."""
+        """Rounded to two decimals, for display."""
         return round(100 * self.covered / (self.covered + self.missed), 2)
+
+    @property
+    def floor_percent(self) -> float:
+        """Rounded down to two decimals: a value below a threshold never shows as the threshold."""
+        return math.floor(10000 * self.covered / (self.covered + self.missed)) / 100
+
+    def at_least(self, threshold: float) -> bool:
+        """Exact comparison (the threshold as the decimal it was written as)."""
+        return 100 * self.covered >= Fraction(str(threshold)) * (self.covered + self.missed)
 
 
 @dataclass(frozen=True)
@@ -141,7 +169,7 @@ class Jacoco:
             if output_folder.is_relative_to(self.root):
                 raise ToolError(f"JaCoCo의 결과를 둘 임시 폴더가 평가할 폴더 안이다: {output_folder}")
             arguments = [str(len(classes))]
-            timeout = BASE_TIMEOUT_SECONDS + SECONDS_PER_PROCESS * (len(exec_names) + len(jobs))
+            timeout = JACOCO_BUDGET_S
             if self.image is None:
                 arguments = [str(coverage_folder), str(output_folder), *arguments, *map(str, classes)]
                 self._run_directly(arguments, exec_names, jobs, timeout)
@@ -152,14 +180,14 @@ class Jacoco:
             shutil.rmtree(scratch, ignore_errors=True)
 
     def _run_directly(self, arguments: list[str], exec_names: list[str], jobs: list[list[int]],
-                      timeout: int) -> None:
+                      timeout: float) -> None:
         environment = {name: os.environ[name] for name in PASSED_ENVIRONMENT if name in os.environ}
         argv = ["bash", "-c", SCRIPT, "bash", *arguments, *exec_names, *_job_arguments(jobs)]
         completed = _run_process(argv, environment, timeout)
         _require_script_success(completed.returncode, completed.stderr)
 
     def _run_in_container(self, coverage_folder: Path, output_folder: Path, classes: list[Path],
-                          exec_names: list[str], jobs: list[list[int]], timeout: int) -> None:
+                          exec_names: list[str], jobs: list[list[int]], timeout: float) -> None:
         mounts = [(coverage_folder, "/cov", True), *((path, f"/classes/{number}", True)
                                                      for number, path in enumerate(classes)),
                   (output_folder, "/out", False)]
@@ -176,9 +204,8 @@ class Jacoco:
                 *(f"/classes/{number}" for number in range(len(classes))), *exec_names, *_job_arguments(jobs)]
         try:
             completed = _run_process(argv, None, timeout)
-        except BaseException:
+        finally:
             remove_containers(label)
-            raise
         if completed.returncode in DOCKER_FAILURES:
             raise ToolError(f"JaCoCo를 부를 컨테이너를 띄우지 못했다 ({' '.join(completed.stderr.split())})")
         _require_script_success(completed.returncode, completed.stderr)
@@ -204,7 +231,7 @@ def _require_script_success(status: int, stderr: str) -> None:
         raise ToolError(f"JaCoCo의 도구를 부르는 스크립트가 종료 코드 {status}로 끝났다: {' '.join(stderr.split())[:300]}")
 
 
-def _run_process(argv: list[str], environment: dict[str, str] | None, timeout: int) -> subprocess.CompletedProcess:
+def _run_process(argv: list[str], environment: dict[str, str] | None, timeout: float) -> subprocess.CompletedProcess:
     """Runs `argv` in its own session; any way out other than a normal end (time limit, Ctrl-C, SIGTERM)
     ends the whole group first."""
     with sigterm_raises():
@@ -218,7 +245,7 @@ def _run_process(argv: list[str], environment: dict[str, str] | None, timeout: i
             stdout, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired as error:
             _end_group(process)
-            raise ToolError(f"JaCoCo가 {timeout}초 안에 끝나지 않았다") from error
+            raise ToolError(f"JaCoCo의 작업이 예산 {timeout:g}초 안에 끝나지 않았다") from error
         except BaseException:
             _end_group(process)
             raise
@@ -234,13 +261,17 @@ def _end_group(process: subprocess.Popen) -> None:
 
 
 def _read_inspection(output_folder: Path, exec_names: list[str], jobs: list[list[int]]) -> Inspection:
-    entries: list[int | None] = []
-    for position in range(len(exec_names)):
-        if _read_status(output_folder / f"info-{position}.rc", "execinfo") != 0:
-            entries.append(None)
-            continue
-        text = _read_output(output_folder / f"info-{position}.txt")
-        entries.append(len(CLASS_LINE.findall(text)))
+    if not exec_names:
+        entries: list[int | None] = []
+    elif _read_status(output_folder / "info-all.ok", "execinfo") == 1:
+        entries = _class_entries_by_section(_read_output(output_folder / "info-all.txt"))
+    else:
+        entries = []
+        for position in range(len(exec_names)):
+            if _read_status(output_folder / f"info-{position}.rc", "execinfo") != 0:
+                entries.append(None)
+            else:
+                entries.append(len(CLASS_LINE.findall(_read_output(output_folder / f"info-{position}.txt"))))
     lines: list[LineCounts | None] = []
     for number, members in enumerate(jobs):
         if all(entries[position] is None for position in members):
@@ -252,6 +283,17 @@ def _read_inspection(output_folder: Path, exec_names: list[str], jobs: list[list
             raise ToolError(f"JaCoCo의 report가 종료 코드 {status}로 끝났다: {log[:300]}")
         lines.append(_parse_line_counts(_read_output(output_folder / f"report-{number}.csv")))
     return Inspection(entries, lines)
+
+
+def _class_entries_by_section(text: str) -> list[int | None]:
+    """Class lines per `CLASS ID` section of one combined `execinfo` output, in the order of the files.
+
+    The script has already checked that there are exactly as many sections as files. Class names in the
+    output come from the files; text in one that looks like a header only adds a section, which the
+    script's count check turns into per-file calls.
+    """
+    sections = re.split(r"^CLASS ID .*$", text, flags=re.MULTILINE)[1:]
+    return [len(CLASS_LINE.findall(section)) for section in sections]
 
 
 def _read_status(path: Path, what: str) -> int:

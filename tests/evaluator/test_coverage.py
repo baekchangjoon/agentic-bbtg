@@ -9,12 +9,17 @@ import subprocess
 import time
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
-from evaluator import coverage
+from evaluator import coverage, jacoco
+from evaluator.config import load_config
 from evaluator.errors import ToolError
+from evaluator.jacoco import Inspection, LineCounts
+from evaluator.runs import CoverageTarget
+from evaluator.selection import select
 from tests.evaluator.conftest import (BBTG_EVAL, FAKE_RUNNER, REPO_ROOT, SANDBOX_IMAGE,
                                       fake_command, format_off, java, run_eval)
 
@@ -367,8 +372,9 @@ def test_req091_record_or_threshold(tmp_path):
             assert bad.code == 2, (options, bad.stdout)
 
     other_test = {**ONLY_ONE, TWO_EXEC: TWO_EXEC}
-    not_merged = evaluate(one_repo, tmp_path, {"runs": [run(other_test, passed("one"))]}, *classes)
-    assert not_merged.code == 0, not_merged.stdout
+    not_merged = evaluate(one_repo, tmp_path, {"runs": [run(other_test, passed("one"))]}, *classes,
+                          rules_folder=rules(tmp_path, mode="threshold", threshold=30))
+    assert not_merged.code == 1, not_merged.stdout  # merged with the non-target file it would be 84.62 and pass
     assert not_merged.data["coverage"]["line_pct"] == ONE_LINE_PCT
     assert list(not_merged.data["coverage"]["cases"]) == [ONE]
 
@@ -376,6 +382,7 @@ def test_req091_record_or_threshold(tmp_path):
                              env={"BBTG_SANDBOX_IMAGE": "bbtg-missing:none"})
     assert missing_image.code == 2, missing_image.stdout
     assert "bbtg-missing:none" in "".join(missing_image.data["problems"])
+    assert tool_containers() == []  # no container started by the tool is left after the evaluations
 
 
 @pytest.mark.docker
@@ -402,25 +409,26 @@ def test_sigterm_during_jacoco_leaves_no_container(tmp_path):
     files = {f"{CASE_CLASS}#{method}.exec": ONE_EXEC for method in methods}
     command = fake_command(tmp_path, {"runs": [run(files, passed(*methods))]})
     json_path = tmp_path / "result.json"
+    before = set(tool_containers())
     process = subprocess.Popen(
         [str(BBTG_EVAL), "full", "--files", TEST_GLOB, "--rules", str(rules(tmp_path)), "--command", command,
          "--repeats", "1", "--json", str(json_path)],
         cwd=repo, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     try:
         deadline = time.monotonic() + 60
-        while not tool_containers():
+        while not set(tool_containers()) - before:
             assert process.poll() is None, "the evaluation ended before JaCoCo was running"
             assert time.monotonic() < deadline, "JaCoCo never started"
             time.sleep(0.05)
         os.kill(process.pid, signal.SIGTERM)
         assert process.wait(timeout=30) == 2
-        assert tool_containers() == []
+        assert set(tool_containers()) - before == set()
         assert json.loads(json_path.read_text(encoding="utf-8"))["verdict"] == "not_evaluated"
     finally:
         if process.poll() is None:
             process.kill()
             process.wait()
-        remaining = tool_containers()
+        remaining = sorted(set(tool_containers()) - before)
         if remaining:
             subprocess.run(["docker", "rm", "-f", *remaining], capture_output=True)
 
@@ -446,6 +454,7 @@ def test_req091_in_the_sandbox_image_jacoco_is_called_directly(tmp_path):
     plan["coverage_source"] = {name: f"/mnt/fake/coverage/{name}" for name in (ONE_EXEC, TWO_EXEC)}
     (fake / "plan.json").write_text(json.dumps({"runs": [plan]}), encoding="utf-8")
     label = f"bbtg-eval-test={uuid.uuid4().hex}"
+    before = set(tool_containers())
     container = None
     try:
         container = subprocess.run(
@@ -462,7 +471,7 @@ def test_req091_in_the_sandbox_image_jacoco_is_called_directly(tmp_path):
         assert completed.returncode == 0, completed.stdout + completed.stderr
         assert data["coverage"]["line_pct"] == MERGED_LINE_PCT
         assert [finding for finding in data["findings"] if finding["rule"] == RULE] == []
-        assert tool_containers() == []
+        assert set(tool_containers()) - before == set()
     finally:
         left = subprocess.run(["docker", "ps", "-aq", "--filter", f"label={label}"],
                               capture_output=True, text=True).stdout.split()
@@ -508,3 +517,113 @@ INNER_SOURCE = """
 
 def parameterized_cases() -> list[list[str]]:
     return [[CASE_CLASS, f"param(int)[{number}]", "passed"] for number in (1, 2, 3)]
+
+
+# ----- fix round 1 -----
+
+def unit_check(tmp_path: Path, repo: Path, stub, class_arguments=(), **options):
+    """`coverage.check` called in process with a stub in place of JaCoCo; the coverage folder is the run's."""
+    root = repo.resolve()
+    folder = root / ".bbtg-eval" / "coverage" / "run"
+    selection = select(root, [TEST_GLOB], None)
+    config = load_config(rules(tmp_path, **options))
+    runs = SimpleNamespace(coverage_target=CoverageTarget(folder, frozenset({ONE, TWO})))
+    return coverage.check(runs, selection, config, list(class_arguments), SimpleNamespace(root=root, **stub))
+
+
+def plant(repo: Path, names: dict[str, str | None]) -> None:
+    folder = repo / ".bbtg-eval" / "coverage" / "run"
+    folder.mkdir(parents=True)
+    for name, source in names.items():
+        (folder / name).write_bytes((FIXTURE / source).read_bytes() if source else b"x")
+
+
+def forbidden_inspect(*_arguments):
+    raise AssertionError("JaCoCo must not be called")
+
+
+@pytest.mark.docker
+def test_req090_too_many_files_for_one_test_are_not_inspected(tmp_path):
+    names = [f"{ONE}[{number}].exec" for number in range(1, coverage.MAX_FILES_PER_TEST + 2)]
+    plan_run = {"exit_code": 0, "reports": {REPORT: passed("one", "two")}, "coverage": [*names, TWO_EXEC],
+                "coverage_source": {TWO_EXEC: str(FIXTURE / TWO_EXEC)}}
+    result = evaluate(repo_with(tmp_path), tmp_path, {"runs": [plan_run]})
+    assert result.code == 1, result.stdout
+    [finding] = coverage_findings(result)
+    assert ONE in finding["message"] and str(coverage.MAX_FILES_PER_TEST) in finding["message"]
+    assert "JaCoCo가 읽지 못한" not in finding["message"]  # the placeholder files were never given to JaCoCo
+
+
+def test_req090_total_files_inspected_is_bounded(tmp_path, monkeypatch):
+    repo = repo_with(tmp_path)
+    plant(repo, {ONE_EXEC: ONE_EXEC, TWO_EXEC: TWO_EXEC})
+    monkeypatch.setattr(coverage, "MAX_FILES_INSPECTED", 1)
+    with pytest.raises(ToolError, match="1"):
+        unit_check(tmp_path, repo, {"inspect": forbidden_inspect})
+
+
+def test_req091_reports_per_case_are_bounded_and_say_so(tmp_path, monkeypatch):
+    repo = repo_with(tmp_path)
+    plant(repo, {ONE_EXEC: ONE_EXEC, TWO_EXEC: TWO_EXEC})
+    seen = []
+
+    def inspect(folder, names, jobs, classes):
+        seen.append(jobs)
+        return Inspection([1, 2], [LineCounts(11, 2), LineCounts(3, 10)])
+
+    monkeypatch.setattr(coverage, "MAX_CASE_REPORTS", 1)
+    _findings, block, problems = unit_check(tmp_path, repo, {"inspect": inspect}, [CLASSES])
+    assert problems == []
+    assert len(seen[0]) == 2  # the merged job and one case
+    assert block["line_pct"] == MERGED_LINE_PCT
+    assert block["cases"][ONE]["line_pct"] == ONE_LINE_PCT
+    assert block["cases"][TWO]["line_pct"] is None
+    assert str(1) in block["note"]
+
+
+@pytest.mark.docker
+def test_jacoco_work_has_one_overall_budget(tmp_path, monkeypatch):
+    before = set(tool_containers())
+    monkeypatch.setattr(jacoco, "JACOCO_BUDGET_S", 0.2)
+    tool = jacoco.Jacoco.prepare(tmp_path)
+    with pytest.raises(ToolError, match="예산"):
+        tool.inspect(FIXTURE, [ONE_EXEC, TWO_EXEC], [[0, 1]], [CLASSES])
+    assert set(tool_containers()) - before == set()
+
+
+def test_threshold_is_compared_exactly_and_rounding_never_shows_the_threshold():
+    assert LineCounts(19999, 5001).at_least(80) is False  # 79.996 %
+    assert LineCounts(4, 1).at_least(80) is True
+    assert LineCounts(4, 1).at_least(80.5) is False
+    assert LineCounts(19999, 5001).floor_percent == 79.99
+    assert LineCounts(11, 2).percent == MERGED_LINE_PCT
+
+
+@pytest.mark.docker
+def test_req091_classes_folder_the_command_creates_is_used(tmp_path):
+    copy = f'mkdir -p target && cp -R "{CLASSES}" target/classes'
+    result = evaluate(repo_with(tmp_path), tmp_path, {"runs": [run(BOTH, shell=copy)]},
+                      "--classes", "target/classes")
+    assert result.code == 0, result.stdout
+    assert result.data["coverage"]["line_pct"] == MERGED_LINE_PCT
+
+
+@pytest.mark.docker
+def test_req091_classes_folder_replaced_by_a_link_is_refused(tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    shutil.copytree(CLASSES, elsewhere)
+    swap = f'mkdir -p target && ln -s "{elsewhere}" target/classes'
+    result = evaluate(repo_with(tmp_path), tmp_path, {"runs": [run(BOTH, shell=swap)]},
+                      "--classes", "target/classes", rules_folder=rules(tmp_path, mode="threshold", threshold=10))
+    assert result.code == 2, result.stdout
+    assert any("target/classes" in problem for problem in result.data["problems"])
+    assert result.data["coverage"]["line_pct"] is None
+    assert all(case["line_pct"] is None for case in result.data["coverage"]["cases"].values())
+
+
+@pytest.mark.docker
+def test_req091_classes_folder_never_created_is_not_evaluated(tmp_path):
+    result = evaluate(repo_with(tmp_path), tmp_path, {"runs": [run(BOTH)]}, "--classes", "target/classes")
+    assert result.code == 2, result.stdout
+    assert any("target/classes" in problem for problem in result.data["problems"])
+    assert result.data["coverage"]["line_pct"] is None

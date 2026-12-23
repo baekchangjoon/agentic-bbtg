@@ -196,9 +196,9 @@ def run_full(args: argparse.Namespace, config, selection) -> tuple:
     problems = list(runs.not_evaluated)
     if tools is None:
         return runs, None, [], 0, problems
-    jacoco, classes = tools
+    jacoco = tools
     try:
-        found, block, coverage_problems = coverage.check(runs, selection, config, classes, jacoco)
+        found, block, coverage_problems = coverage.check(runs, selection, config, args.classes, jacoco)
     except ToolError as error:
         return runs, None, [], 0, [*problems, f"{COVERAGE_RULE}: {error}"]
     kept, ignored = settle(found, config, selection)
