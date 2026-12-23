@@ -134,3 +134,39 @@ def test_req003_run_is_refused_before_any_session_while_a_skill_is_not_listed(ma
     assert "skills/no-file: no SKILL.md" in str(refused.value)
     assert "agent/modules/left-behind/module.md" in str(refused.value) and "skills/<name>/SKILL.md" in str(refused.value)
     assert runtime.messages == []
+
+
+def _extract_factors():
+    return get_skill(REPO_ROOT, "extract-factors")
+
+
+def test_req111_extract_factors_returns_filtered_candidates_and_changes_nothing():
+    skill = _extract_factors()
+    assert skill is not None and skill.use_when
+    assert not skill.own_session and not skill.read_only   # it starts the service to filter candidates
+    body = skill.body
+    for verdict in ("보강 추천", "결함 의심", "규칙 확인 필요", "에러 코드 노출 필요", "같은 경로", "확인 못 함"):
+        assert verdict in body, verdict
+    for needed in ("정적", "규칙 해석", "이름 추정",                       # how sure a value read from a test is
+                   "관계 팩터", "DB 사전 데이터",                          # factors that are not request values
+                   "일찍 끝내는 값", "두 팩터 조합",                       # what is counted as a combination
+                   "테스트 코드도 제품 코드도 고치지 않는다", "작업 폴더에 파일을 남기지 않는다", "`/tmp`",
+                   "짧게 실행해 본 응답을 기대로 삼지 않는다", "비밀값",
+                   # a verdict read off the code alone is not a filtered candidate (2026-12-23: four sessions out of five sent nothing)
+                   "실제로 보내 본 결과가 있을 때만", "서비스를 띄우지 않을 이유가 되지 않는다",
+                   "코드를 읽은 것만으로는 거른 것이 아니다"):
+        assert needed in body, needed
+
+
+def test_req112_extract_factors_writes_a_report_of_its_own_for_the_service_team():
+    body = _extract_factors().body
+    returned = body[body.index("## 돌려주는 것"):body.index("## 제약")]
+    assert "개발팀에 전달할 리포트" in returned and "전송 결과" in returned
+    rules = body[body.index("## 조건과 규칙"):]
+    rule = rules[rules.index("- **에러 코드 노출 필요로 판정한 후보는 개발팀에 전달할 리포트로 따로 묶는다.**"):]
+    for needed in ("에러 코드 노출 필요", "다시 볼 수 있는 요청", "응답으로 구분되지 않는 실패", "파일과 줄",
+                   "지금 돌아오는 응답", "어떻게 확인했는지",
+                   "테스트가 지키지 못하는 것", "요청하는 것", "쓸 수 있게 되는 테스트",
+                   "결함 보고가 아니다", "로그를 읽어 구분하는 테스트를 대신 쓰라고 권하지 않는다", "서비스 쪽", "`notify` 도구가 있으면", "보내라는 말이 없어도 보낸다", "전문을 돌려준다",
+                   "이미 전달됐다고", "작업 폴더에는 남기지 않는다"):
+        assert needed in rule, needed
