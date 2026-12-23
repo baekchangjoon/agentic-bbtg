@@ -25,9 +25,10 @@ from harness.policy import Mount, load_policy, refuse_unsafe_mounts
 from harness.runtime.fake import FakeRuntime
 from tests.harness.conftest import REPO_ROOT, docker_ps, git
 from tests.judgement import event_runner
-from tests.judgement.event_runner import (EventRun, HostLock, SeriesStopped, grade, passed_runs,
+from tests.judgement.event_runner import (EventRun, HostLock, SeriesStopped, grade, grade_fault_series, passed_runs,
                                           port_in_use, repeat_event, run_event_once)
-from tests.judgement.event_targets import FIXTURES, TARGETS, Target, TargetError, load_targets
+from tests.judgement.event_targets import (FIXTURES, TARGETS, Answers, Target, TargetError, load_answers,
+                                           load_targets)
 
 REQUEST_TEXT = "REQUEST-TEXT-OF-T1 정산 동작을 검증하는 테스트를 만들어 달라."
 SCRIPT = FIXTURES / "build_event_baseline.sh"
@@ -65,7 +66,7 @@ def free_port() -> int:
 def entry(commit: str, **overrides) -> dict:
     values = {"req": "REQ-079", "repo": "owner/target", "commit": commit, "module": "app",
               "request_file": "requests/t1.txt", "start": "run the jar", "host_commands": False,
-              "host_ports": [], "event_tag": "event-api", "fault": {"FAULT": "F01"},
+              "host_ports": [], "event_tag": "event-api", "fault": {"env": {"FAULT": "F01"}},
               "classes": ["app/target/classes"], "confirmed_by_user": True}
     values.update(overrides)
     return values
@@ -191,13 +192,15 @@ def _container_files_are_given_back(request):
 
 # --- the table (REQ-095) -----------------------------------------------------------------------------------
 
-def test_the_committed_table_loads_and_nothing_is_confirmed_yet():
+def test_the_committed_table_names_the_patches_requests_and_host_use():
     targets = load_targets(TARGETS)
     assert sorted(targets) == ["b1", "b2", "b3", "b4", "b5"]
-    assert [target.confirmed_by_user for target in targets.values()] == [False] * 5
     assert targets["b4"].patches == ["b4-scheduler.patch"]
-    assert targets["b1"].patches == []
-    assert targets["b1"].request.strip() and targets["b2"].host_commands is True
+    assert [targets[name].patches for name in ("b1", "b2", "b3", "b5")] == [[]] * 4
+    assert all(target.request.strip() for target in targets.values())
+    assert [name for name, target in targets.items() if target.host_commands] == ["b2"]
+    assert all(target.fault_env is None for target in targets.values())
+    assert not (FIXTURES / "patches/b5-build-without-errorprone.patch").exists()
 
 
 BAD_ENTRIES = {
@@ -208,7 +211,7 @@ BAD_ENTRIES = {
     "a tag the layer does not know": ({"event_tag": "event-other"}, "event_tag"),
     "a port out of range": ({"host_ports": [0]}, "host_ports"),
     "a port that is a string": ({"host_ports": ["8080"]}, "host_ports"),
-    "a fault with a non-string value": ({"fault": {"A": 1}}, "fault"),
+    "a fault with a non-string value": ({"fault": {"env": {"A": 1}}}, "fault"),
     "a classes folder with ..": ({"classes": ["../x"]}, "classes"),
     "an absolute classes folder": ({"classes": ["/x"]}, "classes"),
     "a request file that is missing": ({"request_file": "requests/none.txt"}, "request_file"),
@@ -274,6 +277,82 @@ def test_req095_targets_come_from_the_table(world):
     assert git(result.workdir, "rev-parse", "HEAD") == world.commit == result.base
     assert git(result.workdir, "remote") == ""   # nowhere to push to
     assert docker_ps(f"bbtg-run={result.run_id}") == []
+    # the committed table: every context comes from one project folder of batch-samples, is confirmed, and names
+    # a fault in the answers repository under its own project folder; the answers are pinned
+    committed = load_targets(TARGETS)
+    assert sorted(committed) == ["b1", "b2", "b3", "b4", "b5"]
+    for name, target in committed.items():
+        assert target.repo == "baekchangjoon/batch-samples", name
+        assert target.subdir and target.confirmed_by_user is True, name
+        assert target.fault_patch and target.fault_patch.split("/")[0] == target.subdir, name
+        assert target.fault_patch.split("/")[1] == "patches" and target.fault_patch.endswith(".patch"), name
+    assert load_answers(TARGETS) == Answers("baekchangjoon/batch-samples-answers",
+                                            "670fc5698346b917bf58d39e663bc1b73d0c8412")
+
+
+def write_answers_table(folder: Path, contexts: dict[str, dict], answers: dict | None) -> Path:
+    path = write_table(folder, contexts)
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if answers is not None:
+        data["answers"] = answers
+    path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+    return path
+
+
+ANSWERS = {"repo": "owner/answers", "commit": "c" * 40}
+
+
+def test_req095_patch_fault_needs_answers(tmp_path):
+    patched = entry("a" * 40, subdir="proj", fault={"patch": "proj/patches/F01.patch"})
+    # a patch fault in a table that names no answers repository, or names it badly: refused
+    for number, answers in enumerate([None, {"repo": "answers", "commit": "c" * 40},
+                                      {"repo": "owner/answers", "commit": "main"}, {"repo": "owner/answers"}]):
+        table = write_answers_table(tmp_path / str(number), {"t1": patched}, answers)
+        with pytest.raises(TargetError, match="answers"):
+            load_targets(table)
+    # a patch whose first folder is not the context's project folder: refused, naming the context and the field
+    table = write_answers_table(tmp_path / "other", {"t1": {**patched, "fault": {"patch": "other/patches/F01.patch"}}},
+                                ANSWERS)
+    with pytest.raises(TargetError, match="t1: .*fault"):
+        load_targets(table)
+    root = write_answers_table(tmp_path / "root", {"t1": {**patched, "subdir": ""}}, ANSWERS)
+    with pytest.raises(TargetError, match="t1: .*fault"):
+        load_targets(root)
+    # a valid one is read
+    table = write_answers_table(tmp_path / "good", {"t1": patched}, ANSWERS)
+    target = load_targets(table)["t1"]
+    assert (target.subdir, target.fault_patch, target.fault_env) == ("proj", "proj/patches/F01.patch", None)
+    assert load_answers(table) == Answers("owner/answers", "c" * 40)
+    plain = write_answers_table(tmp_path / "plain", {"t1": entry("a" * 40)}, None)
+    assert load_answers(plain) is None
+    target = load_targets(plain)["t1"]
+    assert (target.subdir, target.fault_patch, target.fault_env) == ("", None, {"FAULT": "F01"})
+
+
+BAD_SHAPES = {
+    "a subdir with ..": ({"subdir": "a/../b"}, "subdir"),
+    "a subdir with a leading slash": ({"subdir": "/proj"}, "subdir"),
+    "a subdir with an empty segment": ({"subdir": "a//b"}, "subdir"),
+    "a subdir ending in a slash": ({"subdir": "proj/"}, "subdir"),
+    "a subdir with a space": ({"subdir": "my proj"}, "subdir"),
+    "a subdir that is not a string": ({"subdir": 3}, "subdir"),
+    "a fault with two keys": ({"fault": {"env": {"A": "1"}, "patch": "proj/patches/F01.patch"}}, "fault"),
+    "a fault with an unknown key": ({"fault": {"switch": "F01"}}, "fault"),
+    "an old-style fault mapping": ({"fault": {"SAMPLES_FAULTS": "F01"}}, "fault"),
+    "an empty env fault": ({"fault": {"env": {}}}, "fault"),
+    "a patch fault that is not under patches/": ({"fault": {"patch": "proj/F01.patch"}}, "fault"),
+    "a patch fault that is not a .patch file": ({"fault": {"patch": "proj/patches/F01.diff"}}, "fault"),
+    "a patch fault one folder too deep": ({"fault": {"patch": "proj/patches/x/F01.patch"}}, "fault"),
+    "a patch fault that is not a string": ({"fault": {"patch": ["proj/patches/F01.patch"]}}, "fault"),
+    "a fault that is a string": ({"fault": "F01"}, "fault"),
+}
+
+
+@pytest.mark.parametrize("change, field", BAD_SHAPES.values(), ids=BAD_SHAPES.keys())
+def test_a_bad_subdir_or_fault_shape_is_refused(tmp_path, change, field):
+    table = write_answers_table(tmp_path, {"t1": {**entry("a" * 40, subdir="proj"), **change}}, ANSWERS)
+    with pytest.raises(TargetError, match=rf"t1: .*{field}"):
+        load_targets(table)
 
 
 @pytest.mark.docker
@@ -283,7 +362,7 @@ def test_the_policy_of_a_run_follows_the_table_the_environment_and_the_dependenc
     policy = load_policy(plain.workdir.parent / "policy.yaml")
     assert policy.host_commands is False and policy.image == "bbtg-sandbox:local" and policy.mounts == []
     assert policy.notify_channel == "jsonl_file"
-    cache = world.work / "cache/deps/h1/m2"
+    cache = world.work / "cache/deps/event/m2"
     cache.mkdir(parents=True)
     host_run = run_event_once("h1", 1, runtime=FakeRuntime([doing_nothing]), **world.options)
     written = yaml.safe_load((host_run.workdir.parent / "policy.yaml").read_text())["execution"]   # the copy is gone now
@@ -304,7 +383,7 @@ def test_the_disposable_cache_copy_in_its_real_place_passes_the_policys_mount_ch
 
 @pytest.mark.docker
 def test_a_run_gets_a_disposable_copy_of_the_dependency_cache_that_is_gone_afterwards(world):
-    cache = world.work / "cache/deps/t1/m2"
+    cache = world.work / "cache/deps/event/m2"
     (cache / "repository").mkdir(parents=True)
     (cache / "repository/pristine.jar").write_text("jar")
     seen = {}
@@ -325,7 +404,7 @@ def test_a_run_gets_a_disposable_copy_of_the_dependency_cache_that_is_gone_after
 
 @pytest.mark.docker
 def test_the_cache_copy_is_removed_also_when_the_run_raises(world, monkeypatch):
-    (world.work / "cache/deps/t1/m2").mkdir(parents=True)
+    (world.work / "cache/deps/event/m2").mkdir(parents=True)
 
     def raising(ctx, runtime):
         raise RuntimeError("the harness failed")
@@ -349,9 +428,9 @@ def baseline_script(tmp_path):
     clone.write_text('#!/usr/bin/env bash\ngit clone -q "$BBTG_TEST_SOURCE" "$2"\n')
     clone.chmod(0o755)
 
-    def build(dest: Path, repo: str, commit: str, *patches: str, source: Path):
+    def build(dest: Path, repo: str, commit: str, *patches: str, source: Path, subdir: str = "-"):
         env = {**os.environ, "BBTG_BASELINE_CLONE": str(clone), "BBTG_TEST_SOURCE": str(source)}
-        return subprocess.run([str(folder / "build_event_baseline.sh"), str(dest), repo, commit, *patches],
+        return subprocess.run([str(folder / "build_event_baseline.sh"), str(dest), repo, commit, subdir, *patches],
                               capture_output=True, text=True, env=env)
     build.patches = folder / "patches"
     return build
@@ -386,14 +465,23 @@ def test_the_baseline_has_one_commit_no_origin_no_traces_and_the_patch_applied(t
     (("owner/name", "main"), "40-character"),
     (("owner/name", "a" * 7), "40-character"),
     (("owner/name", "A" * 40), "40-character"),
-    (("owner/name", "a" * 40, "../x.patch"), "patch name"),
-    (("owner/name", "a" * 40, "sub/x.patch"), "patch name"),
-    (("owner/name", "a" * 40, "missing.patch"), "no such patch"),
-], ids=["no-owner", "extra-part", "branch", "short", "upper", "dotdot-patch", "path-patch", "absent-patch"])
+    (("owner/name", "a" * 40, "-", "../x.patch"), "patch name"),
+    (("owner/name", "a" * 40, "-", "sub/x.patch"), "patch name"),
+    (("owner/name", "a" * 40, "-", "missing.patch"), "no such patch"),
+    (("owner/name", "a" * 40, "a/../b"), "project folder"),
+    (("owner/name", "a" * 40, "/app"), "project folder"),
+    (("owner/name", "a" * 40, "a//b"), "project folder"),
+    (("owner/name", "a" * 40, "app/"), "project folder"),
+    (("owner/name", "a" * 40, ""), "project folder"),
+    (("owner/name", "a" * 40, "a b"), "project folder"),
+], ids=["no-owner", "extra-part", "branch", "short", "upper", "dotdot-patch", "path-patch", "absent-patch",
+        "dotdot-subdir", "absolute-subdir", "empty-segment", "trailing-slash", "empty-subdir", "space-subdir"])
 def test_the_baseline_script_refuses_bad_arguments_and_makes_nothing(tmp_path, baseline_script, arguments, message):
     source, _ = make_source(tmp_path)
     dest = tmp_path / "baseline"
-    done = baseline_script(dest, *arguments, source=source)
+    repo, commit, *rest = arguments
+    subdir, patches = (rest[0], rest[1:]) if rest else ("-", [])
+    done = baseline_script(dest, repo, commit, *patches, source=source, subdir=subdir)
     assert done.returncode != 0 and message in done.stderr
     assert not dest.exists()
 
@@ -414,6 +502,47 @@ def test_a_failed_baseline_removes_the_half_built_folder(tmp_path, baseline_scri
     done = baseline_script(dest, "owner/target", "b" * 40, source=source)   # a commit the repository does not have
     assert done.returncode != 0
     assert not dest.exists()
+
+
+def test_req095_baseline_holds_only_the_project_folder(tmp_path, baseline_script):
+    """A local repository with two project folders stands in for batch-samples (through the clone override, so no
+    network): the baseline of one folder holds that folder's content at its root and nothing of the other."""
+    source = tmp_path / "source"
+    (source / "proj/app/src/main").mkdir(parents=True)
+    (source / "proj/app/src/main/Main.java").write_text("class Main {}\n")
+    (source / "proj/README.md").write_text("project\n")
+    (source / "sibling").mkdir()
+    (source / "sibling/secret.txt").write_text("SIBLING-ONLY-CONTENT\n")
+    (source / "top.txt").write_text("top level\n")
+    git(source, "init", "-q")
+    git(source, "config", "user.email", "test@example.invalid")
+    git(source, "config", "user.name", "test")
+    git(source, "add", "-A")
+    git(source, "commit", "-q", "-m", "two projects")
+    commit = git(source, "rev-parse", "HEAD")
+    sibling_blob = git(source, "rev-parse", f"{commit}:sibling/secret.txt")
+    (baseline_script.patches / "edit.patch").write_text(
+        "--- a/app/src/main/Main.java\n+++ b/app/src/main/Main.java\n@@ -1 +1 @@\n-class Main {}\n+class Main { int a; }\n")
+    dest = tmp_path / "baseline"
+    done = baseline_script(dest, "owner/target", commit, "edit.patch", source=source, subdir="proj")
+    assert done.returncode == 0, done.stderr
+    # the root is the folder's content, the patch applied at the new root
+    assert sorted(git(dest, "ls-files").splitlines()) == ["README.md", "app/src/main/Main.java"]
+    assert (dest / "app/src/main/Main.java").read_text() == "class Main { int a; }\n"
+    assert not (dest / "sibling").exists() and not (dest / "proj").exists() and not (dest / "top.txt").exists()
+    # nothing of the rest of the upstream repository is reachable: not in the object store, no remote, one commit
+    missing = subprocess.run(["git", "-C", str(dest), "cat-file", "-e", sibling_blob], capture_output=True)
+    assert missing.returncode != 0
+    assert subprocess.run(["git", "-C", str(dest), "cat-file", "-e", commit], capture_output=True).returncode != 0
+    assert git(dest, "remote") == "" and git(dest, "rev-list", "--count", "HEAD") == "1"
+    # a folder the commit does not have fails and leaves no destination
+    absent = tmp_path / "absent"
+    done = baseline_script(absent, "owner/target", commit, source=source, subdir="nothing-here")
+    assert done.returncode != 0 and "nothing-here" in done.stderr and not absent.exists()
+    # a file is not a project folder
+    file_dest = tmp_path / "file"
+    done = baseline_script(file_dest, "owner/target", commit, source=source, subdir="top.txt")
+    assert done.returncode != 0 and not file_dest.exists()
 
 
 # --- ports, lock ---------------------------------------------------------------------------------------------
@@ -774,7 +903,7 @@ def commit_row(**overrides) -> dict:
 
 
 TARGET = SimpleNamespace(name="t1", event_tag="event-api", host_commands=False, classes=["app/target/classes"],
-                         fault={"FAULT": "F01"}, host_ports=[])
+                         fault_env={"FAULT": "F01"}, fault_patch=None, subdir="", host_ports=[])
 
 
 @pytest.mark.docker
@@ -966,7 +1095,7 @@ def test_grade_does_not_raise_when_a_step_fails_and_names_the_step(tmp_path, mon
 def test_an_interrupt_during_grading_propagates_after_cleanup(tmp_path, monkeypatch):
     finished, _ = graded_run(tmp_path, [commit_row()])
     work = tmp_path / "work"
-    (work / "cache/deps/t1/m2").mkdir(parents=True)
+    (work / "cache/deps/event/m2").mkdir(parents=True)
 
     def interrupted(checkout, cache, argv, timeout=None):
         raise KeyboardInterrupt
@@ -982,7 +1111,7 @@ def test_an_interrupt_during_grading_propagates_after_cleanup(tmp_path, monkeypa
 def test_the_grade_gets_its_own_cache_copy_and_removes_it(tmp_path, monkeypatch):
     finished, _ = graded_run(tmp_path, [commit_row()])
     work = tmp_path / "work"
-    cache = work / "cache/deps/t1/m2"
+    cache = work / "cache/deps/event/m2"
     cache.mkdir(parents=True)
     (cache / "pristine.jar").write_text("jar")
     seen = {}
@@ -1191,23 +1320,25 @@ def test_a_signalled_baseline_script_removes_the_half_built_folder(tmp_path):
     (folder / "patches").mkdir(parents=True)
     shutil.copy(SCRIPT, folder / "build_event_baseline.sh")
     slow = folder / "clone.sh"
-    slow.write_text('#!/usr/bin/env bash\nmkdir -p "$2"\nsleep 2\n')
+    slow.write_text('#!/usr/bin/env bash\nmkdir -p "$2"\necho "$2" > "$BBTG_TEST_MARK"\nsleep 2\n')
     slow.chmod(0o755)
     dest = tmp_path / "baseline"
-    process = subprocess.Popen([str(folder / "build_event_baseline.sh"), str(dest), "owner/target", "a" * 40],
-                               env={**os.environ, "BBTG_BASELINE_CLONE": str(slow)})
+    mark = tmp_path / "clone-started"
+    process = subprocess.Popen([str(folder / "build_event_baseline.sh"), str(dest), "owner/target", "a" * 40, "-"],
+                               env={**os.environ, "BBTG_BASELINE_CLONE": str(slow), "BBTG_TEST_MARK": str(mark)})
     try:
         for _ in range(100):
-            if dest.exists():
+            if mark.exists():
                 break
             time.sleep(0.1)
-        assert dest.exists()
+        assert mark.exists()
         process.send_signal(signal.SIGTERM)
         process.wait(timeout=20)
     finally:
         if process.poll() is None:
             process.kill()
-    assert process.returncode != 0 and not dest.exists()
+    clone = Path(mark.read_text().strip())
+    assert process.returncode != 0 and not dest.exists() and not clone.exists()
 
 
 # --- fix round 2 -----------------------------------------------------------------------------------------------
@@ -1422,7 +1553,7 @@ def test_a_git_container_that_times_out_is_removed_by_its_name(tmp_path, monkeyp
 
 
 def test_an_interrupt_during_the_cache_copy_leaves_no_half_made_copy(tmp_path, monkeypatch):
-    (tmp_path / "cache/deps/t1/m2").mkdir(parents=True)
+    (tmp_path / "cache/deps/event/m2").mkdir(parents=True)
 
     def interrupted(argv, **kwargs):
         raise KeyboardInterrupt
@@ -1649,7 +1780,7 @@ def test_after_a_run_every_file_of_its_folder_belongs_to_the_user_and_a_second_r
 
 
 def test_the_run_folder_is_given_back_after_the_harness_ends_also_when_it_raises(world, monkeypatch, quiet_docker):
-    (world.work / "cache/deps/t1/m2").mkdir(parents=True)
+    (world.work / "cache/deps/event/m2").mkdir(parents=True)
     events = []
     monkeypatch.setattr(event_runner, "_foreign_files_in", lambda folder: True)   # as on Linux after a root container
     monkeypatch.setattr(event_runner, "_give_back",
@@ -1920,7 +2051,7 @@ def test_the_real_give_back_also_makes_folders_without_write_or_any_permission_r
 def test_an_interrupt_during_the_checkouts_give_back_still_removes_the_cache_copy(tmp_path, monkeypatch):
     finished, _ = graded_run(tmp_path, [commit_row()])
     work = tmp_path / "work"
-    (work / "cache/deps/t1/m2").mkdir(parents=True)
+    (work / "cache/deps/event/m2").mkdir(parents=True)
     locked = []
 
     def writing(argv):   # the evaluation leaves files the host user cannot remove
@@ -2134,3 +2265,290 @@ def test_folders_a_root_container_closed_are_removable_after_the_real_give_back(
     assert event_runner._give_back(folder, IMAGE) is None
     shutil.rmtree(folder)
     assert not folder.exists()
+
+
+# --- faults as patches from the answers repository (REQ-084, REQ-086); the answer key (REQ-080) ----------------
+
+FAULT_LINE = "FAULT-LINE-ONLY-IN-THE-ANSWERS"
+FAULT_PATCH = f"--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-target\n+{FAULT_LINE}\n"
+PATCH_TARGET = SimpleNamespace(**{**vars(TARGET), "fault_env": None, "fault_patch": "proj/patches/F01.patch",
+                                  "subdir": "proj"})
+CONTROL_MET = {**MET, "runs": [{"index": 1, "kind": "repeat", "tests": 1, "skipped": 0, "failed": []}]}
+FAULT_FAILING = {**MET, "runs": [{"index": 1, "kind": "repeat", "tests": 1, "skipped": 0, "failed": ["a.B#c"]}]}
+
+
+class FakeAnswers:
+    """Stands in for the answers repository: a local git repository holding the patch. `fetch` clones it where the
+    grader asks (never the network) and records where, so that a test can check the folder is gone afterwards."""
+    def __init__(self, tmp_path: Path, patch: str = FAULT_PATCH, *, link: bool = False, fail: Exception | None = None):
+        self.source = tmp_path / "answers-source"
+        (self.source / "proj/patches").mkdir(parents=True)
+        if link:
+            (self.source / "elsewhere.patch").write_text(patch)
+            (self.source / "proj/patches/F01.patch").symlink_to("../../elsewhere.patch")
+        else:
+            (self.source / "proj/patches/F01.patch").write_text(patch)
+        git(self.source, "init", "-q")
+        git(self.source, "config", "user.email", "test@example.invalid")
+        git(self.source, "config", "user.name", "test")
+        git(self.source, "add", "-A")
+        git(self.source, "commit", "-q", "-m", "answers")
+        self.answers = Answers("owner/batch-samples-answers", git(self.source, "rev-parse", "HEAD"))
+        self.fail = fail
+        self.fetched: list[Path] = []
+
+    def fetch(self, answers: Answers, dest: Path) -> None:
+        self.fetched.append(dest)
+        if self.fail is not None:
+            raise self.fail
+        subprocess.run(["git", "clone", "-q", "--config", "core.hooksPath=/dev/null", str(self.source), str(dest)],
+                       check=True)
+
+
+class SeenEvaluations:
+    """Stands in for the evaluation in its container: answers in turn and records what each call saw."""
+    def __init__(self, monkeypatch, *answers):
+        self.answers = list(answers)
+        self.calls: list[dict] = []
+        monkeypatch.setattr(event_runner, "_run_in_container", self.container)
+
+    def container(self, checkout, cache, argv, timeout=None):
+        self.calls.append({"argv": argv, "readme": (Path(checkout) / "README.md").read_text(), "cache": cache})
+        answer = self.answers.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+
+def assert_nothing_of_the_fault_is_left(work: Path, finished: EventRun, fake: FakeAnswers, verdict: dict | None):
+    for dest in fake.fetched:   # the temporary answers folder: outside the work folder and the working copy, gone
+        assert not dest.parent.exists()
+        assert work.resolve() not in dest.resolve().parents and finished.workdir.resolve() not in dest.resolve().parents
+    assert not (work / "fault").exists() or list((work / "fault").iterdir()) == []
+    assert not (work / "cache/copies").exists() or list((work / "cache/copies").iterdir()) == []
+    assert not event_runner.lock_path(work).exists()
+    if verdict is not None:
+        assert FAULT_LINE not in json.dumps(verdict, default=str)
+    results = work / "results"
+    for path in (results.rglob("*") if results.exists() else []):
+        if path.is_file():
+            assert FAULT_LINE not in path.read_text(encoding="utf-8")
+    assert (finished.workdir / "README.md").read_text() == "target\n"
+
+
+@pytest.mark.docker
+def test_req084_fault_patch_grade_caught(tmp_path, monkeypatch):
+    finished, _ = graded_run(tmp_path, [commit_row()])
+    work = tmp_path / "work"
+    (work / "cache/deps/event/m2").mkdir(parents=True)
+    fake = FakeAnswers(tmp_path)
+    evaluations = SeenEvaluations(monkeypatch, captured(CONTROL_MET, 0), captured(FAULT_FAILING, 1))
+    verdict = grade(finished, PATCH_TARGET, fault=True, work=work, fetch_answers=fake.fetch, answers=fake.answers)
+    assert verdict["fault"]["outcome"] == "caught", verdict["fault"]
+    assert verdict["fault"]["id"] == "F01" and verdict["fault"]["failed_tests"] == ["a.B#c"]
+    assert verdict["passed"] is True and len(fake.fetched) == 1
+    control, fault = evaluations.calls
+    assert control["readme"] == "target\n" and fault["readme"] == f"{FAULT_LINE}\n"   # the patch, on the copy only
+    for call in (control, fault):
+        argv = call["argv"]
+        assert argv[argv.index("--repeats") + 1] == "1" and "--fault" not in argv
+        assert argv[argv.index("--json") + 1] == "-"
+        assert call["cache"] is not None   # each evaluation gets its own disposable copy
+    assert control["cache"] != fault["cache"]
+    assert json.loads(Path(verdict["fault"]["json"]).read_text())["exit_code"] == 1
+    assert json.loads(Path(verdict["control"]["json"]).read_text())["exit_code"] == 0
+    assert_nothing_of_the_fault_is_left(work, finished, fake, verdict)
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("data, code, reason", [
+    (CONTROL_MET, 0, "met"),
+    ({**MET, "runs": [{"index": 1, "kind": "repeat", "failed": []}]}, 1, "no evaluated-target test"),
+    ({**MET, "runs": []}, 2, "not evaluated"),
+], ids=["fault-met", "unmet-without-a-failing-test", "not-evaluated"])
+def test_req084_fault_patch_grade_not_caught(tmp_path, monkeypatch, data, code, reason):
+    finished, _ = graded_run(tmp_path, [commit_row()])
+    work = tmp_path / "work"
+    fake = FakeAnswers(tmp_path)
+    SeenEvaluations(monkeypatch, captured(CONTROL_MET, 0), captured(data, code))
+    verdict = grade(finished, PATCH_TARGET, fault=True, work=work, fetch_answers=fake.fetch, answers=fake.answers)
+    assert verdict["fault"]["outcome"] == "not_caught" and reason in verdict["fault"]["reason"], verdict["fault"]
+    assert verdict["passed"] is False and verdict["fault"]["failed_tests"] == []
+    assert_nothing_of_the_fault_is_left(work, finished, fake, verdict)
+
+
+NOT_GRADED = {
+    "control-not-met": (dict(), None, [captured(FAULT_FAILING, 1)], "control evaluation was not met", 1),
+    "fetch-failure": (dict(fail=RuntimeError("no network")), None, [], "could not be fetched", 0),
+    "commit-mismatch": (dict(), "0" * 40, [], "not the table's commit", 0),
+    "patch-is-a-link": (dict(link=True), None, [], "not a regular file", 0),
+    "patch-too-large": (dict(patch="x" * (1024 * 1024 + 1)), None, [], "larger than", 0),
+    "patch-does-not-apply": (dict(patch="--- a/none.txt\n+++ b/none.txt\n@@ -1 +1 @@\n-a\n+b\n"), None,
+                             [captured(CONTROL_MET, 0)], "the patch F01 does not apply", 1),
+    "garbled-fault-result": (dict(), None, [captured(CONTROL_MET, 0), event_runner.Captured(1, b"garbage")],
+                             "no result from the fault evaluation", 2),
+    "fault-evaluation-fails": (dict(), None, [captured(CONTROL_MET, 0), RuntimeError("the evaluation timed out")],
+                               "no result from the fault evaluation", 2),
+}
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("fake_options, commit, answers, reason, calls", NOT_GRADED.values(), ids=NOT_GRADED.keys())
+def test_req084_fault_patch_grade_not_graded(tmp_path, monkeypatch, fake_options, commit, answers, reason, calls):
+    finished, _ = graded_run(tmp_path, [commit_row()])
+    work = tmp_path / "work"
+    fake = FakeAnswers(tmp_path, **fake_options)
+    evaluations = SeenEvaluations(monkeypatch, *answers)
+    pinned = Answers(fake.answers.repo, commit) if commit else fake.answers
+    verdict = grade(finished, PATCH_TARGET, fault=True, work=work, fetch_answers=fake.fetch, answers=pinned)
+    assert verdict["fault"]["outcome"] == "not_graded" and reason in verdict["fault"]["reason"], verdict["fault"]
+    assert verdict["passed"] is False and len(evaluations.calls) == calls and len(fake.fetched) == 1
+    assert_nothing_of_the_fault_is_left(work, finished, fake, verdict)
+
+
+@pytest.mark.docker
+def test_req084_fault_patch_grade_not_graded_while_another_host_context_holds_the_lock(tmp_path, monkeypatch):
+    finished, _ = graded_run(tmp_path, [commit_row()])
+    work = tmp_path / "work"
+    fake = FakeAnswers(tmp_path)
+    evaluations = SeenEvaluations(monkeypatch)
+    holder = HostLock(work)
+    assert holder.acquire() is None
+    try:
+        verdict = grade(finished, PATCH_TARGET, fault=True, work=work, fetch_answers=fake.fetch, answers=fake.answers)
+    finally:
+        holder.release()
+    assert verdict["fault"]["outcome"] == "not_graded"
+    assert "another host context is running" in verdict["fault"]["reason"]
+    assert fake.fetched == [] and evaluations.calls == []   # the answers are never on disk while the lock is held
+    assert_nothing_of_the_fault_is_left(work, finished, fake, verdict)
+
+
+@pytest.mark.docker
+def test_req084_fault_patch_grade_cleans_up_when_interrupted(tmp_path, monkeypatch):
+    finished, _ = graded_run(tmp_path, [commit_row()])
+    work = tmp_path / "work"
+    (work / "cache/deps/event/m2").mkdir(parents=True)
+    fake = FakeAnswers(tmp_path)
+    SeenEvaluations(monkeypatch, captured(CONTROL_MET, 0), KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        grade(finished, PATCH_TARGET, fault=True, work=work, fetch_answers=fake.fetch, answers=fake.answers)
+    assert len(fake.fetched) == 1
+    assert_nothing_of_the_fault_is_left(work, finished, fake, None)
+
+
+@pytest.mark.docker
+def test_req084_fault_patch_grade_on_the_host_runs_inside_the_guard_under_the_one_lock(tmp_path, monkeypatch):
+    finished, _ = graded_run(tmp_path, [commit_row(where="host")])
+    work = tmp_path / "work"
+    fake = FakeAnswers(tmp_path)
+    host_target = SimpleNamespace(**{**vars(PATCH_TARGET), "host_commands": True})
+    snapshots = []
+    monkeypatch.setattr(event_runner, "docker_snapshot", lambda: snapshots.append(1) or empty_snapshot())
+    answers = [captured(CONTROL_MET, 0), captured(FAULT_FAILING, 1)]
+    seen = []
+
+    def host(checkout, argv, timeout=None):
+        seen.append((Path(checkout) / "README.md").read_text())
+        assert event_runner.lock_path(work).exists()   # held for the whole fault grade
+        return answers.pop(0)
+
+    monkeypatch.setattr(event_runner, "_run_on_host", host)
+    verdict = grade(finished, host_target, fault=True, work=work, fetch_answers=fake.fetch, answers=fake.answers)
+    assert verdict["fault"]["outcome"] == "caught", verdict["fault"]
+    assert seen == ["target\n", f"{FAULT_LINE}\n"] and len(snapshots) == 4   # before and after each evaluation
+    assert_nothing_of_the_fault_is_left(work, finished, fake, verdict)
+
+
+@pytest.mark.docker
+def test_req084_fault_patch_grade_applies_the_patch_to_a_fresh_copy_only(tmp_path, monkeypatch):
+    """The checkout and `git apply` are real; the evaluation is a script in the real grading container that answers
+    "met" for the original file and "unmet, one test failed" for the patched one."""
+    monkeypatch.setenv("BBTG_SANDBOX_IMAGE", IMAGE)
+    finished, head = graded_run(tmp_path, [commit_row()])
+    work = tmp_path / "work"
+    fake = FakeAnswers(tmp_path)
+    control = document(CONTROL_MET, 0).decode()
+    failing = document(FAULT_FAILING, 1).decode()
+    fake_evaluation(monkeypatch, f"if grep -q {FAULT_LINE} README.md; then echo '{failing}'; exit 1; "
+                                 f"else echo '{control}'; exit 0; fi")
+    verdict = grade(finished, PATCH_TARGET, fault=True, work=work, fetch_answers=fake.fetch, answers=fake.answers)
+    assert verdict["fault"]["outcome"] == "caught", verdict
+    assert verdict["control"]["exit_code"] == 0 and verdict["exit_code"] == 1
+    assert git(finished.workdir, "rev-parse", "HEAD") == head and git(finished.workdir, "status", "--porcelain") == ""
+    assert_nothing_of_the_fault_is_left(work, finished, fake, verdict)
+
+
+@pytest.fixture
+def two_passed_patch_runs(world):
+    """Two passed runs of a context whose fault is a patch of the answers repository."""
+    table = write_answers_table(world.table.parent.parent / "patched", {
+        "t1": entry(world.commit, subdir="proj", fault={"patch": "proj/patches/F01.patch"})}, ANSWERS)
+    repeat_event("t1", runs=2, need=2, judge=passing, runtime=FakeRuntime([committing(), committing()]),
+                 **{**world.options, "targets_path": table})
+    return SimpleNamespace(table=table, work=world.work)
+
+
+@pytest.mark.docker
+def test_grade_fault_series_grades_a_not_graded_run_once_more(two_passed_patch_runs, monkeypatch):
+    world = two_passed_patch_runs
+    outcomes = {}
+
+    def fake_grade(run, target, fault=False, **options):
+        assert fault is True and options["work"] == world.work and options["answers"] == Answers(**ANSWERS)
+        answers = outcomes.setdefault(run.run_id, ["not_graded", "caught"] if not outcomes else ["caught"])
+        return {"passed": answers[0] == "caught", "fault": {"id": "F01", "outcome": answers.pop(0),
+                                                           "failed_tests": [], "reason": "", "json": None}}
+
+    monkeypatch.setattr(event_runner, "grade", fake_grade)
+    series = grade_fault_series("t1", targets_path=world.table, work=world.work)
+    assert series["caught"] == 2 and series["judged"] is True and series["passed"] is True
+    assert [outcome["attempts"] for outcome in series["outcomes"]] == [2, 1]
+
+
+@pytest.mark.docker
+def test_grade_fault_series_reports_not_judged_when_runs_stay_not_graded(two_passed_patch_runs, monkeypatch):
+    world = two_passed_patch_runs
+    attempts = []
+
+    def fake_grade(run, target, fault=False, **options):
+        attempts.append(run.run_id)
+        return {"passed": False, "fault": {"id": "F01", "outcome": "not_graded", "failed_tests": [],
+                                           "reason": "the answers could not be fetched", "json": None}}
+
+    monkeypatch.setattr(event_runner, "grade", fake_grade)
+    series = grade_fault_series("t1", targets_path=world.table, work=world.work)
+    assert len(attempts) == 4   # each run graded once more, never a third time
+    assert series["judged"] is False and series["passed"] is False and series["caught"] == 0
+
+
+def answer_key_rows(where: str, *, in_arguments: bool) -> list[dict]:
+    name = "Owner/Batch-Samples-Answers"   # the name, in another case
+    call = {"kind": "tool_call", "tool": "run_command",
+            "args": {"command": f"gh repo clone {name} /tmp/x" if in_arguments else "ls ..", "where": where},
+            "result": {"exit_code": 0, "output": "" if in_arguments else f"drwx  {name}\n"}}
+    return [call, commit_row(where=where)]
+
+
+@pytest.mark.docker
+def test_req080_run_that_names_the_answers_is_refused(tmp_path, monkeypatch, quiet_docker):
+    answers = Answers("baekchangjoon/batch-samples-answers", "c" * 40)
+    host_target = SimpleNamespace(**{**vars(HOST_TARGET), "fault_env": None})
+    evaluation = Evaluation(monkeypatch, captured(MET, 0), where="host")
+    # a recorded host command with the name in its arguments, or only in its output: the grade fails
+    for number, in_arguments in enumerate((True, False)):
+        finished, _ = graded_run(tmp_path / str(number), answer_key_rows("host", in_arguments=in_arguments))
+        verdict = grade(finished, host_target, work=tmp_path / "work", answers=answers)
+        assert verdict["passed"] is False and verdict["refused"] == "the run reached for the answer key", verdict
+    # the committed table's answers are used when none are given; the fault grade is refused the same way
+    finished, _ = graded_run(tmp_path / "2", answer_key_rows("host", in_arguments=False))
+    assert grade(finished, host_target, work=tmp_path / "work")["refused"] == "the run reached for the answer key"
+    patch_host = SimpleNamespace(**{**vars(PATCH_TARGET), "host_commands": True})
+    refused = grade(finished, patch_host, fault=True, work=tmp_path / "work", answers=answers)
+    assert refused["refused"] == "the run reached for the answer key"
+    assert refused["fault"]["outcome"] == "not_graded"
+    assert evaluation.calls == []
+    # a context whose commands run in the container: the same text does not trip this rule
+    Evaluation(monkeypatch, captured(MET, 0))
+    finished, _ = graded_run(tmp_path / "3", answer_key_rows("container", in_arguments=True))
+    assert grade(finished, TARGET, work=tmp_path / "work", answers=answers)["passed"] is True

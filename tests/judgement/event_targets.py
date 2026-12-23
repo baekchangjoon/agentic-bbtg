@@ -2,6 +2,11 @@
 
 The runner reads targets only from this table. Nothing about a target's repository, commit or
 request text is written in code. Every problem names the context and the field.
+
+A context's baseline is one project folder (`subdir`) of its repository. Its fault is either
+environment variables (`fault: {env: {...}}`, passed to the tool as `--fault`) or a patch in the
+answers repository named at the top of the table (`fault: {patch: <subdir>/patches/<id>.patch}`),
+which only the grader applies.
 """
 from __future__ import annotations
 
@@ -18,13 +23,23 @@ COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 REPO_PATTERN = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 NAME_PATTERN = re.compile(r"^[a-z0-9_-]+$")
 REQ_PATTERN = re.compile(r"^REQ-\d{3}$")
+SUBDIR_PATTERN = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
+FAULT_PATCH_PATTERN = re.compile(r"^[A-Za-z0-9._-]+/patches/[A-Za-z0-9._-]+\.patch$")
+FAULT_KINDS = ("env", "patch")
 REQUIRED = ("req", "repo", "commit", "module", "request_file", "start", "host_commands", "host_ports",
             "event_tag", "fault", "classes", "confirmed_by_user")
-OPTIONAL = ("patches",)
+OPTIONAL = ("patches", "subdir")
 
 
 class TargetError(ValueError):
     """The table, or one of its entries, cannot be used."""
+
+
+@dataclass(frozen=True)
+class Answers:
+    """The private answers repository the fault patches come from, pinned to one commit."""
+    repo: str
+    commit: str
 
 
 @dataclass(frozen=True)
@@ -33,13 +48,15 @@ class Target:
     req: str
     repo: str
     commit: str
+    subdir: str
     module: str
     request: str
     start: str
     host_commands: bool
     host_ports: list[int]
     event_tag: str
-    fault: dict[str, str] | None
+    fault_env: dict[str, str] | None
+    fault_patch: str | None
     classes: list[str]
     patches: list[str]
     confirmed_by_user: bool
@@ -72,13 +89,38 @@ def _ports(name: str, value) -> list[int]:
     return list(value)
 
 
-def _fault(name: str, value) -> dict[str, str] | None:
+def valid_subdir(value: str) -> bool:
+    """A relative POSIX path of plain names: no leading '/', no empty, '.' or '..' segment. The baseline script
+    applies the same rule."""
+    return bool(SUBDIR_PATTERN.match(value)) and not any(part in (".", "..") for part in value.split("/"))
+
+
+def _subdir(name: str, value) -> str:
+    if value == "":
+        return ""
+    if not isinstance(value, str) or not valid_subdir(value):
+        raise TargetError(f"{name}: subdir must be a relative path of names made of [A-Za-z0-9._-] "
+                          f"(no '..', no leading '/', no empty segment), got {value!r}")
+    return value
+
+
+def _fault(name: str, value, subdir: str) -> tuple[dict[str, str] | None, str | None]:
+    """The fault as (environment variables, patch path in the answers repository); at most one is set."""
     if value is None:
-        return None
-    if not isinstance(value, dict) or not value or any(
-            not isinstance(key, str) or not key or not isinstance(item, str) for key, item in value.items()):
-        raise TargetError(f"{name}: fault must be null or a mapping of variable names to strings, got {value!r}")
-    return dict(value)
+        return None, None
+    if not isinstance(value, dict) or len(value) != 1 or next(iter(value)) not in FAULT_KINDS:
+        raise TargetError(f"{name}: fault must be null or a mapping with exactly one key, env or patch, got {value!r}")
+    kind, item = next(iter(value.items()))
+    if kind == "env":
+        if not isinstance(item, dict) or not item or any(
+                not isinstance(key, str) or not key or not isinstance(text, str) for key, text in item.items()):
+            raise TargetError(f"{name}: fault env must be a mapping of variable names to strings, got {item!r}")
+        return dict(item), None
+    if not isinstance(item, str) or not FAULT_PATCH_PATTERN.match(item):
+        raise TargetError(f"{name}: fault patch must look like <subdir>/patches/<id>.patch, got {item!r}")
+    if item.split("/")[0] != subdir:
+        raise TargetError(f"{name}: fault patch {item!r} must lie under the context's subdir {subdir!r}")
+    return None, item
 
 
 def _list_of_paths(name: str, field: str, value) -> list[str]:
@@ -110,7 +152,7 @@ def _read_request(name: str, value, fixtures: Path) -> str:
     return request
 
 
-def _target(name: str, entry, fixtures: Path) -> Target:
+def _target(name: str, entry, fixtures: Path, answers: Answers | None) -> Target:
     if not isinstance(entry, dict):
         raise TargetError(f"{name}: the entry must be a mapping of fields")
     missing = [field for field in REQUIRED if field not in entry]
@@ -132,32 +174,61 @@ def _target(name: str, entry, fixtures: Path) -> Target:
     event_tag = _text(name, "event_tag", entry["event_tag"])
     if event_tag not in EVENT_TAGS:
         raise TargetError(f"{name}: event_tag must be one of {', '.join(EVENT_TAGS)}, got {event_tag!r}")
+    subdir = _subdir(name, entry.get("subdir", ""))
+    fault_env, fault_patch = _fault(name, entry["fault"], subdir)
+    if fault_patch is not None and answers is None:
+        raise TargetError(f"{name}: fault patch needs the table's answers (repo and commit)")
     return Target(
-        name=name, req=req, repo=repo, commit=commit,
+        name=name, req=req, repo=repo, commit=commit, subdir=subdir,
         module=_text(name, "module", entry["module"]),
         request=_read_request(name, entry["request_file"], fixtures),
         start=_text(name, "start", entry["start"]),
         host_commands=_flag(name, "host_commands", entry["host_commands"]),
         host_ports=_ports(name, entry["host_ports"]),
         event_tag=event_tag,
-        fault=_fault(name, entry["fault"]),
+        fault_env=fault_env, fault_patch=fault_patch,
         classes=_list_of_paths(name, "classes", entry["classes"]),
         patches=_patches(name, entry.get("patches", []), fixtures),
         confirmed_by_user=_flag(name, "confirmed_by_user", entry["confirmed_by_user"]),
     )
 
 
+def _read_table(path: Path) -> dict:
+    try:
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as failure:
+        raise TargetError(f"the table of test targets cannot be read ({path}): {failure}") from failure
+    return data if isinstance(data, dict) else {}
+
+
+def _answers(data: dict, path: Path) -> Answers | None:
+    if "answers" not in data:
+        return None
+    value = data["answers"]
+    if not isinstance(value, dict) or set(value) != {"repo", "commit"}:
+        raise TargetError(f"{path}: answers must be a mapping with repo and commit, got {value!r}")
+    repo, commit = value["repo"], value["commit"]
+    if not isinstance(repo, str) or not REPO_PATTERN.match(repo):
+        raise TargetError(f"{path}: answers repo must be <owner>/<name>, got {repo!r}")
+    if not isinstance(commit, str) or not COMMIT_PATTERN.match(commit):
+        raise TargetError(f"{path}: answers commit must be 40 lowercase hex characters, got {commit!r}")
+    return Answers(repo, commit)
+
+
+def load_answers(path: Path = TARGETS) -> Answers | None:
+    """The answers repository the table names, or None when it names none."""
+    return _answers(_read_table(path), Path(path))
+
+
 def load_targets(path: Path = TARGETS) -> dict[str, Target]:
     """The table's entries by context name. Request files and patches are looked up next to the table."""
     path = Path(path)
-    try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as failure:
-        raise TargetError(f"the table of test targets cannot be read ({path}): {failure}") from failure
-    contexts = data.get("contexts") if isinstance(data, dict) else None
+    data = _read_table(path)
+    answers = _answers(data, path)
+    contexts = data.get("contexts")
     if not isinstance(contexts, dict) or not contexts:
         raise TargetError(f"{path}: the table needs a non-empty 'contexts' mapping")
     for name in contexts:
         if not isinstance(name, str) or not NAME_PATTERN.match(name):
             raise TargetError(f"context name must match {NAME_PATTERN.pattern}, got {name!r}")
-    return {name: _target(name, entry, path.parent) for name, entry in contexts.items()}
+    return {name: _target(name, entry, path.parent, answers) for name, entry in contexts.items()}

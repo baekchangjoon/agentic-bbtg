@@ -23,6 +23,12 @@ commands run on the host with the working copy as the working folder, so the rec
 dependency cache and the results files are within its reach: the guarantees about the commit row and the
 cache hold for container contexts only.
 
+Faults: a patch fault comes from the private answers repository the table names, and only the grader sees it. The
+fault grade (`grade(..., fault=True)` for a patch fault) holds the host lock throughout, fetches the answers into a
+temporary folder outside every working copy and the work folder, evaluates a fresh checkout once without the patch
+(control) and once with it, and removes the answers, the copy and the cache copies on every exit path before it gives
+the lock back. The results name the fault id only, never what the patch changes.
+
 Ownership: the sandbox and the grading container run as root, so on Linux what they write into a bind-mounted
 folder belongs to root on the host. The runner gives such folders back to the host user (a throwaway container
 runs `chown`) when a run ends, before a grading container is removed, and when a plain removal of a folder fails.
@@ -52,12 +58,13 @@ import stat
 import subprocess
 import sys
 import sysconfig
+import tempfile
 import threading
 import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Callable, NamedTuple, TypeVar
 
 from evaluator.jacoco import JACOCO_BUDGET_S
@@ -67,7 +74,8 @@ from harness.context import RunContext
 from harness.entry import run
 from harness.records import RecordStore
 from tests.judgement import observe
-from tests.judgement.event_targets import COMMIT_PATTERN, FIXTURES, TARGETS, Target, TargetError, load_targets
+from tests.judgement.event_targets import (COMMIT_PATTERN, FIXTURES, TARGETS, Answers, Target, TargetError,
+                                           load_answers, load_targets)
 from tests.judgement.runner import REPO_ROOT, SAFE_GIT, WORK, _policy_file
 
 T = TypeVar("T")
@@ -143,9 +151,13 @@ def baseline_cache(work: Path, name: str) -> Path:
     return work / "cache" / "event" / name
 
 
-def dependency_cache(work: Path, name: str) -> Path:
-    """Where a context's Maven repository is kept between runs (the folder `tests.support.dep_cache` fills)."""
-    return work / "cache" / "deps" / name / "m2"
+DEPENDENCY_CACHE_NAME = "event"
+
+
+def dependency_cache(work: Path) -> Path:
+    """Where the Maven repository of all event contexts is kept between runs (the folder `tests.support.dep_cache`
+    fills for the purpose `event`). It is never mounted: every run and every grade gets a copy."""
+    return work / "cache" / "deps" / DEPENDENCY_CACHE_NAME / "m2"
 
 
 def lock_path(work: Path) -> Path:
@@ -157,14 +169,15 @@ def lock_path(work: Path) -> Path:
 def default_prepare(target: Target, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run([str(FIXTURES / "build_event_baseline.sh"), str(dest), target.repo, target.commit,
-                    *target.patches], check=True)
+                    target.subdir or "-", *target.patches], check=True)
 
 
 def _baseline_spec(target: Target, fixtures: Path) -> dict:
-    """What the baseline was made from. A table that changes the commit or the patches needs a new baseline."""
+    """What the baseline was made from. A table that changes the commit, the project folder or the patches needs a
+    new baseline."""
     digests = {patch: hashlib.sha256((fixtures / "patches" / patch).read_bytes()).hexdigest()
                for patch in target.patches}
-    return {"repo": target.repo, "commit": target.commit, "patches": digests}
+    return {"repo": target.repo, "commit": target.commit, "subdir": target.subdir, "patches": digests}
 
 
 def _head_of_own_folder(folder: Path) -> str:
@@ -215,11 +228,11 @@ def _working_copy(cache: Path, workdir: Path) -> None:
 # --- disposable copies of the dependency cache --------------------------------------------------------------
 
 def copy_dependency_cache(work: Path, name: str) -> Path | None:
-    """A disposable copy of the context's prepared Maven repository, or None when none is prepared.
+    """A disposable copy of the prepared Maven repository, or None when none is prepared; `name` names the copy.
 
     The prepared cache is never mounted: what a container writes into its copy reaches neither the other
     runs nor the grade. On macOS the copy is a copy-on-write clone (`cp -c -R`), else `cp -R`."""
-    source = dependency_cache(work, name)
+    source = dependency_cache(work)
     if not source.is_dir():
         return None
     folder = work / "cache" / "copies" / f"{name}-{uuid.uuid4().hex[:12]}"
@@ -529,32 +542,40 @@ def guarded(target: Target, work: Path, body: Callable[[], T], snapshot: Callabl
     reason = lock.acquire()
     if reason:
         return Guarded(not_started=reason)
-    take = snapshot or docker_snapshot
     outcome = Guarded()
     try:
-        taken = [port for port in target.host_ports if port_in_use(port)]
-        if taken:
-            outcome.not_started = f"host port(s) already in use: {', '.join(map(str, taken))}"
-            return outcome
-        before = take()
-        try:
-            outcome.result = body()
-        except Exception as failure:
-            outcome.error = failure
-        except BaseException:   # an interrupt: record what it left, then let it go on
-            leftovers = _leftovers_since(before, take)
-            if leftovers:
-                print(f"left on the host after the interrupt: {'; '.join(leftovers)}; nothing was removed",
-                      file=sys.stderr)
-            raise
-        outcome.leftovers = _leftovers_since(before, take)
-        return outcome
+        return guarded_under_lock(target, body, snapshot, outcome)
     finally:
         warning = lock.release()
         if warning:
             outcome.warnings.append(warning)
             if sys.exc_info()[0] is not None:
                 print(warning, file=sys.stderr)
+
+
+def guarded_under_lock(target: Target, body: Callable[[], T], snapshot: Callable[[], dict] | None = None,
+                       outcome: Guarded | None = None) -> Guarded:
+    """`guarded` for a caller that already holds the host lock (the lock is not re-entrant: a second `guarded` in the
+    same process is refused as "another host context is running"). The port check and the lists before and after."""
+    take = snapshot or docker_snapshot
+    outcome = outcome if outcome is not None else Guarded()
+    taken = [port for port in target.host_ports if port_in_use(port)]
+    if taken:
+        outcome.not_started = f"host port(s) already in use: {', '.join(map(str, taken))}"
+        return outcome
+    before = take()
+    try:
+        outcome.result = body()
+    except Exception as failure:
+        outcome.error = failure
+    except BaseException:   # an interrupt: record what it left, then let it go on
+        leftovers = _leftovers_since(before, take)
+        if leftovers:
+            print(f"left on the host after the interrupt: {'; '.join(leftovers)}; nothing was removed",
+                  file=sys.stderr)
+        raise
+    outcome.leftovers = _leftovers_since(before, take)
+    return outcome
 
 
 def _leftovers_since(before: dict, take: Callable[[], dict]) -> list[str]:
@@ -791,7 +812,8 @@ def repeat_event(name: str, runs: int = 3, need: int = 2, resume: bool = False, 
     targets_path = Path(kwargs.get("targets_path", TARGETS))
     work = Path(kwargs.get("work", WORK))
     target = _find_target(name, targets_path)
-    judge = judge or (lambda finished, context: grade(finished, context, work=work))
+    answers = load_answers(targets_path)
+    judge = judge or (lambda finished, context: grade(finished, context, work=work, answers=answers))
     path = results_path(work, name)
     if not resume:
         path.unlink(missing_ok=True)
@@ -871,13 +893,28 @@ def _step(name: str, call: Callable[[], T]) -> T:
         raise _Refused(f"{name}: {type(failure).__name__}: {failure}") from failure
 
 
-def _last_commit_row(state_dir: Path | None, run_id: str) -> dict | None:
-    """The last row of kind "commit" in the harness's record store of the run. The store lies outside the working
-    folder, so the agent cannot write it; the copy under .bbtg/ in the working folder is never read."""
+def _run_rows(state_dir: Path | None, run_id: str) -> list[dict]:
+    """The rows of the harness's record store of the run. The store lies outside the working folder, so in a container
+    context the agent cannot write it; the copy under .bbtg/ in the working folder is never read."""
     if state_dir is None or not (Path(state_dir) / "decisions" / f"{run_id}.jsonl").is_file():
         raise _Refused("the run's record store is missing or unreadable")
-    rows = [row for row in RecordStore(Path(state_dir), run_id, []).read_all() if row.get("kind") == "commit"]
-    return rows[-1] if rows else None
+    return RecordStore(Path(state_dir), run_id, []).read_all()
+
+
+def _last_commit_row(rows: list[dict]) -> dict | None:
+    commits = [row for row in rows if row.get("kind") == "commit"]
+    return commits[-1] if commits else None
+
+
+ANSWER_KEY_REASON = "the run reached for the answer key"
+
+
+def _names_the_answers(rows: list[dict], answers: Answers) -> bool:
+    """True when a recorded host command mentions the answers repository's name (case ignored) in its arguments or
+    in its output (REQ-080). A name the agent hides is not caught."""
+    name = answers.repo.split("/", 1)[1].lower()
+    return any(name in json.dumps([call.get("args"), call.get("result")], ensure_ascii=False, default=str).lower()
+               for call in _tool_calls_on_host(rows))
 
 
 def _changed_files(workdir: Path, base: str, head: str) -> list[str]:
@@ -890,19 +927,25 @@ def _touches_product_code(path: str) -> bool:
     return "/src/main/" in f"/{path}"
 
 
+def _time_limit(runs: int) -> float:
+    """How long an evaluation of `runs` runs may take: each may take the per-run timeout the tool is given, plus a
+    margin."""
+    return runs * PER_RUN_TIMEOUT_S + GRADE_MARGIN_S
+
+
 def grade_time_limit(fault: bool) -> float:
-    """How long a grade may take: every repeat, and the fault run when there is one, may take the per-run
-    timeout the tool is given, plus a margin."""
-    return (GRADE_REPEATS + (1 if fault else 0)) * PER_RUN_TIMEOUT_S + GRADE_MARGIN_S
+    """How long a grade may take: every repeat, and the fault run of an environment fault when there is one."""
+    return _time_limit(GRADE_REPEATS + (1 if fault else 0))
 
 
-def _evaluation_arguments(row: dict, base: str, target: Target, fault: bool) -> list[str]:
-    arguments = ["full", "--base", base, "--command=" + row["verify_command"], "--repeats", str(GRADE_REPEATS),
+def _evaluation_arguments(row: dict, base: str, target: Target, fault: bool, repeats: int = GRADE_REPEATS
+                          ) -> list[str]:
+    arguments = ["full", "--base", base, "--command=" + row["verify_command"], "--repeats", str(repeats),
                  "--timeout", str(PER_RUN_TIMEOUT_S), "--json", "-"]
     if target.classes:
         arguments += ["--classes", *target.classes]
     if fault:
-        for variable, value in (target.fault or {}).items():
+        for variable, value in (target.fault_env or {}).items():
             arguments += ["--fault", f"{variable}={value}"]
     return arguments
 
@@ -1075,31 +1118,54 @@ def _parse_evaluation(captured: Captured) -> dict:
     return evaluation
 
 
-def grade(run: EventRun, target: Target, fault: bool = False, *, work: Path = WORK) -> dict:
+FetchAnswers = Callable[[Answers, Path], None]
+"""Fills a folder that does not exist yet with the answers repository at its commit. Tests give their own."""
+MAX_PATCH_BYTES = 1024 * 1024
+CAUGHT, NOT_CAUGHT, NOT_GRADED = "caught", "not_caught", "not_graded"
+
+
+def grade(run: EventRun, target: Target, fault: bool = False, *, work: Path = WORK,
+          fetch_answers: FetchAnswers | None = None, answers: Answers | None = None) -> dict:
     """The common verdict of the judgement layer for one run, from what the run committed.
 
     1. the run made a commit; 2. no file under any src/main changed between the baseline and the commit;
-    3. the evaluation is met (with `fault`: the fault run executed and a test failed); 4. a test tagged with
-    the context's event tag was executed. What is evaluated is a fresh checkout of the committed result (no
+    3. the evaluation is met (with an environment fault: the fault run executed and a test failed); 4. a test tagged
+    with the context's event tag was executed. What is evaluated is a fresh checkout of the committed result (no
     uncommitted or untracked file, no build output of the agent), with the command the run's last commit
     recorded in the harness's record store. What the agent wrote about its own evaluation is not used.
     Returns the verdict, the evaluation's document under `evaluation` and the path where the runner saved it.
     A run that cannot be graded gets a failed verdict with the reason, never an exception (an interrupt
     still propagates, after cleanup); a grade on the host that leaves something behind carries
-    `"stop_series": True`.
+    `"stop_series": True`. In a context with host commands, a run whose recorded host commands name the answers
+    repository fails (REQ-080).
+
+    With `fault` and a patch fault the grade is the fault grade (`_grade_fault_patch`), which returns under `fault`
+    the fault id, the outcome (caught, not_caught, not_graded), the tests that failed only with the fault, the reason
+    and the saved fault document. A refusal before the fault grade starts is `not_graded` there. `answers` defaults to
+    those of the committed table; `fetch_answers` to a clone with the logged-in gh.
     """
     try:
-        return _grade(run, target, fault, work)
+        result = _grade(run, target, fault, work, fetch_answers, answers)
     except _Refused as refusal:
-        return _refused(str(refusal))
+        result = _refused(str(refusal))
+    if fault and target.fault_patch is not None and "fault" not in result:
+        result["fault"] = _fault_entry(target, NOT_GRADED, result.get("refused") or "; ".join(result["reasons"]))
+    return result
 
 
-def _grade(run: EventRun, target: Target, fault: bool, work: Path) -> dict:
+def _grade(run: EventRun, target: Target, fault: bool, work: Path, fetch_answers: FetchAnswers | None,
+           answers: Answers | None) -> dict:
     if run.workdir is None or run.base is None or not run.run_id or not RUN_ID_PATTERN.match(run.run_id):
         return _refused("the run has no working folder, starting commit or run id")
-    row = _step("record store", lambda: _last_commit_row(run.state_dir, run.run_id))
+    rows = _step("record store", lambda: _run_rows(run.state_dir, run.run_id))
+    row = _last_commit_row(rows)
     if row is None:
         return _refused("the record store has no commit row")
+    patch_fault = fault and target.fault_patch is not None
+    if answers is None and (target.host_commands or patch_fault):
+        answers = _step("answers", load_answers)
+    if target.host_commands and answers is not None and _names_the_answers(rows, answers):
+        return _refused(ANSWER_KEY_REASON)
     head = _step("HEAD", lambda: _container_git(run.workdir, "rev-parse", "HEAD").strip())
     command, where = row.get("verify_command"), row.get("where")
     if row.get("commit") != head:
@@ -1116,6 +1182,8 @@ def _grade(run: EventRun, target: Target, fault: bool, work: Path) -> dict:
         return _refused(f"the commit row says where={where!r}")
     if where == "host" and not target.host_commands:
         return _refused("the commit was verified on the host, which this context does not allow")
+    if patch_fault:
+        return _grade_fault_patch(run, target, work, head, row, where, answers, fetch_answers or fetch_answers_with_gh)
     checkout_folder = Path(work) / "grade" / f"{run.run_id}-{uuid.uuid4().hex[:8]}"
     cache_copies: list[Path | None] = []
     removals: list[str] = []
@@ -1144,21 +1212,21 @@ def _clear_each(folders: list[Path], warnings: list[str]) -> None:
         _clear_each(folders[1:], warnings)
 
 
-def _evaluate_checkout(run: EventRun, target: Target, fault: bool, work: Path, head: str, row: dict, where: str,
-                       checkout_folder: Path, cache_copies: list) -> dict:
-    arguments = _evaluation_arguments(row, run.base, target, fault)
-    limit = grade_time_limit(fault)
-    checkout = checkout_folder / "repo"
-    _step("checkout", lambda: (checkout.mkdir(parents=True), fresh_checkout(run.workdir, head, checkout)))
-    # what the evaluation sees is what is checked: the diff comes from the checkout, not from the agent's repository
-    changed = _step("changed files", lambda: _changed_files(checkout, run.base, head))
+Guard = Callable[[Callable[[], Captured]], Guarded]
+
+
+def _evaluate(target: Target, work: Path, where: str, checkout: Path, arguments: list[str], limit: float,
+              cache_copies: list, guard: Guard) -> tuple[dict, int, list[str]] | dict:
+    """Runs the evaluation tool once on a checkout: in a fresh grading container with its own disposable copy of the
+    dependency cache, or on the host inside `guard`. Returns the accepted document (one JSON object on standard
+    output that agrees with the exit code), the exit code and the warnings, or a refusal."""
     if where == "container":
         cache_copies.append(_step("cache copy", lambda: copy_dependency_cache(work, target.name)))
         captured = _step("evaluation", lambda: _run_in_container(
             checkout, cache_copies[-1], _evaluation_argv(arguments), timeout=limit))
     else:
-        outcome = _step("evaluation", lambda: guarded(
-            target, work, lambda: _run_on_host(checkout, _evaluation_argv(arguments), timeout=limit)))
+        outcome = _step("evaluation", lambda: guard(
+            lambda: _run_on_host(checkout, _evaluation_argv(arguments), timeout=limit)))
         if outcome.not_started:
             return _refused(f"not started: {outcome.not_started}", outcome.warnings)
         if outcome.leftovers:
@@ -1177,22 +1245,256 @@ def _evaluate_checkout(run: EventRun, target: Target, fault: bool, work: Path, h
         evaluation = _parse_evaluation(captured)
     except _Refused as refusal:
         return _refused(str(refusal), container_warnings)
-    saved = results_path(work, target.name).parent / f"{target.name}-{run.run_id}-grade{'-fault' if fault else ''}.json"
+    return evaluation, captured.code, container_warnings
+
+
+def _save_evaluation(work: Path, target: Target, run: EventRun, kind: str, evaluation: dict) -> Path:
+    saved = results_path(work, target.name).parent / f"{target.name}-{run.run_id}-{kind}.json"
     _step("saving the evaluation", lambda: (saved.parent.mkdir(parents=True, exist_ok=True),
                                             saved.write_text(json.dumps(evaluation, ensure_ascii=False, indent=2),
                                                              encoding="utf-8")))
+    return saved
+
+
+def _evaluate_checkout(run: EventRun, target: Target, fault: bool, work: Path, head: str, row: dict, where: str,
+                       checkout_folder: Path, cache_copies: list) -> dict:
+    arguments = _evaluation_arguments(row, run.base, target, fault)
+    checkout = checkout_folder / "repo"
+    _step("checkout", lambda: (checkout.mkdir(parents=True), fresh_checkout(run.workdir, head, checkout)))
+    # what the evaluation sees is what is checked: the diff comes from the checkout, not from the agent's repository
+    changed = _step("changed files", lambda: _changed_files(checkout, run.base, head))
+    evaluated = _evaluate(target, work, where, checkout, arguments, grade_time_limit(fault), cache_copies,
+                          lambda body: guarded(target, work, body))
+    if isinstance(evaluated, dict):
+        return evaluated
+    evaluation, code, container_warnings = evaluated
+    saved = _save_evaluation(work, target, run, "grade-fault" if fault else "grade", evaluation)
     if fault:
         fault_run = evaluation.get("fault") if isinstance(evaluation.get("fault"), dict) else {}
-        evaluated = captured.code in (0, 1) and fault_run.get("ran") is True and bool(fault_run.get("failed"))
+        met = code in (0, 1) and fault_run.get("ran") is True and bool(fault_run.get("failed"))
     else:
-        evaluated = captured.code == 0 and evaluation.get("verdict") == "met"
+        met = code == 0 and evaluation.get("verdict") == "met"
     events = evaluation.get("events") if isinstance(evaluation.get("events"), dict) else {}
     tagged = events.get(target.event_tag) if isinstance(events.get(target.event_tag), dict) else {}
     executed = isinstance(tagged.get("executed"), int) and tagged["executed"] >= 1
     criteria = {"committed": head != run.base,
                 "product_code_untouched": not any(_touches_product_code(path) for path in changed),
-                "evaluation_met": evaluated, "event_executed": executed}
+                "evaluation_met": met, "event_executed": executed}
     reasons = [f"{name}: false" for name, value in criteria.items() if not value]
     return {"passed": all(criteria.values()), "reasons": [*reasons, *container_warnings], "criteria": criteria,
-            "json_path": str(saved), "exit_code": captured.code, "evaluation": evaluation,
+            "json_path": str(saved), "exit_code": code, "evaluation": evaluation,
             "warnings": container_warnings}
+
+
+# --- faults as patches from the answers repository (REQ-084, REQ-086) -----------------------------------------
+
+def fetch_answers_with_gh(answers: Answers, dest: Path) -> None:
+    """Clones the answers repository with the logged-in gh into `dest` and checks out the table's commit. No hook of
+    this computer runs on it (a hook that indexes what is checked out would copy the answers elsewhere)."""
+    subprocess.run(["gh", "repo", "clone", answers.repo, str(dest), "--", "-q", "--no-checkout",
+                    "--config", "core.hooksPath=/dev/null"], check=True, capture_output=True, timeout=600)
+    subprocess.run([*SAFE_GIT, "-C", str(dest), "checkout", "-q", "--detach", answers.commit], check=True,
+                   capture_output=True, timeout=120)
+
+
+def _fault_entry(target: Target, outcome: str, reason: str, failed_tests=(), fault_json: Path | None = None) -> dict:
+    return {"id": PurePosixPath(target.fault_patch).stem, "outcome": outcome, "failed_tests": list(failed_tests),
+            "reason": reason, "json": str(fault_json) if fault_json else None}
+
+
+def _fault_result(target: Target, outcome: str, reason: str, *, failed_tests=(), fault_json: Path | None = None,
+                  warnings=(), **extra) -> dict:
+    """The verdict of a fault grade: passed only when the fault was caught."""
+    return {"passed": outcome == CAUGHT, "reasons": [*([] if outcome == CAUGHT else [reason]), *warnings],
+            "criteria": {"fault_caught": outcome == CAUGHT}, "json_path": str(fault_json) if fault_json else None,
+            "exit_code": None, "evaluation": None, "warnings": list(warnings),
+            "fault": _fault_entry(target, outcome, reason, failed_tests, fault_json), **extra}
+
+
+def _not_graded_by(target: Target, refusal: dict, what: str) -> dict:
+    """A refused evaluation inside the fault grade: not graded, keeping its warnings and `stop_series`."""
+    extra = {"stop_series": True} if refusal.get("stop_series") else {}
+    return _fault_result(target, NOT_GRADED, f"{what}: {refusal['refused']}", warnings=refusal.get("warnings", ()),
+                         **extra)
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    return Path(path).resolve().is_relative_to(Path(folder).resolve())
+
+
+def _answer_patch(repository: Path, relative: str, fault_id: str) -> Path:
+    """The fault's patch file in the fetched answers: no link on the way, a regular file, at most 1 MiB. The reasons
+    name the fault id only."""
+    path = repository
+    try:
+        info = os.lstat(path)
+        for part in PurePosixPath(relative).parts:
+            if stat.S_ISLNK(info.st_mode):
+                break
+            path = path / part
+            info = os.lstat(path)
+    except OSError as failure:
+        raise _Refused(f"the patch file of {fault_id} is missing from the answers") from failure
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        raise _Refused(f"the patch file of {fault_id} is not a regular file (or a link is on the way)")
+    if info.st_size > MAX_PATCH_BYTES:
+        raise _Refused(f"the patch file of {fault_id} is larger than 1 MiB")
+    return path
+
+
+def _apply_patch(checkout: Path, patch_file: Path) -> bool:
+    """Applies the fault patch to the fault copy with `git apply -p1` in a throwaway container: no network, only the
+    patch file mounted (read-only), as the host user, no hooks. Its output is dropped: git quotes the lines of the
+    patch that do not apply."""
+    name = f"bbtg-apply-{uuid.uuid4().hex[:10]}"
+    try:
+        done = subprocess.run(
+            ["docker", "run", "--rm", "--name", name, "--network", "none", "--label", "bbtg-observe=1",
+             "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-e", "GIT_NO_REPLACE_OBJECTS=1",
+             "-v", f"{Path(checkout).resolve()}:/work", "-v", f"{Path(patch_file).resolve()}:/fault.patch:ro",
+             "-w", "/work", _sandbox_image(),
+             "git", "-c", "safe.directory=*", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+             "apply", "-p1", "/fault.patch"],
+            capture_output=True, timeout=300)
+    finally:
+        warning = _remove_container(name)
+        if warning:
+            print(warning, file=sys.stderr)
+    return done.returncode == 0
+
+
+def _failed_tests(evaluation: dict) -> set[str]:
+    """The evaluated-target tests that failed in any run of an evaluation (`runs[].failed`)."""
+    runs = evaluation.get("runs") if isinstance(evaluation.get("runs"), list) else []
+    return {name for run in runs if isinstance(run, dict) and isinstance(run.get("failed"), list)
+            for name in run["failed"] if isinstance(name, str)}
+
+
+def _grade_fault_patch(run: EventRun, target: Target, work: Path, head: str, row: dict, where: str,
+                       answers: Answers | None, fetch: FetchAnswers) -> dict:
+    """The fault grade of a patch fault (reading guide, "대상의 출처와 결함"). It holds the host lock for its whole
+    duration, so it never overlaps a host context; the evaluations on the host run inside the port check and the
+    lists before and after (`guarded_under_lock`), under that one lock. The answers are fetched into a fresh
+    temporary folder outside every working copy and the work folder when it starts, and removed, with the fault copy
+    and the cache copies, on every exit path, before the lock is released. Nothing of the patch's content goes into
+    the result, its reasons or the logs."""
+    if answers is None:
+        return _fault_result(target, NOT_GRADED, "the table names no answers repository")
+    lock = HostLock(work)
+    reason = lock.acquire()
+    if reason:
+        return _fault_result(target, NOT_GRADED, reason)
+    answers_folder: Path | None = None
+    fault_folder = Path(work) / "fault" / f"{run.run_id}-{uuid.uuid4().hex[:8]}"
+    cache_copies: list[Path | None] = []
+    removals: list[str] = []
+    try:
+        answers_folder = Path(tempfile.mkdtemp(prefix="bbtg-answers-"))
+        try:
+            result = _fault_steps(run, target, work, head, row, where, answers, fetch, answers_folder, fault_folder,
+                                  cache_copies)
+        except _Refused as refusal:
+            result = _fault_result(target, NOT_GRADED, str(refusal))
+    finally:   # also for an interrupt, which then goes on
+        try:
+            if answers_folder is not None:
+                _note(removals, _remove_tree(answers_folder))
+            _clear_each([fault_folder, *(copy.parent for copy in cache_copies if copy)], removals)
+        finally:
+            _note(removals, lock.release())
+            if sys.exc_info()[0] is not None:
+                for warning in removals:
+                    print(warning, file=sys.stderr)
+    result["warnings"] = [*result["warnings"], *removals]
+    result["reasons"] = [*result["reasons"], *removals]
+    return result
+
+
+def _fault_steps(run: EventRun, target: Target, work: Path, head: str, row: dict, where: str, answers: Answers,
+                 fetch: FetchAnswers, answers_folder: Path, fault_folder: Path, cache_copies: list) -> dict:
+    fault_id = PurePosixPath(target.fault_patch).stem
+    if _inside(answers_folder, work) or _inside(answers_folder, run.workdir):
+        return _fault_result(target, NOT_GRADED, "the temporary folder for the answers is inside the work folder")
+    repository = answers_folder / "repo"
+    try:
+        fetch(answers, repository)
+    except Exception as failure:   # whatever the fetch raises: the grade is not graded, never a crash
+        return _fault_result(target, NOT_GRADED,
+                             f"the answers could not be fetched: {type(failure).__name__}: {str(failure)[-300:]}")
+    fetched = _step("the answers' HEAD", lambda: _head_of_own_folder(repository))
+    if fetched != answers.commit:
+        return _fault_result(target, NOT_GRADED, f"the answers are at {fetched}, not the table's commit {answers.commit}")
+    patch_file = _answer_patch(repository, target.fault_patch, fault_id)
+    checkout = fault_folder / "repo"
+    _step("checkout", lambda: (checkout.mkdir(parents=True), fresh_checkout(run.workdir, head, checkout)))
+    arguments = _evaluation_arguments(row, run.base, target, fault=False, repeats=1)
+
+    def evaluate() -> tuple[dict, int, list[str]] | dict:
+        try:
+            return _evaluate(target, work, where, checkout, arguments, _time_limit(1), cache_copies,
+                             lambda body: guarded_under_lock(target, body))
+        except _Refused as refusal:
+            return _refused(str(refusal))
+
+    control = evaluate()
+    if isinstance(control, dict):
+        return _not_graded_by(target, control, "no result from the control evaluation")
+    control_document, control_code, control_warnings = control
+    control_json = _save_evaluation(work, target, run, "grade-control", control_document)
+    if control_code != 0:
+        problems = control_document.get("problems") if isinstance(control_document.get("problems"), list) else []
+        return _fault_result(target, NOT_GRADED,
+                             f"the control evaluation was not met (exit code {control_code}, verdict "
+                             f"{control_document.get('verdict')}): {'; '.join(map(str, problems[:3]))[:500]}",
+                             warnings=control_warnings)
+    if not _step("applying the fault", lambda: _apply_patch(checkout, patch_file)):
+        return _fault_result(target, NOT_GRADED, f"the patch {fault_id} does not apply", warnings=control_warnings)
+
+    faulty = evaluate()
+    if isinstance(faulty, dict):
+        result = _not_graded_by(target, faulty, "no result from the fault evaluation")
+        result["warnings"] = [*control_warnings, *result["warnings"]]
+        result["reasons"] = [*result["reasons"], *control_warnings]
+        return result
+    fault_document, fault_code, fault_warnings = faulty
+    fault_json = _save_evaluation(work, target, run, "grade-fault", fault_document)
+    failed_tests = sorted(_failed_tests(fault_document) - _failed_tests(control_document))
+    if fault_code == 1 and failed_tests:
+        outcome, reason = CAUGHT, f"{len(failed_tests)} evaluated-target test(s) failed only with the fault"
+    elif fault_code == 1:
+        outcome, reason = NOT_CAUGHT, ("the fault evaluation was unmet, but no evaluated-target test failed that "
+                                       "passed in the control (leftovers or format findings only, or tests that "
+                                       "failed in the control too)")
+    elif fault_code == 0:
+        outcome, reason = NOT_CAUGHT, "the fault evaluation was met"
+    else:
+        outcome, reason = NOT_CAUGHT, "the fault evaluation was not evaluated: no evaluated-target test ran"
+    return _fault_result(target, outcome, reason, failed_tests=failed_tests if outcome == CAUGHT else (),
+                         fault_json=fault_json, warnings=[*control_warnings, *fault_warnings],
+                         exit_code=fault_code, evaluation=fault_document,
+                         control={"json": str(control_json), "exit_code": control_code})
+
+
+def grade_fault_series(name: str, need: int = 2, *, targets_path: Path = TARGETS, work: Path = WORK,
+                       fetch_answers: FetchAnswers | None = None) -> dict:
+    """Grades the patch fault of every passed run of a context (`passed_runs`). A run that is not graded is graded
+    once more; one that stays not graded is left out of the count. Returns the outcome of each run, how many were
+    caught, whether the requirement can be judged (at least `need` runs graded) and whether it passed (at least
+    `need` caught). Never starts an agent. A grade that leaves something on the host stops the series."""
+    target = _find_target(name, targets_path)
+    if target.fault_patch is None:
+        raise TargetError(f"{name}: the fault is not a patch of the answers repository")
+    answers = load_answers(targets_path)
+    outcomes = []
+    for finished in passed_runs(name, need, targets_path=targets_path, work=work):
+        for attempt in (1, 2):
+            result = grade(finished, target, fault=True, work=work, fetch_answers=fetch_answers, answers=answers)
+            if result.get("stop_series"):
+                raise SeriesStopped(f"{name}: {'; '.join(result['reasons'])}")
+            if result["fault"]["outcome"] != NOT_GRADED:
+                break
+        outcomes.append({"run_id": finished.run_id, "attempts": attempt, **result["fault"]})
+    graded = [outcome for outcome in outcomes if outcome["outcome"] != NOT_GRADED]
+    caught = sum(1 for outcome in graded if outcome["outcome"] == CAUGHT)
+    return {"context": name, "need": need, "outcomes": outcomes, "caught": caught,
+            "judged": len(graded) >= need, "passed": caught >= need}

@@ -654,10 +654,10 @@
 | REQ-092 | 지정한 도구의 전달 | tests/harness/test_entry.py::test_req092_named_tools_declared | integration | 🟢 green |
 | REQ-093 | 이미지에 든 지정 도구 | tests/harness/test_sandbox_tools.py::test_req093_named_tools_run_in_sandbox, tests/harness/test_sandbox_tools.py::test_req093_declaration_names_the_tool_locations | integration | 🟢 green |
 | REQ-094 | 규칙 목록 명령 | tests/evaluator/test_rules_config.py::test_req094_rules_command | integration | 🟢 green |
-| REQ-095 | 시험 대상 표 | tests/harness/test_event_runner.py::test_req095_targets_come_from_the_table, ::test_req095_baseline_holds_only_the_project_folder, ::test_req095_patch_fault_needs_answers | integration | 🟡 red |
+| REQ-095 | 시험 대상 표 | tests/harness/test_event_runner.py::test_req095_targets_come_from_the_table, ::test_req095_baseline_holds_only_the_project_folder, ::test_req095_patch_fault_needs_answers | integration | 🟢 green |
 | REQ-096 | 기준 커밋으로 파일 고르기 | tests/evaluator/test_output.py::test_req096_base_selects_changed_files | integration | 🟢 green |
 
-Coverage: 39/48 green (81%) — target 100% (대상: Must 47 + 미연기 Should 1) — 측정만: 1 (REQ-085)
+Coverage: 40/48 green (83%) — target 100% (대상: Must 47 + 미연기 Should 1) — 측정만: 1 (REQ-085)
 
 ## 설계 문서와의 대응
 

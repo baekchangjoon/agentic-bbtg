@@ -1,1 +1,1 @@
-spring-batch-samples의 graceful shutdown 예제(org.springframework.batch.samples.shutdown)에서, 잡이 vets_in의 행을 이름을 대문자로 바꿔 vets_out에 옮기는지 검증하는 테스트를 만들어 달라.
+spring-batch-samples의 풋볼 예제(launch/football.xml의 footballJob)가 선수 파일과 경기 파일을 읽어 PLAYERS, GAMES 테이블에 적재하고 선수·연도별 요약을 PLAYER_SUMMARY에 만드는 동작이 명세대로인지 검증하는 테스트를 만들어 달라. 잡은 CommandLineJobRunner로 한 번 실행되고 끝나는 프로그램이고, 테스트는 대상 프로세스 밖에서 DB의 결과를 확인해야 한다.

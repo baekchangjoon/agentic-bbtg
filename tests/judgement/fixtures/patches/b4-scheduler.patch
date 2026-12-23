@@ -78,11 +78,11 @@ index 0000000..34e3787
 +    }
 +}
 diff --git a/batch-settlement/src/main/resources/application.yml b/batch-settlement/src/main/resources/application.yml
-index e747da5..8665e48 100644
+index ae956b5..81f1cf0 100644
 --- a/batch-settlement/src/main/resources/application.yml
 +++ b/batch-settlement/src/main/resources/application.yml
-@@ -19,6 +19,11 @@ samples:
-   faults: ${SAMPLES_FAULTS:}
+@@ -18,6 +18,11 @@ spring:
+ samples:
    batch:
      output-dir: ${SETTLEMENT_OUTPUT_DIR:/data/out}
 +    schedule:

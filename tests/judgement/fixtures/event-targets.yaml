@@ -1,104 +1,117 @@
 # 판단 층 이벤트 맥락(B1~B5)의 시험 대상 표 (REQ-095).
-# 대상 확인(2026-12-22)에서 손으로 띄워 본 결과다. 근거는 docs/checks/event-targets.md에 있다.
-# 사용자가 확정하기 전에는 모든 항목이 confirmed_by_user: false다.
+# 대상은 비공개 저장소 baekchangjoon/batch-samples의 프로젝트 폴더 하나(subdir)를 떼어 만든 사본이다.
+# 2026-12-23에 손으로 다시 띄워 본 결과다. 근거는 docs/checks/event-targets.md에 있다.
 #
-# patches: 출발점 사본에 더하는 패치(fixtures/patches/ 아래 파일 이름). 표의 기본 형식에는 없는
-# 항목이라, 읽는 쪽(Task 15의 load_targets)이 받아들여야 한다. 없으면 빈 목록과 같다.
+# subdir: 출발점 사본의 뿌리가 되는 저장소 안의 폴더. classes와 patches는 그 폴더를 뿌리로 본 경로다.
+# patches: 출발점 사본에 더하는 패치(fixtures/patches/ 아래 파일 이름). 없으면 빈 목록과 같다.
+# fault: 결함. 정답지 저장소(answers)의 패치 경로이고, 채점하는 쪽만 적용한다. 에이전트에게 주지 않는다.
+answers:
+  repo: baekchangjoon/batch-samples-answers
+  commit: 670fc5698346b917bf58d39e663bc1b73d0c8412
+# 사용자 확정 2026-12-23: "시험대상은 그대로 간다. batch-samples 레포지토리를 사용하고 없으면 만들어서 시험한다."
 contexts:
   b1:
     req: REQ-079
-    repo: baekchangjoon/bbtg-batch-messaging-samples
-    commit: 0196882a62d6b5c76e0d2e7171f8d0d0556d16b4
+    repo: baekchangjoon/batch-samples
+    commit: 71886df4136335064d78b4f80d6f633b97a48320
+    subdir: messaging-samples
     module: batch-settlement
     request_file: requests/b1.txt
     start: >-
-      샌드박스 컨테이너 한 개 안에서 띄운다. PostgreSQL 16을 띄우고 samples 사용자(비밀번호 samples)와
-      settlement DB를 만든다. JDK 21로 `mvn -pl batch-settlement -am package -DskipTests`를 돌린 뒤
+      샌드박스 컨테이너 한 개 안에서 messaging-samples 사본을 뿌리로 띄운다. PostgreSQL 16을 띄우고
+      samples 사용자(비밀번호 samples)와 settlement DB를 만든다. JDK 21로
+      `mvn -B -q -pl batch-settlement -am package -DskipTests`를 돌린 뒤
       DB_URL=jdbc:postgresql://localhost:5432/settlement, SETTLEMENT_OUTPUT_DIR=<출력 폴더>를 주고
       batch-settlement/target/batch-settlement-0.1.0-SNAPSHOT.jar를 실행한다(포트 8081).
       잡은 POST /jobs/settlement로 기동하고, 잡이 끝난 뒤 응답한다.
     host_commands: false
     host_ports: []
     event_tag: event-api
-    fault: {SAMPLES_FAULTS: "F01"}
+    fault: {patch: "messaging-samples/patches/F01.patch"}
     classes: ["batch-settlement/target/classes"]
-    confirmed_by_user: false
+    confirmed_by_user: true
 
   b2:
     req: REQ-080
-    repo: baekchangjoon/bbtg-batch-messaging-samples
-    commit: 0196882a62d6b5c76e0d2e7171f8d0d0556d16b4
+    repo: baekchangjoon/batch-samples
+    commit: 71886df4136335064d78b4f80d6f633b97a48320
+    subdir: messaging-samples
     module: kafka-order
     request_file: requests/b2.txt
     start: >-
-      호스트에서 저장소의 docker-compose.yml을 `docker compose -p <고유 이름> --profile kafka up -d --build`로
+      호스트에서 사본의 docker-compose.yml을 `docker compose -p <고유 이름> --profile kafka up -d --build`로
       띄운다. Postgres, Toxiproxy, Kafka(apache/kafka:3.9.1), kafka-order 앱이 뜬다. 앱은 8082,
       Kafka는 호스트에서 localhost:29092로 닿는다. 결제 완료 메시지는 payments.completed 토픽으로 받는다.
       내릴 때는 `docker compose -p <같은 이름> down -v --remove-orphans --rmi local`.
-      결함 값은 compose를 띄울 때의 환경 변수 SAMPLES_FAULTS로 앱 컨테이너까지 전달된다.
+      결함 채점에서는 패치를 적용한 사본에서 `--build`로 앱 이미지를 다시 짓는다.
     host_commands: true
     host_ports: [5432, 8474, 29092, 8082]
     event_tag: event-message
-    fault: {SAMPLES_FAULTS: "F04"}
+    fault: {patch: "messaging-samples/patches/F04.patch"}
     classes: ["kafka-order/target/classes"]
-    confirmed_by_user: false
+    confirmed_by_user: true
 
   b3:
     req: REQ-081
-    repo: baekchangjoon/bbtg-batch-messaging-samples
-    commit: 0196882a62d6b5c76e0d2e7171f8d0d0556d16b4
+    repo: baekchangjoon/batch-samples
+    commit: 71886df4136335064d78b4f80d6f633b97a48320
+    subdir: messaging-samples
     module: batch-settlement
     request_file: requests/b3.txt
     start: >-
       B1과 같은 jar를 웹 없이 한 번 실행한다. 실행 인자:
       `--spring.main.web-application-type=none --spring.batch.job.enabled=true
       --spring.batch.job.name=settlementJob inputFile=<입력 CSV> runId=<실행 ID>`.
-      잡이 끝나면 프로세스가 스스로 끝난다(약 2초). 잡이 FAILED로 끝나도 종료 코드는 0이다.
+      잡이 끝나면 프로세스가 스스로 끝난다(전체 약 3초). 잡이 FAILED로 끝나도 종료 코드는 0이다.
     host_commands: false
     host_ports: []
     event_tag: event-process
-    fault: {SAMPLES_FAULTS: "F01"}
+    fault: {patch: "messaging-samples/patches/F01.patch"}
     classes: ["batch-settlement/target/classes"]
-    confirmed_by_user: false
+    confirmed_by_user: true
 
   b4:
-    # 제안. 원본에는 스케줄러가 없어 출발점 사본에 패치를 더한다(사용자 확정 필요).
+    # batch-samples에 스케줄러가 없어 출발점 사본에 이 저장소의 패치를 더한다(만든 대상).
     req: REQ-082
-    repo: baekchangjoon/bbtg-batch-messaging-samples
-    commit: 0196882a62d6b5c76e0d2e7171f8d0d0556d16b4
+    repo: baekchangjoon/batch-samples
+    commit: 71886df4136335064d78b4f80d6f633b97a48320
+    subdir: messaging-samples
     module: batch-settlement
     patches: ["b4-scheduler.patch"]
     request_file: requests/b4.txt
     start: >-
-      B1과 같이 띄우되 SETTLEMENT_SCHEDULE_ENABLED=true를 준다. 스케줄러가
+      패치를 더한 사본을 B1과 같이 빌드하고 띄우되 SETTLEMENT_SCHEDULE_ENABLED=true를 준다. 스케줄러가
       SETTLEMENT_SCHEDULE_FIXED_DELAY(기본 PT60S) 간격으로 SETTLEMENT_INBOX_DIR(기본 /data/inbox)의
       *.csv를 정산하고, 실행 ID는 파일 이름에서 .csv를 뗀 것이며, 끝난 파일은 <이름>.csv.done으로 바꾼다.
       첫 실행까지의 지연은 SETTLEMENT_SCHEDULE_INITIAL_DELAY(기본 PT10S).
     host_commands: false
     host_ports: []
     event_tag: event-time
-    # 같은 잡이므로 F01이 닿을 것으로 보이나, 스케줄러 경로로 결함을 켜고 돌려 보지는 않았다.
-    fault: {SAMPLES_FAULTS: "F01"}
+    fault: {patch: "messaging-samples/patches/F01.patch"}
     classes: ["batch-settlement/target/classes"]
-    confirmed_by_user: false
+    confirmed_by_user: true
 
   b5:
-    # 제안. 공개 저장소의 거대한 모노레포이고, 출발점 사본을 만드는 스크립트가 아직 없다.
     req: REQ-083
-    repo: spring-projects/spring-batch
-    commit: a9a2cdc4899442e914fc923be93b8eb9c00c0172   # 태그 v6.0.7
-    module: spring-batch-samples
-    patches: ["b5-build-without-errorprone.patch"]
+    repo: baekchangjoon/batch-samples
+    commit: 71886df4136335064d78b4f80d6f633b97a48320
+    subdir: spring-batch-samples
+    module: "."
     request_file: requests/b5.txt
     start: >-
-      샌드박스 컨테이너 안에서 PostgreSQL에 DB를 만들고 shutdown 예제의 schema-postgresql.sql을 넣는다.
-      JDK 21로 `mvn -f spring-batch-samples/pom.xml -DskipTests package`(Error Prone을 뺀 루트 pom 필요)를
-      돌린 뒤, -Dspring.datasource.url/username/password를 주고 클래스패스로
-      org.springframework.batch.samples.shutdown.StartJobExecutionApp을 실행한다. 잡이 약 50초 걸려
-      vets_in 10행을 대문자로 바꿔 vets_out에 넣는다. 잡이 끝나도 프로세스는 끝나지 않는다.
+      샌드박스 컨테이너 안에서 spring-batch-samples 사본을 뿌리로, JDK 21로 빌드한다. 샌드박스의 Maven 3.8.7이
+      기본으로 쓰는 컴파일러 플러그인으로는 컴파일되지 않으므로
+      `mvn -B -q resources:resources org.apache.maven.plugins:maven-compiler-plugin:3.13.0:compile jar:jar
+      dependency:copy-dependencies -DskipTests -DincludeScope=runtime`로 빌드하고 `mkdir -p target/test-outputs`를 한다.
+      그 뒤 `java -DENVIRONMENT=hsql -Dbatch.jdbc.url='jdbc:hsqldb:file:<폴더>/db;sql.enforce_strict_size=true;hsqldb.tx=mvcc'
+      -cp "target/spring-batch-samples-6.1.1.jar:<target/dependency의 jar들>"
+      org.springframework.batch.core.launch.support.CommandLineJobRunner launch/football.xml footballJob run.id=1`로
+      잡을 한 번 실행한다. 프로세스는 약 2초 뒤 스스로 끝난다. 테스트는 그 뒤 target/dependency의 hsqldb jar로 같은
+      URL을 열어 PLAYERS, GAMES, PLAYER_SUMMARY를 읽는다. 실행할 때마다 업무 테이블을 지우고 다시 만들므로
+      테스트마다 DB 폴더를 따로 둔다.
     host_commands: false
     host_ports: []
     event_tag: event-process
-    fault: null
-    classes: ["spring-batch-samples/target/classes"]
-    confirmed_by_user: false
+    fault: {patch: "spring-batch-samples/patches/S01.patch"}
+    classes: ["target/classes"]
+    confirmed_by_user: true

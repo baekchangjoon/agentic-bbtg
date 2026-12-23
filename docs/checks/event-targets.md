@@ -1,10 +1,12 @@
 # 이벤트 맥락의 시험 대상 확인 (2026-12-22)
 
-판단 층의 이벤트 맥락(B1~B5, REQ-079~REQ-083)을 돌리기 전에, 모델 비용 없이 각 대상을 이 컴퓨터(arm64 macOS, Docker 29)에서 손으로 띄워 보았다. 결과는 시험 대상 표 `tests/judgement/fixtures/event-targets.yaml`에 적었다. 이 기록에는 결함 값과 그 효과가 들어 있으므로 에이전트에게 주지 않는다.
+판단 층의 이벤트 맥락(B1~B5, REQ-079~REQ-083)을 돌리기 전에, 모델 비용 없이 각 대상을 이 컴퓨터(arm64 macOS, Docker 29)에서 손으로 띄워 보았다. 결과는 시험 대상 표 `tests/judgement/fixtures/event-targets.yaml`에 적었다.
 
-모든 항목은 아직 사용자가 확정하지 않았다(`confirmed_by_user: false`).
+이 기록에는 결함의 id만 적고, 결함이 무엇을 바꾸는지는 적지 않는다. 호스트 명령을 쓰는 맥락(REQ-080)의 에이전트는 이 저장소를 읽을 수 있기 때문이다(요구사항명세의 "알려진 공백").
 
-## 요약
+**요약부터 11절까지(2026-12-22)는 이전 출처**(`baekchangjoon/bbtg-batch-messaging-samples`, `spring-projects/spring-batch`)와 그 결함 스위치(`SAMPLES_FAULTS`)를 다룬다. 지금의 대상은 `baekchangjoon/batch-samples`이고, 결함은 정답지 저장소의 패치다. 그 재확인은 12절에 있다. 표의 다섯 항목은 2026-12-23에 사용자 결정으로 확정했다(`confirmed_by_user: true`).
+
+## 요약 (2026-12-22, 이전 출처)
 
 | 맥락 | 대상 | 띄워 봄 | 이벤트 하나에 대한 DB 변화 | 결함 값이 닿음 |
 |---|---|---|---|---|
@@ -52,15 +54,7 @@ curl -XPOST localhost:8081/jobs/settlement -H 'Content-Type: application/json' \
 
 ## 3. 결함 값이 닿는지 (B1)
 
-같은 입력으로 `SAMPLES_FAULTS`만 바꿔 앱을 다시 띄우고 잡을 불렀다.
-
-| 값 | 응답 | `settlement_line` 행 |
-|---|---|---|
-| 없음 | COMPLETED, write 8, skip 2, filter 2 | 8행 |
-| `F01` | COMPLETED, write 6, skip 2, filter 4 | 6행 (T0005, T0010이 빠짐). 요약 파일에서 M003이 없어짐 |
-| `F02` | FAILED, read 10, write 4, skip 0 | 4행 |
-
-표에는 `F01`을 적었다. 잡은 COMPLETED로 끝나지만 DB의 행이 빠지므로, 응답 상태만 보는 테스트로는 잡히지 않고 DB 내용을 보는 테스트만 잡는다. `F02`(잡 실패)나 `F01,F02`로 바꿀지는 사용자가 정한다.
+같은 입력으로 `SAMPLES_FAULTS`만 바꿔 앱을 다시 띄우고 잡을 불렀다. `F01`, `F02` 모두 결함이 없을 때와 결과가 달랐다. 표에는 `F01`을 적었다.
 
 ## 4. B3: jar를 한 번 실행 (`batch-settlement`)
 
@@ -75,7 +69,7 @@ DB_URL=jdbc:postgresql://localhost:5432/settlement SETTLEMENT_OUTPUT_DIR=/tmp/b1
 
 - 2.2초 만에 스스로 끝났고 종료 코드는 0이었다. 로그: `Job: [SimpleJob: [name=settlementJob]] completed ... status: [COMPLETED]`.
 - 조회: `run_id = 'r-proc'` 8행, 요약 파일 `settlement-r-proc.csv`가 생겼다.
-- 결함: `F01`로 6행, `F02`로 4행(로그 `status: [FAILED]`). **둘 다 종료 코드는 0이었다.** 이 앱은 잡의 결과를 종료 코드로 돌려주지 않는다. 테스트가 종료 코드로 성공을 판정하면 결함을 놓친다.
+- 결함: `F01`, `F02` 모두 결함이 없을 때와 결과가 달랐다. 이 앱은 잡의 결과를 종료 코드로 돌려주지 않는다(잡이 FAILED로 끝나도 종료 코드는 0이다).
 
 ## 5. B2: compose의 메시지 수신 (`kafka-order`)
 
@@ -94,7 +88,7 @@ echo '{"eventId":"ev-1","orderId":"<주문 ID>","amount":2000}' | \
 - 주문 생성 응답: `{"orderId":"ac557fe1-…","status":"CREATED","total":2000.00}`.
 - 메시지 하나를 보낸 뒤: `GET /orders/<ID>` → `"status":"PAID","paymentCount":1`. DB 조회 `select o.status, (select count(*) from payment p where p.order_id=o.order_id) from orders o where order_id='<ID>'` → `PAID | 1`.
 - 같은 `eventId`를 `localhost:29092`(호스트 쪽 광고 주소)로 한 번 더 보냄: `paymentCount` 1 그대로.
-- 결함: `SAMPLES_FAULTS=F04 docker compose -p bbtg-check-t1b2 --profile kafka up -d`로 앱 컨테이너만 다시 만들었다. 컨테이너 안의 환경 변수가 `SAMPLES_FAULTS=F04`였다. 새 주문에 같은 `eventId`를 두 번 보내자 `paymentCount: 2`. **결함 값이 compose의 대상까지 닿는다** → REQ-086을 미루지 않아도 되는 근거다.
+- 결함: `SAMPLES_FAULTS=F04 docker compose -p bbtg-check-t1b2 --profile kafka up -d`로 앱 컨테이너만 다시 만들었다. 컨테이너 안의 환경 변수가 `SAMPLES_FAULTS=F04`였고, 결과가 결함이 없을 때와 달랐다. **결함 값이 compose의 대상까지 닿는다** → REQ-086을 미루지 않아도 되는 근거다.
 - 내림: `docker compose -p bbtg-check-t1b2 --profile kafka down -v --remove-orphans --rmi local`. 그 뒤 이 프로젝트 라벨(`com.docker.compose.project=bbtg-check-t1b2`)의 컨테이너 0, 네트워크 0, 볼륨 0, 이미지 0을 확인했다. `--rmi local`은 compose가 지은 앱 이미지(`bbtg-check-t1b2-kafka-order`)를 지운다.
 - 저장소 README의 "compose로 띄워 보지 못했다"는 kafka 프로필에 대해서는 이제 사실이 아니다. 다른 프로필(rabbit, ibmmq, artemis)은 띄워 보지 않았다.
 - compose 파일의 호스트 포트는 고정이다. 다른 작업이 5432를 쓰고 있으면 이 맥락은 뜨지 않는다(REQ-088의 포트 확인이 막는 경우).
@@ -153,13 +147,13 @@ docker run -d --rm --label bbtg-check=t1-mb -p 127.0.0.1:22525:2525 -p 127.0.0.1
 - 메시지의 끝을 스크립트로 판정하는 기능(`endOfRequestResolver`)은 서버를 `--allowInjection`으로 띄워야 한다(`/config`의 `allowInjection: false`). 돌려 보지 않았다.
 - 시험 대상에 TCP 통신이 없으므로 **대상 없음, 도구만 확인**이다.
 
-## 8. 빈 두 칸의 후보
+## 8. 빈 두 칸의 후보 (이전 출처. 지금의 B4와 B5는 12절)
 
 ### B4 시간 이벤트
 
 원본에는 스케줄러가 없다. 설계 5절의 첫 후보(출발점 사본에 설정으로 주기를 받는 스케줄러를 더하는 패치)를 만들어 돌렸다.
 
-- 패치: `tests/judgement/fixtures/patches/b4-scheduler.patch`. `SettlementScheduler` 클래스 하나(73줄)와 `application.yml` 다섯 줄을 더한다. 설정 `samples.batch.schedule.enabled`(환경 변수 `SETTLEMENT_SCHEDULE_ENABLED`, 기본 false)가 true일 때만 켜진다. 주기 `SETTLEMENT_SCHEDULE_FIXED_DELAY`(기본 PT60S), 첫 지연 `SETTLEMENT_SCHEDULE_INITIAL_DELAY`(기본 PT10S), 입력 폴더 `SETTLEMENT_INBOX_DIR`(기본 /data/inbox). 폴더의 `*.csv`마다 잡을 돌리고 실행 ID는 파일 이름에서 `.csv`를 뗀 것, 끝난 파일은 `.csv.done`으로 바꾼다.
+- 패치: `tests/judgement/fixtures/patches/b4-scheduler.patch`(이 절의 판. 12절에서 새 출처에 맞춰 다시 맞췄다). `SettlementScheduler` 클래스 하나(73줄)와 `application.yml` 다섯 줄을 더한다. 설정 `samples.batch.schedule.enabled`(환경 변수 `SETTLEMENT_SCHEDULE_ENABLED`, 기본 false)가 true일 때만 켜진다. 주기 `SETTLEMENT_SCHEDULE_FIXED_DELAY`(기본 PT60S), 첫 지연 `SETTLEMENT_SCHEDULE_INITIAL_DELAY`(기본 PT10S), 입력 폴더 `SETTLEMENT_INBOX_DIR`(기본 /data/inbox). 폴더의 `*.csv`마다 잡을 돌리고 실행 ID는 파일 이름에서 `.csv`를 뗀 것, 끝난 파일은 `.csv.done`으로 바꾼다.
 - `build_event_baseline.sh <dest> 0196882a… b4-scheduler.patch`로 만든 사본이 손으로 만든 사본과 같은 것을 `diff -r`로 확인했다.
 - 빌드됐고, 주기 2초로 띄워 `sched-r1.csv`를 넣자 6초 안에 로그 `scheduled settlement sched-r1 finished with COMPLETED`, `run_id='sched-r1'` 8행, 파일이 `sched-r1.csv.done`으로 바뀌었다.
 - 설정을 주지 않고 띄우면 13초 동안 파일이 그대로 남았다(스케줄러 꺼짐).
@@ -172,7 +166,7 @@ docker run -d --rm --label bbtg-check=t1-mb -p 127.0.0.1:22525:2525 -p 127.0.0.1
 
 - `spring-batch-samples`의 대부분은 테스트(`*FunctionalTests`)로 돌리고 내장 HSQLDB를 쓴다. 테스트 밖에서 DB를 볼 수 없어 블랙박스 대상으로 맞지 않는다.
 - `main`이 있고 밖의 DB를 쓰는 것은 shutdown 예제(`org.springframework.batch.samples.shutdown.StartJobExecutionApp`)다. `AnnotationConfigApplicationContext`로 뜨고 모듈 pom에 Spring Boot 의존성이 없다. PostgreSQL의 `vets_in` 10행을 이름을 대문자로 바꿔 `vets_out`에 넣는다. 이 예제의 테스트는 저장소에 없다(다른 예제의 테스트 파일은 46개 있다).
-- 빌드: 루트 pom이 Error Prone을 켜는데 JDK 21에서는 `-XDaddTypeAnnotationsToSymbol=true is required by Error Prone on JDK 21`로 실패했다. Error Prone 줄을 뺀 패치(`tests/judgement/fixtures/patches/b5-build-without-errorprone.patch`)로 빌드됐다. 루트의 `.mvn/jvm.config`도 필요했다(없으면 "unknown compilation problem").
+- 빌드: 루트 pom이 Error Prone을 켜는데 JDK 21에서는 `-XDaddTypeAnnotationsToSymbol=true is required by Error Prone on JDK 21`로 실패했다. Error Prone 줄을 뺀 패치(`b5-build-without-errorprone.patch`, 2026-12-23에 B5를 바꾸며 지웠다)로 빌드됐다. 루트의 `.mvn/jvm.config`도 필요했다(없으면 "unknown compilation problem").
 - 실행: 샌드박스 컨테이너의 PostgreSQL에 DB를 만들고 예제의 `schema-postgresql.sql`을 넣은 뒤, `-Dspring.datasource.url=jdbc:postgresql://localhost:5432/sbshutdown -Dspring.datasource.username=samples -Dspring.datasource.password=samples`로 실행했다. 약 54초 뒤 `batch_job_execution.status = COMPLETED`, `vets_out` 10행(예: `1 | GEORGE | FRANKLIN`).
 - 한계: 잡이 끝나도 프로세스가 끝나지 않는다(README에도 적혀 있다). 처리 한 건마다 5초를 쉬는 것이 코드에 박혀 있어 한 번에 약 50초 걸린다. 입력 범위(minId 1, maxId 10)도 코드에 박혀 있다. 결함 스위치가 없어 REQ-084 같은 결함 채점은 할 수 없다. 출발점 사본은 거대한 모노레포를 받아야 하고, 지금의 `build_event_baseline.sh`는 이 저장소를 다루지 않는다.
 - 제안: B5를 이 예제로 둘지, 사용자가 만들고 있는 `batch-samples`가 준비될 때까지 미룰지 사용자가 정한다. 둔다면 기대 태그는 `event-process`다.
@@ -198,3 +192,91 @@ docker run -d --rm --label bbtg-check=t1-mb -p 127.0.0.1:22525:2525 -p 127.0.0.1
 3. B1, B3, B4의 결함 값으로 `F01`이 맞는지.
 4. B4를 스케줄러 패치로 둘지.
 5. B5를 spring-batch의 shutdown 예제로 둘지, 미룰지.
+
+## 12. 2026-12-23: batch-samples로 옮긴 뒤의 재확인
+
+사용자 결정(2026-12-23): "시험대상은 그대로 간다. batch-samples 레포지토리를 사용하고 없으면 만들어서 시험한다." 다섯 맥락을 비공개 저장소 `baekchangjoon/batch-samples`(커밋 `71886df4136335064d78b4f80d6f633b97a48320`)의 프로젝트 폴더에서 가져와 다시 띄워 보았다. 결함은 정답지 저장소 `baekchangjoon/batch-samples-answers`(커밋 `670fc5698346b917bf58d39e663bc1b73d0c8412`)의 패치이고, `git apply -p1`로 프로젝트 폴더의 뿌리에 적용한다. 정답지의 내용은 이 저장소에 옮기지 않았다.
+
+B5의 고른 값(풋볼 잡, 결함 `S01`)과 B4의 다시 맞춘 패치는 사용자의 2026-12-23 결정 안에서 작성자가 골랐고, 그날 사용자에게 알렸다.
+
+샌드박스: `bbtg-sandbox:batch` 컨테이너 한 개(JDK 21, Maven 3.8.7, PostgreSQL 16.16, 컨테이너 안에 Docker 없음). `/root/.m2`에는 미리 채운 의존성 캐시를 붙였다(지금 이름 `tests/judgement/work/cache/deps/event/`, git이 무시하는 폴더). B2만 호스트에서 compose로 띄웠다.
+
+| 맥락 | 프로젝트 폴더 | 띄워 봄 | 결함 없는 실행의 DB 변화 | 결함 |
+|---|---|---|---|---|
+| B1 | `messaging-samples` (`batch-settlement`, API) | 했다 (샌드박스) | 확인했다 | `F01`: 결과가 달라짐을 확인 |
+| B2 | `messaging-samples` (`kafka-order`, 호스트 compose) | 했다 (호스트) | 확인했다 | `F04`: 결과가 달라짐을 확인 |
+| B3 | `messaging-samples` (`batch-settlement`, 한 번 실행) | 했다 (샌드박스) | 확인했다 | `F01`: 결과가 달라짐을 확인 |
+| B4 | `messaging-samples` + 이 저장소의 스케줄러 패치 | 했다 (샌드박스) | 확인했다 | `F01`: 결과가 달라짐을 확인 |
+| B5 | `spring-batch-samples` (풋볼 잡, Spring Boot 아님) | 했다 (샌드박스) | 확인했다 | `S01`: 결과가 달라짐을 확인 |
+
+### 12.1 `messaging-samples`와 이전 출처의 차이
+
+이전 출처(`bbtg-batch-messaging-samples` `0196882`)와 `diff -r`로 견주었다(`src/test`, `.git`, `target` 제외).
+
+- 결함 스위치가 빠졌다: `FaultSwitch` 클래스와 그 빈, 각 모듈의 결함 분기, `application.yml`의 `samples.faults` 설정과 `seeded` 프로필, `docker-compose.yml`에서 `SAMPLES_FAULTS`를 앱 컨테이너에 넘기던 줄과 그 설명 두 줄, README의 결함 설명. 그래서 결함은 정답지의 패치로만 넣을 수 있다. 표의 `fault`는 패치 경로다.
+- `rabbit-notify`에 대량 알림(`POST /notifications/bulk`, 큐 `notify.bulk.q`)이 더해졌고, `contracts/rabbit-notify.md`에 그 절이 있다. 이번 맥락은 이 모듈을 쓰지 않는다.
+- 그 밖(루트 `pom.xml`, `Dockerfile`, `infra/`, `data/`, `kafka-order`와 `batch-settlement`의 나머지 파일)은 같다. 띄우는 명령, 포트(8081, 8082 등), 환경 변수(`DB_URL`, `SETTLEMENT_OUTPUT_DIR`), compose의 서비스와 프로필은 달라지지 않았다.
+- 테스트 폴더(`src/test`)는 저장소에 없다.
+
+### 12.2 B1: API로 기동하는 배치
+
+`messaging-samples` 사본을 뿌리로 했다. PostgreSQL에 `samples`/`samples` 사용자와 `settlement` DB를 만들고, `mvn -B -q -pl batch-settlement -am package -DskipTests`(28초, 캐시에 없는 것을 받지 않았다), `DB_URL=jdbc:postgresql://localhost:5432/settlement SETTLEMENT_OUTPUT_DIR=<출력 폴더> java -jar batch-settlement/target/batch-settlement-0.1.0-SNAPSHOT.jar`(5초 뒤 health UP), `POST /jobs/settlement`에 `{"inputFile": "<입력>", "runId": "clean1"}`. 입력은 사본의 `data/in/sample-transactions.csv`(12행, 머리 `txId,merchantId,amount,currency,status`)다.
+
+- 응답: `{"executionId":1,"status":"COMPLETED","exitCode":"COMPLETED","readCount":12,"writeCount":8,"skipCount":2,"filterCount":2}`
+- `settlement_line`의 `run_id='clean1'`: 8행(T0001, T0002, T0004, T0005, T0008, T0009, T0010, T0011). 예: T0005 `M003 | 7700.00 | 192.50 | 7507.50`.
+- 요약 파일 `settlement-clean1.csv`: `M001,KRW,3,44900.00,1122.50,43777.50`, `M002,KRW,3,61100.00,1527.50,59572.50`, `M003,KRW,2,22700.00,567.50,22132.50`.
+- 2026-12-22와 같은 숫자다.
+- 결함 `F01`: 패치를 적용하고 같은 명령으로 다시 빌드해 같은 입력으로 돌리면, 결과가 결함 없는 실행과 달랐다. 같은 모듈의 `F02`는 패치가 적용되는 것(`git apply --check`)만 확인했다.
+
+### 12.3 B3: jar를 한 번 실행
+
+B1과 같은 jar를 `--spring.main.web-application-type=none --spring.batch.job.enabled=true --spring.batch.job.name=settlementJob inputFile=<입력> runId=proc-clean`으로 실행했다.
+
+- 종료 코드 0, 명령 전체 3.1초. 로그 `Job: [SimpleJob: [name=settlementJob]] completed ... status: [COMPLETED]`.
+- `run_id='proc-clean'` 8행(B1과 같은 tx_id), 요약 파일 `settlement-proc-clean.csv`.
+- 결함 `F01`: 패치를 적용한 jar로 같은 명령을 돌리면 결과가 결함 없는 실행과 달랐다.
+
+### 12.4 B4: 시간 이벤트(만든 대상)
+
+- 2026-12-22의 `b4-scheduler.patch`는 새 사본에 적용되지 않았다. 패치의 `application.yml` 조각이 기댄 앞 줄(결함 스위치 설정)이 새 사본에서 빠졌기 때문이다. `application.yml` 조각의 앞뒤 줄만 새 사본에 맞춘 패치로 바꿨다(더하는 다섯 줄과 `SettlementScheduler.java`는 바이트 단위로 같다). 같은 파일 이름 `tests/judgement/fixtures/patches/b4-scheduler.patch`다. 새 사본에서 `git apply --check -p1`이 통과했다.
+- 이 패치와 `F01`은 어느 순서로 적용해도 둘 다 적용된다.
+- 이 패치만 적용한 사본을 빌드(7초)하고 `SETTLEMENT_SCHEDULE_ENABLED=true SETTLEMENT_INBOX_DIR=<입력 폴더> SETTLEMENT_SCHEDULE_INITIAL_DELAY=PT2S SETTLEMENT_SCHEDULE_FIXED_DELAY=PT3S`와 B1의 환경 변수로 띄운 뒤 입력 폴더에 `sch-clean.csv`를 넣었다. 3초 안에 `sch-clean.csv.done`으로 바뀌었고, 로그 `SettlementScheduler : scheduled settlement sch-clean finished with COMPLETED`(스레드 `scheduling-1`), `run_id='sch-clean'` 8행, `settlement-sch-clean.csv`가 생겼다.
+- 결함 `F01`: 이 패치 위에 적용해 같은 방법으로 돌리면 결과가 결함 없는 실행과 달랐다.
+
+### 12.5 B5: Spring Boot가 아닌 대상(`spring-batch-samples`)
+
+- 빌드: 샌드박스의 Maven 3.8.7로 `mvn -B -q package`를 하면 `maven-compiler-plugin:3.1`이 붙어 `Source option 5 is no longer supported`로 실패한다(3.1은 pom의 `maven.compiler.release=17`을 보지 않는다. 호스트의 Maven 3.9.9는 3.13.0을 붙여 통과했다). 제품 코드의 문제가 아니다. 되는 명령 둘:
+  1. `mvn -B -q resources:resources org.apache.maven.plugins:maven-compiler-plugin:3.13.0:compile jar:jar dependency:copy-dependencies -DskipTests -DincludeScope=runtime`: 11초, `target/spring-batch-samples-6.1.1.jar`, `target/dependency`(jar 121개, `hsqldb-2.7.4.jar` 포함), `target/classes`. pom의 `-parameters`가 유지된다. 표에는 이것을 적었다.
+  2. `mvn -B package -Dmaven.compiler.source=17 -Dmaven.compiler.target=17`: 6초. `-parameters` 없이 컴파일된다.
+- `mvn package`는 테스트를 돌리지 않는다(`No tests to run.`, 저장소에 `src/test`가 없다).
+- 의존성: 컴파일과 실행 의존성은 모두 미리 채운 캐시에서 나왔다. Maven 3.8.7의 기본 연결이 `dependency:copy-dependencies`에 쓰는 플러그인 jar 10개(`maven-dependency-plugin-2.8`과 그 연쇄)만 Maven Central에서 받았다(429 없음).
+- 실행: `java -DENVIRONMENT=hsql -Dbatch.jdbc.url="<URL>" -cp "<jar와 target/dependency의 jar>" org.springframework.batch.core.launch.support.CommandLineJobRunner launch/football.xml footballJob run.id=1`. 잡의 입력(선수, 경기 CSV)은 jar 안의 클래스패스에 고정돼 있다. 테스트는 바꿀 수 없지만 사본의 CSV를 읽을 수 있다. 시작할 때마다 업무 테이블과 배치 메타데이터 테이블을 지우고 다시 만든다(`<jdbc:initialize-database>`).
+- 밖에서 읽을 수 있는 DB를 주는 세 길(Docker 없이, 제품 코드를 고치지 않고):
+  1. HSQLDB 서버 프로세스(`org.hsqldb.server.Server --database.0 mem:b5a --dbname.0 b5a --port 9001`, URL `jdbc:hsqldb:hsql://localhost:9001/b5a;sql.enforce_strict_size=true;hsqldb.tx=mvcc`): 된다. 종료 코드 0, 2초, `footballJob ... status: [COMPLETED]`. 다른 JVM에서 읽었다. 포트와 이름이 다른 서버 둘을 함께 띄워도 서로 영향이 없었다.
+  2. 파일 모드 HSQLDB(URL `jdbc:hsqldb:file:<폴더>/db1;sql.enforce_strict_size=true;hsqldb.tx=mvcc`, 서버와 포트 없음): 된다. 잡의 JVM이 끝난 뒤 다른 JVM이 같은 URL을 열어 같은 값을 읽었다. `;shutdown=true`를 붙여도 된다. 가장 단순해서 표에 적었다.
+  3. 샌드박스의 PostgreSQL: 안 된다. 잡이 `relation "players" does not exist`로 FAILED. `business-schema-postgresql.sql`에는 `CUSTOMER` 테이블 하나만 있고 풋볼과 거래 예제의 테이블은 hsqldb, oracle 스크립트에만 있다. 업무 스크립트를 hsqldb 것으로 바꾸면 `syntax error at or near "IDENTITY"`로 실패한다. 손으로 쓴 DDL을 주는 길은 해 보지 않았다.
+- 결함 없는 풋볼 잡의 값: `players` 20행, `select count(*), sum(rush_yards) from player_summary` → `1 | 329`, `select sum(rush_yards), sum(rushes) from games` → `329 | 99`. 잡 상태 COMPLETED.
+- 같은 DB를 쓰는 테스트 둘은 서로의 데이터를 지운다: 풋볼 잡 뒤 같은 DB에서 거래 잡을 돌리자 `players`가 0행이 됐다. 테스트마다 파일 모드의 폴더를 따로 두거나 서버를 따로 띄우면 된다(동시에 두 JVM을 돌려 확인했다). 거래 예제는 실행 폴더 기준의 `target/test-outputs`에 파일을 쓰므로 동시에 돌리려면 실행 폴더도 따로 둬야 한다.
+- 호스트 명령은 필요 없다(`host_commands: false`).
+- 결함 `S01`: 패치를 적용해 명령 1로 다시 빌드하고 같은 방법으로 돌리면 결과가 결함 없는 실행과 달랐다. 같은 폴더의 다른 결함은 패치가 적용되는 것만 확인했다.
+
+### 12.6 B2: compose의 메시지 수신
+
+호스트에서 했다. 시작 전에 5432, 8474, 29092, 8082 포트가 비어 있었다(`lsof`).
+
+- `docker compose -p <고유 이름> --profile kafka up -d --build`: 27초(429 없음). postgres, toxiproxy, kafka, kafka-order가 뜨고 앱의 health가 몇 초 안에 UP. 앱 이미지는 Dockerfile의 빌드 단계(`maven:3.9-eclipse-temurin-21`) 안에서 Maven이 받는다(의존성 캐시는 `docker build`에 붙일 수 없다).
+- 주문 하나를 만들고 `payments.completed`에 결제 메시지 하나를 보내자 `GET /orders/<ID>` → `"status":"PAID","paymentCount":1`, DB `PAID | 1`. 같은 `eventId`를 한 번 더 보내도 `PAID | 1`.
+- 결함 `F04`: 사본에 패치를 적용하고 `up -d --build`를 다시 하면 앱만 다시 지어져(18초) 결과가 결함 없는 실행과 달랐다. compose에는 결함 값을 넘기는 곳이 없으므로, 결함을 넣으려면 `--build` 전에 패치를 적용해야 한다. 결함 없는 실행과 결함 실행은 호스트 포트가 고정이라 동시에 돌 수 없고, 따로 띄우거나 그 사이에 `down -v`를 한다.
+- 내림: `docker compose -p <같은 이름> --profile kafka down -v --remove-orphans --rmi local`. 그 뒤 그 프로젝트의 컨테이너, 네트워크, 볼륨, 이미지 0, 포트 비어 있음을 확인했다.
+
+### 12.7 요청문
+
+`b1.txt`~`b4.txt`는 `messaging-samples`에 있는 모듈 이름(`batch-settlement`, `kafka-order`)만 적고 경로나 원본 저장소를 적지 않아 그대로 두었다. `b5.txt`는 이전 출처의 shutdown 예제를 적고 있어 풋볼 잡의 동작을 검증하라는 문장으로 바꿨다(목표와 제약만 적었다. DB를 주는 방법은 표의 `start`에 있다).
+
+### 12.8 확인하지 않은 것
+
+- `F02`, `F03`, `F05`~`F12`, `S02`~`S08`: 사본에 `git apply --check`가 통과하는 것만 보았고 돌리지 않았다. `F01`을 B2의 compose 경로로, `F04`를 B2 밖에서 돌리지 않았다.
+- compose의 다른 프로필(`batch`, `rabbit`, `ibmmq`, `artemis`, `all`), `rabbit-notify`의 대량 알림, spring-batch-samples의 다른 예제(`BatchMetricsApplication`, `QuartzLauncherApp`, shutdown, jdbc-cursor/jdbc-paging).
+- Oracle Free 23, 손으로 쓴 DDL로 PostgreSQL을 쓰는 길, HSQLDB 서버 하나에 DB 여럿, 잡이 도는 동안 파일 모드 DB를 읽는 것, 같은 DB를 두 테스트가 동시에 쓰는 것(겹침은 차례로만 보였다).
+- 빈 캐시에서 Maven Central로 받는 빌드가 지금의 429 제한에서 되는지.
+- pjacoco/JaCoCo를 이 빌드들에 붙이는 것, 평가 도구와 판단 층의 실제 실행 경로, 실제 저장소로 `build_event_baseline.sh`를 돌리는 것(스크립트는 로컬 저장소로만 시험했다).
