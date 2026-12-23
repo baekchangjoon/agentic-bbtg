@@ -194,15 +194,26 @@ class ToolExecutor:
                     "error": f"git commit failed: {output.strip()[-500:]} "
                              "(the commit is built from the working folder and the ignore rules; "
                              "what was staged with git add is not used)"}
-        _, sha = self._git("rev-parse", "HEAD")
-        self.records.append_commit(self.agent, args["verify_command"], where, sha.strip())
+        code, sha = self._git("rev-parse", "HEAD")
+        if code != 0:
+            return {"ok": True, "committed": True, "verified": verified, "commit": None,
+                    "warning": "the commit was made but its id could not be read: "
+                               f"{sha.strip()[-300:]}"}
+        warning = None
+        try:
+            self.records.append_commit(self.agent, args["verify_command"], where, sha.strip(), verified)
+        except Exception as failure:  # the commit exists; a failed note must not look like a failed commit
+            warning = f"the commit was made but its record could not be written: {type(failure).__name__}: {failure}"
         # Told back so that the agent sees what went in: a commit can hold the run's traces only,
         # when an ignore rule names everything else it meant to commit.
         _, listed = self._git("show", "--name-only", "--format=", "HEAD")
         files = [line for line in listed.splitlines() if line.strip()]
-        return {"ok": True, "committed": True, "commit": sha.strip(), "verified": verified,
-                "files": files[:COMMIT_FILES_SHOWN], "file_count": len(files),
-                "files_outside_traces": sum(1 for path in files if not path.startswith(".bbtg/"))}
+        result = {"ok": True, "committed": True, "commit": sha.strip(), "verified": verified,
+                  "files": files[:COMMIT_FILES_SHOWN], "file_count": len(files),
+                  "files_outside_traces": sum(1 for path in files if not path.startswith(".bbtg/"))}
+        if warning:
+            result["warning"] = warning
+        return result
 
     # --- irreversible actions and notifications ----------------------------------
 

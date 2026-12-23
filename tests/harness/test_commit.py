@@ -281,6 +281,15 @@ def commit_rows(workdir, run_id):
     return [row for row in rows if row["kind"] == "commit"]
 
 
+def stored_commit_rows(executor):
+    """The commit rows of the run's own record (the copy under .bbtg/ is made at the next commit)."""
+    import json
+
+    path = executor.records.decisions_path
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
+    return [row for row in rows if row["kind"] == "commit"]
+
+
 @pytest.mark.docker
 def test_req070_final_check_on_host(executor_with_policy):
     executor = executor_with_policy(host_commands=True)
@@ -318,6 +327,10 @@ def test_req071_host_check_refused_when_off(executor_with_policy, monkeypatch, f
     assert out == refused_run and out["ok"] is False and "host_commands" in out["error"]
     assert head(workdir) == before
     assert sent == []
+    invalid = executor.call("request_commit", {"verify_command": "true", "message": "m", "where": "HOST"})
+    assert invalid["ok"] is False and "where" in invalid["error"]
+    assert head(workdir) == before
+    assert sent == []
 
 
 @pytest.mark.docker
@@ -346,7 +359,7 @@ def test_req089_verify_command_recorded_whole(make_ctx, fake_runtime, project_ro
     write_policy(project_root, host_commands=True, secrets={"env_names": ["BBTG_TEST_TOKEN"]})
     ctx = make_ctx()
     long_command = ": " + "x" * 2990 + "; true"
-    assert len(long_command) > 2990
+    assert len(long_command) > 2000
     long_content = "z" * 3000
     seen = {}
 
@@ -381,4 +394,50 @@ def test_req089_verify_command_recorded_whole(make_ctx, fake_runtime, project_ro
     assert len(written["args"]["content"]) < len(long_content) and "[3000 chars]" in written["args"]["content"]
     # the generic record of the commit call keeps cutting its arguments
     commit_call = next(row for row in calls if row["kind"] == "tool_call" and row["tool"] == "request_commit")
-    assert "[" in commit_call["args"]["verify_command"][2000:]
+    cut = commit_call["args"]["verify_command"]
+    assert cut == long_command[:2000] + f"... [{len(long_command)} chars]"
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("final_check_enabled", [True, False])
+def test_commit_row_says_whether_the_check_passed(executor_with_policy, final_check_enabled):
+    executor = executor_with_policy(final_check_enabled=final_check_enabled)
+    (executor.ctx.workdir / "a.txt").write_text("x")
+    out = executor.call("request_commit", {"verify_command": "true", "message": "m"})
+    assert out["committed"] is True and out["verified"] is final_check_enabled
+    rows = stored_commit_rows(executor)
+    assert [row["verified"] for row in rows] == [final_check_enabled]
+
+
+@pytest.mark.docker
+def test_unreadable_commit_id_is_reported_and_no_row_is_written(executor, monkeypatch):
+    workdir = executor.ctx.workdir
+    (workdir / "a.txt").write_text("x")
+    real_git = executor._git
+
+    def failing_rev_parse(*args):
+        if args[:2] == ("rev-parse", "HEAD"):
+            return 128, "fatal: boom"
+        return real_git(*args)
+
+    monkeypatch.setattr(executor, "_git", failing_rev_parse)
+    out = executor.call("request_commit", {"verify_command": "true", "message": "m"})
+    assert out["ok"] is True and out["committed"] is True and out["commit"] is None
+    assert "could not be read" in out["warning"]
+    assert git(workdir, "log", "-1", "--format=%s") == "m"
+    assert stored_commit_rows(executor) == []
+
+
+@pytest.mark.docker
+def test_failed_commit_record_does_not_look_like_a_failed_commit(executor, monkeypatch):
+    workdir = executor.ctx.workdir
+    (workdir / "a.txt").write_text("x")
+
+    def refusing(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(executor.records, "append_commit", refusing)
+    out = executor.call("request_commit", {"verify_command": "true", "message": "m"})
+    assert out["ok"] is True and out["committed"] is True
+    assert out["commit"] == head(workdir)
+    assert "could not be written" in out["warning"] and "disk full" in out["warning"]
