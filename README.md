@@ -221,7 +221,7 @@ summary: 테스트가 어떤 엔드포인트를 다루지 않는지 찾는다
 uv run pytest tests/harness -q
 ```
 
-Docker 없이 돌릴 수 있는 것만 돌리려면 `-m "not docker"`를 더한다.
+Docker 없이 돌릴 수 있는 것만 돌리려면 `-m "not docker"`를 더한다. 호스트를 쓰는 맥락의 실행기 테스트(`tests/harness/test_event_runner.py`)는 호스트 전체의 컨테이너 목록을 견주므로, 다른 작업이 같은 순간에 컨테이너를 만들면 실패할 수 있다.
 
 **평가 도구 테스트.** 평가 도구(`bbtg-eval`)를 명령으로 불러 검증한다. 비용이 들지 않는다. Docker가 필요한 테스트는 샌드박스 이미지가 있어야 하고, 이미지 이름을 `BBTG_SANDBOX_IMAGE`로 알려 준다. 전부 돌리면 20분쯤 걸린다.
 

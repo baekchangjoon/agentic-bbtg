@@ -6,9 +6,11 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import shutil
 import socket
 import subprocess
+import sys
 import uuid
 from dataclasses import replace
 from pathlib import Path
@@ -21,8 +23,8 @@ from harness.policy import Mount, load_policy, refuse_unsafe_mounts
 from harness.runtime.fake import FakeRuntime
 from tests.harness.conftest import REPO_ROOT, docker_ps, git
 from tests.judgement import event_runner
-from tests.judgement.event_runner import (EventRun, SeriesStopped, acquire_host_lock, grade, passed_runs,
-                                          port_in_use, release_host_lock, repeat_event, run_event_once)
+from tests.judgement.event_runner import (EventRun, HostLock, SeriesStopped, grade, passed_runs,
+                                          port_in_use, repeat_event, run_event_once)
 from tests.judgement.event_targets import FIXTURES, TARGETS, Target, TargetError, load_targets
 
 REQUEST_TEXT = "REQUEST-TEXT-OF-T1 정산 동작을 검증하는 테스트를 만들어 달라."
@@ -46,9 +48,11 @@ def make_source(tmp_path: Path) -> tuple[Path, str]:
 
 
 def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+    """A port outside the range the system hands out for outgoing connections (those can be taken a moment later)."""
+    while True:
+        port = random.randint(20000, 30000)
+        if not port_in_use(port):
+            return port
 
 
 def entry(commit: str, **overrides) -> dict:
@@ -116,6 +120,17 @@ def passing(finished: EventRun, target: Target) -> dict:
 def lines_of(world, name: str) -> list[dict]:
     path = world.work / "results" / f"{name}.jsonl"
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def empty_snapshot() -> dict:
+    return {kind: {} for kind in event_runner.DOCKER_KINDS}
+
+
+@pytest.fixture
+def quiet_docker(monkeypatch):
+    """Pins the Docker host snapshot: what these tests check (the classification of a failure, the single
+    replacement run, the series) has nothing to do with what other work creates on the host at the moment."""
+    monkeypatch.setattr(event_runner, "docker_snapshot", empty_snapshot)
 
 
 def labelled(label: str) -> list[str]:
@@ -376,43 +391,62 @@ def test_a_port_is_taken_when_something_listens_or_is_bound():
     assert port_in_use(free_port()) is False
 
 
-def test_the_host_lock_is_held_by_a_live_process_and_replaced_when_stale(tmp_path):
-    assert acquire_host_lock(tmp_path) is None
+HOLDER = ("import fcntl, os, sys, time\nf = open(sys.argv[1], 'a+')\nfcntl.flock(f, fcntl.LOCK_EX)\n"
+          "f.seek(0); f.truncate(); f.write(str(os.getpid())); f.flush()\nprint('ready', flush=True)\ntime.sleep(60)\n")
+
+
+@pytest.fixture
+def lock_holder(tmp_path):
+    """A process of its own that holds the host lock of tmp_path until it is killed."""
+    lock = event_runner.lock_path(tmp_path)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    process = subprocess.Popen([sys.executable, "-c", HOLDER, str(lock)], stdout=subprocess.PIPE, text=True)
+    assert process.stdout.readline().strip() == "ready"
+    yield process
+    process.kill()
+    process.wait()
+
+
+def test_the_host_lock_is_held_by_one_owner_and_released_by_the_kernel_when_it_dies(tmp_path, lock_holder):
+    mine = HostLock(tmp_path)
+    reason = mine.acquire()
+    assert f"another host context is running (process {lock_holder.pid}" in reason
+    lock_holder.kill()
+    lock_holder.wait()
+    assert mine.acquire() is None   # the file is still there, but nobody holds it: no stale handling is needed
     assert event_runner.lock_path(tmp_path).read_text() == str(os.getpid())
-    assert "another host context is running" in acquire_host_lock(tmp_path)
-    release_host_lock(tmp_path)
+    assert "another host context is running" in HostLock(tmp_path).acquire()
+    mine.release()
     assert not event_runner.lock_path(tmp_path).exists()
-    gone = subprocess.Popen(["true"])
-    gone.wait()
-    event_runner.lock_path(tmp_path).write_text(str(gone.pid))   # the process has ended: the lock is stale
-    assert acquire_host_lock(tmp_path) is None
-    assert event_runner.lock_path(tmp_path).read_text() == str(os.getpid())
-    release_host_lock(tmp_path)
+    again = HostLock(tmp_path)
+    assert again.acquire() is None
+    again.release()
 
 
 def test_a_lock_of_another_live_process_keeps_a_host_context_from_starting(world):
     event_runner.lock_path(world.work).parent.mkdir(parents=True)
-    event_runner.lock_path(world.work).write_text(str(os.getppid()))   # the process that started this test run
-    runtime = FakeRuntime([doing_nothing])
-    result = run_event_once("h1", 1, runtime=runtime, **world.options)
-    assert result.status == "not_started" and "another host context is running" in result.problems[0]
-    assert runtime.specs == []
-    assert event_runner.lock_path(world.work).read_text() == str(os.getppid())   # not ours: left as it was
+    holder = subprocess.Popen([sys.executable, "-c", HOLDER, str(event_runner.lock_path(world.work))],
+                              stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "ready"
+        runtime = FakeRuntime([doing_nothing])
+        result = run_event_once("h1", 1, runtime=runtime, **world.options)
+        assert result.status == "not_started" and f"process {holder.pid}" in result.problems[0]
+        assert runtime.specs == []
+        assert event_runner.lock_path(world.work).read_text() == str(holder.pid)   # not ours: left as it was
+    finally:
+        holder.kill()
+        holder.wait()
 
 
-def test_an_unreadable_lock_is_taken_as_held_not_as_stale(tmp_path):
-    event_runner.lock_path(tmp_path).write_text("")   # created, the process id not yet written
-    assert acquire_host_lock(tmp_path) is not None   # held, so a start is refused
-    assert event_runner.lock_path(tmp_path).exists()
-    event_runner.lock_path(tmp_path).write_text("not a number")
-    assert acquire_host_lock(tmp_path) is not None
+def test_the_lock_is_released_with_its_file_when_the_guarded_body_raises(tmp_path):
+    host = SimpleNamespace(host_commands=True, host_ports=[])
 
+    def failing():
+        raise RuntimeError("boom")
 
-def test_the_lock_appears_with_its_content_at_once(tmp_path):
-    assert acquire_host_lock(tmp_path) is None
-    assert event_runner.lock_path(tmp_path).read_text() == str(os.getpid())
-    assert [path.name for path in tmp_path.iterdir()] == ["host-context.lock"]   # no temporary file is left
-    release_host_lock(tmp_path)
+    outcome = event_runner.guarded(host, tmp_path, failing, snapshot=empty_snapshot)
+    assert isinstance(outcome.error, RuntimeError) and not event_runner.lock_path(tmp_path).exists()
 
 
 @pytest.mark.skipif(not socket.has_ipv6, reason="no IPv6 on this host")
@@ -437,6 +471,8 @@ def test_the_lock_is_gone_after_a_host_run(world):
 
 @pytest.mark.docker
 def test_req088_host_runner_guards(world):
+    # This test keeps the real Docker snapshot, and its third step is inherently exposed: if other work creates
+    # a container on this host at the same moment, it can fail. The other host-context tests pin the snapshot.
     # 1. another process holds one of the target's ports: the agent is not started, and the reason says which
     runtime = FakeRuntime([doing_nothing])
     with socket.socket() as holder:
@@ -485,7 +521,7 @@ def test_req088_host_runner_guards(world):
 
 
 @pytest.mark.docker
-def test_port_taken_after_the_check_is_an_environment_failure(world):
+def test_port_taken_after_the_check_is_an_environment_failure(world, quiet_docker):
     port = world.ports[0]
 
     def collides(tools, first_message):
@@ -503,7 +539,7 @@ def test_port_taken_after_the_check_is_an_environment_failure(world):
 
 
 @pytest.mark.docker
-def test_a_second_environment_failure_stops_the_series(world):
+def test_a_second_environment_failure_stops_the_series(world, quiet_docker):
     def collides(tools, first_message):
         tools.call("run_command", {"command": f'echo "address already in use :{world.ports[1]}"', "where": "host"})
         return "no"
@@ -633,7 +669,7 @@ def test_a_bad_line_in_a_results_file_names_the_file_and_the_line(world, text, m
 
 
 @pytest.mark.docker
-def test_one_series_gets_at_most_one_automatic_replacement_also_across_resume(world):
+def test_one_series_gets_at_most_one_automatic_replacement_also_across_resume(world, quiet_docker):
     def collides(tools, first_message):
         tools.call("run_command", {"command": f'echo "address already in use :{world.ports[1]}"', "where": "host"})
         return "no"
@@ -758,11 +794,11 @@ class Evaluation:
         name = "_run_in_container" if where == "container" else "_run_on_host"
         monkeypatch.setattr(event_runner, name, self.container if where == "container" else self.host)
 
-    def container(self, checkout, cache, argv):
+    def container(self, checkout, cache, argv, timeout=None):
         self.calls.append({"checkout": checkout, "cache": cache, "argv": argv, "files": sorted(os.listdir(checkout))})
         return self.answer(argv) if callable(self.answer) else self.answer
 
-    def host(self, checkout, argv):
+    def host(self, checkout, argv, timeout=None):
         self.calls.append({"checkout": checkout, "argv": argv, "files": sorted(os.listdir(checkout))})
         return self.answer(argv) if callable(self.answer) else self.answer
 
@@ -882,7 +918,7 @@ def test_an_interrupt_during_grading_propagates_after_cleanup(tmp_path, monkeypa
     work = tmp_path / "work"
     (work / "cache/deps/t1/m2").mkdir(parents=True)
 
-    def interrupted(checkout, cache, argv):
+    def interrupted(checkout, cache, argv, timeout=None):
         raise KeyboardInterrupt
 
     monkeypatch.setattr(event_runner, "_run_in_container", interrupted)
@@ -907,14 +943,15 @@ def test_the_grade_gets_its_own_cache_copy_and_removes_it(tmp_path, monkeypatch)
     evaluation = Evaluation(monkeypatch, answer)
     original = evaluation.container
 
-    def spying(checkout, cache_copy, argv):
+    def spying(checkout, cache_copy, argv, timeout=None):
         seen["copy"] = cache_copy
         seen["files"] = sorted(os.listdir(cache_copy))
         (cache_copy / "written-by-the-grade").write_text("x")
-        return original(checkout, cache_copy, argv)
+        return original(checkout, cache_copy, argv, timeout)
 
     monkeypatch.setattr(event_runner, "_run_in_container", spying)
-    assert grade(finished, TARGET, work=work)["passed"] is True
+    verdict = grade(finished, TARGET, work=work)
+    assert verdict["passed"] is True, verdict["reasons"]
     assert seen["files"] == ["pristine.jar"] and seen["copy"] != cache
     assert not seen["copy"].exists() and not (cache / "written-by-the-grade").exists()
     assert list((work / "cache/copies").iterdir()) == []
@@ -943,25 +980,50 @@ def test_fresh_checkout_holds_the_commit_with_history_and_nothing_else(tmp_path)
         event_runner.fresh_checkout(finished.workdir, "main", tmp_path / "x")
 
 
+def fake_evaluation(monkeypatch, script: str) -> None:
+    """The evaluation under test is a shell script instead of the tool (the program, not its arguments, is
+    replaced); everything else of grading is real."""
+    monkeypatch.setattr(event_runner, "_evaluation_argv", lambda arguments: ["sh", "-c", script, "sh"])
+
+
 @pytest.mark.docker
-def test_grade_in_the_container_leaves_no_forged_result_behind_and_no_container(tmp_path):
-    """The command under evaluation can leave a process behind that writes a "met" document to the places
-    the old code read and to its own standard output; only what the tool prints on its standard output counts,
-    and there is no result folder in the container at all."""
+def test_grade_in_the_container_has_no_result_folder_and_a_forged_document_does_not_count(tmp_path, monkeypatch):
+    """The command under evaluation can leave a process behind that writes a "met" document to the file the
+    old code read and to its own output. Here the evaluation says "unmet" on its standard output while a
+    leftover process forges "met" in /out; the script exits 9 if /out exists in the container at all."""
+    monkeypatch.setenv("BBTG_SANDBOX_IMAGE", IMAGE)
     forged = '{"verdict": "met", "exit_code": 0}'
-    script = (f"test ! -e /out && (sleep 0.3; mkdir -p /out; echo '{forged}' > /out/result.json) & "
-              f"echo '{document(MET, 1).decode()}'; exit 1")
+    script = (f"if [ -e /out ]; then exit 9; fi; "
+              f"(sleep 0.3; mkdir -p /out; echo '{forged}' > /out/result.json) & "
+              f"echo '{document(MET, 1).decode()}'; sleep 1; exit 1")
+    fake_evaluation(monkeypatch, script)
+    finished, _ = graded_run(tmp_path, [commit_row()])
     work = tmp_path / "work"
+    verdict = grade(finished, TARGET, work=work)
+    assert verdict["exit_code"] == 1, verdict          # 9 would mean that a result folder is mounted
+    assert verdict["passed"] is False and verdict["evaluation"]["verdict"] == "unmet"
+    assert list((work / "grade").iterdir()) == []
+
+
+@pytest.mark.docker
+def test_the_container_runner_inspects_clean(tmp_path):
+    """Only the checkout is mounted (and the cache copy when one is given): `docker inspect` of the running
+    container shows nothing else."""
     checkout = tmp_path / "checkout"
     checkout.mkdir()
-    before = subprocess.run(["docker", "ps", "-aq", "--filter", "name=bbtg-grade-"], capture_output=True,
-                            text=True).stdout.split()
-    done = event_runner._run_in_container(checkout, None, ["sh", "-c", script])
-    assert done.code == 1 and json.loads(done.stdout)["verdict"] == "unmet"   # what the process printed, nothing else
-    after = subprocess.run(["docker", "ps", "-aq", "--filter", "name=bbtg-grade-"], capture_output=True,
-                           text=True).stdout.split()
-    assert after == before   # removed before the caller sees the answer
-    assert work.exists() is False
+    seen = {}
+    original = subprocess.run
+
+    def spying(argv, **kwargs):
+        if argv[:2] == ["docker", "run"]:
+            seen["run"] = argv
+        return original(argv, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(subprocess, "run", spying)
+        event_runner._run_in_container(checkout, None, ["true"])
+    mounted = [argv for flag, argv in zip(seen["run"], seen["run"][1:]) if flag == "-v"]
+    assert mounted == [f"{checkout.resolve()}:/work"]
 
 
 @pytest.mark.docker
@@ -1001,7 +1063,7 @@ HOST_TARGET = SimpleNamespace(**{**vars(TARGET), "host_commands": True})
 
 
 @pytest.mark.docker
-def test_grade_on_the_host_evaluates_a_fresh_checkout_when_the_run_verified_there(tmp_path, monkeypatch):
+def test_grade_on_the_host_evaluates_a_fresh_checkout_when_the_run_verified_there(tmp_path, monkeypatch, quiet_docker):
     finished, _ = graded_run(tmp_path, [commit_row(where="host")])
     work = tmp_path / "work"
     evaluation = Evaluation(monkeypatch, captured(MET, 0), where="host")
@@ -1059,7 +1121,8 @@ def test_the_event_runners_git_uses_the_image_named_by_the_environment(tmp_path,
     event_runner._container_git(tmp_path, "rev-parse", "HEAD")
     monkeypatch.delenv("BBTG_SANDBOX_IMAGE")
     event_runner._container_git(tmp_path, "rev-parse", "HEAD")
-    assert "bbtg-sandbox:other" in seen[0] and "bbtg-sandbox:local" in seen[1]
+    runs = [argv for argv in seen if argv[:2] == ["docker", "run"]]
+    assert "bbtg-sandbox:other" in runs[0] and "bbtg-sandbox:local" in runs[1]
 
 
 def test_a_context_name_must_be_lower_case_words(tmp_path):
@@ -1093,3 +1156,223 @@ def test_a_signalled_baseline_script_removes_the_half_built_folder(tmp_path):
         if process.poll() is None:
             process.kill()
     assert process.returncode != 0 and not dest.exists()
+
+
+# --- fix round 2 -----------------------------------------------------------------------------------------------
+
+def test_guarded_takes_the_snapshot_after_a_failing_body_and_reports_what_is_new(tmp_path):
+    host = SimpleNamespace(host_commands=True, host_ports=[])
+    snapshots = [empty_snapshot(), {**empty_snapshot(), "containers": {"abc123abc123abc": "orphan"}}]
+
+    def failing():
+        raise RuntimeError("the evaluation timed out")
+
+    outcome = event_runner.guarded(host, tmp_path, failing, snapshot=lambda: snapshots.pop(0))
+    assert snapshots == []                                  # both snapshots were taken
+    assert isinstance(outcome.error, RuntimeError)
+    assert outcome.leftovers == ["container orphan (abc123abc123)"]
+    assert not event_runner.lock_path(tmp_path).exists()
+
+
+def test_guarded_reports_leftovers_on_stderr_and_lets_an_interrupt_propagate(tmp_path, capsys):
+    host = SimpleNamespace(host_commands=True, host_ports=[])
+    snapshots = [empty_snapshot(), {**empty_snapshot(), "volumes": {"v1": "v1"}}]
+
+    def interrupted():
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        event_runner.guarded(host, tmp_path, interrupted, snapshot=lambda: snapshots.pop(0))
+    assert "volume v1" in capsys.readouterr().err
+    assert not event_runner.lock_path(tmp_path).exists()
+
+
+def test_guarded_with_an_unreadable_after_snapshot_does_not_claim_a_clean_host(tmp_path):
+    host = SimpleNamespace(host_commands=True, host_ports=[])
+    calls = []
+
+    def snapshot():
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("docker is gone")
+        return empty_snapshot()
+
+    outcome = event_runner.guarded(host, tmp_path, lambda: "done", snapshot=snapshot)
+    assert outcome.result == "done" and "could not be read" in outcome.leftovers[0]
+
+
+def test_a_run_whose_body_raised_but_left_something_is_a_failed_run_and_stops_the_series(world, monkeypatch):
+    snapshots = [empty_snapshot(), {**empty_snapshot(), "containers": {"abc123abc123abc": "orphan"}}]
+    monkeypatch.setattr(event_runner, "docker_snapshot", lambda: snapshots.pop(0))
+
+    def raising(ctx, runtime):
+        raise RuntimeError("the harness failed")
+
+    monkeypatch.setattr(event_runner, "run", raising)
+    with pytest.raises(SeriesStopped, match="orphan"):
+        repeat_event("h1", runs=2, need=1, judge=passing, runtime=FakeRuntime([doing_nothing]), **world.options)
+    [line] = lines_of(world, "h1")
+    assert line["passed"] is False and any("the harness failed" in problem for problem in line["problems"])
+    assert not event_runner.lock_path(world.work).exists()
+
+
+def test_a_run_whose_body_raised_without_leftovers_raises_as_before(world, monkeypatch, quiet_docker):
+    def raising(ctx, runtime):
+        raise RuntimeError("the harness failed")
+
+    monkeypatch.setattr(event_runner, "run", raising)
+    with pytest.raises(RuntimeError, match="the harness failed"):
+        run_event_once("h1", 1, runtime=FakeRuntime([doing_nothing]), **world.options)
+
+
+def test_the_time_limit_of_a_grade_follows_the_runs_it_makes():
+    per_run = event_runner.PER_RUN_TIMEOUT_S
+    assert event_runner.grade_time_limit(fault=False) == 3 * per_run + event_runner.GRADE_MARGIN_S
+    assert event_runner.grade_time_limit(fault=True) == 4 * per_run + event_runner.GRADE_MARGIN_S
+    arguments = event_runner._evaluation_arguments(commit_row(), "b" * 40, TARGET, fault=True)
+    assert arguments[arguments.index("--timeout") + 1] == str(per_run)   # the tool is told, so they cannot drift
+
+
+def test_an_interrupt_ends_a_running_evaluation_quickly_and_leaves_no_child(tmp_path, monkeypatch):
+    import _thread
+    import threading
+    import time
+
+    import signal
+
+    monkeypatch.setattr(event_runner, "TERM_GRACE_S", 3)
+    pid_file = tmp_path / "pid"
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)   # earlier tests may have left another
+    started = time.monotonic()
+    threading.Timer(1.0, _thread.interrupt_main).start()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            event_runner._run_capped(["sh", "-c", f"echo $$ > {pid_file}; exec sleep 61"], None, 60)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    assert time.monotonic() - started < 15
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pid_file.read_text()), 0)
+
+
+def test_an_evaluation_that_ignores_the_termination_request_is_killed_after_the_grace(tmp_path, monkeypatch):
+    import time
+
+    monkeypatch.setattr(event_runner, "TERM_GRACE_S", 1)
+    pid_file = tmp_path / "pid"
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        event_runner._run_capped(["sh", "-c", f"trap '' TERM; echo $$ > {pid_file}; while true; do sleep 1; done"],
+                                 None, 1)
+    assert time.monotonic() - started < 15
+    time.sleep(0.2)
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pid_file.read_text()), 0)
+
+
+@pytest.mark.docker
+def test_a_host_grade_that_times_out_is_failed_with_what_it_left_and_stops_the_series(tmp_path, monkeypatch):
+    finished, _ = graded_run(tmp_path, [commit_row(where="host")])
+    mark = f"bbtg-eval-test=gradeslow-{uuid.uuid4().hex[:12]}"
+    fake_evaluation(monkeypatch, f"docker run -d --label {mark} alpine:3.20 sleep 300 >/dev/null; sleep 60")
+    monkeypatch.setattr(event_runner, "grade_time_limit", lambda fault: 3)
+    monkeypatch.setattr(event_runner, "TERM_GRACE_S", 2)
+    work = tmp_path / "work"
+    try:
+        verdict = grade(finished, HOST_TARGET, work=work)
+        assert verdict["passed"] is False and verdict["stop_series"] is True
+        assert "left on the host" in verdict["refused"] and "TimeoutExpired" in verdict["refused"]
+        assert len(labelled(mark)) == 1    # nothing is removed by the runner
+        assert not event_runner.lock_path(work).exists()
+        assert list((work / "grade").iterdir()) == []
+    finally:
+        remove_labelled(mark)
+
+
+def test_a_failed_removal_is_reported_not_swallowed(tmp_path):
+    folder = tmp_path / "held"
+    (folder / "inner").mkdir(parents=True)
+    (folder / "inner/file").write_text("x")
+    (folder / "inner").chmod(0o500)    # its entries cannot be removed
+    try:
+        warning = event_runner._remove_tree(folder)
+        assert warning is not None and str(folder) in warning
+    finally:
+        (folder / "inner").chmod(0o700)
+    assert event_runner._remove_tree(folder) is None and not folder.exists()
+
+
+@pytest.mark.docker
+def test_a_grade_that_cannot_remove_its_checkout_says_so(tmp_path, monkeypatch):
+    finished, _ = graded_run(tmp_path, [commit_row()])
+    Evaluation(monkeypatch, captured(MET, 0))
+    removed = event_runner._remove_tree
+    monkeypatch.setattr(event_runner, "_remove_tree", lambda path: f"{path} could not be removed")
+    work = tmp_path / "work"
+    verdict = grade(finished, TARGET, work=work)
+    assert verdict["passed"] is True and any("could not be removed" in text for text in verdict["warnings"])
+    assert any("could not be removed" in text for text in verdict["reasons"])
+    shutil.rmtree(work / "grade")
+
+
+@pytest.mark.docker
+def test_the_checkout_container_runs_as_the_host_user_with_git_safe_options_everywhere(tmp_path, monkeypatch):
+    finished, head = graded_run(tmp_path, [commit_row()])
+    seen = []
+    original = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: seen.append(argv) or original(argv, **kw))
+    dest = tmp_path / "checkout"
+    dest.mkdir()
+    event_runner.fresh_checkout(finished.workdir, head, dest)
+    [run_argv] = [argv for argv in seen if argv[:2] == ["docker", "run"]]
+    assert run_argv[run_argv.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
+    assert "--name" in run_argv and any(argv[:3] == ["docker", "rm", "-f"] for argv in seen)   # removed in a finally
+    script = run_argv[run_argv.index("-c") + 1]
+    assert "chown" not in script
+    assert script.count("git ") == 1 and "safe.directory" in script   # every git call goes through one function
+    assert all(f"g {step}" in script for step in ("config", "clone", "checkout", "remote remove"))
+    assert (dest / "README.md").exists()
+    assert dest.stat().st_uid == os.getuid() and all(path.stat().st_uid == os.getuid() for path in dest.iterdir())
+    shutil.rmtree(dest)
+
+
+def test_a_git_container_that_times_out_is_removed_by_its_name(tmp_path, monkeypatch):
+    from tests.judgement import observe
+
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        if argv[:2] == ["docker", "run"]:
+            raise subprocess.TimeoutExpired(argv, 300)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(subprocess.TimeoutExpired):
+        observe.git(tmp_path, "status")
+    name = calls[0][calls[0].index("--name") + 1]
+    assert ["docker", "rm", "-f", name] in calls
+
+
+def test_an_interrupt_during_the_cache_copy_leaves_no_half_made_copy(tmp_path, monkeypatch):
+    (tmp_path / "cache/deps/t1/m2").mkdir(parents=True)
+
+    def interrupted(argv, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess, "run", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        event_runner.copy_dependency_cache(tmp_path, "t1")
+    assert list((tmp_path / "cache/copies").iterdir()) == []
+
+
+@pytest.mark.docker
+def test_passed_runs_takes_the_state_folder_from_the_run_folder_not_from_the_line(two_passed_runs):
+    world = two_passed_runs
+    path = world.work / "results/t1.jsonl"
+    lines = [json.loads(text) for text in path.read_text().splitlines()]
+    for line in lines:
+        line["state_dir"] = "/somewhere/the/agent/chose"
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    runs = passed_runs("t1", targets_path=world.table, work=world.work)
+    assert all(run.state_dir == run.workdir.parent / "state" for run in runs)

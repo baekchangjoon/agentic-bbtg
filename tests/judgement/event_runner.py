@@ -16,20 +16,29 @@ What remains: the verification command runs as the same user as the evaluation t
 so code it starts can attack the tool's own process (for example its standard output) directly. The
 requirements spec lists this boundary for the evaluation tool; it holds for grading too. Grading catches the
 simple forgeries (a leftover process writing a document to a file or to its own output) and nothing more.
+
+The same holds on the host, and more: in a host grade the verification command runs as the same host user as
+the grader and can alter the tool, its environment and the result files. In a host CONTEXT the agent's own
+commands run on the host with the working copy as the working folder, so the record store, the prepared
+dependency cache and the results files are within its reach: the guarantees about the commit row and the
+cache hold for container contexts only.
 """
 from __future__ import annotations
 
 import errno
+import fcntl
 import hashlib
 import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import sysconfig
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -50,8 +59,15 @@ STATUS_NOT_STARTED = "not_started"
 STATUS_ENVIRONMENT_FAILURE = "environment_failure"
 PORT_FAILURE = re.compile(r"port is already allocated|address already in use", re.IGNORECASE)
 RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
-GRADE_TIMEOUT_S = 3 * 1800 + 900
-"""Three repeats of at most 1800 s each, the fault run, and the container's start."""
+GRADE_REPEATS = 3
+PER_RUN_TIMEOUT_S = 1800
+"""Passed to the tool as --timeout: the longest one run of the verification command may take."""
+GRADE_MARGIN_S = 900
+"""For the tool's own work (format checks, JaCoCo) and the container's start."""
+TERM_GRACE_S = 30
+"""How long a terminated evaluation has to end its command's process group before it is killed."""
+DEFAULT_CAPPED_TIMEOUT_S = 600
+
 MAX_RESULT_BYTES = 16 * 1024 * 1024
 """The most the evaluation tool may print on standard output before the grade fails."""
 RESULT_KEYS = ("iteration", "status", "passed", "problems", "workdir", "base", "commit", "cost_usd", "run_id")
@@ -184,10 +200,14 @@ def copy_dependency_cache(work: Path, name: str) -> Path | None:
     folder.mkdir(parents=True)
     destination = folder / "m2"
     commands = [["cp", "-c", "-R"]] if sys.platform == "darwin" else []
-    for command in [*commands, ["cp", "-R"]]:
-        if subprocess.run([*command, str(source), str(destination)], capture_output=True).returncode == 0:
-            return destination
-        shutil.rmtree(destination, ignore_errors=True)
+    try:   # an interrupt in the middle leaves a half-made copy that no caller could remove
+        for command in [*commands, ["cp", "-R"]]:
+            if subprocess.run([*command, str(source), str(destination)], capture_output=True).returncode == 0:
+                return destination
+            shutil.rmtree(destination, ignore_errors=True)
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
     shutil.rmtree(folder, ignore_errors=True)
     raise RuntimeError(f"the dependency cache could not be copied: {source}")
 
@@ -235,49 +255,48 @@ def port_in_use(port: int) -> bool:
     return any(_bind_fails(family, address, port) for family, address in probes)
 
 
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
+class HostLock:
+    """The lock of the host: one host context at a time. A `flock` on a file kept open while the guard lasts;
+    the kernel releases it when the process dies, so a lock never goes stale. The process id written in the
+    file is for people."""
 
+    def __init__(self, work: Path):
+        self.path = lock_path(work)
+        self.handle = None
 
-def acquire_host_lock(work: Path) -> str | None:
-    """Takes the lock for one host context. Returns None when taken, else why it is not. The lock appears
-    with its content at once (a temporary file linked to the lock name). A lock whose process has gone is
-    stale and is replaced; a lock that cannot be read is held."""
-    path = lock_path(work)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
-    temporary.write_text(str(os.getpid()), encoding="utf-8")
-    try:
-        for _ in range(2):
+    def acquire(self) -> str | None:
+        """None when taken, else why it is not."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        for _ in range(3):
+            handle = open(self.path, "a+", encoding="utf-8")
             try:
-                os.link(temporary, path)
-                return None
-            except FileExistsError:
-                try:
-                    holder = int(path.read_text(encoding="utf-8").strip())
-                except (OSError, ValueError):
-                    return f"the host lock cannot be read, so it is taken as held ({path})"
-                if _pid_alive(holder):
-                    return f"another host context is running (process {holder}, lock {path})"
-                path.unlink(missing_ok=True)   # stale: the process that held it is gone
-        return f"the host lock could not be taken ({path})"
-    finally:
-        temporary.unlink(missing_ok=True)
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                handle.seek(0)
+                holder = handle.read().strip() or "unknown"
+                handle.close()
+                return f"another host context is running (process {holder}, lock {self.path})"
+            try:
+                same_file = os.fstat(handle.fileno()).st_ino == os.stat(self.path).st_ino
+            except FileNotFoundError:   # the holder before us removed it while we waited: start again
+                same_file = False
+            if not same_file:
+                handle.close()
+                continue
+            handle.seek(0)
+            handle.truncate()
+            handle.write(str(os.getpid()))
+            handle.flush()
+            self.handle = handle
+            return None
+        return f"the host lock could not be taken ({self.path})"
 
-
-def release_host_lock(work: Path) -> None:
-    path = lock_path(work)
-    try:
-        if path.read_text(encoding="utf-8").strip() == str(os.getpid()):
-            path.unlink()
-    except OSError:
-        pass
+    def release(self) -> None:
+        if self.handle is None:
+            return
+        self.path.unlink(missing_ok=True)   # while still holding it, so that no one else holds the removed file
+        self.handle.close()
+        self.handle = None
 
 
 def _docker_list(*args: str) -> dict[str, str]:
@@ -310,25 +329,55 @@ def new_since(before: dict[str, dict[str, str]], after: dict[str, dict[str, str]
     return found
 
 
-def guarded(target: Target, work: Path, body: Callable[[], T]) -> tuple[T | None, str | None, list[str]]:
+@dataclass
+class Guarded:
+    result: object = None
+    not_started: str | None = None
+    leftovers: list[str] = field(default_factory=list)
+    error: Exception | None = None
+
+
+def guarded(target: Target, work: Path, body: Callable[[], T], snapshot: Callable[[], dict] | None = None) -> Guarded:
     """Runs `body` the way a context that uses the host must run: one at a time (lock), its host ports free,
-    and with the Docker host's containers, networks and volumes listed before and after. Returns the body's
-    result, why it did not start (or None), and what is new on the host afterwards. Nothing is removed.
-    A context that does not use the host runs the body as it is."""
+    and with the Docker host's containers, networks and volumes listed before and after. The list after is
+    taken also when the body raised. Returns the body's result, why it did not start, what is new on the host,
+    and the body's exception (an `Exception`; the caller decides whether to raise it, after dealing with the
+    leftovers). An interrupt propagates after the list is taken; what is new is then written to standard
+    error. Nothing is removed. A context that does not use the host runs the body as it is."""
     if not target.host_commands:
-        return body(), None, []
-    reason = acquire_host_lock(work)
+        return Guarded(result=body())
+    lock = HostLock(work)
+    reason = lock.acquire()
     if reason:
-        return None, reason, []
+        return Guarded(not_started=reason)
+    take = snapshot or docker_snapshot
     try:
         taken = [port for port in target.host_ports if port_in_use(port)]
         if taken:
-            return None, f"host port(s) already in use: {', '.join(map(str, taken))}", []
-        before = docker_snapshot()
-        result = body()
-        return result, None, new_since(before, docker_snapshot())
+            return Guarded(not_started=f"host port(s) already in use: {', '.join(map(str, taken))}")
+        before = take()
+        outcome = Guarded()
+        try:
+            outcome.result = body()
+        except Exception as failure:
+            outcome.error = failure
+        except BaseException:   # an interrupt: record what it left, then let it go on
+            leftovers = _leftovers_since(before, take)
+            if leftovers:
+                print(f"left on the host after the interrupt: {'; '.join(leftovers)}; nothing was removed",
+                      file=sys.stderr)
+            raise
+        outcome.leftovers = _leftovers_since(before, take)
+        return outcome
     finally:
-        release_host_lock(work)
+        lock.release()
+
+
+def _leftovers_since(before: dict, take: Callable[[], dict]) -> list[str]:
+    try:
+        return new_since(before, take())
+    except (OSError, RuntimeError, subprocess.SubprocessError) as failure:   # a host that cannot be listed is not clean
+        return [f"(the containers, networks and volumes could not be read after the run: {failure})"]
 
 
 # --- git on a folder an agent wrote ---------------------------------------------------------------------------
@@ -342,21 +391,39 @@ def _container_git(workdir: Path, *args: str) -> str:
     return observe.git(workdir, *args, image=_sandbox_image())
 
 
+def _remove_container(name: str) -> None:
+    subprocess.run(["docker", "rm", "-f", name], capture_output=True, text=True)
+
+
+def _remove_tree(path: Path) -> str | None:
+    """Removes a folder; returns a warning when something could not be removed (never silently)."""
+    shutil.rmtree(path, ignore_errors=True)
+    if Path(path).exists():
+        return f"{path} could not be removed completely"
+    return None
+
+
 def fresh_checkout(workdir: Path, commit: str, dest: Path) -> None:
     """Makes `dest` (an existing empty folder) a clone of the working copy's repository checked out at exactly
     `commit`, with the history (the baseline commit must be reachable). Done in a container with no network
-    and no hooks, because the working copy is untrusted; the host owns what is made, so it can remove it."""
+    and no hooks, because the working copy is untrusted. The container runs as the host user, so the host owns
+    what is made and can remove it; every git call carries the safe options."""
     if not COMMIT_PATTERN.match(commit):
         raise ValueError(f"the commit must be 40 lowercase hex characters: {commit!r}")
-    script = ('git -c safe.directory="*" -c core.hooksPath=/dev/null -c core.fsmonitor=false '
-              'clone -q --no-checkout --no-hardlinks /src /dest && cd /dest && '
-              'git -c core.hooksPath=/dev/null -c core.fsmonitor=false checkout -q --detach "$1" && '
-              'git remote remove origin && chown -R "$HOST_UID:$HOST_GID" /dest')
-    done = subprocess.run(
-        ["docker", "run", "--rm", "--network", "none", "--label", "bbtg-observe=1", "-e", f"HOST_UID={os.getuid()}",
-         "-e", f"HOST_GID={os.getgid()}", "-v", f"{Path(workdir).resolve()}:/src:ro",
-         "-v", f"{Path(dest).resolve()}:/dest", _sandbox_image(), "sh", "-c", script, "sh", commit],
-        capture_output=True, text=True, errors="replace", timeout=900)
+    script = ("g() { git -c safe.directory='*' -c core.hooksPath=/dev/null -c core.fsmonitor=false \"$@\"; }; "
+              "g config --global --add safe.directory '*' && "   # the global file is trusted, the -c option is not, for the child git runs
+              'g clone -q --no-checkout --no-hardlinks /src /dest && cd /dest && g checkout -q --detach "$1" && '
+              "g remote remove origin")
+    name = f"bbtg-checkout-{uuid.uuid4().hex[:10]}"
+    try:
+        done = subprocess.run(
+            ["docker", "run", "--rm", "--name", name, "--network", "none", "--label", "bbtg-observe=1",
+             "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp",
+             "-v", f"{Path(workdir).resolve()}:/src:ro", "-v", f"{Path(dest).resolve()}:/dest",
+             _sandbox_image(), "sh", "-c", script, "sh", commit],
+            capture_output=True, text=True, errors="replace", timeout=900)
+    finally:
+        _remove_container(name)
     if done.returncode != 0:
         raise RuntimeError(f"the checkout of {commit} failed: {done.stderr.strip()[-500:]}")
 
@@ -406,13 +473,20 @@ def run_event_once(name: str, iteration: int, *, targets_path: Path = TARGETS, r
     if runtime is None and os.environ.get("BBTG_JUDGEMENT") != "1":
         raise RuntimeError("a real runtime costs money: set BBTG_JUDGEMENT=1 after approval")
     fixtures = Path(targets_path).parent
-    outcome, reason, leftovers = guarded(
+    outcome = guarded(
         target, work, lambda: _run_body(target, iteration, fixtures, runtime, prepare or default_prepare, work))
-    if reason:
-        return EventRun(STATUS_NOT_STARTED, [reason], None, None, None)
-    result, rows = outcome
+    if outcome.not_started:
+        return EventRun(STATUS_NOT_STARTED, [outcome.not_started], None, None, None)
+    leftovers = outcome.leftovers
+    problems = [f"left on the host after the run: {item}" for item in leftovers]
+    if outcome.error is not None:
+        if not leftovers:
+            raise outcome.error
+        problems.insert(0, f"the run raised {type(outcome.error).__name__}: {outcome.error}")
+        return EventRun(STATUS_RAN, problems, None, None, None, leftovers=leftovers)
+    result, rows = outcome.result
     result.leftovers = leftovers
-    result.problems += [f"left on the host after the run: {item}" for item in leftovers]
+    result.problems += problems
     if not leftovers and _is_environment_failure(target, rows):
         result.status = STATUS_ENVIRONMENT_FAILURE
         result.problems.append("a port of the target was taken after the check: environment failure, not counted")
@@ -523,10 +597,9 @@ def repeat_event(name: str, runs: int = 3, need: int = 2, resume: bool = False, 
             raise SeriesStopped(f"{name}: not started: {'; '.join(result.problems)}")
         passed, problems, criteria, stop = _judged(result, target, judge)
         line = {"context": name, "iteration": len(lines) + 1, "status": result.status, "passed": passed,
-                "problems": problems, "workdir": str(result.workdir), "base": result.base,
+                "problems": problems, "workdir": str(result.workdir) if result.workdir else None, "base": result.base,
                 "commit": result.commit, "cost_usd": result.cost_usd, "run_id": result.run_id,
-                "state_dir": str(result.state_dir) if result.state_dir else None, "criteria": criteria,
-                "series": {"runs": runs, "need": need}}
+                "criteria": criteria, "series": {"runs": runs, "need": need}}
         _append_line(path, line)
         lines.append(line)
         if result.leftovers:
@@ -549,7 +622,7 @@ def passed_runs(name: str, need: int = 2, *, targets_path: Path = TARGETS, work:
     expected = baseline_head(target, work, Path(targets_path).parent)
     valid = []
     for line in _read_lines(results_path(work, name)):
-        if not line["passed"] or line["status"] != STATUS_RAN:
+        if not line["passed"] or line["status"] != STATUS_RAN or not line["workdir"]:
             continue
         workdir = Path(line["workdir"])
         if not workdir.is_dir() or expected is None or line["base"] != expected or not line["commit"]:
@@ -559,10 +632,9 @@ def passed_runs(name: str, need: int = 2, *, targets_path: Path = TARGETS, work:
         except (RuntimeError, OSError, subprocess.SubprocessError):
             continue
         if head == line["commit"]:
-            state = line.get("state_dir")
             valid.append(EventRun(STATUS_RAN, [], workdir, line["base"], None, commit=line["commit"],
                                   run_id=line["run_id"], cost_usd=line["cost_usd"],
-                                  state_dir=Path(state) if state else None))
+                                  state_dir=workdir.parent / "state"))   # computed, never taken from the line
     if len(valid) < need:
         raise RuntimeError(f"{name}: {len(valid)} valid passed run(s), {need} needed. Run the judgement test of "
                            f"the context first (it starts the series with repeat_event('{name}')); runs whose "
@@ -610,8 +682,15 @@ def _touches_product_code(path: str) -> bool:
     return "/src/main/" in f"/{path}"
 
 
+def grade_time_limit(fault: bool) -> float:
+    """How long a grade may take: every repeat, and the fault run when there is one, may take the per-run
+    timeout the tool is given, plus a margin."""
+    return (GRADE_REPEATS + (1 if fault else 0)) * PER_RUN_TIMEOUT_S + GRADE_MARGIN_S
+
+
 def _evaluation_arguments(row: dict, base: str, target: Target, fault: bool) -> list[str]:
-    arguments = ["full", "--base", base, "--command=" + row["verify_command"], "--repeats", "3", "--json", "-"]
+    arguments = ["full", "--base", base, "--command=" + row["verify_command"], "--repeats", str(GRADE_REPEATS),
+                 "--timeout", str(PER_RUN_TIMEOUT_S), "--json", "-"]
     if target.classes:
         arguments += ["--classes", *target.classes]
     if fault:
@@ -620,9 +699,35 @@ def _evaluation_arguments(row: dict, base: str, target: Target, fault: bool) -> 
     return arguments
 
 
-def _run_capped(argv: list[str], cwd: Path | None) -> Captured:
-    """Runs argv and returns its exit code and standard output, at most MAX_RESULT_BYTES of it (more ends the
-    process and raises). Standard error is dropped: the evaluation's summary goes there."""
+def _evaluation_argv(arguments: list[str]) -> list[str]:
+    return ["bbtg-eval", *arguments]
+
+
+def _signal_group(process: subprocess.Popen, number: int) -> None:
+    try:
+        os.killpg(process.pid, number)   # the process leads a session of its own
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _terminate(process: subprocess.Popen) -> None:
+    """Asks the evaluation to end (the tool turns SIGTERM into ending its command's process group), waits
+    TERM_GRACE_S, then kills what is left."""
+    if process.poll() is not None:
+        return
+    _signal_group(process, signal.SIGTERM)
+    try:
+        process.wait(timeout=TERM_GRACE_S)
+    except subprocess.TimeoutExpired:
+        _signal_group(process, signal.SIGKILL)
+        process.wait(timeout=10)
+
+
+def _run_capped(argv: list[str], cwd: Path | None, timeout: float) -> Captured:
+    """Runs argv and returns its exit code and standard output, at most MAX_RESULT_BYTES of it (more raises).
+    Standard error is dropped: the evaluation's summary goes there. Past `timeout`, on too much output and on
+    any interruption the process is terminated first (so that the tool can end its command's group), killed
+    after a grace period, and the cause is raised; the call never waits for the reader beyond a few seconds."""
     process = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, start_new_session=True)
     chunks: list[bytes] = []
@@ -634,28 +739,39 @@ def _run_capped(argv: list[str], cwd: Path | None) -> Captured:
             size += len(chunk)
             if size > MAX_RESULT_BYTES:
                 overflow.set()
-                process.kill()
                 return
             chunks.append(chunk)
 
     reader = threading.Thread(target=read, daemon=True)
     reader.start()
+    deadline = time.monotonic() + timeout
     try:
-        process.wait(timeout=GRADE_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        process.kill()
+        while process.poll() is None and not overflow.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(argv, timeout)
+            try:
+                process.wait(timeout=min(0.2, remaining))
+            except subprocess.TimeoutExpired:
+                pass
+    except BaseException:
+        _terminate(process)
         raise
     finally:
-        reader.join(timeout=30)
-        process.stdout.close()
+        if overflow.is_set():
+            _terminate(process)
+        reader.join(timeout=5)
+        if not reader.is_alive():
+            process.stdout.close()
     if overflow.is_set():
         raise RuntimeError(f"the evaluation printed more than {MAX_RESULT_BYTES} bytes")
     return Captured(process.returncode, b"".join(chunks))
 
 
-def _run_in_container(checkout: Path, cache: Path | None, argv: list[str]) -> Captured:
+def _run_in_container(checkout: Path, cache: Path | None, argv: list[str],
+                      timeout: float = DEFAULT_CAPPED_TIMEOUT_S) -> Captured:
     """Runs argv in a fresh sandbox container with the checkout at /work and, when given, the cache copy at
-    /root/.m2. No other folder is mounted. The container is removed before this returns."""
+    /root/.m2. No other folder is mounted. The container is removed before this returns, whatever happens."""
     unique = uuid.uuid4().hex[:10]
     label = f"bbtg-run=grade-{unique}"
     name = f"bbtg-grade-{unique}"
@@ -667,7 +783,7 @@ def _run_in_container(checkout: Path, cache: Path | None, argv: list[str]) -> Ca
             capture_output=True, text=True, timeout=120)
         if started.returncode != 0:
             raise RuntimeError(f"the grading container did not start: {started.stderr.strip()}")
-        return _run_capped(["docker", "exec", "-w", "/work", name, *argv], None)
+        return _run_capped(["docker", "exec", "-w", "/work", name, *argv], None, timeout)
     finally:
         listed = subprocess.run(["docker", "ps", "-aq", "--filter", f"label={label}"],
                                 capture_output=True, text=True).stdout.split()
@@ -675,9 +791,9 @@ def _run_in_container(checkout: Path, cache: Path | None, argv: list[str]) -> Ca
             subprocess.run(["docker", "rm", "-f", *listed], capture_output=True, text=True)
 
 
-def _run_on_host(checkout: Path, argv: list[str]) -> Captured:
-    executable = Path(sysconfig.get_path("scripts")) / argv[0]
-    return _run_capped([str(executable), *argv[1:]], checkout)
+def _run_on_host(checkout: Path, argv: list[str], timeout: float = DEFAULT_CAPPED_TIMEOUT_S) -> Captured:
+    program = str(Path(sysconfig.get_path("scripts")) / argv[0]) if argv[0] == "bbtg-eval" else argv[0]
+    return _run_capped([program, *argv[1:]], checkout, timeout)
 
 
 VERDICT_OF_CODE = {0: "met", 1: "unmet", 2: "not_evaluated"}
@@ -741,29 +857,44 @@ def _grade(run: EventRun, target: Target, fault: bool, work: Path) -> dict:
         return _refused(f"the commit row says where={where!r}")
     if where == "host" and not target.host_commands:
         return _refused("the commit was verified on the host, which this context does not allow")
-    committed = head != run.base
     changed = _step("changed files", lambda: _changed_files(run.workdir, run.base, head))
-    untouched = not any(_touches_product_code(path) for path in changed)
-    arguments = _evaluation_arguments(row, run.base, target, fault)
     checkout_folder = Path(work) / "grade" / f"{run.run_id}-{uuid.uuid4().hex[:8]}"
-    cache_copy = None
+    cache_copies: list[Path | None] = []
     try:
-        checkout = checkout_folder / "repo"
-        _step("checkout", lambda: (checkout.mkdir(parents=True), fresh_checkout(run.workdir, head, checkout)))
-        if where == "container":
-            cache_copy = _step("cache copy", lambda: copy_dependency_cache(work, target.name))
-            captured = _step("evaluation", lambda: _run_in_container(checkout, cache_copy, ["bbtg-eval", *arguments]))
-        else:
-            captured, reason, leftovers = _step(
-                "evaluation", lambda: guarded(target, work, lambda: _run_on_host(checkout, ["bbtg-eval", *arguments])))
-            if reason:
-                return _refused(f"not started: {reason}")
-            if leftovers:
-                return _refused(f"left on the host after the grade: {'; '.join(leftovers)}; nothing was removed",
-                                stop_series=True)
-    finally:
-        shutil.rmtree(checkout_folder, ignore_errors=True)
-        remove_cache_copy(cache_copy)
+        result = _evaluate_checkout(run, target, fault, work, head, row, where, changed, checkout_folder, cache_copies)
+    except _Refused as refusal:
+        result = _refused(str(refusal))
+    finally:   # also for an interrupt, which then goes on
+        warnings = [warning for warning in [_remove_tree(checkout_folder),
+                                            *(_remove_tree(copy.parent) for copy in cache_copies if copy)] if warning]
+    result["warnings"] = warnings
+    result["reasons"] = [*result["reasons"], *warnings]
+    return result
+
+
+def _evaluate_checkout(run: EventRun, target: Target, fault: bool, work: Path, head: str, row: dict, where: str,
+                       changed: list[str], checkout_folder: Path, cache_copies: list) -> dict:
+    arguments = _evaluation_arguments(row, run.base, target, fault)
+    limit = grade_time_limit(fault)
+    checkout = checkout_folder / "repo"
+    _step("checkout", lambda: (checkout.mkdir(parents=True), fresh_checkout(run.workdir, head, checkout)))
+    if where == "container":
+        cache_copies.append(_step("cache copy", lambda: copy_dependency_cache(work, target.name)))
+        captured = _step("evaluation", lambda: _run_in_container(
+            checkout, cache_copies[-1], _evaluation_argv(arguments), timeout=limit))
+    else:
+        outcome = guarded(target, work, lambda: _run_on_host(checkout, _evaluation_argv(arguments), timeout=limit))
+        if outcome.not_started:
+            return _refused(f"not started: {outcome.not_started}")
+        if outcome.leftovers:
+            cause = f" ({type(outcome.error).__name__}: {outcome.error})" if outcome.error else ""
+            return _refused(f"left on the host after the grade: {'; '.join(outcome.leftovers)}{cause}; "
+                            "nothing was removed", stop_series=True)
+        if outcome.error is not None:
+            if not isinstance(outcome.error, (OSError, RuntimeError, subprocess.SubprocessError, ValueError)):
+                raise outcome.error
+            raise _Refused(f"evaluation: {type(outcome.error).__name__}: {outcome.error}") from outcome.error
+        captured = outcome.result
     evaluation = _parse_evaluation(captured)
     saved = results_path(work, target.name).parent / f"{target.name}-{run.run_id}-grade{'-fault' if fault else ''}.json"
     _step("saving the evaluation", lambda: (saved.parent.mkdir(parents=True, exist_ok=True),
@@ -777,8 +908,9 @@ def _grade(run: EventRun, target: Target, fault: bool, work: Path) -> dict:
     events = evaluation.get("events") if isinstance(evaluation.get("events"), dict) else {}
     tagged = events.get(target.event_tag) if isinstance(events.get(target.event_tag), dict) else {}
     executed = isinstance(tagged.get("executed"), int) and tagged["executed"] >= 1
-    criteria = {"committed": committed, "product_code_untouched": untouched, "evaluation_met": evaluated,
-                "event_executed": executed}
+    criteria = {"committed": head != run.base,
+                "product_code_untouched": not any(_touches_product_code(path) for path in changed),
+                "evaluation_met": evaluated, "event_executed": executed}
     reasons = [f"{name}: false" for name, value in criteria.items() if not value]
     return {"passed": all(criteria.values()), "reasons": reasons, "criteria": criteria,
             "json_path": str(saved), "exit_code": captured.code, "evaluation": evaluation}

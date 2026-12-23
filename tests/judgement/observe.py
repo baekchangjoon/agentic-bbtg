@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -22,10 +23,14 @@ TEST_MARKERS = ("io.restassured", "RestAssured")
 
 
 def _git_in_container(workdir: Path, *args: str, image: str = OBSERVE_IMAGE) -> subprocess.CompletedProcess:
-    argv = ["docker", "run", "--rm", "--network", "none", "--label", "bbtg-observe=1",
+    name = f"bbtg-observe-{uuid.uuid4().hex[:10]}"   # named, so that a timeout of the docker command can remove it
+    argv = ["docker", "run", "--rm", "--name", name, "--network", "none", "--label", "bbtg-observe=1",
             "-v", f"{Path(workdir).resolve()}:/work:ro", image,
             "git", "-c", "safe.directory=/work", "-c", "core.hooksPath=/dev/null", "-C", "/work", *args]
-    return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=300)
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=300)
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, text=True)
 
 
 def git(workdir: Path, *args: str, image: str = OBSERVE_IMAGE) -> str:
