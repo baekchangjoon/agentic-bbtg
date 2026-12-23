@@ -681,6 +681,6 @@ def test_req108_manifest_example_holds_every_part_the_rule_asks_for(path):
 def test_req106_module_names_where_the_result_goes_and_what_of_the_skill_holds():
     module = get_module(REPO_ROOT, "judge-tests")
     assert "/tmp/judge-run.json" in module.body and "명령으로" in module.body
-    assert "순서" in module.body and "한 번" in module.body
+    assert "판정 모드를 따른다" in module.body and "한 번" in module.body
     read_only = (REPO_ROOT / "agent/context/subagent-read-only.md").read_text(encoding="utf-8")
     assert "`/tmp`" in read_only

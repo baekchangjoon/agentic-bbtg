@@ -12,7 +12,7 @@ read_only: true
 ## 받는 것
 
 - 이번에 만들거나 고친 테스트 파일의 목록. 과제 설명에 있어야 한다.
-- 판정의 기준과 결과의 형식: `/opt/quality-skills/judge-tests/SKILL.md`와 그 옆의 `references/` (판정 모드). 지킬 것은 그 문서의 판정 기준, 근거의 규칙, 출력 형식이다. 그 문서에 적힌 순서는 따르지 않아도 된다.
+- 판정하는 방법과 결과의 형식: `/opt/quality-skills/judge-tests/SKILL.md`와 그 옆의 `references/`. 그 문서의 판정 모드를 따른다.
 - 결과를 검증하는 스크립트: `python3 /opt/quality-skills/judge-tests/scripts/judge_report.py /tmp/judge-run.json --root /work --out-json /tmp/judge.json --out-md /tmp/judge.md`
 
 ## 돌려주는 것
