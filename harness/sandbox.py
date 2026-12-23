@@ -93,7 +93,12 @@ class Sandbox:
             extra += ["--mount", spec + (",readonly" if mount.read_only else "")]
         volumes = ["-v", f"{self.workdir}:/work{':ro' if self.kind == 'read' else ''}"]
         git_folder = self.workdir / ".git"
-        if self.git_read_only and git_folder.is_dir() and not git_folder.is_symlink():
+        if self.git_read_only:
+            # Without a real .git folder there is nothing to attach read-only, and a repository made
+            # during the run would be writable. Refuse instead of running unprotected.
+            if git_folder.is_symlink() or not git_folder.is_dir():
+                raise RuntimeError("the working folder's .git is not a folder: with agent.main_role judge_only "
+                                   "the working folder must be an ordinary clone")
             volumes += ["-v", f"{git_folder}:/work/.git:ro"]
         started = _docker(
             "run", "-d", "--name", self.name, "--label", f"{LABEL}={self.run_id}",

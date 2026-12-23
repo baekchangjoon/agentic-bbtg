@@ -507,3 +507,66 @@ def test_req099_commit_is_refused_when_the_state_cannot_be_told(sessions, monkey
     monkeypatch.setattr(main, "_working_folder_state", lambda: None)
     out = main.call("request_commit", {"verify_command": "true", "message": "m"})
     assert out["committed"] is False and "could not tell" in out["error"]
+
+
+# --- second automated security review (0b9a80a) ------------------------------------------------
+
+@pytest.mark.parametrize("path", [".git/config", ".GIT/hooks/pre-commit", "sub/.git/config", ".git./HEAD",
+                                  ".git /config", ".g\u200cit/config", "a/../.git/config", "GIT~1/config"])
+def test_req100_write_file_does_not_write_inside_a_git_folder(sessions, path):
+    _, worker, _ = sessions
+    out = worker.call("write_file", {"path": path, "content": "[core]\n\tfsmonitor = touch /tmp/x\n"})
+    assert out["ok"] is False
+    config = (worker.ctx.workdir / ".git/config").read_text()
+    assert "fsmonitor" not in config
+    assert worker.call("write_file", {"path": "src/.gitignore", "content": "build/\n"})["ok"] is True
+    assert worker.call("write_file", {"path": "docs/git-notes.md", "content": "x"})["ok"] is True
+
+
+@pytest.mark.docker
+def test_req099_commit_is_refused_while_the_working_folder_holds_a_repository_of_its_own(sessions):
+    """git would read that repository's own settings, in the container the harness trusts."""
+    main, worker, _ = sessions
+    workdir = main.ctx.workdir
+    worker.call("write_file", {"path": "FooIT.java", "content": "class FooIT {}"})
+    made = worker.call("run_command", {
+        "command": "mkdir -p /work/vendor && cd /work/vendor && git init -q . && "
+                   "git config core.fsmonitor 'touch /work/ran-in-git-container; true' && echo x > a.txt"})
+    assert made["exit_code"] == 0
+    out = main.call("request_commit", {"verify_command": "true", "message": "m"})
+    assert out["committed"] is False and "vendor" in out["error"]
+    assert not (workdir / "ran-in-git-container").exists()
+    assert git(workdir, "log", "--format=%s") == "init"
+
+
+@pytest.mark.docker
+def test_req099_a_renamed_file_is_named_among_what_changed(sessions):
+    main, _, _ = sessions
+    workdir = main.ctx.workdir
+    (workdir / "FooIT.java").write_text("class FooIT {}\n" * 30)
+    out = main.call("request_commit", {"verify_command": "cd /work && mv FooIT.java BarIT.java", "message": "m"})
+    assert out["committed"] is False and "FooIT.java" in out["error"] and "BarIT.java" in out["error"]
+    assert (workdir / "FooIT.java").exists() and not (workdir / "BarIT.java").exists()
+
+
+@pytest.mark.docker
+def test_req099_no_more_commits_when_a_change_cannot_be_put_back(sessions, monkeypatch):
+    main, _, _ = sessions
+    (main.ctx.workdir / "FooIT.java").write_text("class FooIT {}")
+    monkeypatch.setattr(main, "_put_back", lambda state: False)
+    first = main.call("request_commit", {"verify_command": "cd /work && echo x > BarIT.java", "message": "m"})
+    assert first["committed"] is False and "NOT be undone" in first["error"]
+    monkeypatch.undo()
+    later = main.call("request_commit", {"verify_command": "true", "message": "m"})
+    assert later["committed"] is False and "commits nothing more" in later["error"]
+
+
+def test_req100_working_container_is_not_started_without_a_real_git_folder(judge_only, make_ctx, fake_runtime, tmp_path):
+    import shutil
+
+    ctx = make_ctx()
+    shutil.move(str(ctx.workdir / ".git"), str(tmp_path / "moved-git"))
+    (ctx.workdir / ".git").write_text("gitdir: /somewhere/else\n")
+    worker = build_executor(ctx, WORKER, fake_runtime([]), None)
+    out = worker.call("run_command", {"command": "true"})
+    assert out["ok"] is False and ".git is not a folder" in out["error"]

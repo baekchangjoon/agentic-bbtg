@@ -26,6 +26,8 @@ GIT_BASE = (
     "-c", "safe.directory=/work",
     "-c", "core.hooksPath=/dev/null",
     "-c", "core.fsmonitor=false",
+    "-c", "diff.ignoreSubmodules=all",   # never step into a repository nested in the working folder
+    "-c", "submodule.recurse=false",
     "-c", "user.name=bbtg",
     "-c", "user.email=bbtg@localhost",
 )
@@ -151,12 +153,32 @@ class ToolExecutor:
         done = self.git_sandbox.exec(command, 120)
         return done.exit_code, done.output
 
+    def _nested_repositories(self) -> list[str] | None:
+        """Repositories inside the working folder that HEAD does not record as submodules.
+
+        git would read such a repository's own settings when it looks at the working folder, and
+        those can name programs to run. None when it cannot be told.
+        """
+        git = " ".join(shlex.quote(part) for part in GIT_BASE)
+        done = self.git_sandbox.exec(
+            "cd /work && find . -mindepth 2 -name .git -not -path './.git/*' -prune -print 2>/dev/null | sort;"
+            f" echo __KNOWN__; {git} ls-tree -r HEAD 2>/dev/null | awk '$1 == \"160000\" {{print $4}}'", 120)
+        if done.exit_code != 0 or "__KNOWN__" not in done.output:
+            return None
+        found, _, known = done.output.partition("__KNOWN__")
+        recorded = {line.strip() for line in known.splitlines() if line.strip()}
+        nested = [line.strip()[2:].rsplit("/.git", 1)[0] for line in found.splitlines() if line.strip()]
+        return [path for path in nested if path not in recorded]
+
     def _working_folder_state(self) -> str | None:
         """A name for what a commit made now would hold: the working folder less what is ignored.
 
         Built in an index of its own, so the index the agent left is not touched. None when it
-        cannot be told; a caller that needs it refuses to go on.
+        cannot be told; a caller that needs it refuses to go on. It is not told while the working
+        folder holds a repository of its own that HEAD does not know.
         """
+        if self._nested_repositories() != []:
+            return None
         git = " ".join(shlex.quote(part) for part in GIT_BASE)
         index = f"/run/.bbtg-state-{uuid.uuid4().hex[:8]}"
         done = self.git_sandbox.exec(
@@ -167,17 +189,29 @@ class ToolExecutor:
         return last if done.exit_code == 0 and len(last) >= 40 and all(c in "0123456789abcdef" for c in last) else None
 
     def _paths_between(self, before: str, after: str) -> list[str]:
-        code, output = self._git("diff", "--name-only", before, after)
-        return [line for line in output.splitlines() if line.strip()] if code == 0 else ["(unknown paths)"]
+        """Every path that differs between two states. Renames are not folded into one name."""
+        code, output = self._git("diff-tree", "-r", "--no-renames", "--name-only", "-z", before, after)
+        return [path for path in output.split("\0") if path.strip()] if code == 0 else ["(unknown paths)"]
 
     def _put_back(self, state: str) -> bool:
-        """Makes what would be committed equal to that state again. Ignored files are left alone."""
+        """Makes what would be committed equal to that state again. Ignored files are left alone.
+
+        True only when the working folder was looked at again afterwards and is that state.
+        """
         git = " ".join(shlex.quote(part) for part in GIT_BASE)
-        index = f"/run/.bbtg-back-{uuid.uuid4().hex[:8]}"
-        done = self.git_sandbox.exec(
-            f"export GIT_INDEX_FILE={index}; {git} read-tree {shlex.quote(state)} && {git} checkout-index -a -f"
-            f" && {git} clean -fdq; code=$?; rm -f {index}; exit $code", 300)
-        return done.exit_code == 0
+        for _ in range(3):   # something still running may write once more
+            index = f"/run/.bbtg-back-{uuid.uuid4().hex[:8]}"
+            # nested repositories first: git would not remove them, and would not look past them
+            self.git_sandbox.exec(
+                "cd /work && find . -mindepth 2 -name .git -not -path './.git/*' -prune -exec rm -rf {} + ;"
+                f" export GIT_INDEX_FILE={index}; {git} read-tree {shlex.quote(state)} && {git} checkout-index -a -f"
+                f" && {git} clean -ffdq; rm -f {index}", 300)
+            if self._working_folder_state() == state:
+                return True
+        return False
+
+    def _commit_block(self) -> Path:
+        return Path(self.ctx.state_dir) / "commit-blocked"
 
     def _verify_without_changing(self, command: str) -> tuple[dict | None, str | None]:
         """Runs the main agent's verify command where the work was done, and lets it change nothing.
@@ -189,17 +223,25 @@ class ToolExecutor:
         """
         before = self._working_folder_state()
         if before is None:
-            return ({"ok": True, "committed": False,
-                     "error": "could not tell the state of the working folder before the check: not committed"}, None)
+            nested = self._nested_repositories()
+            why = ("the working folder holds a repository of its own that is not a recorded submodule ("
+                   + ", ".join(nested[:10]) + "): have a session remove its .git folder") if nested else \
+                  "could not tell the state of the working folder before the check"
+            return ({"ok": True, "committed": False, "error": why + ". Nothing was committed."}, None)
         done = self.sandbox.exec(command, self._within_wall_limit(1800))
         after = self._working_folder_state()
         if after != before:
             changed = self._paths_between(before, after) if after else ["(unknown paths)"]
             restored = self._put_back(before)
+            if not restored:   # what the command left could ride on a later commit: no more commits
+                self._commit_block().parent.mkdir(parents=True, exist_ok=True)
+                self._commit_block().write_text("a verify command changed the working folder and it could "
+                                                "not be put back\n", encoding="utf-8")
             return ({"ok": True, "committed": False, "exit_code": done.exit_code, "timed_out": done.timed_out,
                      "output": done.output,
                      "error": "the verify command changed what would be committed: " + ", ".join(changed[:20])
-                              + (". The change was undone." if restored else ". The change could NOT be undone.")
+                              + (". The change was undone." if restored else
+                                 ". The change could NOT be undone: this run commits nothing more.")
                               + " The main agent does not change the working folder: have a session make the "
                                 "change, or name what the command leaves behind in an ignore rule, then ask again."},
                     None)
@@ -251,6 +293,9 @@ class ToolExecutor:
         code, output = self._git("rev-parse", "--is-inside-work-tree")
         if code != 0:
             return {"ok": False, "error": f"the working folder is not a git repository: {output.strip()[:300]}"}
+        if self._commit_block().exists():
+            return {"ok": True, "committed": False,
+                    "error": "this run commits nothing more: " + self._commit_block().read_text(encoding="utf-8").strip()}
         verified, expected = False, None
         if self.role == "judge":
             if self.policy.final_check_enabled:
@@ -275,8 +320,11 @@ class ToolExecutor:
             # What is about to be committed must be what was verified, plus the run's own traces.
             # A process the check left running could have written in between.
             code, staged = self._git("write-tree")
+            # the only paths the harness itself put there: this run's two record files
+            own = {f".bbtg/{path.parent.name}/{path.name}" for path in (self.records.decisions_path,
+                                                                        self.records.run_path)}
             moved = [path for path in self._paths_between(expected, staged.strip())
-                     if not path.startswith(".bbtg/")] if code == 0 else ["(unknown paths)"]
+                     if path not in own] if code == 0 else ["(unknown paths)"]
             if moved:
                 self._git("read-tree", "HEAD")
                 return {"ok": True, "committed": False, "verified": True,
@@ -339,6 +387,9 @@ class ToolExecutor:
         return {"ok": True, "content": text[:READ_LIMIT], "truncated": len(text) > READ_LIMIT}
 
     def _tool_write_file(self, args: dict) -> dict:
+        if _names_git_folder(args["path"]):
+            # the repository's own data is changed by request_commit only, whatever the tool
+            return {"ok": False, "error": "write_file does not write inside a .git folder"}
         safe_fs.write_text(self.ctx.workdir, args["path"], args["content"])
         return {"ok": True, "path": args["path"], "bytes": len(args["content"].encode("utf-8"))}
 
@@ -397,6 +448,21 @@ def _brief(result: dict, limit: int = 2000) -> dict:
         else:
             brief[key] = value
     return brief
+
+
+def _names_git_folder(path: str) -> bool:
+    """Whether a path goes through a folder git treats as .git.
+
+    The host may fold case (macOS) and ignore some characters: compared the way git's own
+    protection does, without case, trailing dots and spaces, and zero-width characters.
+    """
+    ignorable = dict.fromkeys(map(ord, "\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e"
+                                       "\u206a\u206b\u206c\u206d\u206e\u206f\ufeff"))
+    for part in Path(str(path).replace("\\", "/")).parts:
+        name = part.translate(ignorable).rstrip(" .").casefold()
+        if name == ".git" or name.startswith("git~"):
+            return True
+    return False
 
 
 _WHY_NOT = {
