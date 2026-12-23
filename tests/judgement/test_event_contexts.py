@@ -191,17 +191,25 @@ def _is_successful_commit_request(row: dict) -> bool:
             and isinstance(row.get("result"), dict) and row["result"].get("committed") is True)
 
 
-PROGRAM_PREFIXES = {"&&", "||", ";", "|", "(", "env", "time", "sudo"}
+SEPARATORS = {"&&", "||", ";", "|", "("}
+WRAPPERS = {"env", "time", "sudo"}
+PROGRAM_PREFIXES = (SEPARATORS - {"||"}) | WRAPPERS   # a tool after || is not counted: its left side succeeded
 ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
 NOT_AN_EVALUATION = {"--help", "-h", "--version"}
 
 
 def runs_evaluation_tool(command: str) -> bool:
-    """True when `bbtg-eval` is a program in the command (not an argument or part of a name) and is not asked only
-    for its help, its version or its rules. A text that cannot be split counts as not evaluated. A newline separates
-    commands. Commands inside a nested shell string (`bash -c "..."`) and behind wrappers with arguments
-    (`timeout 900 ...`, `nohup ...`) are not counted. Of a command with a heredoc (`<<`) only the first line is
-    examined, so what follows it is not counted. The measurement can undercount, never overcount."""
+    """True when `bbtg-eval` looks like a program of the command (not an argument or part of a name) and is not
+    asked only for its help, its version or its rules.
+
+    A heuristic over the recorded command text, not a shell parser. It can undercount: nested shell strings
+    (`bash -c "..."`), wrappers with arguments (`timeout 900 ...`, `nohup ...`), text after a heredoc (only the first
+    line of a command with `<<` is read), `if ... then ...`, a text that cannot be split. In contrived texts it can
+    overcount: a quoted separator (`echo ';' bbtg-eval full`), `env`/`time`/`sudo` or an assignment used as an
+    argument right before the name, a tool after `&&` whose left side failed. A newline separates commands; a
+    backslash at the end of a line joins them. The figure in the results file is an approximation for a report,
+    not a verdict."""
+    command = command.replace("\\\n", " ")
     if "<<" in command:
         command = command.split("\n", 1)[0]
     try:
@@ -218,7 +226,7 @@ def runs_evaluation_tool(command: str) -> bool:
             continue
         segment = []
         for following in tokens[index + 1:]:
-            if following in PROGRAM_PREFIXES - {"env", "time", "sudo"}:
+            if following in SEPARATORS:
                 break
             segment.append(following)
         if not NOT_AN_EVALUATION.intersection(segment) and segment[:1] != ["rules"]:
