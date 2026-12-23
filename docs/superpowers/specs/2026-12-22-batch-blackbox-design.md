@@ -311,8 +311,8 @@ agent:
 
 > **2026-12-23 변경(사용자 결정).** 시험 대상은 `baekchangjoon/batch-samples`에서 가져온다. 아래 표와 항목은 그 전의 조사 기록이다. 지금의 대상과 손으로 확인한 결과는 `tests/judgement/fixtures/event-targets.yaml`과 `docs/checks/event-targets.md`에 있다. 달라진 것은 다음과 같다.
 >
-> - 출발점은 `batch-samples`의 프로젝트 폴더 하나만 떼어 만든 사본이다. B1~B4는 `messaging-samples`(이전 대상과 같은 커밋을 가져온 것), B5는 `spring-batch-samples`(Spring Batch 6.1.1 예제, Spring Boot 없음)다.
-> - `batch-samples`의 코드에는 결함 스위치(`SAMPLES_FAULTS`)가 없다. 결함은 비공개 정답지 저장소 `batch-samples-answers`의 패치다. 채점하는 쪽이 채점할 커밋을 새로 꺼낸 사본에 패치를 적용해 평가 도구로 평가한다. 에이전트는 정답지를 보지 못하고, 작업 폴더의 소스에도 결함의 위치가 드러나지 않는다.
+> - 출발점은 `batch-samples`의 프로젝트 폴더 하나만 떼어 만든 사본이다. B1~B4는 `messaging-samples`(이전 대상의 커밋 `0196882`에서 결함 스위치를 지우고 rabbit-notify의 일괄 발송을 더해 가져온 것. 차이는 `docs/checks/event-targets.md`), B5는 `spring-batch-samples`(Spring Batch 6.1.1 예제, Spring Boot 없음)다.
+> - `batch-samples`의 코드에는 결함 스위치(`SAMPLES_FAULTS`)가 없다. 결함은 비공개 정답지 저장소 `batch-samples-answers`의 패치다. 채점하는 쪽이 채점할 커밋을 새로 꺼낸 사본을 패치 없이 한 번, 패치를 적용해 한 번 평가 도구로 평가해 견준다. 작업 폴더의 소스에는 결함의 위치가 드러나지 않는다. 컨테이너 안에서 도는 맥락의 에이전트는 정답지를 보지 못한다. 호스트 명령을 쓰는 맥락에서는 막지 못한다(요구사항명세의 알려진 공백).
 > - 시간 이벤트의 대상(B4)은 `batch-samples`에 없어, 이 저장소에 둔 스케줄러 패치를 `messaging-samples`의 사본에 적용해 만든다.
 > - 평가 도구의 결함 주입(`--fault`, 4.2)은 그대로 있다. 스위치를 가진 대상에서 쓴다.
 
