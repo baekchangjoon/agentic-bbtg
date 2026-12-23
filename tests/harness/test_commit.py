@@ -256,3 +256,129 @@ def test_commit_is_refused_when_staging_fails(executor):
     (workdir / ".git/index.lock").write_text("")
     out = executor.call("request_commit", {"verify_command": "true", "message": "m"})
     assert out["committed"] is False and "git add" in out["error"]
+
+
+def spy_on_host(monkeypatch):
+    """Records every command that is sent to the host; the real call still happens."""
+    from harness.tools import executor as executor_module
+
+    sent = []
+    real = executor_module.run_on_host
+
+    def recording(command, cwd, timeout_s=600):
+        sent.append(command)
+        return real(command, cwd, timeout_s)
+
+    monkeypatch.setattr(executor_module, "run_on_host", recording)
+    return sent
+
+
+def commit_rows(workdir, run_id):
+    import json
+
+    path = workdir / ".bbtg/decisions" / f"{run_id}.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    return [row for row in rows if row["kind"] == "commit"]
+
+
+@pytest.mark.docker
+def test_req070_final_check_on_host(executor_with_policy):
+    executor = executor_with_policy(host_commands=True)
+    workdir = executor.ctx.workdir
+    (workdir / "a.txt").write_text("x")
+    # /.dockerenv exists in the sandbox container and not on the host
+    on_host = executor.call("request_commit", {"verify_command": "test ! -e /.dockerenv", "message": "m",
+                                               "where": "host"})
+    assert on_host["ok"] is True and on_host["committed"] is True and on_host["verified"] is True
+    assert on_host["commit"] == head(workdir)
+    # without where the same command runs in the container, where it fails
+    (workdir / "b.txt").write_text("y")
+    before = head(workdir)
+    in_container = executor.call("request_commit", {"verify_command": "test ! -e /.dockerenv", "message": "m"})
+    assert in_container["committed"] is False and in_container["exit_code"] == 1
+    assert head(workdir) == before
+    # a verification that fails on the host blocks the commit
+    failed = executor.call("request_commit", {"verify_command": "echo boom; exit 3", "message": "m",
+                                              "where": "host"})
+    assert failed["ok"] is True and failed["committed"] is False
+    assert failed["exit_code"] == 3 and "boom" in failed["output"]
+    assert head(workdir) == before
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("final_check_enabled", [True, False])
+def test_req071_host_check_refused_when_off(executor_with_policy, monkeypatch, final_check_enabled):
+    executor = executor_with_policy(host_commands=False, final_check_enabled=final_check_enabled)
+    workdir = executor.ctx.workdir
+    sent = spy_on_host(monkeypatch)
+    (workdir / "a.txt").write_text("x")
+    before = head(workdir)
+    refused_run = executor.call("run_command", {"command": "true", "where": "host"})
+    out = executor.call("request_commit", {"verify_command": "true", "message": "m", "where": "host"})
+    assert out == refused_run and out["ok"] is False and "host_commands" in out["error"]
+    assert head(workdir) == before
+    assert sent == []
+
+
+@pytest.mark.docker
+def test_req072_git_stays_in_container(executor_with_policy, monkeypatch):
+    executor = executor_with_policy(host_commands=True)
+    workdir = executor.ctx.workdir
+    sent = spy_on_host(monkeypatch)
+    (workdir / "a.txt").write_text("x")
+    out = executor.call("request_commit", {"verify_command": "test ! -e /.dockerenv", "message": "m",
+                                           "where": "host"})
+    assert out["committed"] is True
+    assert sent == ["test ! -e /.dockerenv"]   # only the verification went to the host
+    assert not any(command.lstrip().startswith("git") for command in sent)
+    assert git(workdir, "log", "-1", "--format=%an") == "bbtg"
+    assert git(workdir, "log", "-1", "--format=%H") == out["commit"]
+
+
+@pytest.mark.docker
+def test_req089_verify_command_recorded_whole(make_ctx, fake_runtime, project_root, monkeypatch):
+    import json
+
+    from harness.entry import run
+    from tests.harness.conftest import write_policy
+
+    monkeypatch.setenv("BBTG_TEST_TOKEN", "s3cr3t-value-0123456789")
+    write_policy(project_root, host_commands=True, secrets={"env_names": ["BBTG_TEST_TOKEN"]})
+    ctx = make_ctx()
+    long_command = ": " + "x" * 2990 + "; true"
+    assert len(long_command) > 2990
+    long_content = "z" * 3000
+    seen = {}
+
+    def main(tools, message):
+        (ctx.workdir / "a.txt").write_text("x")
+        seen["host"] = tools.call("request_commit", {"verify_command": long_command, "message": "one",
+                                                     "where": "host"})
+        (ctx.workdir / "b.txt").write_text("y")
+        seen["default"] = tools.call("request_commit", {"verify_command": ": s3cr3t-value-0123456789; true",
+                                                        "message": "two"})
+        tools.call("write_file", {"path": "big.txt", "content": long_content})
+        return "done"
+
+    run(ctx, fake_runtime([main]))
+    assert seen["host"]["committed"] is True and seen["default"]["committed"] is True
+    rows = commit_rows(ctx.workdir, ctx.run_id)
+    assert len(rows) == 2
+    # the full command and the place, and the commit it belongs to
+    assert rows[0]["verify_command"] == long_command and rows[0]["where"] == "host"
+    assert rows[0]["commit"] == seen["host"]["commit"]
+    # no where given: container
+    assert rows[1]["where"] == "container" and rows[1]["commit"] == seen["default"]["commit"]
+    # the record is written after the commit, so the commit does not hold it
+    committed = git(ctx.workdir, "show", f"{seen['host']['commit']}:.bbtg/decisions/{ctx.run_id}.jsonl")
+    assert '"kind": "commit"' not in committed
+    # a secret in the command is masked
+    assert "s3cr3t-value" not in rows[1]["verify_command"] and "***" in rows[1]["verify_command"]
+    # other tools' arguments are still cut at 2 000 characters
+    path = ctx.workdir / ".bbtg/decisions" / f"{ctx.run_id}.jsonl"
+    calls = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    written = next(row for row in calls if row["kind"] == "tool_call" and row["tool"] == "write_file")
+    assert len(written["args"]["content"]) < len(long_content) and "[3000 chars]" in written["args"]["content"]
+    # the generic record of the commit call keeps cutting its arguments
+    commit_call = next(row for row in calls if row["kind"] == "tool_call" and row["tool"] == "request_commit")
+    assert "[" in commit_call["args"]["verify_command"][2000:]

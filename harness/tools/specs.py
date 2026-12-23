@@ -107,8 +107,17 @@ TOOL_SPECS: list[ToolSpec] = [
         "커밋에는 확인용 명령이 끝난 직후의 작업 폴더에서 바뀐 것 중 git의 무시 규칙(.gitignore 등)에 걸리지 않는 것이 모두 들어간다. "
         "git add로 색인에 올려 둔 상태는 쓰지 않는다. 무시 규칙에 걸리는 파일을 커밋에 넣으려면 무시 규칙을 고친다. "
         "이미 커밋된 파일은 무시 규칙에 걸려도 바뀐 대로 들어간다. 그런 파일을 저장소에서 빼려면 지우거나, "
-        "git rm --cached로 색인에서 빼고 무시 규칙에 적는다.",
-        _schema({"verify_command": STRING, "message": STRING}, ["verify_command", "message"]),
+        "git rm --cached로 색인에서 빼고 무시 규칙에 적는다. "
+        "확인용 명령은 기본으로 컨테이너에서 돈다. where를 host로 주면 확인용 명령을 호스트에서 돌리며, "
+        "정책이 호스트 명령을 허용할 때만 된다. git은 어느 쪽이든 컨테이너 안에서 돈다.",
+        _schema(
+            {
+                "verify_command": STRING,
+                "message": STRING,
+                "where": {"type": "string", "enum": ["container", "host"]},
+            },
+            ["verify_command", "message"],
+        ),
     ),
 ]
 

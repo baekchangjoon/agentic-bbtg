@@ -166,12 +166,17 @@ class ToolExecutor:
             return False
 
     def _tool_request_commit(self, args: dict) -> dict:
+        where = args.get("where") or "container"
+        if where == "host":
+            refusal = self._host_refusal()
+            if refusal:
+                return refusal
         code, output = self._git("rev-parse", "--is-inside-work-tree")
         if code != 0:
             return {"ok": False, "error": f"the working folder is not a git repository: {output.strip()[:300]}"}
         verified = False
         if self.policy.final_check_enabled:
-            check = self._run(args["verify_command"], 1800, "container")
+            check = self._run(args["verify_command"], 1800, where)
             if check["exit_code"] != 0:
                 return {"ok": True, "committed": False, "exit_code": check["exit_code"],
                         "timed_out": check["timed_out"], "output": check["output"]}
@@ -190,6 +195,7 @@ class ToolExecutor:
                              "(the commit is built from the working folder and the ignore rules; "
                              "what was staged with git add is not used)"}
         _, sha = self._git("rev-parse", "HEAD")
+        self.records.append_commit(self.agent, args["verify_command"], where, sha.strip())
         # Told back so that the agent sees what went in: a commit can hold the run's traces only,
         # when an ignore rule names everything else it meant to commit.
         _, listed = self._git("show", "--name-only", "--format=", "HEAD")
@@ -265,14 +271,21 @@ class ToolExecutor:
 
     def _run(self, command: str, timeout_s: int, where: str) -> dict:
         if where == "host":
-            if not self.policy.host_commands:
-                return {"ok": False, "error": "running commands on the host is not allowed by "
-                                              "policy (execution.host_commands is false)"}
+            refusal = self._host_refusal()
+            if refusal:
+                return refusal
             done = run_on_host(command, self.ctx.workdir, self._within_wall_limit(timeout_s))
         else:
             done = self.sandbox.exec(command, self._within_wall_limit(timeout_s))
         return {"ok": True, "exit_code": done.exit_code, "output": done.output,
                 "timed_out": done.timed_out, "truncated": done.truncated}
+
+    def _host_refusal(self) -> dict | None:
+        """The answer to a request to run something on the host, or None when the policy allows it."""
+        if self.policy.host_commands:
+            return None
+        return {"ok": False, "error": "running commands on the host is not allowed by "
+                                      "policy (execution.host_commands is false)"}
 
     def _within_wall_limit(self, timeout_s: int) -> int:
         """A single command may not run past the wall-clock limit of the run."""

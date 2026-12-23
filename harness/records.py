@@ -83,6 +83,10 @@ class RecordStore:
     def append_tool_call(self, agent: AgentRef, tool: str, args: dict, result: dict) -> str:
         return self._append("tool_call", agent, {"tool": tool, "args": args, "result": result})
 
+    def append_commit(self, agent: AgentRef, verify_command: str, where: str, commit: str) -> str:
+        """Notes the verification command of a successful commit, whole, so it can be run again."""
+        return self._append("commit", agent, {"verify_command": verify_command, "where": where, "commit": commit})
+
     def append_session(self, agent: AgentRef, role_hint: str | None, usage: dict | None) -> str:
         return self._append("session", agent, {"role_hint": role_hint, "usage": usage})
 
