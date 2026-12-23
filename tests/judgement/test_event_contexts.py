@@ -59,10 +59,11 @@ def judge_common_verdict(run, target) -> dict:
     verdict = grade(run, target)
     criteria = verdict.get("criteria") if isinstance(verdict.get("criteria"), dict) else {}
     false_parts = [part for part in COMMON_VERDICT_PARTS if criteria.get(part) is not True]
-    reasons = [f"{part}: false" for part in false_parts]
-    if verdict.get("refused"):
-        reasons = [verdict["refused"], *reasons]
-    reasons += [reason for reason in verdict.get("reasons", []) if reason not in reasons]
+    if verdict.get("refused"):   # the runner sets all four parts false for a refusal: they say nothing here
+        reasons = list(verdict.get("reasons") or [verdict["refused"]])
+    else:
+        reasons = [f"{part}: false" for part in false_parts]
+        reasons += [reason for reason in verdict.get("reasons", []) if reason not in reasons]
     shown = {part: criteria.get(part) is True for part in COMMON_VERDICT_PARTS}
     judged = {"passed": not false_parts and not verdict.get("refused"), "reasons": reasons,
               "criteria": {"refused": True} if verdict.get("refused") else shown}
@@ -92,8 +93,13 @@ def _refuse_stored_runs_that_disagree(context: str, runs: int) -> None:
     if len(counted) > runs:
         pytest.fail(f"{context}: the results file holds {len(counted)} runs, more than BBTG_EVENT_REPEAT={runs}; run "
                     f"the test with BBTG_EVENT_REPEAT={len(counted)} or BBTG_EVENT_FRESH=1")
+    if not counted:
+        return
     current = baseline_head(load_targets()[context], Path(WORK), FIXTURES)
-    if current is not None and any(line["base"] != current for line in counted):
+    if current is None:   # the table no longer matches the cached baseline (or there is none): old runs do not count
+        pytest.fail(f"{context}: runs are stored, but the current baseline of the table is not known (the table "
+                    "changed since, or the baseline was never built); run with BBTG_EVENT_FRESH=1")
+    if any(line["base"] not in (None, current) for line in counted):   # None: a run that never got its folder
         pytest.fail(f"{context}: the stored runs belong to another baseline than the current one ({current}); "
                     "run with BBTG_EVENT_FRESH=1")
 
@@ -192,9 +198,11 @@ NOT_AN_EVALUATION = {"--help", "-h", "--version"}
 
 def runs_evaluation_tool(command: str) -> bool:
     """True when `bbtg-eval` is a program in the command (not an argument or part of a name) and is not asked only
-    for its help, its version or its rules. A text that cannot be split counts as not evaluated."""
+    for its help, its version or its rules. A text that cannot be split counts as not evaluated. A newline separates
+    commands. Commands inside a nested shell string (`bash -c "..."`) and behind wrappers with arguments
+    (`timeout 900 ...`, `nohup ...`) are not counted: the measurement can undercount, never overcount."""
     try:
-        reader = shlex.shlex(command, posix=True, punctuation_chars=True)
+        reader = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
         reader.whitespace_split = True
         tokens = list(reader)
     except ValueError:

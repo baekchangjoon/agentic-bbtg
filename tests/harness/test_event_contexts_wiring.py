@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from tests.judgement import test_event_contexts as module
+from tests.judgement import event_runner
 from tests.judgement.event_runner import CAUGHT, NOT_CAUGHT, NOT_GRADED
 from tests.judgement.event_targets import TARGETS, load_targets
 
@@ -46,6 +47,15 @@ def test_measuring_tests_and_the_req085_test_exist():
 
 # --- the judge ---------------------------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def isolated_settings(monkeypatch, tmp_path):
+    """No test reads the real results folder or the shell's settings; the baseline is unknown unless a test says."""
+    monkeypatch.setattr(module, "WORK", tmp_path)
+    monkeypatch.setattr(module, "baseline_head", lambda target, work, fixtures: None)
+    monkeypatch.delenv("BBTG_EVENT_REPEAT", raising=False)
+    monkeypatch.delenv("BBTG_EVENT_FRESH", raising=False)
+
+
 def graded(**overrides) -> dict:
     criteria = {part: True for part in PARTS} | overrides
     return {"passed": all(criteria.values()), "reasons": [], "criteria": criteria}
@@ -75,12 +85,22 @@ def test_judge_does_not_trust_a_passed_flag_over_the_parts(monkeypatch):
 
 
 def test_judge_fails_with_the_reason_of_a_refused_grade(monkeypatch):
-    refused = {"passed": False, "refused": "the run's record store is missing", "reasons": ["the run's record store is missing"],
-               "criteria": {part: False for part in PARTS}}
+    refused = event_runner._refused("the run's record store is missing", warnings=["a folder was left"])
     verdict = judged_with(monkeypatch, refused)
     assert verdict["passed"] is False
-    assert "the run's record store is missing" in verdict["reasons"]
+    assert verdict["reasons"] == ["the run's record store is missing", "a folder was left"]
     assert verdict["criteria"] == {"refused": True}
+
+
+def test_refused_grade_is_shown_without_false_parts(monkeypatch):
+    refused = event_runner._refused("the run's record store is missing")
+    monkeypatch.setattr(module, "grade", lambda run, target: refused)
+    verdict = module.judge_common_verdict(object(), object())
+    line = {"iteration": 1, "status": "ran", "passed": False, "problems": verdict["reasons"],
+            "criteria": verdict["criteria"], "cost_usd": 0.5}
+    shown = module._describe(line)
+    assert "not evaluated (refused): the run's record store is missing" in shown
+    assert "false" not in shown
 
 
 def test_judge_keeps_the_stop_request_of_the_grade(monkeypatch):
@@ -154,6 +174,7 @@ def test_more_stored_runs_than_the_setting_fail_before_the_runner(seen_arguments
 
 def test_environment_failure_lines_are_not_counted_as_stored_runs(seen_arguments, monkeypatch, tmp_path):
     stored(tmp_path, "b1", "environment_failure", "ran", "ran", "ran")
+    monkeypatch.setattr(module, "baseline_head", lambda target, work, fixtures: "base-1")
     module.test_req079_api_triggered_batch()
     assert seen_arguments["runs"] == 3
 
@@ -171,6 +192,29 @@ def test_stored_runs_of_the_current_baseline_are_resumed(seen_arguments, monkeyp
     monkeypatch.setattr(module, "baseline_head", lambda target, work, fixtures: "same")
     module.test_req079_api_triggered_batch()
     assert seen_arguments["resume"] is True
+
+
+def test_stored_runs_with_an_unknown_current_baseline_fail_before_the_runner(seen_arguments, tmp_path):
+    stored(tmp_path, "b1", "ran")
+    with pytest.raises(pytest.fail.Exception, match="BBTG_EVENT_FRESH=1"):
+        module.test_req079_api_triggered_batch()
+    assert seen_arguments == {}
+
+
+def test_a_line_without_a_base_does_not_count_as_another_baseline(seen_arguments, monkeypatch, tmp_path):
+    stored(tmp_path, "b1", "ran", "ran")
+    folder = tmp_path / "results"
+    lines = [module.json.loads(text) for text in (folder / "b1.jsonl").read_text("utf-8").splitlines()]
+    lines[1].update(base=None, passed=False)
+    (folder / "b1.jsonl").write_text("".join(module.json.dumps(line) + "\n" for line in lines), "utf-8")
+    monkeypatch.setattr(module, "baseline_head", lambda target, work, fixtures: "base-1")
+    module.test_req079_api_triggered_batch()
+    assert seen_arguments["name"] == "b1"
+
+
+def test_no_stored_runs_and_an_unknown_baseline_start_the_runner(seen_arguments):
+    module.test_req079_api_triggered_batch()
+    assert seen_arguments["name"] == "b1"
 
 
 def test_fresh_run_skips_the_check_of_stored_runs(seen_arguments, monkeypatch, tmp_path):
@@ -364,6 +408,10 @@ def test_req085_counter_looks_only_before_the_last_successful_commit(rows, expec
     ("echo bbtg-eval", False),
     ("grep -r bbtg-eval .", False),
     ("echo 'unclosed bbtg-eval", False),
+    ("mvn test\nbbtg-eval full --command x", True),
+    ("bash -c 'bbtg-eval full'", False),
+    ("timeout 900 bbtg-eval full", False),
+    ("nohup bbtg-eval full", False),
 ])
 def test_req085_matches_the_tool_only_as_a_program(text, expected):
     assert module.runs_evaluation_tool(text) is expected
