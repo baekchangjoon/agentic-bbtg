@@ -20,7 +20,8 @@ from harness.notify.base import get_notifier
 from harness.policy import Policy, load_policy, refuse_unsafe_mounts
 from harness.records import RecordStore
 from harness.runtime.base import SessionSpec
-from harness.sandbox import ArchiveError, CommandResult, Sandbox, run_on_a_copy, run_on_a_host_copy, run_on_host
+from harness.sandbox import (ArchiveError, CommandResult, Sandbox, host_copy_registry, run_on_a_copy,
+                             run_on_a_host_copy, run_on_host)
 from harness.tools.specs import SPEC_BY_NAME, role_of, tool_specs, validate_args
 
 GIT_BASE = (
@@ -377,7 +378,8 @@ class ToolExecutor:
                                         "Nothing was committed."}
         try:
             clean = run_on_a_host_copy(archive, files, command, self._within_wall_limit(1800),
-                                       keep_out=(self.ctx.workdir, self.ctx.project_root, self.ctx.state_dir))
+                                       keep_out=(self.ctx.workdir, self.ctx.project_root, self.ctx.state_dir),
+                                       run_id=self.ctx.run_id, registry=host_copy_registry(self.ctx.state_dir))
         except BaseException as failure:   # the copy run broke: a change it made is put back all the same
             changed = self._changed_since(before, CommandResult(None, "", False, False)) if before else None
             self._unstage()

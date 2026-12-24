@@ -1486,10 +1486,14 @@ def test_req135_a_folder_swapped_for_a_link_between_check_and_change_changes_not
     real_check = sandbox._lstat_at
     swapped = []
 
+    # Between the check and the change a folder becomes a link to outside: sub on the first try, and the folder it
+    # was moved to on the second try (the one that also takes access control lists off).
+    moved_to = {"sub": "sub-moved", "sub-moved": "sub-moved-again"}
+
     def swapping(parent_fd, name):
         checked = real_check(parent_fd, name)
-        if name == "sub" and not swapped:   # between the check and the change, sub becomes a link to outside
-            os.rename(name, "sub-moved", src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        if name in moved_to and name not in swapped:
+            os.rename(name, moved_to[name], src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
             os.symlink(outside, name, dir_fd=parent_fd)
             swapped.append(name)
         return checked
@@ -1499,7 +1503,7 @@ def test_req135_a_folder_swapped_for_a_link_between_check_and_change_changes_not
         members = [*HISTORY, ("./sub", "dir", None), ("./sub/b.txt", "file", b"b")]
         with _archive_of(tmp_path, members).open("rb") as archive:
             done = sandbox.run_on_a_host_copy(archive, 1, "chmod 000 sub", 10, keep_out=(tmp_path / "workdir",))
-        assert swapped == ["sub"] and done.exit_code == 0, done
+        assert swapped == ["sub", "sub-moved"] and done.exit_code == 0, done
         info = os.lstat(outside)
         assert stat.S_IMODE(info.st_mode) == 0o500 and info.st_flags == stat.UF_NODUMP
         assert subprocess.run(["ls", "-led", str(outside)], capture_output=True, text=True).stdout.split("\n", 1)[1] \
@@ -1513,3 +1517,150 @@ def test_req135_a_folder_swapped_for_a_link_between_check_and_change_changes_not
             subprocess.run(["chmod", "-RN", str(left)], check=False)
             subprocess.run(["chmod", "-R", "u+rwx", str(left)], check=False)
             subprocess.run(["rm", "-rf", str(left)], check=False)
+
+
+# --- fix round 2 of 16c-3: the copy is found again by its run, from the main harness process ------------------------
+
+def _leave_a_copy(tmp_path, run_id, registry, monkeypatch=None):
+    """Runs a copy the way a tool server that is killed would: the removal never happens."""
+    from harness import sandbox
+
+    real = sandbox._remove_copy
+    sandbox._remove_copy = lambda folder: None
+    try:
+        with _archive_of(tmp_path, [*HISTORY, ("./a.txt", "file", b"a")]).open("rb") as archive:
+            return sandbox.run_on_a_host_copy(archive, 1, "true", 10, keep_out=(tmp_path / "workdir",),
+                                              run_id=run_id, registry=registry)
+    finally:
+        sandbox._remove_copy = real
+
+
+def test_req135_a_copy_left_by_a_tool_server_on_a_worker_thread_is_removed_at_the_end_of_the_run(tmp_path,
+                                                                                                host_temp):
+    import threading
+
+    import anyio
+    import anyio.to_thread
+
+    from harness import sandbox
+
+    registry = sandbox.host_copy_registry(tmp_path / "state")
+    seen = {}
+
+    def tool_call():   # as harness/runtime/mcp_server.py runs executor.call
+        seen["main thread"] = threading.current_thread() is threading.main_thread()
+        return _leave_a_copy(tmp_path, "run-abc12345", registry)
+
+    async def serve():
+        return await anyio.to_thread.run_sync(tool_call)
+
+    anyio.run(serve)
+    assert seen["main thread"] is False
+    [left] = list(host_temp.iterdir())
+    assert left.name.startswith("bbtg-clean-copy-run-abc12345-") and left.is_dir()
+    assert sandbox.remove_host_copies_for_run("run-abc12345", registry) == []
+    assert list(host_temp.iterdir()) == [] and list(registry.iterdir()) == []
+
+
+@pytest.mark.parametrize("ending", ["returns", "Terminated", "KeyboardInterrupt"])
+def test_req135_the_end_of_a_run_removes_its_own_copies_and_no_one_elses(ending, make_ctx, fake_runtime, tmp_path,
+                                                                        host_temp):
+    from evaluator.procgroup import Terminated
+    from harness import sandbox
+    from harness.entry import run
+
+    ctx = make_ctx()
+    others = [host_temp / "bbtg-clean-copy-other-run-abcdefgh", host_temp / f"bbtg-clean-copy-{ctx.run_id}-b-abcdefgh"]
+
+    def session(tools, message):
+        _leave_a_copy(tmp_path, ctx.run_id, sandbox.host_copy_registry(ctx.state_dir))
+        for other in others:   # another run's copy; one whose run id only starts like this one's
+            other.mkdir()
+            (other / "kept.txt").write_text("kept")
+        if ending == "Terminated":
+            raise Terminated("SIGTERM")
+        if ending == "KeyboardInterrupt":
+            raise KeyboardInterrupt
+        return "done"
+
+    record = run(ctx, fake_runtime([session]))
+    assert sorted(path.name for path in host_temp.iterdir()) == sorted(other.name for other in others)
+    assert all((other / "kept.txt").read_text() == "kept" for other in others)
+    assert record["host_copies_left_behind"] == []
+    assert record["stop_reason"] == ("completed" if ending == "returns" else "interrupted")
+
+
+def test_req135_a_copy_that_cannot_be_removed_at_the_end_of_the_run_is_named_in_the_run_record(make_ctx,
+                                                                                              fake_runtime, tmp_path,
+                                                                                              host_temp, monkeypatch):
+    import shutil
+
+    from harness import sandbox
+    from harness.entry import run
+
+    ctx = make_ctx()
+
+    def session(tools, message):
+        _leave_a_copy(tmp_path, ctx.run_id, sandbox.host_copy_registry(ctx.state_dir))
+        monkeypatch.setattr(sandbox, "_remove_copy", lambda folder: "a process still writes into it")
+        return "done"
+
+    record = run(ctx, fake_runtime([session]))
+    monkeypatch.undo()
+    [left] = list(host_temp.iterdir())
+    try:
+        [told] = record["host_copies_left_behind"]
+        assert str(left) in told and "a process still writes into it" in told
+        written = __import__("json").loads((ctx.state_dir / "runs" / f"{ctx.run_id}.json").read_text())
+        assert written["host_copies_left_behind"] == record["host_copies_left_behind"]
+    finally:
+        shutil.rmtree(left)
+
+
+def test_req135_the_end_of_a_run_follows_no_link_and_removes_nothing_that_is_not_a_copy_folder(tmp_path, host_temp):
+    import os
+
+    from harness import sandbox
+
+    run_id = "run-abc12345"
+    registry = sandbox.host_copy_registry(tmp_path / "state")
+    registry.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "victim.txt").write_text("keep")
+    link = host_temp / f"bbtg-clean-copy-{run_id}-aaaaaaaa"
+    os.symlink(outside, link)
+    plain = host_temp / f"bbtg-clean-copy-{run_id}-bbbbbbbb"
+    plain.write_text("a file")
+    forged = tmp_path / "not-a-copy"
+    forged.mkdir()
+    for number, path in enumerate((link, plain, forged)):   # entries as if the tool had written them
+        (registry / f"forged-{number}.path").write_text(str(path))
+    told = sandbox.remove_host_copies_for_run(run_id, registry)
+    assert link.is_symlink() and plain.read_text() == "a file" and forged.is_dir()
+    assert (outside / "victim.txt").read_text() == "keep"
+    assert any(str(link) in line and "not a folder" in line for line in told)
+    assert any(str(plain) in line and "not a folder" in line for line in told)
+    assert any(str(forged) in line and "not a copy of this run" in line for line in told)
+
+
+@pytest.mark.skipif(__import__("sys").platform != "darwin", reason="file flags set with chflags: macOS")
+def test_req135_a_flag_child_that_fails_does_not_keep_the_rest_of_the_removal_from_being_tried(tmp_path, host_temp,
+                                                                                             monkeypatch):
+    import subprocess
+
+    from harness import sandbox
+
+    real_run = subprocess.run
+
+    def failing_child(argv, *args, **kwargs):
+        if argv and argv[0] in ("/usr/bin/chflags", "/bin/chmod"):
+            raise subprocess.TimeoutExpired(argv, 60)
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(sandbox.subprocess, "run", failing_child)
+    members = [*HISTORY, ("./sub", "dir", None), ("./sub/b.txt", "file", b"b")]
+    with _archive_of(tmp_path, members).open("rb") as archive:
+        done = sandbox.run_on_a_host_copy(archive, 1, "chflags nodump sub", 10, keep_out=(tmp_path / "workdir",))
+    assert done.exit_code == 0 and done.left_behind == "", done
+    assert list(host_temp.iterdir()) == []

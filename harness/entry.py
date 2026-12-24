@@ -10,7 +10,7 @@ from harness.skills import check_skills, list_skills
 from harness.policy import load_policy, refuse_unsafe_mounts
 from harness.records import RecordStore, now_iso
 from harness.runtime.base import Runtime, SessionSpec
-from harness.sandbox import Sandbox
+from harness.sandbox import Sandbox, host_copy_registry, remove_host_copies_for_run
 
 
 def run(ctx: RunContext, runtime: Runtime) -> dict:
@@ -38,6 +38,8 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
         stop_reason, error = "error", f"{type(failure).__name__}: {failure}"
     finally:
         Sandbox.remove_for_run(ctx.run_id)
+        # Copies on the host that a tool did not get to remove (its server killed): this process removes them.
+        copies_left = remove_host_copies_for_run(ctx.run_id, host_copy_registry(ctx.state_dir))
     records.append_session_end(MAIN_AGENT, usage, stop_reason)
     limit_reason = read_stop(ctx.state_dir)
     if limit_reason:
@@ -54,6 +56,7 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
         "usage": total_usage(records.read_all()),
         "final_text": final_text,
         "error": error,
+        "host_copies_left_behind": copies_left,
     }
     records.write_run(record)
     # Publishing can be refused (for example when .bbtg was replaced by a link); say so.

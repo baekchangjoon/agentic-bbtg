@@ -6,6 +6,7 @@ a command: the working folder read-only, nothing else attached, no network.
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -320,23 +321,51 @@ def run_on_a_copy(run_id: str, image: str, archive, files: int, command: str, ti
     return CommandResult(code, body, code in (124, 137), size > OUTPUT_LIMIT)
 
 
-def run_on_a_host_copy(archive, files: int, command: str, timeout_s: int,
-                       keep_out: tuple[Path, ...]) -> CommandResult:
+COPY_PREFIX = "bbtg-clean-copy-"
+
+
+def host_copy_registry(state_dir: Path) -> Path:
+    """Where the copies of a run are listed: in the run's state folder, which no container of the run is given."""
+    return Path(state_dir) / "host-copies"
+
+
+def _copy_prefix(run_id: str) -> str:
+    return COPY_PREFIX + re.sub(r"[^A-Za-z0-9._-]", "_", run_id) + "-"
+
+
+def _is_copy_of(name: str, run_id: str) -> bool:
+    """The name mkdtemp gives a copy of this run: the prefix, then exactly its eight random characters.
+
+    So a run whose id only starts like this one's (run "a" and run "a-b") is told apart.
+    """
+    return re.fullmatch(re.escape(_copy_prefix(run_id)) + r"[a-z0-9_]{8}", name) is not None
+
+
+def run_on_a_host_copy(archive, files: int, command: str, timeout_s: int, keep_out: tuple[Path, ...],
+                       run_id: str = "", registry: Path | None = None) -> CommandResult:
     """Runs a command on the host, in a new folder that holds one state of the repository and nothing else.
 
     archive is that state as a tar stream with a history of one commit (Sandbox.archive with history), files
     the number of files in it outside that history. The folder is made the way mkdtemp makes one (a name
-    nobody can guess, mode 0700, the harness's user) in the system's temporary folder, and refused when that
-    lies inside any of keep_out. It is laid out without following a link, and only plain files, folders and
-    links go in: a link is written as a link, whatever it points at. The command runs through run_on_host,
-    without the GIT_ variables of the harness's environment. The folder is removed on every path, also when
-    the harness is told to stop (SIGTERM, raised as procgroup.Terminated). setup_failed in the result means
-    the copy could not be laid out and the command did not run.
+    nobody can guess, mode 0700, the harness's user) in the system's temporary folder, with the run id in its
+    name, and refused when that lies inside any of keep_out. With a registry (host_copy_registry of the run),
+    the folder is listed there before anything is laid out in it, and taken off the list once it is gone, so
+    that the main harness process can find it again at the end of the run (remove_host_copies_for_run). It
+    is laid out without following a link, and only plain files, folders and links go in: a link is written
+    as a link, whatever it points at. The command runs through run_on_host, without the GIT_ variables of the
+    harness's environment.
+
+    Who removes the folder: this function, on every path it gets to the end of, an exception included; on
+    the main thread also after a SIGTERM (raised as procgroup.Terminated). A process that is killed before
+    that (a tool server, whose tools run on a worker thread where SIGTERM keeps its default action) removes
+    nothing: then the main harness process removes it at the end of the run. setup_failed in the result
+    means the copy could not be laid out and the command did not run.
     """
-    folder, left = None, None
+    folder, left, listed = None, None, None
     with procgroup.sigterm_raises():
         try:
-            folder = Path(tempfile.mkdtemp(prefix="bbtg-clean-copy-")).resolve()
+            folder = Path(tempfile.mkdtemp(prefix=_copy_prefix(run_id))).resolve()
+            listed = _list_copy(registry, folder) if registry is not None else None
             problem = _lay_out_copy(archive, folder, files, keep_out)
             if problem:
                 result = CommandResult(1, f"{SETUP_MARK} {problem}", False, False, setup_failed=True)
@@ -345,14 +374,89 @@ def run_on_a_host_copy(archive, files: int, command: str, timeout_s: int,
                 result = run_on_host(command, folder, timeout_s, env=environment)
         except BaseException as failure:   # also Terminated and KeyboardInterrupt: the folder still goes, or is told
             left = _remove_copy(folder) if folder is not None else None
-            if left:
-                failure.bbtg_left_behind = f"{folder}: {left}"
-                failure.add_note(f"the clean copy on the host could not be removed: {folder}: {left}")
+            if folder is not None and os.path.lexists(folder):
+                failure.bbtg_left_behind = f"{folder}: {left or 'it is still there'}"
+                failure.add_note(f"the clean copy on the host could not be removed: {failure.bbtg_left_behind}")
+            else:
+                _unlist_copy(listed)
             raise
         left = _remove_copy(folder)
-    if left:
-        result.left_behind = f"{folder}: {left}"
+    if os.path.lexists(folder):
+        result.left_behind = f"{folder}: {left or 'it is still there'}"
+    else:
+        _unlist_copy(listed)
     return result
+
+
+def _list_copy(registry: Path, folder: Path) -> Path:
+    """Writes the folder's path into a new entry of the registry. Raises when it cannot: no copy goes unlisted."""
+    registry.mkdir(mode=0o700, parents=True, exist_ok=True)
+    entry = registry / f"{uuid.uuid4().hex}.path"
+    descriptor = os.open(entry, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(str(folder))
+    return entry
+
+
+def _unlist_copy(entry: Path | None) -> None:
+    if entry is not None:
+        try:
+            entry.unlink()
+        except OSError:
+            pass
+
+
+def remove_host_copies_for_run(run_id: str, registry: Path) -> list[str]:
+    """Removes every copy of this run that is still there; returns what it could not remove, and why.
+
+    Called by the main harness process when the run ends. A copy is found in the run's registry (the tool
+    server may have had another temporary folder) and, as a second source, by its name in this process's
+    temporary folder. Only a real folder (lstat) whose name is a copy name of this run is removed, with the
+    same removal as the tool's own; nothing is followed. A link or a file with such a name is left as it is
+    and told; so is a listed path that is not a copy name of this run. Never raises; each copy is tried once.
+    """
+    told: list[str] = []
+    entries: dict[str, list[Path]] = {}
+    try:
+        if stat.S_ISDIR(os.lstat(registry).st_mode):
+            for entry in sorted(registry.iterdir()):
+                if entry.suffix == ".path" and stat.S_ISREG(os.lstat(entry).st_mode):
+                    entries.setdefault(entry.read_text(encoding="utf-8").strip(), []).append(entry)
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        told.append(f"{registry}: the list of copies could not be read: {type(error).__name__}: {error}")
+    try:
+        temporary = Path(tempfile.gettempdir())
+        for name in sorted(os.listdir(temporary)):
+            if _is_copy_of(name, run_id):
+                entries.setdefault(str(temporary / name), [])
+    except OSError:
+        pass
+    for path, listed in entries.items():
+        place = Path(path)
+        if not place.is_absolute() or not _is_copy_of(place.name, run_id):
+            told.append(f"{path}: not a copy of this run: left as it is")
+            continue
+        try:
+            info = os.lstat(place)
+        except FileNotFoundError:
+            for entry in listed:
+                _unlist_copy(entry)
+            continue
+        except OSError as error:
+            told.append(f"{path}: {type(error).__name__}: {error}")
+            continue
+        if not stat.S_ISDIR(info.st_mode):
+            told.append(f"{path}: not a folder: left as it is")
+            continue
+        left = _remove_copy(place)
+        if os.path.lexists(place):
+            told.append(f"{path}: {left or 'it is still there'}")
+        else:
+            for entry in listed:
+                _unlist_copy(entry)
+    return told
 
 
 def _lay_out_copy(archive, folder: Path, files: int, keep_out: tuple[Path, ...]) -> str | None:
@@ -434,7 +538,8 @@ def _copy_member(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo | None:
 def _remove_copy(folder: Path) -> str | None:
     """Removes the copy whatever the command did to it. None when it is gone, else why it is not; never raises.
 
-    SIGTERM and SIGINT that arrive meanwhile are held back until the removal is over, then raised. The
+    On the main thread, SIGTERM and SIGINT that arrive meanwhile are held back until the removal is over, then
+    raised; on another thread (a tool server's) they keep their default action and the run's end removes it. The
     command may have taken rights away from the copy's folders: they are given back first, to folders only
     (removing a file needs rights on its folder, not on the file; a file can be a hard link to a file outside
     the copy, so no file is changed). Each folder is reached through the descriptor of its parent and
@@ -460,7 +565,11 @@ def _remove_copy(folder: Path) -> str | None:
 
 
 class _signals_held_back:
-    """While active (main thread only), SIGTERM and SIGINT are noted, not acted on; raised when it ends."""
+    """While active, SIGTERM and SIGINT are noted, not acted on, and raised when it ends.
+
+    Only on the main thread: signal handlers can be set nowhere else, so on a worker thread (where a tool
+    server runs its tools) it does nothing and a signal keeps its default action.
+    """
 
     _RAISED = {signal.SIGTERM: lambda: procgroup.Terminated("SIGTERM"), signal.SIGINT: KeyboardInterrupt}
 
@@ -523,8 +632,11 @@ def _open_up_folder(parent_fd: int, name: str, clear_acls: bool) -> None:
             commands = ([["/usr/bin/chflags", "0", "."]] if getattr(opened, "st_flags", 0) else []) \
                 + ([["/bin/chmod", "-N", "."]] if clear_acls else [])
             for argv in commands:
-                subprocess.run(argv, preexec_fn=lambda: os.fchdir(fd), pass_fds=(fd,), capture_output=True,
-                               timeout=60)
+                try:
+                    subprocess.run(argv, preexec_fn=lambda: os.fchdir(fd), pass_fds=(fd,), capture_output=True,
+                                   timeout=60)
+                except (OSError, subprocess.SubprocessError):
+                    pass   # this folder keeps its flags or ACL; the rest is still opened up and tried
         try:
             os.fchmod(fd, 0o700)
         except OSError:
