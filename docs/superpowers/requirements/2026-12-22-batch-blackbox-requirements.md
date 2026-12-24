@@ -605,14 +605,16 @@
   - 그 테스트들만 든 구체 클래스를 따로 두고 그 클래스에 `@Tag("known-defect")`를 단다. 그 클래스 선언의 바로 위(애너테이션이 있으면 애너테이션들의 위나 사이)에 이유 주석 `// bbtg-eval:known-defect <계약의 어느 내용과 어긋나는지>`를 적는다. 표시한 클래스의 이름으로 실행되는 테스트는 모두 표시한 테스트다. 메서드, 추상 클래스, 인터페이스에는 달지 않는다. 표시한 클래스의 이름은 다른 클래스와 겹치지 않아야 한다.
   - 테스트 전체를 돌리는 명령은 표시한 테스트도 함께 돌린다. 표시한 테스트의 실패만으로는 명령이 실패하지 않는다(종료 코드 0). 표시하지 않은 테스트가 실패하면 명령은 실패한다(종료 코드가 0이 아니다).
   - 표시한 테스트의 실패는 결과 보고서에 실패로 남는다. 통과나 건너뜀으로 바꾸지 않는다. 표시한 테스트는 단언의 실패로 끝나야 한다(예외나 기다림의 시간 초과로 끝나면 표시와 무관하게 실패로 센다).
-  - 결함은 항상 사용자에게 보고한다(`request_action`의 `report_defect`로 알린다). 보고의 허가를 기다리지 않고, 표시하는 일은 그 답에 달려 있지 않다. 결함마다 무엇이 어긋나는지, 기대의 근거가 무엇인지를 보고와 최종 응답에 남긴다. `.bbtg/manifest.json`의 `known_defects`에 표시한 테스트마다 클래스, 기대와 실제, 근거를 적는다. 테스트 자신의 잘못이나 불안정함에는 이 표시를 쓰지 않는다.
+  - 결함은 항상 사용자에게 보고한다. 알림과 최종 응답으로 알리고, `request_action`(종류 `report_defect`)도 부른다. 그 답이 무엇이든(허가, 거부, 답 없음) 알린다. 보고의 허가를 기다리지 않고, 표시와 커밋은 그 답에 달려 있지 않다. 정책이 그 행위를 실행(`execute`)으로 두면 harness는 허가된다는 답만 돌려주고 아무것도 보내지 않으므로, 알림은 에이전트가 보낸다. 알림만(`notify_only`)으로 두면 harness가 짧은 알림을 보낸다. 결함마다 무엇이 어긋나는지, 기대의 근거가 무엇인지를 보고와 최종 응답에 남긴다. `.bbtg/manifest.json`의 `known_defects`에 표시한 테스트마다 클래스, 기대와 실제, 근거를 적는다. 테스트 자신의 잘못이나 불안정함에는 이 표시를 쓰지 않는다.
 - 수용기준:
-  - Given 조립된 첫 메시지, When 이벤트 기반 동작 테스트의 정의를 읽으면, Then 대상의 결함 때문에 실패하는 테스트를 표시하고 그대로 둔다는 문장과 태그 이름 `known-defect`가 있다.
+  - Given 조립된 첫 메시지, When 다루는 테스트의 정의에서 두 종류에 공통인 자리를 읽으면, Then 대상의 결함 때문에 실패하는 테스트를 표시하고 그대로 둔다는 문장과 태그 이름 `known-defect`가 있다.
   - Given `write-event-tests`의 본문, When 읽으면, Then 태그와 이유 주석의 형식, 표시한 테스트를 함께 돌린다는 것, 표시하지 않은 테스트의 실패는 명령을 실패시킨다는 것, 표시한 테스트의 실패가 결과 보고서에 실패로 남는다는 것, 단언의 실패로 끝나야 한다는 것, 실패를 피해 가지 않는다는 것, 결함을 보고에 남긴다는 것, 테스트 자신의 잘못에는 쓰지 않는다는 것이 있다.
   - Given `evaluate-tests`의 본문, When 읽으면, Then 표시한 테스트의 실패는 미충족이 아니고 따로 보고된다는 것, 이유 없는 표시와 통과하거나 건너뛴 표시는 미충족이라는 것, 평가 대상으로 넘기지 않은 파일의 표시는 알아보지 않는다는 것이 있다.
   - Given 메인 선언과 스킬들, When 읽으면, Then 결함 때문에 실패하는 테스트를 확인용 명령에서 따로 둔다(뺀다)는 문장이 어디에도 없고, 결함의 보고가 허가되어야 표시할 수 있다는 문장도 없으며, 결함은 항상 보고한다는 문장이 있다.
   - Given REST 테스트를 쓰는 스킬의 본문, When 읽으면, Then 같은 표시 규칙(클래스에 태그와 이유, 함께 돌린다)이 있다.
-  - Given 메인 선언, When 읽으면, Then "기대가 맞고 대상이 틀렸으면 기대를 그대로 두고 보고한다"는 문장 곁에, 이벤트 기반 동작 테스트에서는 그 테스트를 표시해 함께 돌린다는 것이 있고, 표시한 테스트를 두는 것이 테스트를 지우거나 건너뛰게 하는 것이 아니라는 것이 어긋남 없이 읽힌다.
+  - Given 메인 선언, When 읽으면, Then "기대가 맞고 대상이 틀렸으면 기대를 그대로 두고 보고한다"는 문장 곁에, 테스트의 종류를 가리지 않고 그 테스트를 표시해 함께 돌린다는 것이 있고, 표시한 테스트를 두는 것이 테스트를 지우거나 건너뛰게 하는 것이 아니라는 것이 어긋남 없이 읽힌다.
+  - Given 표시한 클래스의 테스트만 실패하고 확인용 명령은 종료 코드 0으로 끝나는 변경, When `report_defect`를 한 번도 요청하지 않고 커밋을 요청하면, Then 커밋된다.
+  - Given 같은 변경과 `report_defect`를 알림만으로 둔 정책, When `report_defect`의 답(허가되지 않음)을 받은 뒤 커밋을 요청하면, Then 커밋된다.
 - 검증 레벨: integration (가짜 런타임)
 
 ### REQ-131 — 표시한 테스트의 실패는 실패로 세지 않고 따로 보고한다
@@ -784,7 +786,7 @@
 | REQ-094 | 규칙 목록 명령 | tests/evaluator/test_rules_config.py::test_req094_rules_command | integration | 🟢 green |
 | REQ-095 | 시험 대상 표 | tests/harness/test_event_runner.py::test_req095_targets_come_from_the_table, ::test_req095_baseline_holds_only_the_project_folder, ::test_req095_patch_fault_needs_answers | integration | 🟢 green |
 | REQ-096 | 기준 커밋으로 파일 고르기 | tests/evaluator/test_output.py::test_req096_base_selects_changed_files | integration | 🟢 green |
-| REQ-130 | 알려진 결함의 표시가 선언으로 전달된다 | tests/harness/test_entry.py::test_req130_known_defect_rule_reaches_the_agent | integration | 🟢 green |
+| REQ-130 | 알려진 결함의 표시가 선언으로 전달된다 | tests/harness/test_entry.py::test_req130_known_defect_rule_reaches_the_agent, tests/harness/test_commit.py::test_req130_commit_with_a_marked_failing_class_needs_no_defect_permission, ::test_req130_refused_defect_report_changes_nothing_about_the_commit | integration | 🟢 green |
 | REQ-131 | 표시한 테스트의 실패는 따로 보고 | tests/evaluator/test_known_defect.py::test_req131_marked_failures_are_reported_apart, tests/evaluator/test_in_sandbox.py::test_req131_real_maven_project_with_a_marked_test | integration | 🟢 green |
 | REQ-132 | 이유 없는 표시와 통과하는 표시 | tests/evaluator/test_known_defect.py::test_req132_mark_needs_a_reason_and_a_failing_test | integration | 🟢 green |
 | REQ-133 | 결함 주입과 결함 채점은 표시한 테스트를 세지 않는다 | tests/evaluator/test_known_defect.py::test_req133_fault_run_ignores_marked_tests, tests/harness/test_event_runner.py::test_req133_fault_grade_ignores_marked_tests | integration | 🟢 green |
