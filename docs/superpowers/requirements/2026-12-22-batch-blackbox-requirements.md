@@ -791,11 +791,11 @@
 | REQ-132 | 이유 없는 표시와 통과하는 표시 | tests/evaluator/test_known_defect.py::test_req132_mark_needs_a_reason_and_a_failing_test | integration | 🟢 green |
 | REQ-133 | 결함 주입과 결함 채점은 표시한 테스트를 세지 않는다 | tests/evaluator/test_known_defect.py::test_req133_fault_run_ignores_marked_tests, tests/harness/test_event_runner.py::test_req133_fault_grade_ignores_marked_tests | integration | 🟢 green |
 | REQ-134 | 결함 없는 대상의 표시는 불합격 | tests/harness/test_event_runner.py::test_req134_marks_fail_a_context_without_known_defects | integration | 🟢 green |
-| REQ-135 | 호스트 확인의 깨끗한 사본 | tests/harness/test_commit.py::test_req135_host_verification_runs_again_on_a_clean_copy | integration | 🔴 planned |
-| REQ-136 | 판단만 하는 메인의 호스트 확인 | tests/harness/test_commit.py::test_req136_judging_main_verifies_on_the_host_only_when_switched_on | integration | 🔴 planned |
-| REQ-137 | 평가는 다른 세션에서 | tests/harness/test_roles.py::test_req137_evaluation_runs_in_a_session_of_its_own | integration | 🔴 planned |
+| REQ-135 | 호스트 확인의 깨끗한 사본 | tests/harness/test_commit.py::test_req135_host_verification_runs_again_on_a_clean_copy, tests/harness/test_commit.py::test_req135_with_the_clean_run_off_the_host_check_runs_once, tests/harness/test_commit.py::test_req135_a_copy_run_past_the_time_cap_leaves_no_folder_and_no_process | integration | 🟢 green |
+| REQ-136 | 판단만 하는 메인의 호스트 확인 | tests/harness/test_commit.py::test_req136_judging_main_verifies_on_the_host_only_when_switched_on, tests/harness/test_commit.py::test_req136_a_change_the_host_check_makes_is_put_back_and_refused | integration | 🟢 green |
+| REQ-137 | 평가는 다른 세션에서 | tests/harness/test_roles.py::test_req137_evaluation_runs_in_a_session_of_its_own | integration | 🟢 green |
 
-Coverage: 45/56 green (80%) — target 100% (대상: Must 55 + 미연기 Should 1) — 측정만: 1 (REQ-085). REQ-130은 main과 합치며 🟡로 내렸고, 두 결함 규칙을 하나로 합친 뒤 다시 통과했다(REQ-077, REQ-078은 합친 뒤 다시 통과했다. REQ-077은 별도 세션 전용 스킬의 기준을 더한 뒤에도 통과했다). REQ-079~REQ-086은 합친 뒤의 기본값에서 다시 잰다
+Coverage: 48/56 green (86%) — target 100% (대상: Must 55 + 미연기 Should 1) — 측정만: 1 (REQ-085). REQ-135~REQ-137은 합치기의 3부에서 통과했다. REQ-130은 main과 합치며 🟡로 내렸고, 두 결함 규칙을 하나로 합친 뒤 다시 통과했다(REQ-077, REQ-078은 합친 뒤 다시 통과했다. REQ-077은 별도 세션 전용 스킬의 기준을 더한 뒤에도 통과했다). REQ-079~REQ-086은 합친 뒤의 기본값에서 다시 잰다(이벤트 실행기는 3부부터 저장소의 기본값으로 돌고, 결과 줄마다 `main_role`, `skill_exposure`, `clean_run`을 남긴다. 다른 설정에서 잰 줄은 시리즈에 세지 않는다)
 
 ## 설계 문서와의 대응
 
@@ -833,6 +833,7 @@ Coverage: 45/56 green (80%) — target 100% (대상: Must 55 + 미연기 Should 
 - **결함 채점의 대조 평가에서 표시한 테스트가 우연히 통과하면 "채점하지 못했다"가 된다.** 대조 평가가 충족이 아니면 이유를 가리지 않고 채점하지 못한 것으로 본다. 표시한 테스트가 불안정해서 생긴 경우도 그렇게 분류되어, 다시 채점해도 같으면 판정하지 못한 것으로 끝난다(합격은 아니다).
 - **REST 테스트에서는 표시를 평가 도구가 확인하지 않는다.** 평가 도구의 규칙 가운데 이벤트의 종류와 케이스별 커버리지는 REST 테스트에 맞지 않아, REST 테스트의 평가에는 쓰지 않는다. REST 테스트의 표시는 선언으로만 주어지고(main의 이전 규칙도 그랬다), 판단 층이 실행 기록과 커밋된 소스로 본다. REST용 규칙 묶음은 뒤의 일이다.
 - **호스트의 깨끗한 사본은 컨테이너의 것만큼 깨끗하지 않다.** 사용자의 의존성 캐시와 호스트에 떠 있는 것이 보인다. 스테이징되지 않은 파일에 기대는 것은 잡지만, 호스트의 상태에 기대는 것은 잡지 못한다.
+- **Docker Desktop에서는 호스트가 바꿔치운 파일을 떠 있는 컨테이너가 잠깐 없는 것으로 본다.** 호스트 명령이 파일을 새 파일로 바꿔치우면(`sed -i`, git의 색인 쓰기) 그 직후 harness의 git 컨테이너에서 그 파일이 없는 것으로 보인 일이 3부의 시험에서 있었다. 그때 확인 전후의 상태 비교는 변경으로 보고 커밋을 거부한다(되돌리는 쪽으로 틀린다). 옛 내용이 보이는 경우는 관찰하지 못했지만 없다고 확인하지도 않았다.
 - **판단만 하는 메인이 호스트에서 확인을 돌리면 읽기 전용 보호를 벗어난다.** 호스트 명령은 작업 폴더의 `.git`을 쓸 수 있다. 확인 전후의 상태를 견주어 파일의 변경은 잡지만, 같은 내용의 새 커밋이나 호스트에 남긴 프로세스는 잡지 못한다. 그래서 사람이 정책에서 호스트 명령을 켠 실행에만 허용한다.
 - **깨끗한 컨테이너에는 의존성 캐시가 없다.** 이벤트 기반 동작 테스트의 확인용 명령은 커밋할 때마다 의존성을 새로 받는다. 걸리는 시간과 Maven Central의 거부는 합친 뒤의 측정에서 본다.
 - **표시는 클래스에만 단다.** 처음에는 메서드에도 달 수 있게 했으나, 결과 보고서의 테스트 이름이 메서드의 이름만 담아(오버로드, 물려받은 메서드, 동적 테스트의 표시 이름) 표시한 테스트와 이름이 같은 다른 테스트의 실패를 덮는 길이 여럿 확인됐다(Task 16b의 리뷰). 표시한 테스트를 따로 둔 클래스에 모으게 하면 그 길이 없어진다. 대가로, 한 클래스 안의 테스트 하나만 표시할 수는 없다.
