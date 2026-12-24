@@ -6,8 +6,8 @@ and next to it `<work>/results/<name>.jsonl` with what the judging rule said of 
     uv run python -m tests.judgement.read_runs before=<work>/req105-roles after=<other work>/req105-roles
 
 Prints, per set: how many runs passed, the means, which skills the runs loaded and how, and
-every run on its own. Records written before 2026-12-24 name a skill with the argument `module`;
-both names are read.
+every run on its own. Records written before 2026-12-24 name a skill with the argument `module`,
+and their manifest names its list of marked tests `set_apart_for_defects`; both names are read.
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from datetime import datetime
 from pathlib import Path
 
 from harness import safe_fs
+from tests.judgement.defects import marked
 
 SUMMARY = re.compile(r"judge-tests: (\d+) guards, (\d+) does-not-guard, (\d+) untestable, (\d+) cannot-judge")
 VERDICTS = ("guards", "does_not_guard", "untestable", "cannot_judge")
@@ -26,7 +27,7 @@ JUDGE = "judge-tests"
 NAME = re.compile(r"[A-Za-z0-9_.-]+")
 MANIFEST, MANIFEST_LIMIT = ".bbtg/manifest.json", 1_000_000
 MEANS = ("cost_usd", "minutes", "sessions", "input_tokens", "output_tokens", "tool_calls", "tests", "test_lines",
-         "body_checks", "stub_verified", "db_checked", "set_apart", "work_sessions", "judge_sessions",
+         "body_checks", "stub_verified", "db_checked", "known_defects", "work_sessions", "judge_sessions",
          "refused_calls")
 
 
@@ -90,7 +91,7 @@ def measure(folder: Path) -> dict | None:
         "stub_verified": sum(1 for line in lines if re.search(r"\bverify\(", line)),
         "db_checked": sum(1 for line in lines if re.search(r"(?i)\bselect\b", line)),
         "first_verdict": judged,
-        "set_apart": len(manifest.get("set_apart_for_defects") or []) if isinstance(manifest, dict) else 0,
+        "known_defects": len(marked(manifest)),
         "defect_requests": sum(1 for row in calls if row.get("tool") == "request_action"
                                and (row.get("args") or {}).get("kind") == "report_defect"),
         "main_writes": sum(1 for row in calls if row.get("agent_id") == "main" and row.get("tool") == "write_file"),

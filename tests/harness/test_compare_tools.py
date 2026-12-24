@@ -41,7 +41,7 @@ def _run_folder(root: Path, number: str, argument: str) -> Path:
         "committed": True, "cost_usd": 1.5, "sessions": 3,
         "test_lines_added": ["@Test", "void a() {", '.body("id", equalTo(1));', "@ParameterizedTest",
                              "verify(postRequestedFor(urlEqualTo(\"/x\")));", "jdbc.queryForObject(\"select 1\")"]}))
-    (folder / "repo/.bbtg/manifest.json").write_text(json.dumps({"set_apart_for_defects": [{"test": "A.b"}]}))
+    (folder / "repo/.bbtg/manifest.json").write_text(json.dumps({"known_defects": [{"class": "A"}]}))
     return folder
 
 
@@ -53,7 +53,7 @@ def test_a_run_is_read_back_whichever_name_the_skill_argument_had(tmp_path, argu
     assert (one["input_tokens"], one["output_tokens"], one["tool_calls"]) == (150, 15, 7)
     assert (one["tests"], one["test_lines"], one["body_checks"], one["stub_verified"], one["db_checked"]) == (2, 6, 1, 1, 1)
     assert one["first_verdict"] == {"guards": 3, "does_not_guard": 1, "untestable": 0, "cannot_judge": 0}
-    assert (one["set_apart"], one["defect_requests"], one["main_writes"]) == (1, 1, 0)
+    assert (one["known_defects"], one["defect_requests"], one["main_writes"]) == (1, 1, 0)
     assert (one["work_sessions"], one["judge_sessions"], one["refused_calls"]) == (1, 1, 1)
     assert one["old_argument_used"] == old_uses
 
@@ -82,12 +82,19 @@ def test_a_set_is_summed_up_with_what_the_judging_rule_said(tmp_path):
     assert summed["mean"]["cost_usd"] == 1.5 and summed["mean"]["tests"] == 2
 
 
-def test_the_set_apart_list_is_not_read_through_a_link(tmp_path):
+def test_the_known_defects_list_is_not_read_through_a_link(tmp_path):
     folder = _run_folder(tmp_path / "set", "01", "skill")
-    (tmp_path / "outside.json").write_text(json.dumps({"set_apart_for_defects": [1, 2, 3]}))
+    (tmp_path / "outside.json").write_text(json.dumps({"known_defects": [1, 2, 3]}))
     (folder / "repo/.bbtg/manifest.json").unlink()
     (folder / "repo/.bbtg/manifest.json").symlink_to(tmp_path / "outside.json")
-    assert read_runs.measure(folder)["set_apart"] == 0
+    assert read_runs.measure(folder)["known_defects"] == 0
+
+
+def test_a_run_made_before_the_merge_is_read_under_the_earlier_name_of_the_list(tmp_path):
+    folder = _run_folder(tmp_path / "set", "01", "skill")
+    (folder / "repo/.bbtg/manifest.json").write_text(json.dumps({"set_apart_for_defects": [{"test": "A.b"}, {"test": "C.d"}]}))
+    one = read_runs.measure(folder)
+    assert one["known_defects"] == 2 and "set_apart" not in one
 
 
 def test_sets_are_named_on_the_command_line(tmp_path):
