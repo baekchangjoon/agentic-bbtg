@@ -755,3 +755,17 @@ def test_req137_evaluation_runs_in_a_session_of_its_own(judge_only, make_ctx, fa
         line = next(line for line in text.splitlines()
                     if "이벤트 기반 동작 테스트를 만들거나 고쳤으면, 커밋을 요청하기 전에 평가" in line)
         assert "그 테스트를 쓴 세션이 아닌 세션" in line, path
+
+
+@pytest.mark.parametrize("path", ["agent/main.md", "agent/context/main-judge-and-work.md",
+                                  "docs/superpowers/specs/2026-12-20-agentic-blackbox-design.md", "README.md"])
+def test_req136_no_sentence_says_the_check_of_a_commit_always_runs_in_the_container(path):
+    """Since REQ-136 a main agent that only judges may ask for where host: no text may say the check of a commit
+    always runs in the working container."""
+    text = (REPO_ROOT / path).read_text(encoding="utf-8")
+    for gone in ("`request_commit`의 확인용 명령은 맡긴 세션들이 쓰는 컨테이너에서 돈다",
+                 "확인용 명령은 누가 커밋을 요청하든 작업 컨테이너에서 돈다"):
+        assert gone not in text, (path, gone)
+    if path == "agent/main.md":
+        line = next(line for line in text.splitlines() if line.startswith("- `request_commit`의 확인용 명령은"))
+        assert "`where`가 `host`가 아니면" in line and "호스트" in line

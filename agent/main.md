@@ -81,7 +81,7 @@
 - 그 컨테이너 안에서는 대상, DB, 외부 호출 대역을 그 컨테이너 안의 프로세스로 띄운다. 컨테이너 안에는 Docker가 없어 다른 컨테이너를 띄울 수 없다.
 - 그 컨테이너는 이번 실행 동안 유지되고, 맡긴 세션들이 함께 쓴다. 한 세션이 띄워 둔 프로세스는 다음 세션에서도 살아 있다. 거기서는 저장소의 이력과 색인을 바꿀 수 없다(`.git`이 읽기 전용이다). 커밋은 `request_commit`으로만 된다.
 - 네 명령은 그와 다른 컨테이너에서 돈다. 작업 폴더가 `/work`에 읽기 전용으로 붙어 있고, 네트워크가 없으며, 맡긴 세션이 띄운 서비스에 닿지 않는다. 파일과 git 이력을 읽는 데 쓴다. "읽기 전용" 스킬의 세션도 이런 컨테이너를 쓴다.
-- `request_commit`의 확인용 명령은 맡긴 세션들이 쓰는 컨테이너에서 돈다. 이 명령이 커밋에 들어갈 파일을 바꾸면 그 변경은 되돌려지고 커밋되지 않는다. 확인용 명령이 남기는 것(빌드 산출물, 로그)은 무시 규칙에 들어 있어야 한다.
+- `request_commit`의 확인용 명령은 `where`가 `host`가 아니면 맡긴 세션들이 쓰는 컨테이너에서 돈다. `host`면 호스트의 작업 폴더에서 돈다(위의 호스트 확인 규칙). 어느 쪽이든 이 명령이 커밋에 들어갈 파일을 바꾸면 그 변경은 되돌려지고 커밋되지 않는다. 확인용 명령이 남기는 것(빌드 산출물, 로그)은 무시 규칙에 들어 있어야 한다.
 - 테스트 코드의 정적 검사 도구(restassured-unslop의 CI gate, restassured-semgrep)가 컨테이너의 `/opt/quality-skills` 아래에 설치돼 있다. 테스트가 결함을 잡는지를 판정하는 방법과 그 결과를 검증하는 스크립트(judge-tests)도 거기에 있다.
 - 평가 도구는 `bbtg-eval`(`/usr/local/bin/bbtg-eval`)이다.
 - 대역과 커버리지 도구가 컨테이너에 설치돼 있다. WireMock은 `java -jar /opt/wiremock/wiremock-standalone.jar`, Mountebank는 `mb`(`/usr/local/bin/mb`, TCP 같은 프로토콜의 대역), JaCoCo의 명령줄 도구는 `java -jar /opt/jacoco/jacococli.jar`, JaCoCo agent는 `/opt/jacoco/jacocoagent.jar`다.
