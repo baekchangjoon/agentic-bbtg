@@ -35,12 +35,16 @@ class stop_signals_raise:
     """While active (main thread only), SIGTERM and SIGHUP raise Terminated instead of ending the process outright.
 
     SIGTERM through procgroup.sigterm_raises; SIGHUP (a terminal that hangs up) the same way, here, since the
-    evaluator's module stays as it is. SIGINT raises KeyboardInterrupt already (Python's own handler).
+    evaluator's module stays as it is. SIGINT raises KeyboardInterrupt already (Python's own handler). A signal the
+    process was started ignoring (`nohup` ignores SIGHUP) is left ignored.
     """
 
     def __enter__(self):
-        self.terminate = sigterm_raises().__enter__()
-        self.hang_up = threading.current_thread() is threading.main_thread()
+        main_thread = threading.current_thread() is threading.main_thread()
+        self.terminate = None
+        if main_thread and signal.getsignal(signal.SIGTERM) is not signal.SIG_IGN:
+            self.terminate = sigterm_raises().__enter__()
+        self.hang_up = main_thread and signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN
         if self.hang_up:
             self.previous = signal.signal(signal.SIGHUP, self._raise)
         return self
@@ -48,7 +52,8 @@ class stop_signals_raise:
     def __exit__(self, *details) -> None:
         if self.hang_up:
             signal.signal(signal.SIGHUP, self.previous if self.previous is not None else signal.SIG_DFL)
-        self.terminate.__exit__(*details)
+        if self.terminate is not None:
+            self.terminate.__exit__(*details)
 
     @staticmethod
     def _raise(_signal_number, _frame) -> None:
@@ -112,9 +117,11 @@ def main(argv: list[str] | None = None) -> int:
 
     SIGTERM, SIGHUP and SIGINT to this process while the run lasts end it as interrupted: the agent's process group
     (the outer agent CLI, its tool servers, the CLIs of delegated sessions) is ended, the run's containers and host
-    copies are removed and its record is written (harness/runtime/claude_cli.py, harness/entry.py). Not covered: this
-    process killed with no chance to run (SIGKILL, power loss); a signal sent to the process group of this process
-    only (the agent's group, a session of its own, does not get it); a signal before the run exists or after it ended.
+    copies are removed and its record is written (harness/runtime/claude_cli.py, harness/entry.py). A signal sent to
+    this process's group reaches this process and is handled the same way (the agent's group, a session of its own,
+    does not get it directly). A signal this process was started ignoring (`nohup`) stays ignored. Not covered: this
+    process killed with no chance to run (SIGKILL to it or to its group, power loss: the agent's group is then
+    orphaned); a signal before the run exists or after it ended.
     """
     from harness.entry import run
 

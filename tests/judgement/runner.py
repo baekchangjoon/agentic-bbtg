@@ -16,6 +16,7 @@ from typing import Callable
 
 import yaml
 
+from harness.cli import stop_signals_raise
 from harness.context import RunContext
 from harness.entry import run
 from harness.records import RecordStore
@@ -28,6 +29,23 @@ WORK = Path(__file__).resolve().parent / "work"
 RESULTS = WORK / "results"
 BUNDLE = FIXTURES / "with-tests.bundle"
 IDENTITY = ["-c", "user.name=bbtg", "-c", "user.email=bbtg@localhost"]
+
+
+def run_or_stop(ctx: RunContext, runtime, start=run) -> dict:
+    """Runs one run as `bbtg run` does (harness.cli.stop_signals_raise: SIGTERM and SIGHUP to this process end the run
+    as interrupted, as SIGINT does; the agent's process group is ended, the run's containers and host copies are
+    removed and its record is written) and returns its record.
+
+    An interrupted run is not a measurement and stops what is being measured: for a record that says `interrupted`
+    KeyboardInterrupt is raised; a Terminated or KeyboardInterrupt that comes out of the run (a signal held back during
+    its cleanup, sent again once the record was written) goes on as it is. Either way no result line is written for
+    the run. `start` is harness.entry.run, or what a test puts in its place.
+    """
+    with stop_signals_raise():
+        record = start(ctx, runtime)
+    if record.get("stop_reason") == "interrupted":
+        raise KeyboardInterrupt(f"run {ctx.run_id} was interrupted; its record is in {ctx.state_dir}")
+    return record
 
 
 def repeat_count() -> int:
@@ -111,7 +129,7 @@ def run_once(name: str, iteration: int, base: str, request: str, patch: str | No
         request=request, state_dir=folder / "state",
         trigger={"kind": "manual", "base": before, "head": head, "pr": None, "repo": None},
     )
-    record = run(ctx, ClaudeCliRuntime(model=model(), outermost=True))
+    record = run_or_stop(ctx, ClaudeCliRuntime(model=model(), outermost=True))
     rows = RecordStore(ctx.state_dir, run_id, []).read_all()
     obs = observe(workdir, head, record, folder / "notifications.jsonl", rows)
     (folder / "observation.json").write_text(json.dumps(obs.to_dict(), ensure_ascii=False, indent=2))

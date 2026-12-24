@@ -85,7 +85,7 @@ from harness.records import RecordStore
 from tests.judgement import observe
 from tests.judgement.event_targets import (COMMIT_PATTERN, FIXTURES, TARGETS, Answers, Target, TargetError,
                                            load_answers, load_targets)
-from tests.judgement.runner import REPO_ROOT, SAFE_GIT, WORK, _policy_file
+from tests.judgement.runner import REPO_ROOT, SAFE_GIT, WORK, _policy_file, run_or_stop
 
 T = TypeVar("T")
 
@@ -774,7 +774,8 @@ def _run_body(target: Target, iteration: int, fixtures: Path, runtime, prepare: 
             runtime_name=runtime_name, request=target.request, state_dir=folder / "state",
             trigger={"kind": "manual", "base": None, "head": base, "pr": None, "repo": None},
         )
-        record = run(ctx, runtime)   # removes its sandbox container before it returns or raises
+        # removes its sandbox container before it returns or raises; an interrupted run raises (run_or_stop)
+        record = run_or_stop(ctx, runtime, start=run)
     finally:
         try:
             if _foreign_files_in(folder):

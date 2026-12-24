@@ -256,7 +256,7 @@ def test_a_sigterm_to_the_harness_ends_the_run_as_interrupted_and_removes_what_i
                                 "--request", "요청", "--project-root", str(project_root), "--runtime", "claude"],
                                cwd=str(REPO_ROOT), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                start_new_session=True)
-    shown_gone: set[int] = set()
+    groups_gone: set[int] = set()   # group ids only, each shown gone by killpg(group, 0); never a PID
     try:
         deadline = time.monotonic() + 60
         while not ((pids / "outer").exists() and (pids / "delegated").exists()):
@@ -277,17 +277,116 @@ def test_a_sigterm_to_the_harness_ends_the_run_as_interrupted_and_removes_what_i
         # the outer CLI, its tool server, the delegated CLI and what it started are all ended
         for pid in (outer, tool_server_pid, delegated, delegated_child):
             assert _gone_within(10, lambda: os.kill(pid, 0)), f"process {pid} is still running"
-            shown_gone.add(pid)
         for group in {int(path.read_text()) for path in groups.iterdir()}:
             assert _gone_within(10, lambda: os.killpg(group, 0)), f"process group {group} is still there"
-            shown_gone.add(group)
+            groups_gone.add(group)
     finally:
         if harness.poll() is None:
             os.killpg(harness.pid, signal.SIGKILL)   # the group the test itself created
             harness.wait()
         # only the groups the stand-ins wrote down, and only those not already shown to be gone
-        for group in {int(path.read_text()) for path in groups.iterdir() if path.read_text()} - shown_gone:
+        for group in {int(path.read_text()) for path in groups.iterdir() if path.read_text()} - groups_gone:
             try:
                 os.killpg(group, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+
+
+# --- fix round 5 of 16c-3: a signal the process was started ignoring stays ignored (nohup) ---------------------------
+
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP", "SIGINT"])
+def test_stop_signals_raise_leaves_an_ignored_signal_ignored(name):
+    import signal
+
+    from harness.cli import stop_signals_raise
+
+    number = getattr(signal, name)
+    previous = signal.signal(number, signal.SIG_IGN)
+    try:
+        with stop_signals_raise():
+            assert signal.getsignal(number) is signal.SIG_IGN
+            signal.raise_signal(number)   # ignored: nothing is raised
+        assert signal.getsignal(number) is signal.SIG_IGN
+    finally:
+        signal.signal(number, previous)
+
+
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP", "SIGINT"])
+def test_signals_held_back_neither_hooks_nor_notes_an_ignored_signal(name):
+    import signal
+
+    from harness.signals import signals_held_back
+
+    number = getattr(signal, name)
+    previous = signal.signal(number, signal.SIG_IGN)
+    try:
+        with signals_held_back() as held:
+            assert signal.getsignal(number) is signal.SIG_IGN
+            signal.raise_signal(number)
+        assert held.arrived == [] and signal.getsignal(number) is signal.SIG_IGN
+    finally:
+        signal.signal(number, previous)
+
+
+FINISHING_CLAUDE = STAND_IN_HEAD + r"""
+write_pids("outer", os.getpid())
+deadline = time.monotonic() + 60
+while not os.path.exists({go!r}) and time.monotonic() < deadline:
+    time.sleep(0.05)
+print(json.dumps({{"result": "ok", "is_error": False, "total_cost_usd": 0.0, "usage": {{}}}}))
+"""
+
+
+def test_a_run_started_with_sighup_ignored_goes_on_after_a_sighup(workdir, project_root, tmp_path):
+    """As under `nohup bbtg run … &` and a logout: the hang-up is ignored by the harness and the run completes."""
+    import json
+    import os
+    import shutil
+    import signal
+    import subprocess
+    import sys
+    import time
+
+    from tests.harness.conftest import REPO_ROOT
+
+    fake_bin, groups, pids = tmp_path / "fake-bin", tmp_path / "groups", tmp_path / "pids"
+    for folder in (fake_bin, groups, pids):
+        folder.mkdir()
+    go = tmp_path / "go"
+    claude = fake_bin / "claude"
+    claude.write_text(FINISHING_CLAUDE.format(python=sys.executable, code_root=str(REPO_ROOT), groups=str(groups),
+                                              pids=str(pids), go=str(go)))
+    claude.chmod(0o755)
+    env = {**os.environ, "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}", "PYTHONPATH": str(REPO_ROOT)}
+    assert shutil.which("claude", path=env["PATH"]) == str(claude)   # never the real agent CLI
+    ignoring = ("import os, signal, sys; signal.signal(signal.SIGHUP, signal.SIG_IGN); "
+                "os.execv(sys.executable, [sys.executable, '-m', 'harness.cli', *sys.argv[1:]])")
+    harness = subprocess.Popen([sys.executable, "-c", ignoring, "run", "--workdir", str(workdir), "--request", "요청",
+                                "--project-root", str(project_root), "--runtime", "claude"],
+                               cwd=str(REPO_ROOT), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                               start_new_session=True)
+    try:
+        deadline = time.monotonic() + 60
+        while not (pids / "outer").exists():
+            assert harness.poll() is None, harness.communicate()
+            assert time.monotonic() < deadline, "the stand-in agent CLI did not start"
+            time.sleep(0.1)
+        os.kill(harness.pid, signal.SIGHUP)
+        time.sleep(0.5)
+        assert harness.poll() is None   # the hang-up did not end it
+        go.write_text("")
+        out, err = harness.communicate(timeout=60)
+        assert harness.returncode == 0, (harness.returncode, out, err)
+        [state] = list((project_root / ".run-state").iterdir())
+        record = json.loads((state / "runs" / f"{state.name}.json").read_text())
+        assert record["stop_reason"] == "completed" and record["signals_held_back"] == []
+    finally:
+        if harness.poll() is None:
+            os.killpg(harness.pid, signal.SIGKILL)   # the group the test itself created
+            harness.wait()
+        for group in {int(path.read_text()) for path in groups.iterdir() if path.read_text()}:
+            try:
+                os.killpg(group, 0)
+            except ProcessLookupError:
+                continue
+            os.killpg(group, signal.SIGKILL)

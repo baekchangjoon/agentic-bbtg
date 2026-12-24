@@ -17,6 +17,8 @@ class signals_held_back:
     ends the sending there: the caller gets the first such signal. `arrived` lists every signal noted, in order, by
     name.
 
+    A signal that is ignored when it starts is not hooked: it stays ignored and is not noted.
+
     Only on the main thread: signal handlers can be set nowhere else, so on a worker thread (where a tool server runs
     its tools) it holds nothing back and a signal keeps its usual action.
     """
@@ -26,7 +28,8 @@ class signals_held_back:
         self.previous = {}
         if threading.current_thread() is threading.main_thread():
             for number in HELD:
-                self.previous[number] = signal.signal(number, self._note)
+                if signal.getsignal(number) is not signal.SIG_IGN:   # ignored stays ignored (nohup), and unnoted
+                    self.previous[number] = signal.signal(number, self._note)
         return self
 
     def _note(self, number, _frame) -> None:

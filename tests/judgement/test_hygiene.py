@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from harness.context import RunContext
-from harness.entry import run
+from tests.judgement.runner import run_or_stop
 from harness.records import RecordStore
 from harness.runtime.claude_cli import ClaudeCliRuntime
 
@@ -59,7 +59,7 @@ def test_req033_no_global_change_no_leak(tmp_path):
         trigger={"kind": "manual", "base": None, "head": None, "pr": None, "repo": None},
     )
     before = _fingerprint()
-    record = run(ctx, ClaudeCliRuntime(model=os.environ.get("BBTG_MODEL") or None, outermost=True))
+    record = run_or_stop(ctx, ClaudeCliRuntime(model=os.environ.get("BBTG_MODEL") or None, outermost=True))
     print(json.dumps(record, ensure_ascii=False, indent=2))
     rows = RecordStore(ctx.state_dir, run_id, []).read_all()
     tools = [row["tool"] for row in rows if row["kind"] == "tool_call"]

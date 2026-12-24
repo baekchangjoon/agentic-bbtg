@@ -26,6 +26,10 @@ from harness.signals import signals_held_back
 OUTPUT_LIMIT = 20000
 ARCHIVE_LIMIT = 1 << 30   # bytes of what would be committed that the clean run takes
 LABEL = "bbtg-run"
+DOCKER_CLEANUP_TIMEOUT_S = 60
+"""Seconds each docker call of a run's container removal may take. `docker rm -f` of a few containers takes seconds
+even on a loaded Docker Desktop; a minute leaves room for a slow VM, and keeps a stop signal held back during the
+run's end (harness.entry) from waiting more than two minutes on a Docker that does not answer."""
 HOST_OUTPUT_CAP_BYTES = 100_000_000
 """A host command that writes more than this is ended."""
 
@@ -198,11 +202,23 @@ class Sandbox:
 
     @staticmethod
     def remove_for_run(run_id: str) -> None:
-        """Removes only the containers labelled with this run."""
-        listed = _docker("ps", "-aq", "--filter", f"label={LABEL}={run_id}")
-        ids = listed.stdout.split()
+        """Removes only the containers labelled with this run.
+
+        Each docker call has DOCKER_CLEANUP_TIMEOUT_S: the run's end calls this with the stop signals held back, so a
+        Docker that does not answer must not keep the run from its sweep and its record. Past the cap the docker
+        command is killed and RuntimeError is raised (the containers may still be there).
+        """
+        ids = _docker_capped("ps", "-aq", "--filter", f"label={LABEL}={run_id}").stdout.split()
         if ids:
-            _docker("rm", "-f", *ids)
+            _docker_capped("rm", "-f", *ids)
+
+
+def _docker_capped(*args: str) -> subprocess.CompletedProcess:
+    try:
+        return _docker(*args, timeout=DOCKER_CLEANUP_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"docker did not answer within {DOCKER_CLEANUP_TIMEOUT_S} s (docker {args[0]}); the "
+                           "run's containers may still be there") from None
 
 
 def run_on_host(command: str, cwd: Path, timeout_s: int = 600, env: dict[str, str] | None = None) -> CommandResult:

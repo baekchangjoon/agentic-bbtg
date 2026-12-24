@@ -1866,3 +1866,43 @@ def test_req135_a_stop_signal_during_the_cleanup_of_the_run_is_held_back_until_t
     assert written["host_copies_left_behind"] == [] and written["ended_at"]
     assert written["signals_held_back"] == sent   # neither signal is lost silently
 
+
+
+# --- fix round 5 of 16c-3: a Docker that does not answer does not keep the run from its sweep and its record ------
+
+def test_req135_a_docker_that_hangs_while_the_containers_are_removed_is_given_up_after_its_time_cap(
+        make_ctx, fake_runtime, tmp_path, host_temp, monkeypatch):
+    import os
+    import signal
+    import time
+
+    from harness import entry as entry_module
+    from harness import sandbox
+
+    ctx = make_ctx()
+    fake_bin, pids = tmp_path / "fake-bin", tmp_path / "docker-pids"
+    fake_bin.mkdir()
+    docker = fake_bin / "docker"
+    docker.write_text(f"#!/bin/sh\necho $$ >> {pids}\nexec sleep 300\n")   # one process: the pid is the sleep's
+    docker.chmod(0o755)
+
+    def session(tools, message):
+        _leave_a_copy(tmp_path, ctx.run_id, sandbox.host_copy_registry(ctx.state_dir))
+        monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ['PATH']}")   # only for the cleanup
+        return "done"
+
+    monkeypatch.setattr(sandbox, "DOCKER_CLEANUP_TIMEOUT_S", 1)
+    started = time.monotonic()
+    try:
+        record = entry_module.run(ctx, fake_runtime([session]))
+        elapsed = time.monotonic() - started
+    finally:
+        for pid in map(int, pids.read_text().split() if pids.exists() else []):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    assert elapsed < 1 + 10, elapsed   # the cap and a margin; never the stand-in's 300 seconds
+    assert list(host_temp.iterdir()) == []   # the sweep ran
+    assert record["stop_reason"] == "completed" and record["host_copies_left_behind"] == []
+    assert "did not answer within 1 s" in record["cleanup_error"], record["cleanup_error"]

@@ -3216,3 +3216,92 @@ def test_a_result_line_keeps_the_known_defects_the_judge_reports(world):
     assert lines[0]["known_defects"] == [{"test": "a.B#c", "reason": "r"}] and lines[0]["known_defects_more"] == 7
     stored = lines_of(world, "t1")[0]
     assert stored["known_defects"] == [{"test": "a.B#c", "reason": "r"}] and stored["known_defects_more"] == 7
+
+
+# --- fix round 5 of 16c-3: an interrupted run stops the series and is not a measurement -----------------------------
+
+def _a_run(stop_reason: str):
+    """What harness.entry.run returns, as far as the event runner reads it."""
+    return {"stop_reason": stop_reason, "usage": {"cost_usd": 0.0}, "final_text": "", "host_copies_left_behind": [],
+            "cleanup_error": None, "signals_held_back": []}
+
+
+@pytest.mark.parametrize("context", ["t1", "h1"])
+@pytest.mark.parametrize("how", ["interrupted record", "Terminated after the record", "KeyboardInterrupt after the record"])
+def test_an_interrupted_run_stops_the_series_with_no_line_and_a_resume_runs_what_is_missing(world, monkeypatch,
+                                                                                          quiet_docker, context, how):
+    from evaluator.procgroup import Terminated
+
+    calls = []
+
+    def run(ctx, runtime):
+        # as harness/cli.py runs a run: SIGTERM and SIGHUP raise Terminated meanwhile
+        handlers = (signal_module.getsignal(signal_module.SIGTERM), signal_module.getsignal(signal_module.SIGHUP))
+        assert [getattr(handler, "__qualname__", "") for handler in handlers] == \
+            ["sigterm_raises._raise", "stop_signals_raise._raise"]
+        calls.append(ctx.run_id)
+        if len(calls) == 2:
+            if how == "Terminated after the record":
+                raise Terminated("SIGTERM")
+            if how == "KeyboardInterrupt after the record":
+                raise KeyboardInterrupt
+            return _a_run("interrupted")
+        return _a_run("completed")
+
+    monkeypatch.setattr(event_runner, "run", run)
+    expected = Terminated if how == "Terminated after the record" else KeyboardInterrupt
+    with pytest.raises(expected):
+        repeat_event(context, runs=3, need=1, judge=passing, runtime=FakeRuntime([]), **world.options)
+    assert len(calls) == 2   # run 3 never started
+    [first] = lines_of(world, context)   # no line for run 2; the line of run 1 as it was
+    assert first["iteration"] == 1 and first["run_id"] == calls[0] and first["status"] == "ran"
+    assert not event_runner.lock_path(world.work).exists()   # the host lock was given back
+    monkeypatch.setattr(event_runner, "run", lambda ctx, runtime: calls.append(ctx.run_id) or _a_run("completed"))
+    lines = repeat_event(context, runs=3, need=1, resume=True, judge=passing, runtime=FakeRuntime([]),
+                         **world.options)
+    assert lines[0] == first and [line["iteration"] for line in lines] == [1, 2, 3]
+    assert len(calls) == 4   # the resume made the two missing runs
+
+
+@pytest.mark.docker
+def test_a_session_interrupted_in_the_harness_stops_the_series_on_the_real_path(world, quiet_docker):
+    def interrupted(tools, first_message):
+        raise KeyboardInterrupt
+
+    runtime = FakeRuntime([doing_nothing, interrupted, doing_nothing])
+    with pytest.raises(KeyboardInterrupt, match="interrupted"):
+        repeat_event("t1", runs=3, need=1, judge=passing, runtime=runtime, **world.options)
+    assert len(main_sessions(runtime)) == 2
+    [first] = lines_of(world, "t1")
+    assert first["iteration"] == 1 and first["problems"] == ["the run made no commit"]
+
+
+def test_the_older_judgement_runner_stops_at_an_interrupted_run_and_writes_no_row_for_it(tmp_path, monkeypatch):
+    """tests/judgement/runner.py (the contexts before the event runner): same rule, through its repeat()."""
+    from tests.judgement import runner
+
+    def prepare(dest, base, patch=None, **_args):
+        dest.mkdir(parents=True)
+        git(dest, "init", "-q")
+        git(dest, "config", "user.email", "test@example.invalid")
+        git(dest, "config", "user.name", "test")
+        (dest / "README.md").write_text("# target\n")
+        git(dest, "add", "-A")
+        git(dest, "commit", "-q", "-m", "init")
+        return None, git(dest, "rev-parse", "HEAD")
+
+    def interrupted(tools, first_message):
+        raise KeyboardInterrupt
+
+    fake = FakeRuntime([doing_nothing, interrupted, doing_nothing])
+    made = []
+    monkeypatch.setattr(runner, "WORK", tmp_path / "work")   # never tests/judgement/work
+    monkeypatch.setattr(runner, "RESULTS", tmp_path / "work" / "results")
+    monkeypatch.setattr(runner, "prepare", prepare)
+    monkeypatch.setattr(runner, "ClaudeCliRuntime", lambda **options: made.append(options) or fake)
+    monkeypatch.setenv("BBTG_REPEAT", "3")
+    with pytest.raises(KeyboardInterrupt, match="interrupted"):
+        runner.repeat("ctx", lambda observation: (True, []), base="baseline", request="요청")
+    assert len(main_sessions(fake)) == 2 and all(options["outermost"] is True for options in made)
+    rows = [json.loads(text) for text in (tmp_path / "work/results/ctx.jsonl").read_text().splitlines()]
+    assert [row["iteration"] for row in rows] == [1]

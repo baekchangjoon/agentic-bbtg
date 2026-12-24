@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 import anyio
+import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
@@ -266,17 +267,42 @@ def test_only_the_owner_of_the_run_gives_the_agent_cli_a_session_of_its_own():
     assert claude_cli.ClaudeCliRuntime().outermost is False   # a runtime made without saying so never leads a session
 
 
-def test_the_judgement_runners_that_own_a_run_start_its_outermost_agent_cli():
-    """tests/judgement/*.py call harness.entry.run in their own process: they own the run, as harness.cli.main does,
-    and must give its agent CLI the session of its own that ending the agent's group relies on (read, not run)."""
+def _runtime_calls(source: str) -> list[tuple[int, bool]]:
+    """Every call of ClaudeCliRuntime in the source, by its bare name or as an attribute (claude_cli.ClaudeCliRuntime),
+    with whether it says outermost=True in a way that can be read. **options or a value that is not the constant True
+    cannot be read, and counts as not saying it."""
     import ast
 
     calls = []
-    for path in sorted((REPO_ROOT / "tests/judgement").glob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "ClaudeCliRuntime":
-                said = [keyword.value for keyword in node.keywords if keyword.arg == "outermost"]
-                calls.append((path.name, node.lineno,
-                              bool(said) and isinstance(said[0], ast.Constant) and said[0].value is True))
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        name = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", None)
+        if name != "ClaudeCliRuntime":
+            continue
+        said = [keyword.value for keyword in node.keywords if keyword.arg == "outermost"]
+        unreadable = any(keyword.arg is None for keyword in node.keywords)
+        calls.append((node.lineno, not unreadable and len(said) == 1 and isinstance(said[0], ast.Constant)
+                      and said[0].value is True))
+    return calls
+
+
+@pytest.mark.parametrize("source, expected", [
+    ("ClaudeCliRuntime(model=m, outermost=True)", [(1, True)]),
+    ("claude_cli.ClaudeCliRuntime(model=m, outermost=True)", [(1, True)]),
+    ("claude_cli.ClaudeCliRuntime(model=m)", [(1, False)]),
+    ("ClaudeCliRuntime(**options)", [(1, False)]),
+    ("ClaudeCliRuntime(outermost=True, **options)", [(1, False)]),
+    ("ClaudeCliRuntime(outermost=flag)", [(1, False)]),
+])
+def test_the_check_of_the_runners_sees_every_call_and_reads_outermost_or_fails(source, expected):
+    assert _runtime_calls(source) == expected
+
+
+def test_the_judgement_runners_that_own_a_run_start_its_outermost_agent_cli():
+    """tests/judgement/*.py call harness.entry.run in their own process: they own the run, as harness.cli.main does,
+    and must give its agent CLI the session of its own that ending the agent's group relies on (read, not run)."""
+    calls = [(path.name, line, ok) for path in sorted((REPO_ROOT / "tests/judgement").glob("*.py"))
+             for line, ok in _runtime_calls(path.read_text(encoding="utf-8"))]
     assert {name for name, _line, _ok in calls} >= {"event_runner.py", "runner.py"}
     assert all(ok for _name, _line, ok in calls), calls
