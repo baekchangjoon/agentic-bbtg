@@ -9,9 +9,11 @@ from pathlib import Path
 from evaluator import leftovers
 from evaluator.environment import in_container
 from evaluator.procgroup import run_group
-from evaluator.reports import REPORT_PATTERNS, ReportError, fold, new_reports, read_cases, snapshot
+from evaluator.reports import (MARKED_ERROR, MARKED_EXPECTED, MARKED_NOT_RUN, MARKED_PASSING, REPORT_PATTERNS,
+                               ReportError, fold, fold_marked, new_reports, read_cases, snapshot)
 from evaluator.selection import Selection
 from evaluator.structure.event_declared import EVENT_TAGS, events_by_test
+from evaluator.structure.known_defect import Marks
 
 RUN_ID_PREFIX = "bbtg-eval-"
 RUN_ID_VARIABLE = "BBTG_EVAL_RUN_ID"
@@ -61,6 +63,8 @@ class RunsResult:
     """None when the coverage rule is off or no repeat could be evaluated."""
     in_container: bool = False
     """Decided once, before any command ran: a command running as root can remove the file the answer rests on."""
+    known_defects: list[dict] = field(default_factory=list)
+    """Each marked test seen in a report: its name, reason, and per run (repeats and the fault run) whether it failed."""
 
 
 @dataclass
@@ -76,11 +80,13 @@ class _Run:
     executed: set[str]
     """Target tests that ran (not skipped)."""
     failed: set[str]
-    """Every test that failed or errored, target or not."""
+    """Every test that failed or errored, target or not, except the marked tests set aside (see _set_aside)."""
     unmet: list[str]
     not_evaluated: list[str]
     skipped_checks: list[str] = field(default_factory=list)
     coverage_folder: Path | None = None
+    marked: dict[str, str] = field(default_factory=dict)
+    """The marked target tests in this run's reports and how each ended (`fold_marked`)."""
 
 
 def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, timeout_s: float,
@@ -97,6 +103,7 @@ def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, t
                                  container))
     except UnsafeFolder as error:
         result.not_evaluated.append(str(error))
+    result.known_defects = _known_defects(repeated, targets.marks)
     result.runs = [run.record for run in repeated]
     result.skipped_checks = sorted({check for run in repeated for check in run.skipped_checks})
     result.flaky = _flaky(repeated)
@@ -118,6 +125,7 @@ def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, t
                 result.not_evaluated.append(str(error))
                 return result
             result.runs.append(fault_run.record)
+            result.known_defects = _known_defects([*repeated, fault_run], targets.marks)
             result.skipped_checks = sorted({*result.skipped_checks, *fault_run.skipped_checks})
             result.fault = {"ran": True, "reason": "", "failed": fault_run.record["failed"]}
             result.unmet += fault_run.unmet
@@ -140,6 +148,8 @@ class _Targets:
     """Abstract classes and interfaces with test methods that no selected concrete class extends or
     implements, by binary name: each run's report must hold all their required method names under
     one eligible class, or nothing ran them."""
+    marks: Marks
+    """Which report test names are marked tests (known defects of the target)."""
 
 
 @dataclass(frozen=True)
@@ -185,7 +195,7 @@ def _targets(selection: Selection) -> _Targets:
                  if id(declaration) not in concrete_ids and declaration.name in with_tests
                  and declaration.name not in carried}
     return _Targets({declaration.binary_name for declaration in declarations}, expected_classes, expected_tests,
-                    uncarried)
+                    uncarried, Marks(selection))
 
 
 def _ancestors(name: str, parents: dict[str, set[str]]) -> set[str]:
@@ -260,7 +270,8 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
     statuses = fold(cases)
     target_names = {case.name for case in cases if case.class_name in targets.classes}
     executed = {name for name in target_names if statuses[name] != "skipped"}
-    failed = {name for name, status in statuses.items() if status in ("failed", "error")}
+    marked = fold_marked(cases, {name for name in target_names if targets.marks.reason(name) is not None})
+    failed = {name for name, status in statuses.items() if status in ("failed", "error")} - _set_aside(kind, marked)
     present_classes = {case.class_name for case in cases}
     methods_by_class: dict[str, set[str]] = {}
     for case in cases:
@@ -276,8 +287,45 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
         searched = f"; 찾아본 곳: {', '.join(REPORT_PATTERNS)}" if not paths else ""
         not_evaluated.append(f"{label}: 평가 대상인 테스트 가운데 실행된 것이 0개다 "
                              f"(이번 실행의 결과 보고서 {len(paths)}개, {_ending(outcome, timeout_s)}{searched})")
-    return _Run(record, executed, failed, [*_unmet(label, kind, record, outcome, timeout_s), *leftover_unmet],
-                not_evaluated, skipped_checks, run_coverage)
+    marked_unmet = _marked_problems(label, marked, executed) if kind == "repeat" else []
+    return _Run(record, executed, failed,
+                [*_unmet(label, kind, record, outcome, timeout_s), *marked_unmet, *leftover_unmet],
+                not_evaluated, skipped_checks, run_coverage, marked)
+
+
+def _set_aside(kind: str, marked: dict[str, str]) -> set[str]:
+    """The marked tests that are not failed tests of the run: in a repeat every one except those that ended in an
+    error; in the fault run every one (its decision rests on unmarked tests only)."""
+    return {name for name, ending in marked.items() if kind == "fault" or ending != MARKED_ERROR}
+
+
+def _marked_problems(label: str, marked: dict[str, str], executed: set[str]) -> list[str]:
+    """What makes a repeat unmet about the marked tests (the fault run never judges them)."""
+    problems = []
+    passing = sorted(name for name, ending in marked.items() if ending == MARKED_PASSING)
+    if passing:
+        problems.append(f"{label}: 표시한 테스트가 통과하거나 통과하는 호출이 있다. 결함이 고쳐졌거나 표시가 틀렸으니 "
+                        f"표시를 떼야 한다(실패하는 경우만 따로 떼어 표시한다): {_names(passing)}")
+    not_run = sorted(name for name, ending in marked.items() if ending == MARKED_NOT_RUN)
+    if not_run:
+        problems.append(f"{label}: 표시한 테스트가 실행되지 않았다(건너뜀): {_names(not_run)}")
+    errored = sorted(name for name, ending in marked.items() if ending == MARKED_ERROR)
+    if errored:
+        problems.append(f"{label}: 표시한 테스트는 단언의 실패로 끝나야 한다. 예외로 끝나 실패로 센다: {_names(errored)}")
+    if executed and not executed - set(marked):
+        problems.append(f"{label}: 표시하지 않은 테스트가 하나도 실행되지 않았다")
+    return problems
+
+
+def _known_defects(runs: list[_Run], marks: Marks) -> list[dict]:
+    """The marked tests of the runs in name order, each with its reason and, per run it was reported in, the run's
+    index and kind and whether it failed (an assertion failure in every invocation, or an error)."""
+    seen: dict[str, list[dict]] = {}
+    for run in runs:
+        for name, ending in run.marked.items():
+            seen.setdefault(name, []).append({"index": run.record["index"], "kind": run.record["kind"],
+                                              "failed": ending in (MARKED_EXPECTED, MARKED_ERROR)})
+    return [{"test": name, "reason": marks.reason(name), "runs": entries} for name, entries in sorted(seen.items())]
 
 
 def _processes_before(container: bool) -> tuple[leftovers.Scan | None, str]:
@@ -430,7 +478,7 @@ def _executed_events(selection: Selection, runs: list[_Run]) -> dict[str, int]:
     if last_good is None:
         return counts
     for name, events in events_by_test(selection).items():
-        if name in last_good.executed:
+        if name in last_good.executed and name not in last_good.marked:
             for event in events:
                 counts[event] += 1
     return counts

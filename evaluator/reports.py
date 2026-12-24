@@ -34,6 +34,18 @@ HASH_CHUNK = 1024 * 1024
 STATUS_CHILDREN = {"failure": "failed", "rerunFailure": "failed", "flakyFailure": "failed",
                    "error": "error", "rerunError": "error", "flakyError": "error", "skipped": "skipped"}
 """Surefire's rerun and flaky elements count as failures: a test that needed a rerun to pass is not stable."""
+ERROR_CHILDREN = frozenset({"error", "rerunError", "flakyError"})
+FLAKY_CHILDREN = frozenset({"flakyFailure", "flakyError"})
+"""Surefire writes these on a test case that passed on a rerun; the others mean it did not pass in the end."""
+FINAL_CHILDREN = frozenset({"failure", "error", "rerunFailure", "rerunError", "skipped"})
+MARKED_EXPECTED = "expected"
+"""A marked test whose every invocation ended in an assertion failure."""
+MARKED_ERROR = "error"
+"""A marked test with an invocation that ended in an error (an exception): an ordinary failed test."""
+MARKED_PASSING = "passing"
+"""A marked test with an invocation that passed, also on a rerun."""
+MARKED_NOT_RUN = "not_run"
+"""A marked test with skipped invocations and none that passed or errored."""
 
 
 class ReportError(Exception):
@@ -47,6 +59,10 @@ class Case:
     """The report's test name without the first `(` or `[` and what follows."""
     status: str
     """passed | failed | error | skipped"""
+    errored: bool = False
+    """An error element (also a rerun's or a flaky one) is in the case: it ended in an exception at least once."""
+    passed_on_rerun: bool = False
+    """Only flaky elements are in the case: it failed first and passed on a rerun."""
 
     @property
     def name(self) -> str:
@@ -120,6 +136,27 @@ def fold(cases: list[Case]) -> dict[str, str]:
     return folded
 
 
+def fold_marked(cases: list[Case], names: set[str]) -> dict[str, str]:
+    """For each of `names` in the cases, how the marked test ended over all its invocations: MARKED_ERROR if any
+    ended in an error, else MARKED_PASSING if any passed (a rerun counts), else MARKED_EXPECTED if every one
+    ended in an assertion failure, else MARKED_NOT_RUN."""
+    seen: dict[str, list[Case]] = {}
+    for case in cases:
+        if case.name in names:
+            seen.setdefault(case.name, []).append(case)
+    folded = {}
+    for name, invocations in seen.items():
+        if any(case.errored for case in invocations):
+            folded[name] = MARKED_ERROR
+        elif any(case.status == "passed" or case.passed_on_rerun for case in invocations):
+            folded[name] = MARKED_PASSING
+        elif all(case.status == "failed" for case in invocations):
+            folded[name] = MARKED_EXPECTED
+        else:
+            folded[name] = MARKED_NOT_RUN
+    return folded
+
+
 def _case(element, label: str) -> Case:
     name = element.get("name", "")
     class_name = element.get("classname", "")
@@ -127,9 +164,11 @@ def _case(element, label: str) -> Case:
         raise ToolError(f"{label}: 테스트 케이스의 이름이 {MAX_NAME_CHARS}자보다 길어 읽지 않는다")
     for marker in ("(", "["):
         name = name.split(marker, 1)[0]
-    found = {STATUS_CHILDREN.get(local_name(child.tag)) for child in element}
+    children = {local_name(child.tag) for child in element}
+    found = {STATUS_CHILDREN.get(child) for child in children}
     status = next((status for status in ("failed", "error", "skipped") if status in found), "passed")
-    return Case(class_name, name, status)
+    return Case(class_name, name, status, errored=bool(children & ERROR_CHILDREN),
+                passed_on_rerun=bool(children & FLAKY_CHILDREN) and not children & FINAL_CHILDREN)
 
 
 def _candidates(root: Path) -> list[Path]:

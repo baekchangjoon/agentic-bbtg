@@ -103,7 +103,8 @@ def test_label(request):
         assert [docker_ids(kind, label) for kind in ("container", "network", "volume")] == [[], [], []]
 
 
-STRUCTURE_RULE_NAMES = ("out_of_process", "db_compare", "parallel_on", "event_declared", "coverage_per_test")
+STRUCTURE_RULE_NAMES = ("out_of_process", "db_compare", "parallel_on", "event_declared", "known_defect_reason",
+                        "coverage_per_test")
 
 
 def patterns_only(tmp_path: Path, **levels: str) -> Path:

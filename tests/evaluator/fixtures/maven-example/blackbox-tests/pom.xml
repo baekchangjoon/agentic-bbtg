@@ -29,4 +29,35 @@
       <scope>test</scope>
     </dependency>
   </dependencies>
+
+  <!-- Tests marked known-defect fail because of a defect of the app. They run in an execution of their own whose
+       failures do not fail the build; every other test runs in the default execution, whose failures do. The marked
+       tests are in a class of their own, so the two executions never write the report file of the same class. -->
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>default-test</id>
+            <configuration>
+              <excludedGroups>known-defect</excludedGroups>
+            </configuration>
+          </execution>
+          <execution>
+            <id>known-defects</id>
+            <phase>test</phase>
+            <goals>
+              <goal>test</goal>
+            </goals>
+            <configuration>
+              <groups>known-defect</groups>
+              <testFailureIgnore>true</testFailureIgnore>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
 </project>

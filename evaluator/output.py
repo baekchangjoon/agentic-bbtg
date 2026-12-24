@@ -45,6 +45,7 @@ def build_result(
         "flaky": runs.flaky if runs else [],
         "set_mismatch": runs.set_mismatch if runs else [],
         "fault": runs.fault if runs else {"ran": False, "reason": "", "failed": []},
+        "known_defects": runs.known_defects if runs else [],
         "coverage": coverage or _coverage(config),
         "problems": problems,
     }
@@ -70,6 +71,8 @@ def render_summary(result: dict) -> str:
         lines.append(f"실행 {run['index']} ({run['kind']}, {run['run_id']}): 종료 코드 {run['exit_code']}, "
                      f"평가 대상 테스트 {run['tests']}개, 건너뜀 {run['skipped']}개, 실패 {len(run['failed'])}개, "
                      f"출력 {run['log']}")
+    if result["runs"]:
+        lines.append(_known_defects_line(result))
     if result["coverage"]["line_pct"] is not None:
         lines.append(f"줄 커버리지: {result['coverage']['line_pct']:g}% (방식 {result['coverage']['mode']})")
     if result["environment"]["skipped_checks"]:
@@ -81,6 +84,16 @@ def render_summary(result: dict) -> str:
     for problem in result["problems"]:
         lines.append(f"문제: {problem}")
     return "\n".join(lines)
+
+
+def _known_defects_line(result: dict) -> str:
+    """How many marked tests there are and how many of them failed in the last repeat."""
+    repeats = [run["index"] for run in result["runs"] if run["kind"] == "repeat"]
+    last = repeats[-1] if repeats else None
+    failed_last = sum(1 for item in result["known_defects"]
+                      if any(run["index"] == last and run["failed"] for run in item["runs"]))
+    return (f"표시한 테스트 {len(result['known_defects'])}개(known-defect, 실패를 실패로 세지 않고 따로 보고), "
+            f"마지막 반복 실행에서 실패한 것 {failed_last}개")
 
 
 STANDARD_OUTPUT = Path("-")

@@ -7,7 +7,7 @@ import shutil
 import pytest
 
 from evaluator import reports
-from evaluator.reports import Case, ReportError, fold, new_reports, read_cases, snapshot
+from evaluator.reports import Case, ReportError, fold, fold_marked, new_reports, read_cases, snapshot
 from tests.evaluator.conftest import fake_command, format_off, java, run_eval
 from tests.evaluator.test_validity import ORDER, ORDER_SOURCE, REPORT, TEST_GLOB
 
@@ -88,6 +88,30 @@ def test_reading_cases(tmp_path):
         f"{ORDER}#later": "skipped",
         f"{ORDER}$Nested#inner": "error",
         f"{ORDER}#retried": "failed",
+    }
+
+
+def test_a_marked_test_is_an_expected_failure_only_when_every_invocation_ended_in_an_assertion_failure(tmp_path):
+    report = write(tmp_path / "target/surefire-reports/TEST-x.xml", f"""
+        <testsuite>
+          <testcase classname="{ORDER}" name="always"><failure/></testcase>
+          <testcase classname="{ORDER}" name="always"><failure/><rerunFailure/></testcase>
+          <testcase classname="{ORDER}" name="rerunPassed"><flakyFailure/></testcase>
+          <testcase classname="{ORDER}" name="rerunErrored"><failure/><rerunError/></testcase>
+          <testcase classname="{ORDER}" name="half(int)[1]"><failure/></testcase>
+          <testcase classname="{ORDER}" name="half(int)[2]"/>
+          <testcase classname="{ORDER}" name="partlySkipped(int)[1]"><failure/></testcase>
+          <testcase classname="{ORDER}" name="partlySkipped(int)[2]"><skipped/></testcase>
+          <testcase classname="{ORDER}" name="unmarked"><failure/></testcase>
+        </testsuite>""".strip())
+    cases, _ = read_cases([report], root=tmp_path)
+    names = {f"{ORDER}#{method}" for method in ("always", "rerunPassed", "rerunErrored", "half", "partlySkipped")}
+    assert fold_marked(cases, names) == {
+        f"{ORDER}#always": reports.MARKED_EXPECTED,
+        f"{ORDER}#rerunPassed": reports.MARKED_PASSING,
+        f"{ORDER}#rerunErrored": reports.MARKED_ERROR,
+        f"{ORDER}#half": reports.MARKED_PASSING,
+        f"{ORDER}#partlySkipped": reports.MARKED_NOT_RUN,
     }
 
 

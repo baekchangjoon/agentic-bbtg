@@ -33,6 +33,8 @@ class Finding:
 
 IGNORE_COMMENT = re.compile(r"//\s*bbtg-eval:ignore\s+(\S+)\s+(\S.*)$")
 """`// bbtg-eval:ignore <rule id> <reason>` at the start of a line comment; without a reason it does not match."""
+UNIGNORABLE_RULES = frozenset({"known-defect-reason"})
+"""Rules whose findings no ignore comment removes: an ignored mark without a reason would hide a failing test."""
 
 
 def apply_levels(findings: list[Finding], config: RuleConfig) -> list[Finding]:
@@ -51,7 +53,8 @@ def apply_ignores(findings: list[Finding], line_comments: dict[str, dict[int, st
     `line_comments` maps a file to its `//` comments by line; only those count, so the same text in a
     string or a block comment does not. A comment covers a finding when it names the finding's rule,
     has a reason, and sits on the finding's line, the line above it, or (for a finding with an anchor)
-    from the line above the anchor's first line through the anchor's last line.
+    from the line above the anchor's first line through the anchor's last line. Findings of
+    UNIGNORABLE_RULES are never covered.
     """
     remaining = [finding for finding in findings
                  if not _is_ignored(finding, line_comments.get(finding.file, {}))]
@@ -59,6 +62,8 @@ def apply_ignores(findings: list[Finding], line_comments: dict[str, dict[int, st
 
 
 def _is_ignored(finding: Finding, comments: dict[int, str]) -> bool:
+    if finding.rule in UNIGNORABLE_RULES:
+        return False
     candidates = {finding.line - 1, finding.line}
     if finding.anchor is not None:
         candidates.update(range(finding.anchor[0] - 1, finding.anchor[1] + 1))
