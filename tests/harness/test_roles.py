@@ -328,8 +328,10 @@ def test_req104_judge_tests_skill_is_declared_apart_and_read_only():
         assert heading in skill.body
     assert "/opt/quality-skills/judge-tests/SKILL.md" in skill.body and "judge_report.py" in skill.body
     assert "--root /work" in skill.body and "/tmp/judge.json" in skill.body   # nothing written in the working folder
-    others = [m.name for m in list_skills(REPO_ROOT) if (m.own_session or m.read_only) and m.name != "judge-tests"]
-    assert others == []
+    # the only other skill with a flag runs in a session of its own but writes (REQ-137 of the batch spec)
+    others = [(m.name, m.own_session, m.read_only) for m in list_skills(REPO_ROOT)
+              if (m.own_session or m.read_only) and m.name != "judge-tests"]
+    assert others == [("evaluate-tests", True, False)]
 
 
 @pytest.mark.parametrize("path", ["agent/main.md", "agent/context/main-judge-and-work.md"])

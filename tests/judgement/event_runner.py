@@ -682,7 +682,10 @@ def _policy_for(target: Target, folder: Path, cache_copy: Path | None) -> Path:
         execution["image"] = os.environ["BBTG_SANDBOX_IMAGE"]
     if cache_copy is not None:
         execution["mounts"] = [{"host": str(cache_copy.resolve()), "container": CONTAINER_M2, "read_only": False}]
-    return _policy_file(folder, {"execution": execution})
+    # What the event contexts ran with before main's defaults (the main agent only judges, a clean run of every
+    # commit) were merged in: pinned, so that this series stays comparable until it is moved over on purpose.
+    agent = {"main_role": "judge_and_work", "skill_exposure": "native_skill"}
+    return _policy_file(folder, {"execution": execution, "agent": agent, "final_check": {"clean_run": False}})
 
 
 def run_event_once(name: str, iteration: int, *, targets_path: Path = TARGETS, runtime=None,

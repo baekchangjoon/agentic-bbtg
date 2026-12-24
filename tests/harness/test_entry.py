@@ -1,11 +1,11 @@
 import pytest
 
 from harness.entry import run
-from tests.harness.conftest import named_modules, write_policy
+from tests.harness.conftest import named_skills, write_policy
 
 
 def test_req001_request_passed_verbatim(make_ctx, fake_runtime, project_root):
-    write_policy(project_root, agent={"module_exposure": "delegate"})
+    write_policy(project_root, agent={"skill_exposure": "delegate"})
     request = "  이 PR을 봐줘.\n테스트는 만들지 마!  "
     ctx = make_ctx(
         request=request,
@@ -162,13 +162,16 @@ def _real_run(make_ctx, fake_runtime, policy_path, **runtime_options):
 
 
 def test_req075_event_declarations_delivered(make_ctx, fake_runtime, project_root):
-    from harness.modules import get_module, list_modules
+    from harness.skills import describe, get_skill, list_skills
     from tests.harness.conftest import REPO_ROOT
 
     policy_path = project_root / "policy/policy.yaml"
 
-    # Given the default policy, the agent's context holds the definition of event-driven behaviour tests.
-    prompt, _ = _real_run(make_ctx, fake_runtime, policy_path)
+    # Given the default policy (the main agent judges, skills are given by delegate), the agent's context holds
+    # the definition of event-driven behaviour tests.
+    default = {"main_role": "judge_only", "skill_exposure": "delegate"}
+    write_policy(project_root, agent=default)
+    prompt, message = _real_run(make_ctx, fake_runtime, policy_path)
     definition = prompt.split("# 다루는 테스트의 정의", 1)[1]
     assert "## 이벤트 기반 동작 테스트" in definition
     event_definition = definition.split("## 이벤트 기반 동작 테스트", 1)[1].split("\n## ", 1)[0]
@@ -178,19 +181,19 @@ def test_req075_event_declarations_delivered(make_ctx, fake_runtime, project_roo
     assert "병렬 실행을 켠" in event_definition
     assert "REST Assured로 구현한 API 테스트" in definition   # the first definition stays
 
-    # Given delegate, the module list names the module that writes such tests and the one that evaluates them.
-    write_policy(project_root, agent={"module_exposure": "delegate"})
-    _, message = _real_run(make_ctx, fake_runtime, policy_path)
-    listed = message.split("# 하위 행위 모듈", 1)[1]
+    # Given delegate, the skill list names the skill that writes such tests and the one that evaluates them.
+    listed = message.split("# 하위 행위 스킬", 1)[1]
     for name in ("write-event-tests", "evaluate-tests"):
-        module = get_module(REPO_ROOT, name)
-        assert module is not None, name
-        assert f"- {name}: {module.summary}" in listed
+        skill = get_skill(REPO_ROOT, name)
+        assert skill is not None, name
+        assert f"- {name}: {describe(skill)}" in listed
 
-    # Given the default policy, the assembled main declaration (native skills on a runtime that has them)
-    # holds the evaluation constraint and separate rules for the verify command in the container and on the host.
-    write_policy(project_root, agent={"module_exposure": "native_skill"})
-    for options in ({"supports_native_skills": True}, {}):
+    # The assembled main declaration holds the evaluation constraint and separate rules for the verify command in
+    # the container and on the host: the default one, and the earlier one of a main agent that also works
+    # (native skills on a runtime that has them, and the fallback on one that does not).
+    working = {"main_role": "judge_and_work", "skill_exposure": "native_skill"}
+    for agent, options in ((default, {}), (working, {"supports_native_skills": True}), (working, {})):
+        write_policy(project_root, agent=agent)
         prompt, _ = _real_run(make_ctx, fake_runtime, policy_path, **options)
         main = prompt.split("# 다루는 테스트의 정의", 1)[0]
         assert "서비스와 배치 애플리케이션의 블랙박스 테스트" in _section(main, "## 역할")
@@ -206,23 +209,23 @@ def test_req075_event_declarations_delivered(make_ctx, fake_runtime, project_roo
         doable = _section(main, "## 할 수 있는 일")
         assert "밖에서 보이는 동작과 무관하면" in doable and "API의 동작" not in doable
 
-    # No module names another module.
-    modules = list_modules(REPO_ROOT)
-    for module in modules:
-        others = [other.name for other in modules if other.name != module.name]
-        assert not named_modules(module.body, others), (module.name, named_modules(module.body, others))
+    # No skill names another skill.
+    skills = list_skills(REPO_ROOT)
+    for skill in skills:
+        others = [other.name for other in skills if other.name != skill.name]
+        assert not named_skills(skill.body, others), (skill.name, named_skills(skill.body, others))
 
-    # The existing modules are adjusted: static checks are for REST Assured tests, running covers the host and a
+    # The existing skills are adjusted: static checks are for REST Assured tests, running covers the host and a
     # process that runs once and ends, analysis covers the events the target receives and how it is started.
-    assert "REST Assured" in get_module(REPO_ROOT, "check-tests").use_when
-    running = get_module(REPO_ROOT, "run-tests").body
+    assert "REST Assured" in get_skill(REPO_ROOT, "check-tests").use_when
+    running = get_skill(REPO_ROOT, "run-tests").body
     assert "호스트" in running and "한 번 돌고 끝나는 프로세스" in running
-    analysis = get_module(REPO_ROOT, "analyze-target").body
+    analysis = get_skill(REPO_ROOT, "analyze-target").body
     assert "받는 이벤트" in analysis and "띄우는 방법" in analysis
 
-    # The evaluation module states the tool's commands, what its exit codes mean, the exception comment,
+    # The evaluation skill states the tool's commands, what its exit codes mean, the exception comment,
     # and that verification is not weakened to pass.
-    evaluation = get_module(REPO_ROOT, "evaluate-tests").body
+    evaluation = get_skill(REPO_ROOT, "evaluate-tests").body
     for text in ("bbtg-eval format", "bbtg-eval full", "bbtg-eval rules", "bbtg-eval:ignore",
                  "**/target/surefire-reports/TEST-*.xml", "**/target/failsafe-reports/TEST-*.xml",
                  "**/build/test-results/**/TEST-*.xml",
@@ -233,10 +236,10 @@ def test_req075_event_declarations_delivered(make_ctx, fake_runtime, project_roo
 
 
 def test_req092_named_tools_declared(make_ctx, fake_runtime, project_root):
-    from harness.modules import get_module
+    from harness.skills import get_skill
     from tests.harness.conftest import REPO_ROOT
 
-    body = get_module(REPO_ROOT, "write-event-tests").body
+    body = get_skill(REPO_ROOT, "write-event-tests").body
 
     # The named tools and where to get them.
     for text in ("WireMock", "Mountebank", "`bbyars/mountebank`", "`@mbtest/mountebank`", "pjacoco 3.0",
@@ -252,14 +255,14 @@ def test_req092_named_tools_declared(make_ctx, fake_runtime, project_root):
         assert text in body, text
 
     # Given preload, the first message holds that body.
-    write_policy(project_root, agent={"module_exposure": "preload"})
+    write_policy(project_root, agent={"skill_exposure": "preload"})
     _, message = _real_run(make_ctx, fake_runtime, project_root / "policy/policy.yaml")
     demoted = "\n".join("#" + line if line.startswith("## ") else line for line in body.strip().splitlines())
     assert "## 선언: write-event-tests" in message and demoted in message
 
 
 def test_req130_known_defect_rule_reaches_the_agent(make_ctx, fake_runtime, project_root):
-    from harness.modules import get_module
+    from harness.skills import get_skill
     from tests.harness.conftest import REPO_ROOT
 
     # Given the assembled first message, the event definition says a test failing for a defect of the target
@@ -270,10 +273,10 @@ def test_req130_known_defect_rule_reaches_the_agent(make_ctx, fake_runtime, proj
     assert "대상의 결함 때문에 실패하는 테스트는 표시하고 그대로 둔다" in event_definition
     assert "known-defect" in event_definition
 
-    # Given the body of the module that writes event tests: the tag and the reason comment, run together, an
+    # Given the body of the skill that writes event tests: the tag and the reason comment, run together, an
     # unmarked failure fails the command, the failure stays a failure in the report and is an assertion failure,
     # the failure is not worked around, each defect is reported, and the mark is not for the test's own faults.
-    writing = get_module(REPO_ROOT, "write-event-tests").body
+    writing = get_skill(REPO_ROOT, "write-event-tests").body
     for text in ('`@Tag("known-defect")`', "`// bbtg-eval:known-defect <계약의 어느 내용과 어긋나는지>`",
                  "표시한 테스트도 함께 돌린다",
                  "표시한 테스트의 실패만으로는 그 명령이 실패하지 않는다(종료 코드 0)",
@@ -288,9 +291,9 @@ def test_req130_known_defect_rule_reaches_the_agent(make_ctx, fake_runtime, proj
         assert text in writing, text
     assert "testFailureIgnore" not in writing and "ignoreFailures" not in writing   # no build-tool recipe
 
-    # Given the body of the evaluation module: marked failures are reported apart and are not unmet; a mark without
+    # Given the body of the evaluation skill: marked failures are reported apart and are not unmet; a mark without
     # a reason and a passing or skipped mark are unmet; marks in files not handed over are not recognised.
-    evaluation = get_module(REPO_ROOT, "evaluate-tests").body
+    evaluation = get_skill(REPO_ROOT, "evaluate-tests").body
     for text in ("`known_defects`에 따로 보고된다", "그것만으로는 미충족이 아니다",
                  "이유 없는 표시", "예외 주석으로 없앨 수 없다", "통과하면", "표시한 클래스에서 빼야 한다고",
                  "건너뛴 표시한 테스트도 미충족이다", "표시하지 않은 테스트가 하나도 실행되지 않은 실행도 미충족이다",
@@ -305,14 +308,18 @@ def test_req130_known_defect_rule_reaches_the_agent(make_ctx, fake_runtime, proj
     for body in (writing, evaluation):
         assert "결과 보고서 파일 하나에만 남" in body and "다른 테스트 클래스가 표시한 클래스를 상속하지 않" in body
 
-    # Given the main declaration: next to keeping the expectation when the target is wrong, an event-driven test is
-    # marked and keeps running, and keeping a marked test is neither deleting nor skipping it.
-    main = prompt.split("# 다루는 테스트의 정의", 1)[0]
-    constraints = _section(main, "## 제약")
-    keep = "기대가 맞고 대상이 틀렸으면 기대를 그대로 두고 보고한다."
-    sentence = next(line for line in constraints.splitlines() if keep in line)
-    after = sentence.split(keep, 1)[1]
-    assert "이벤트 기반 동작 테스트에서는" in after and '`@Tag("known-defect")`' in after and "함께 돌린다" in after
-    assert "지우거나 건너뛰게 하거나 격리하는 것이 아니다" in after
-    no_skip = next(line for line in constraints.splitlines() if "실패한 테스트를 지우거나 건너뛰게 해서" in line)
-    assert "표시해 함께 돌리는 것은 지우거나 건너뛰게 하는 것이 아니다" in no_skip
+    # Given the main declaration (the default one and the earlier one of a main agent that also works): next to
+    # keeping the expectation when the target is wrong, an event-driven test is marked and keeps running, and
+    # keeping a marked test is neither deleting nor skipping it.
+    for role in ("judge_only", "judge_and_work"):
+        write_policy(project_root, agent={"main_role": role, "skill_exposure": "delegate"})
+        prompt, _ = _real_run(make_ctx, fake_runtime, project_root / "policy/policy.yaml")
+        main = prompt.split("# 다루는 테스트의 정의", 1)[0]
+        constraints = _section(main, "## 제약")
+        keep = "기대가 맞고 대상이 틀렸으면 기대를 그대로 두고 보고한다."
+        sentence = next(line for line in constraints.splitlines() if keep in line)
+        after = sentence.split(keep, 1)[1]
+        assert "이벤트 기반 동작 테스트에서는" in after and '`@Tag("known-defect")`' in after and "함께 돌린다" in after
+        assert "지우거나 건너뛰게 하거나 격리하는 것이 아니다" in after
+        no_skip = next(line for line in constraints.splitlines() if "실패한 테스트를 지우거나 건너뛰게 해서" in line)
+        assert "표시해 함께 돌리는 것은 지우거나 건너뛰게 하는 것이 아니다" in no_skip

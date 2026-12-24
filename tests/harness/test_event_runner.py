@@ -371,6 +371,9 @@ def test_the_policy_of_a_run_follows_the_table_the_environment_and_the_dependenc
     policy = load_policy(plain.workdir.parent / "policy.yaml")
     assert policy.host_commands is False and policy.image == "bbtg-sandbox:local" and policy.mounts == []
     assert policy.notify_channel == "jsonl_file"
+    # the event series keeps what it ran with before main's defaults were merged in
+    assert (policy.main_role, policy.skill_exposure, policy.final_check_clean_run) == ("judge_and_work", "native_skill",
+                                                                                       False)
     cache = world.work / "cache/deps/event/m2"
     cache.mkdir(parents=True)
     host_run = run_event_once("h1", 1, runtime=FakeRuntime([doing_nothing]), **world.options)

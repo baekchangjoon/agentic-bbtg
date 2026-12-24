@@ -25,7 +25,7 @@ def make_spec(ctx, agent=MAIN_AGENT):
 
 
 def test_claude_command_isolated_from_global_config(make_ctx, project_root):
-    write_policy(project_root, agent={"module_exposure": "delegate"})
+    write_policy(project_root, agent={"skill_exposure": "delegate"})
     seen = {}
 
     def runner(argv, env, cwd, stdin):

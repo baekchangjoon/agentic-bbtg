@@ -5,7 +5,7 @@ import yaml
 
 from harness.entry import run
 from harness.skills import FIELDS, describe, get_skill, list_skills, problems, skill_problems
-from tests.harness.conftest import REPO_ROOT, add_skill
+from tests.harness.conftest import REPO_ROOT, add_skill, named_skills
 
 
 def test_req003_new_skill_listed(make_ctx, fake_runtime, project_root):
@@ -34,8 +34,9 @@ def test_req004_skills_independent_and_declarative():
     headings = ("## 목표", "## 받는 것", "## 돌려주는 것", "## 제약", "## 조건과 규칙")
     for skill in skills:
         others = [other.name for other in skills if other.name != skill.name]
-        # as a word of its own: a file name such as judge_report.py does not name the skill "report"
-        named = [name for name in others if re.search(rf"(?<![\w./-]){re.escape(name)}(?![\w./-])", skill.body)]
+        # as a word of its own: a file name such as judge_report.py does not name the skill "report",
+        # a Korean particle attached to a name (report에) still does
+        named = named_skills(skill.body, others)
         assert not named, (skill.name, named)
         assert skill.summary, skill.name
         for heading in headings:
@@ -46,6 +47,14 @@ def test_req004_skills_independent_and_declarative():
     numbered = re.compile(r"(?m)^\s*(\d+[.)]\s|Step\s*\d+|\d+\s*단계|단계\s*\d+)")
     for text in texts:
         assert not numbered.search(text), numbered.search(text).group(0)
+
+
+def test_other_skill_names_are_found_with_a_korean_particle_but_not_inside_a_path():
+    names = ["run-tests", "report"]
+    assert named_skills("결과는 run-tests를 쓴다", names) == ["run-tests"]
+    assert named_skills("지적은 report에 적는다", names) == ["report"]
+    assert named_skills("결과는 target/surefire-reports/ 아래에 있다", names) == []
+    assert named_skills("판정은 judge_report.py로 검증한다", names) == []
 
 
 def test_req003_every_skill_is_an_agent_skill_under_skills():
