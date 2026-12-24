@@ -273,3 +273,103 @@ def test_the_host_keeps_only_the_tail_of_what_a_command_prints(monkeypatch):
 def test_a_command_that_does_not_end_in_time_is_killed_and_told_apart():
     code, text = compare_tests.tail_of(["bash", "-c", "echo started; exec sleep 30"], timeout=0.5)
     assert code is None and text == "started\n"
+
+
+# --- a target's description decides what differs between services (REQ-127) ---
+
+def _target(**changes):
+    from tests.judgement.targets import Target
+    base = dict(name="one", source={"repo": "one", "commit": "abc1234", "folder": None},
+                source_root="src/main/java/com/one", left_out={}, class_files="target/classes",
+                coverage_includes="com.one.*", dependency_caches=("/root/.m2",))
+    return Target(**{**base, **changes})
+
+
+def test_req127_maven_and_gradle_targets_get_their_own_class_files_and_caches(tmp_path):
+    maven = _target()
+    gradle = _target(name="two", class_files="build/classes/java/main", coverage_includes="io.two.*",
+                     dependency_caches=("/root/.gradle",))
+    first, second = compare_tests.coverage_script("./verify.sh", maven), compare_tests.coverage_script("./verify.sh", gradle)
+    assert "--classfiles /work/target/classes" in first and "includes=com.one.*" in first
+    assert "--classfiles /work/build/classes/java/main" in second and "includes=io.two.*" in second
+    assert "build/classes" not in first and "com.one" not in second and "target/classes" not in second
+    assert compare_tests.mounts(maven, tmp_path) == ["-v", f"{tmp_path / 'm2'}:/root/.m2"]
+    assert compare_tests.mounts(gradle, tmp_path) == ["-v", f"{tmp_path / 'gradle'}:/root/.gradle"]
+    both = _target(dependency_caches=("/root/.m2", "/root/.gradle"))
+    assert len(compare_tests.mounts(both, tmp_path)) == 4
+
+
+@pytest.mark.parametrize("text, failing", [
+    ("> Task :test\n7 tests completed, 2 failed\nThere were failing tests. See the report", 2),
+    ("1 test completed, 1 failed", 1),
+    ("Tests run: 7, Failures: 1, Errors: 1, Skipped: 0\nThere are test failures.", 2),
+    ("Tests run: 3, Failures: 0, Errors: 0, Skipped: 0\nTests run: 9, Failures: 2, Errors: 0, Skipped: 1", 2),
+    ("BUILD FAILED\ncompilation error", 0),
+])
+def test_failing_tests_are_counted_in_gradle_output_too(text, failing):
+    assert compare_tests.failing_tests(text) == failing
+
+
+@pytest.mark.parametrize("code, text, caught", [
+    (1, "5 tests completed, 1 failed", True), (1, "There were failing tests", True),
+    (1, "There are test failures", True), (1, "the service did not start", False),
+    (0, "5 tests completed, 1 failed", False),   # a command that ends well caught nothing, whatever it printed
+])
+def test_a_place_is_caught_only_by_a_failing_test_and_a_failing_command(code, text, caught):
+    assert compare_tests.caught(code, text) is caught
+
+
+def test_a_place_missing_from_the_commit_is_an_error_not_a_miss(tmp_path):
+    source = tmp_path / "src/main/java/com/one"
+    source.mkdir(parents=True)
+    (source / "A.java").write_text("class A {\n    int limit = 3;\n}\n", encoding="utf-8")
+    site = {"name": "숫자를 바꿈 (A.java:2)", "file": "A.java", "line": 2, "rule": "숫자를 바꿈",
+            "before": "    int limit = 3;", "after": "    int limit = 4;"}
+    assert compare_tests.put_in(tmp_path, _target(), site) is None
+    assert "limit = 4" in (source / "A.java").read_text(encoding="utf-8")
+    assert compare_tests.put_in(tmp_path, _target(), site)   # the line is no longer there: the agent's commit changed it
+    hand = ("이름", "A.java", "limit = 4", "limit = 5")
+    assert compare_tests.put_in(tmp_path, _target(), hand) is None
+    assert compare_tests.put_in(tmp_path, _target(), hand)
+    rows = [_row("one", "01", "coverage", 0, False, coverage=COVERAGE), _row("one", "01", "site-01", 1, True),
+            {"arm": "one", "run": "01", "job": "site-02", "defect": "x", "error": "the line to change is not in A.java exactly once"}]
+    told = compare_tests.report(rows)["one"]
+    assert told["defect_jobs"] == 1 and told["caught"] == 1 and told["errors"] == [("01", "site-02")]
+
+
+def test_a_run_without_a_coverage_record_reports_none_not_zero(tmp_path):
+    assert compare_tests.counters(tmp_path) is None
+    rows = [_row("one", "01", "coverage", 0, False, coverage=None), _row("one", "02", "coverage", 0, False, coverage=COVERAGE)]
+    told = compare_tests.report(rows)["one"]
+    assert told["coverage"]["line"]["covered"] == [COVERAGE["line"]["covered"]]
+    assert told["coverage_missing"] == ["01"]
+
+
+def test_hand_written_defects_are_refused_for_another_target(tmp_path):
+    with pytest.raises(SystemExit):   # no places given: only the first target has defects written by hand
+        compare_tests.parse(["a=" + str(tmp_path), "--target", "spring-petclinic"])
+    sites = tmp_path / "sites.json"
+    sites.write_text(json.dumps({"target": "tainted-spring-community", "sites": []}), encoding="utf-8")
+    args = compare_tests.parse(["a=" + str(tmp_path), "--target", "tainted-spring-community", "--sites", str(sites)])
+    assert args.target == "tainted-spring-community"
+    with pytest.raises(ValueError):   # the places of one target are not put into another
+        compare_tests.changes(compare_tests.parse(["a=" + str(tmp_path), "--target", "spring-petclinic", "--sites", str(sites)]))
+    plain = compare_tests.parse(["a=" + str(tmp_path)])   # as before: the first target, the defects written by hand
+    assert plain.target is None and len(compare_tests.changes(plain)) == 17
+    assert compare_tests.parse(["--report", "--target", "spring-petclinic"]).report
+
+
+def test_this_measurement_s_containers_carry_its_own_mark():
+    assert compare_tests.MEASURE and f"{compare_tests.LABEL}={compare_tests.MEASURE}" != f"{compare_tests.LABEL}=1"
+    import inspect
+    for function in (compare_tests.job, compare_tests.export, compare_tests.remove_own):
+        assert "MEASURE" in inspect.getsource(function), function.__name__
+    assert 'f"label={LABEL}")' not in inspect.getsource(compare_tests)   # nothing is found by the bare label
+
+
+def test_the_places_of_a_file_are_named_site_01_onwards(tmp_path):
+    sites = tmp_path / "sites.json"
+    place = {"name": "n", "file": "A.java", "line": 1, "rule": "r", "before": "a", "after": "b"}
+    sites.write_text(json.dumps({"target": "tainted-spring-community", "sites": [place, {**place, "name": "m"}]}), encoding="utf-8")
+    named = compare_tests.changes(compare_tests.parse(["a=" + str(tmp_path), "--target", "tainted-spring-community", "--sites", str(sites)]))
+    assert [name for name, _ in named] == ["site-01", "site-02"] and named[1][1]["name"] == "m"

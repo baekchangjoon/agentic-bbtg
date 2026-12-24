@@ -1,0 +1,24 @@
+{
+ "name": "tainted-spring-bff-gateway",
+ "source": {
+  "repo": "tainted-spring-bff-gateway",
+  "commit": "c7bda93",
+  "folder": null
+ },
+ "source_root": "src/main/java/com/tainted/bff",
+ "left_out": {},
+ "coverage_includes": "com.tainted.bff.*",
+ "jdk": 21,
+ "build": "chmod +x gradlew; ./gradlew --no-daemon -q assemble",
+ "compile": "./gradlew --no-daemon -q --offline assemble",
+ "class_files": "build/classes/java/main",
+ "dependency_caches": [
+  "/root/.gradle"
+ ],
+ "start": {
+  "prepare": "",
+  "command": "java -jar build/libs/bff-gateway-0.1.0.jar",
+  "port": 8080,
+  "probe": "/actuator/health"
+ }
+}

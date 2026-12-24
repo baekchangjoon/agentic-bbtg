@@ -8,11 +8,20 @@ verify command is run there:
             end non-zero with a failing test in its output. A run that ends non-zero without a
             failing test (the build or the service broke) is counted apart, not as caught.
 
-The service and the defects are those of the `tainted-spring-auth-user` copy the judgement runs
-start from. The defects were written from the service's code, before any committed test was read.
+What differs between services comes from the target's description (tests/judgement/targets/): where
+the source lies, where a build puts the class files, which packages count for coverage, which
+folders hold downloaded dependencies. Without `--target` the target is `tainted-spring-auth-user`
+and the changes are the 17 written by hand from its code, before any committed test was read.
 
     uv run python -m tests.judgement.compare_tests before=<work>/req105-roles after=<work>/other-set [--workers 3]
     uv run python -m tests.judgement.compare_tests --report
+
+    uv run python -m tests.judgement.compare_tests base=<folder> goal=<folder> --target <name> --sites <file>
+    uv run python -m tests.judgement.compare_tests --report --target <name>
+
+`--sites` names a file of places made by rule (rule_defects.py, pick_sites.py); they are put in
+instead of the ones written by hand. With `--target` the results are kept apart per target, in
+`work/compare/<target>/results.jsonl`.
 
 A set is a folder holding 01, 02, ... as `repeat` leaves them. Results are kept in
 `work/compare/results.jsonl` under each set's name; a job already there is not run again, so a
@@ -32,15 +41,18 @@ import threading
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from harness import safe_fs
+from tests.judgement import rule_defects
+from tests.judgement.targets import Target, TargetError, load
 
 WORK = Path(__file__).resolve().parent / "work"
 OUT = WORK / "compare"
 IMAGE = "bbtg-sandbox:local"
 LABEL = "bbtg-compare"
-SERVICE = "src/main/java/com/tainted/authuser"
+MEASURE = f"{os.getpid()}-{int(time.time())}"   # this measurement's containers carry it; only they are removed
+DEFAULT_TARGET = "tainted-spring-auth-user"   # the 17 defects written by hand are this target's
 EXPORT = ("git -c safe.directory=/src -c core.hooksPath=/dev/null -C /src archive HEAD | tar -x -C /out"
           " && cd /out && git init -q && git -c user.name=bbtg -c user.email=bbtg@localhost add -A"
           " && git -c user.name=bbtg -c user.email=bbtg@localhost commit -q -m export")
@@ -55,7 +67,78 @@ RESTRICT = ("--cap-drop", "MKNOD")
 # tail is printed, which keeps the stream small in the usual case; the host does not rely on it.
 OUTPUT_FILE, OUTPUT_LIMIT = "/tmp/.bbtg-compare-output", 400_000
 _BOUNDED = 'bash -lc "$1" >"$2" 2>&1 </dev/null; code=$?; tail -c "$3" "$2" 2>/dev/null; rm -f "$2"; exit $code'
-COUNTS = re.compile(r"Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)")
+COUNTS = re.compile(r"Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)")   # Maven
+GRADLE_COUNTS = re.compile(r"(\d+) tests? completed, (\d+) failed")
+FAILING_WORDS = ("There are test failures", "There were failing tests")   # Maven, Gradle
+
+
+def failing_tests(text: str) -> int:
+    """The largest number of failing tests one test run of the output reports, by Maven or by Gradle."""
+    maven = [int(failures) + int(errors) for _, failures, errors, _ in COUNTS.findall(text)]
+    gradle = [int(failed) for _, failed in GRADLE_COUNTS.findall(text)]
+    return max(maven + gradle, default=0)
+
+
+def tests_run(text: str) -> int | None:
+    ran = [int(found[0]) for found in COUNTS.findall(text)] + [int(found[0]) for found in GRADLE_COUNTS.findall(text)]
+    return max(ran, default=None)
+
+
+def caught(code: int | None, text: str) -> bool:
+    """The command ended non-zero and a test failed. Ending non-zero alone (the build or the service broke) is not it."""
+    return bool(code) and (failing_tests(text) > 0 or any(words in text for words in FAILING_WORDS))
+
+
+def cache_name(container_path: str) -> str:
+    return PurePosixPath(container_path).name.lstrip(".") or "cache"
+
+
+def mounts(target: Target, cache: Path) -> list[str]:
+    """The target's dependency folders, each kept under the job's cache folder by its last name."""
+    out = []
+    for path in target.dependency_caches:
+        out += ["-v", f"{cache / cache_name(path)}:{path}"]
+    return out
+
+
+def coverage_script(command: str, target: Target) -> str:
+    """The command, run with a JaCoCo agent on the JVMs started with `java -jar`, and the report made after it.
+
+    A service started another way gets no agent: no record is written and the run has no coverage.
+    """
+    agent = f"-javaagent:/jacoco/agent.jar=destfile=/work/.bbtg-cov/jacoco.exec,includes={target.coverage_includes}"
+    shim = ('#!/bin/bash\ncase " $* " in\n'
+            '  *" /jacoco/cli.jar "*) exec "$REAL_JAVA" "$@" ;;\n'
+            f'  *" -jar "*) exec "$REAL_JAVA" "{agent}" "$@" ;;\n'
+            '  *) exec "$REAL_JAVA" "$@" ;;\nesac\n')
+    return ('export REAL_JAVA="$(readlink -f "$(command -v java)")"\n'
+            # a script that works JAVA_HOME out from `java` on PATH would land on the stand-in
+            'export JAVA_HOME="$(dirname "$(dirname "$REAL_JAVA")")"\n'
+            f"mkdir -p /work/.bbtg-cov /opt/shim && cat > /opt/shim/java <<'SHIM'\n{shim}SHIM\n"
+            'chmod +x /opt/shim/java && export PATH="/opt/shim:$PATH"\n'
+            f"{command}\ncode=$?\n"
+            "pkill -TERM java; sleep 12\n"
+            f'"$REAL_JAVA" -jar /jacoco/cli.jar report /work/.bbtg-cov/jacoco.exec --classfiles /work/{target.class_files}'
+            " --xml /work/.bbtg-cov/jacoco.xml >/dev/null\nexit $code")
+
+
+def put_in(folder: Path, target: Target, change) -> str | None:
+    """Puts one change into the exported commit. Returns None, or why it could not be put in.
+
+    change is a place made by rule (a dict of rule_defects) or a defect written by hand (a tuple).
+    The commit is an agent's: a link in place of the source file is not followed.
+    """
+    if isinstance(change, dict):
+        return rule_defects.apply(folder, target.source_root, change)
+    path = f"{target.source_root}/{change[1]}"
+    try:
+        text = safe_fs.read_text(folder, path)
+        if change[2] not in text:
+            return f"the text to change is not in {change[1]}"
+        safe_fs.write_text(folder, path, text.replace(change[2], change[3], 1))
+    except (FileNotFoundError, PermissionError) as refused:
+        return f"{change[1]}: {refused}"
+    return None
 
 # (name, file under the service's package, text as it is, text it becomes). The first occurrence is changed.
 DEFECTS = [
@@ -182,7 +265,7 @@ def export(run_folder: Path, dest: Path) -> str | None:
     shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True)
     container = f"bbtg-compare-export-{dest.name}-{int(time.time())}"
-    code, text = tail_of(["docker", "run", "--rm", "--name", container, "--network", "none", "--label", f"{LABEL}=1",
+    code, text = tail_of(["docker", "run", "--rm", "--name", container, "--network", "none", "--label", f"{LABEL}={MEASURE}",
                           *RESTRICT, "--security-opt", "no-new-privileges", "-e", "GIT_NO_LAZY_FETCH=1",
                           "-v", f"{(run_folder / 'repo').resolve()}:/src:ro", "-v", f"{dest}:/out", IMAGE,
                           *bounded(EXPORT)], timeout=300)
@@ -229,63 +312,58 @@ def counters(folder: Path) -> dict | None:
     return out
 
 
-def job(arm: str, number: str, run_folder: Path, name: str, change: tuple | None, coverage: bool) -> dict:
+def job(arm: str, number: str, run_folder: Path, name: str, change, coverage: bool,
+        target: Target | None = None, keep: Path | None = None) -> dict:
+    """One commit, one change (or none, with coverage), one fresh container. keep is where results and caches lie."""
+    target, keep = target or load(DEFAULT_TARGET), keep or OUT
     key = f"{arm}-{number}"
-    folder, cache = OUT / "jobs" / f"{key}-{name}", OUT / "jobs" / f"{key}-{name}-m2"
-    out = {"arm": arm, "run": number, "job": name, "defect": change[0] if change else None}
+    folder, cache = keep / "jobs" / f"{key}-{name}", keep / "jobs" / f"{key}-{name}-deps"
+    named = None if not change else change["name"] if isinstance(change, dict) else change[0]
+    out = {"arm": arm, "run": number, "job": name, "defect": named}
     failed = export(run_folder, folder)
     if failed:
         return {**out, "error": f"export: {failed}"}
     if change:
-        path = f"{SERVICE}/{change[1]}"
-        try:   # the commit is an agent's: a link in place of the source file is not followed
-            text = safe_fs.read_text(folder, path)
-            if change[2] not in text:
-                return {**out, "error": f"the text to change is not in {change[1]}"}
-            safe_fs.write_text(folder, path, text.replace(change[2], change[3], 1))
-        except (FileNotFoundError, PermissionError) as refused:
-            return {**out, "error": f"{change[1]}: {refused}"}
-    clone(OUT / "m2" / key, cache)   # this commit's own dependencies, once they have been fetched
+        refused = put_in(folder, target, change)
+        if refused:
+            shutil.rmtree(folder, ignore_errors=True)
+            return {**out, "error": refused}
+    clone(keep / "deps" / key, cache)   # this commit's own dependencies, once they have been fetched
+    for path in target.dependency_caches:
+        (cache / cache_name(path)).mkdir(parents=True, exist_ok=True)
     command = verify_command(run_folder)
     script = command
     if coverage:
-        agent = "-javaagent:/jacoco/agent.jar=destfile=/work/.bbtg-cov/jacoco.exec,includes=com.tainted.authuser.*"
-        shim = ('#!/bin/bash\ncase " $* " in\n'
-                '  *" /jacoco/cli.jar "*) exec "$REAL_JAVA" "$@" ;;\n'
-                f'  *" -jar "*) exec "$REAL_JAVA" "{agent}" "$@" ;;\n'
-                '  *) exec "$REAL_JAVA" "$@" ;;\nesac\n')
-        script = ('export REAL_JAVA="$(readlink -f "$(command -v java)")"\n'
-                  # a script that works JAVA_HOME out from `java` on PATH would land on the stand-in
-                  'export JAVA_HOME="$(dirname "$(dirname "$REAL_JAVA")")"\n'
-                  f"mkdir -p /work/.bbtg-cov /opt/shim && cat > /opt/shim/java <<'SHIM'\n{shim}SHIM\n"
-                  'chmod +x /opt/shim/java && export PATH="/opt/shim:$PATH"\n'
-                  f"{command}\ncode=$?\n"
-                  "pkill -TERM java; sleep 12\n"
-                  '"$REAL_JAVA" -jar /jacoco/cli.jar report /work/.bbtg-cov/jacoco.exec --classfiles /work/target/classes'
-                  " --xml /work/.bbtg-cov/jacoco.xml >/dev/null\nexit $code")
+        script = coverage_script(command, target)
     container = f"bbtg-compare-{key}-{name}-{int(time.time())}"
     started = time.time()
-    code, text = tail_of(["docker", "run", "--rm", "--name", container, "--label", f"{LABEL}=1", *RESTRICT,
-                          "-v", f"{tools()}:/jacoco:ro", "-v", f"{cache}:/root/.m2", "-v", f"{folder}:/work",
+    code, text = tail_of(["docker", "run", "--rm", "--name", container, "--label", f"{LABEL}={MEASURE}", *RESTRICT,
+                          "-v", f"{tools()}:/jacoco:ro", *mounts(target, cache), "-v", f"{folder}:/work",
                           "-w", "/work", IMAGE, *bounded(script)], timeout=1500)
     if code is None:
         docker("rm", "-f", container)
         text += "\ntimed out"
-    (OUT / "logs").mkdir(parents=True, exist_ok=True)
-    (OUT / "logs" / f"{key}-{name}.log").write_text(text[-60000:], encoding="utf-8")
-    found = [tuple(int(value) for value in match.groups()) for match in COUNTS.finditer(text)]
-    failing = max((failures + errors for _, failures, errors, _ in found), default=0)
+    (keep / "logs").mkdir(parents=True, exist_ok=True)
+    (keep / "logs" / f"{key}-{name}.log").write_text(text[-60000:], encoding="utf-8")
     out.update({"exit": code, "seconds": round(time.time() - started), "command": command,
-                "tests_run": max((ran for ran, _, _, _ in found), default=None), "failing": failing,
-                "caught": bool(code) and (failing > 0 or "There are test failures" in text)})
+                "tests_run": tests_run(text), "failing": failing_tests(text), "caught": caught(code, text)})
     if coverage:
         out["coverage"] = counters(folder)
-        if code == 0 and not (OUT / "m2" / key).exists():   # what this commit needed, kept for its other jobs
-            (OUT / "m2").mkdir(parents=True, exist_ok=True)
-            clone(cache, OUT / "m2" / key)
+        if code == 0 and not (keep / "deps" / key).exists():   # what this commit needed, kept for its other jobs
+            (keep / "deps").mkdir(parents=True, exist_ok=True)
+            clone(cache, keep / "deps" / key)
     shutil.rmtree(folder, ignore_errors=True)
     shutil.rmtree(cache, ignore_errors=True)
     return out
+
+
+def remove_own() -> int:
+    """Removes the containers of this measurement and returns how many of them are left. Others' are not touched."""
+    mine = f"label={LABEL}={MEASURE}"
+    left = docker("ps", "-aq", "--filter", mine).stdout.split()
+    if left:
+        docker("rm", "-f", *left)
+    return len(docker("ps", "-aq", "--filter", mine).stdout.split())
 
 
 def report(rows: list[dict]) -> dict:
@@ -317,6 +395,10 @@ def report(rows: list[dict]) -> dict:
             "caught_by_run": {run: sum(1 for row in defects if row["run"] == run and row["caught"]) for run in sound},
             "missed": sorted((row["run"], row["defect"]) for row in defects if not row["caught"] and row["exit"] == 0),
             "broke": sorted((row["run"], row["defect"]) for row in broke),
+            # changes that could not be put in or whose job did not end: in no count above
+            "errors": sorted((row["run"], row["job"]) for row in last.values()
+                             if row["arm"] == arm and row["job"] != "coverage" and row not in usable),
+            "coverage_missing": [run for run in sound if not baseline[run].get("coverage")],
         }
     return out
 
@@ -346,9 +428,14 @@ def parse(arguments: list[str]) -> argparse.Namespace:
     parser.add_argument("sets", nargs="*", metavar="name=folder", help="a set of runs: the folder that holds 01, 02, ...")
     parser.add_argument("--workers", type=int, default=3, help="jobs run at the same time (default 3)")
     parser.add_argument("--report", action="store_true", help="print what is kept and run nothing")
+    parser.add_argument("--target", help=f"the target's name (tests/judgement/targets/). Default: {DEFAULT_TARGET}")
+    parser.add_argument("--sites", type=Path, help="a file of places made by rule to put in, in place of the "
+                                                   "defects written by hand")
     args = parser.parse_args(arguments)
     if args.report and args.sets:
         parser.error("--report takes no sets: it prints every set that is kept")
+    if args.target not in (None, DEFAULT_TARGET) and not args.sites and not args.report:
+        parser.error(f"the defects written by hand are those of {DEFAULT_TARGET}: give --sites for {args.target}")
     if not args.report and not args.sets:
         parser.error("give at least one name=folder, or --report")
     if args.workers < 1:
@@ -356,11 +443,22 @@ def parse(arguments: list[str]) -> argparse.Namespace:
     return args
 
 
+def changes(args: argparse.Namespace) -> list[tuple[str, object]]:
+    """(job name, change) of what is put in: the places of --sites, or the defects written by hand."""
+    if not args.sites:
+        return [(f"defect-{index:02d}", change) for index, change in enumerate(DEFECTS, 1)]
+    kept_sites = json.loads(args.sites.read_text(encoding="utf-8"))
+    if kept_sites.get("target") != (args.target or DEFAULT_TARGET):
+        raise ValueError(f"{args.sites} holds the places of {kept_sites.get('target')!r}, not of {args.target or DEFAULT_TARGET}")
+    return [(f"site-{index:02d}", site) for index, site in enumerate(kept_sites["sites"], 1)]
+
+
 def main() -> None:
     from tests.judgement.read_runs import named_folders
 
     args = parse(sys.argv[1:])
-    results = OUT / "results.jsonl"
+    keep = OUT / args.target if args.target else OUT   # a named target's results, caches and logs lie apart
+    results = keep / "results.jsonl"
     if args.report:
         print(json.dumps(report(kept(results)), ensure_ascii=False, indent=1))
         return
@@ -368,7 +466,12 @@ def main() -> None:
     if without:
         print(f"left out, no commit: {', '.join(without)}", flush=True)
     workers = args.workers
-    OUT.mkdir(parents=True, exist_ok=True)
+    try:
+        target = load(args.target or DEFAULT_TARGET)
+        put = changes(args)
+    except (TargetError, ValueError) as refused:
+        raise SystemExit(f"compare_tests: {refused}")
+    keep.mkdir(parents=True, exist_ok=True)
     done = {(row["arm"], row["run"], row["job"]) for row in kept(results)
             if "error" not in row and row.get("exit") is not None}
 
@@ -381,20 +484,17 @@ def main() -> None:
 
     try:
         # coverage first: it is also the run with nothing changed, and it leaves each commit's dependencies behind
-        first = [(arm, number, folder, "coverage", None, True) for arm, number, folder in runs
+        first = [(arm, number, folder, "coverage", None, True, target, keep) for arm, number, folder in runs
                  if (arm, number, "coverage") not in done]
         with ThreadPoolExecutor(max_workers=workers) as pool:
             list(pool.map(run_and_keep, first))
-        rest = [(arm, number, folder, f"defect-{index:02d}", change, False)
-                for index, change in enumerate(DEFECTS, 1) for arm, number, folder in runs
-                if (arm, number, f"defect-{index:02d}") not in done]
+        rest = [(arm, number, folder, name, change, False, target, keep)
+                for name, change in put for arm, number, folder in runs
+                if (arm, number, name) not in done]
         with ThreadPoolExecutor(max_workers=workers) as pool:
             list(pool.map(run_and_keep, rest))
     finally:
-        left = docker("ps", "-aq", "--filter", f"label={LABEL}").stdout.split()
-        if left:
-            docker("rm", "-f", *left)
-        print(f"leftover containers: {len(docker('ps', '-aq', '--filter', f'label={LABEL}').stdout.split())}")
+        print(f"leftover containers: {remove_own()}")
 
 
 if __name__ == "__main__":

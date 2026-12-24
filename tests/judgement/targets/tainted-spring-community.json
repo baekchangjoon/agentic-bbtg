@@ -1,0 +1,24 @@
+{
+ "name": "tainted-spring-community",
+ "source": {
+  "repo": "tainted-spring-community",
+  "commit": "227ed11",
+  "folder": null
+ },
+ "source_root": "src/main/java/com/tainted/community",
+ "left_out": {},
+ "coverage_includes": "com.tainted.community.*",
+ "jdk": 11,
+ "build": "mvn -q -B -DskipTests package",
+ "compile": "mvn -q -B -o -DskipTests package",
+ "class_files": "target/classes",
+ "dependency_caches": [
+  "/root/.m2"
+ ],
+ "start": {
+  "prepare": "service mysql start >/dev/null 2>&1; for i in $(seq 1 60); do mysqladmin ping >/dev/null 2>&1 && break; sleep 1; done; mysql -uroot -e \"CREATE DATABASE IF NOT EXISTS community; ALTER USER 'root'@'localhost' IDENTIFIED WITH mysql_native_password BY 'rootpw'; FLUSH PRIVILEGES;\"; kafka-server-start.sh -daemon /opt/kafka/config/kraft/server.properties; for i in $(seq 1 40); do nc -z localhost 9092 2>/dev/null && break; sleep 1; done",
+  "command": "java -jar target/community-service-0.1.0.jar",
+  "port": 8085,
+  "probe": "/actuator/health"
+ }
+}

@@ -1,0 +1,24 @@
+{
+ "name": "tainted-spring-counseling",
+ "source": {
+  "repo": "tainted-spring-counseling",
+  "commit": "6db78fe",
+  "folder": null
+ },
+ "source_root": "src/main/java/com/tainted/counseling",
+ "left_out": {},
+ "coverage_includes": "com.tainted.counseling.*",
+ "jdk": 21,
+ "build": "chmod +x gradlew; ./gradlew --no-daemon -q assemble",
+ "compile": "./gradlew --no-daemon -q --offline assemble",
+ "class_files": "build/classes/java/main",
+ "dependency_caches": [
+  "/root/.gradle"
+ ],
+ "start": {
+  "prepare": "redis-server --daemonize yes >/dev/null; kafka-server-start.sh -daemon /opt/kafka/config/kraft/server.properties; for i in $(seq 1 40); do nc -z localhost 9092 2>/dev/null && break; sleep 1; done",
+  "command": "java -jar build/libs/counseling-service-0.1.0.jar",
+  "port": 8084,
+  "probe": "/actuator/health"
+ }
+}
