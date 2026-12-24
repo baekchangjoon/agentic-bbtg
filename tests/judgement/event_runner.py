@@ -67,6 +67,7 @@ import sysconfig
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -791,20 +792,21 @@ def _append_line(path: Path, line: dict) -> None:
         handle.write(json.dumps(line, ensure_ascii=True) + "\n")   # every unusual character as an escape
 
 
-def _judged(result: EventRun, target: Target, judge: Judge) -> tuple[bool, list[str], dict | None, bool, list | None]:
+def _judged(result: EventRun, target: Target, judge: Judge) -> tuple[bool, list[str], dict | None, bool, dict]:
     """Whether the run counts as passed (it ran cleanly, committed, and the common verdict holds), why not,
-    the criteria, whether the grade says the series must stop, and the marked tests the grade names (None when it
-    names none)."""
+    the criteria, whether the grade says the series must stop, and what the grade says of marked tests
+    (`known_defects` and `known_defects_more`, those it names)."""
     if result.status != STATUS_RAN or result.problems:
-        return False, list(result.problems), None, False, None
+        return False, list(result.problems), None, False, {}
     if result.commit is None:
-        return False, ["the run made no commit"], None, False, None
+        return False, ["the run made no commit"], None, False, {}
     try:
         verdict = judge(result, target)
     except Exception as failure:   # a grade that cannot run is a failed grade, not a crash of the series
-        return False, [f"grading failed: {type(failure).__name__}: {failure}"], None, False, None
+        return False, [f"grading failed: {type(failure).__name__}: {failure}"], None, False, {}
     return (bool(verdict.get("passed")), list(verdict.get("reasons", [])), verdict.get("criteria"),
-            bool(verdict.get("stop_series")), verdict.get("known_defects"))
+            bool(verdict.get("stop_series")),
+            {key: verdict[key] for key in ("known_defects", "known_defects_more") if key in verdict})
 
 
 def repeat_event(name: str, runs: int = 3, need: int = 2, resume: bool = False, judge: Judge | None = None,
@@ -838,8 +840,7 @@ def repeat_event(name: str, runs: int = 3, need: int = 2, resume: bool = False, 
                 "problems": problems, "workdir": str(result.workdir) if result.workdir else None, "base": result.base,
                 "commit": result.commit, "cost_usd": result.cost_usd, "run_id": result.run_id,
                 "criteria": criteria, "series": {"runs": runs, "need": need}, "warnings": result.warnings}
-        if known_defects is not None:
-            line["known_defects"] = known_defects
+        line.update(known_defects)
         _append_line(path, line)
         lines.append(line)
         if result.leftovers:
@@ -1341,13 +1342,23 @@ def _evaluate_checkout(run: EventRun, target: Target, fault: bool, work: Path, h
 
 
 MAX_REASON_CHARS = 500
+FORBIDDEN_REASON_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
+"""The evaluation tool's own limits on a reason, checked again here: the document is the agent's to influence."""
+
+
+def _kept_reason(reason) -> str | None:
+    if not isinstance(reason, str) or len(reason) > MAX_REASON_CHARS:
+        return None
+    if any(unicodedata.category(character) in FORBIDDEN_REASON_CATEGORIES for character in reason):
+        return None
+    return reason
 
 
 def _marked_tests(evaluation: dict) -> tuple[list[dict], int] | None:
     """The marked tests of an evaluation's document as plain names (`_plain_name`) and reasons, at most
     MAX_SHOWN_NAMES of them, and how many more there were (the document's own `known_defects_more` included). A
     missing field is none; a field that is not a list of entries is None (it cannot be read, so it is not taken
-    for none). A reason that is not a string of at most MAX_REASON_CHARS characters is dropped."""
+    for none). A reason that fails `_kept_reason` is dropped."""
     entries = evaluation.get("known_defects", [])
     more = evaluation.get("known_defects_more", 0)
     if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
@@ -1355,8 +1366,7 @@ def _marked_tests(evaluation: dict) -> tuple[list[dict], int] | None:
     if isinstance(more, bool) or not isinstance(more, int) or more < 0:
         return None
     named = [{"test": _plain_name(entry.get("test") if isinstance(entry.get("test"), str) else ""),
-              "reason": reason if isinstance(reason := entry.get("reason"), str) and len(reason) <= MAX_REASON_CHARS
-              else None}
+              "reason": _kept_reason(entry.get("reason"))}
              for entry in entries[:MAX_SHOWN_NAMES]]
     return named, max(0, len(entries) - MAX_SHOWN_NAMES) + more
 

@@ -3102,11 +3102,16 @@ def test_req134_marks_fail_a_context_without_known_defects(tmp_path, monkeypatch
     # Names in the evaluation's document are the agent's: only plain names are kept, at most fifty, and the reason
     # counts them all.
     crowded = {**MET, "known_defects": [{"test": "a.B#shown as \u2028 a display name", "reason": "x" * 501}]
-               + [{"test": f"a.B#m{index}", "reason": "r"} for index in range(60)]}
+               + [{"test": "a.B#separated", "reason": "계약과\u2028다르다"}, {"test": "a.B#hidden", "reason": "a\u202eb"},
+                  {"test": "a.B#control", "reason": "a\x07b"}]
+               + [{"test": f"a.B#m{index}", "reason": "r"} for index in range(57)]}
     Evaluation(monkeypatch, captured(crowded, 0))
     verdict = grade(finished, allowed, work=work)
     assert len(verdict["known_defects"]) == event_runner.MAX_SHOWN_NAMES and verdict["known_defects_more"] == 11
     assert verdict["known_defects"][0] == {"test": event_runner.WITHHELD_NAME, "reason": None}
+    # A reason is checked again before it is kept: too long, or holding a control, format or separating character.
+    assert [item["reason"] for item in verdict["known_defects"][1:4]] == [None, None, None]
+    assert verdict["known_defects"][4] == {"test": "a.B#m0", "reason": "r"}
     assert all(event_runner.PLAIN_TEST_NAME.fullmatch(item["test"]) for item in verdict["known_defects"][1:])
     refused = grade(finished, TARGET, work=work)
     assert any("61 marked test" in reason for reason in refused["reasons"]), refused["reasons"]
@@ -3147,8 +3152,10 @@ def test_a_result_line_survives_a_reason_with_line_separators(tmp_path):
 @pytest.mark.docker
 def test_a_result_line_keeps_the_known_defects_the_judge_reports(world):
     def judge(finished, target):
-        return {"passed": True, "reasons": [], "criteria": {}, "known_defects": [{"test": "a.B#c", "reason": "r"}]}
+        return {"passed": True, "reasons": [], "criteria": {}, "known_defects": [{"test": "a.B#c", "reason": "r"}],
+                "known_defects_more": 7}
 
     lines = repeat_event("t1", runs=1, need=1, judge=judge, runtime=FakeRuntime([committing()]), **world.options)
-    assert lines[0]["known_defects"] == [{"test": "a.B#c", "reason": "r"}]
-    assert lines_of(world, "t1")[0]["known_defects"] == [{"test": "a.B#c", "reason": "r"}]
+    assert lines[0]["known_defects"] == [{"test": "a.B#c", "reason": "r"}] and lines[0]["known_defects_more"] == 7
+    stored = lines_of(world, "t1")[0]
+    assert stored["known_defects"] == [{"test": "a.B#c", "reason": "r"}] and stored["known_defects_more"] == 7

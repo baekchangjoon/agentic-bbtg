@@ -73,8 +73,9 @@ def judge_common_verdict(run, target) -> dict:
               "criteria": {"refused": True} if verdict.get("refused") else shown}
     if verdict.get("stop_series"):
         judged["stop_series"] = True
-    if "known_defects" in verdict:
-        judged["known_defects"] = verdict["known_defects"]
+    for key in ("known_defects", "known_defects_more"):
+        if key in verdict:
+            judged[key] = verdict[key]
     return judged
 
 

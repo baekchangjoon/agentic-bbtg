@@ -106,7 +106,8 @@ def test_refused_grade_is_shown_without_false_parts(monkeypatch):
 
 def test_judge_passes_the_marked_tests_of_the_grade_on_to_the_result_line(monkeypatch):
     named = [{"test": "a.B#c", "reason": "the contract says X"}]
-    assert judged_with(monkeypatch, {**graded(), "known_defects": named})["known_defects"] == named
+    judged = judged_with(monkeypatch, {**graded(), "known_defects": named, "known_defects_more": 3})
+    assert judged["known_defects"] == named and judged["known_defects_more"] == 3
     assert "known_defects" not in judged_with(monkeypatch, graded())
 
 

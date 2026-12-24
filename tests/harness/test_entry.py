@@ -280,7 +280,9 @@ def test_req130_known_defect_rule_reaches_the_agent(make_ctx, fake_runtime, proj
                  "단언의 실패로 끝나야 한다",
                  "다시 시도하게 하거나, 호출을 하나씩만 보내게 해서 그 실패를 피해 가지 않는다",
                  "결함마다 무엇이 어긋나는지를 남긴다", "테스트 자신의 잘못이나 불안정함에는 이 표시를 쓰지 않는다",
-                 "추상 클래스와 인터페이스"):
+                 "메서드, 추상 클래스, 인터페이스에 단 표시는 표시가 아니고",
+                 "그 테스트들만 든 구체 클래스를 따로 두고", "표시한 클래스의 이름으로 실행되는 테스트",
+                 "상위 클래스의 표시는 물려받지 않는다", "겹치지 않게 한다"):
         assert text in writing, text
     assert "testFailureIgnore" not in writing and "ignoreFailures" not in writing   # no build-tool recipe
 
@@ -288,13 +290,14 @@ def test_req130_known_defect_rule_reaches_the_agent(make_ctx, fake_runtime, proj
     # a reason and a passing or skipped mark are unmet; marks in files not handed over are not recognised.
     evaluation = get_module(REPO_ROOT, "evaluate-tests").body
     for text in ("`known_defects`에 따로 보고된다", "그것만으로는 미충족이 아니다",
-                 "이유 없는 표시", "예외 주석으로 없앨 수 없다", "통과하면", "미충족이고, 표시를 떼야 한다고 보고된다",
+                 "이유 없는 표시", "예외 주석으로 없앨 수 없다", "통과하면", "표시한 클래스에서 빼야 한다고",
                  "건너뛴 표시한 테스트도 미충족이다", "표시하지 않은 테스트가 하나도 실행되지 않은 실행도 미충족이다",
                  "평가 대상으로 넘기지 않은 파일의 표시는 알아보지 않는다",
-                 "반복 실행 가운데 어느 실행에서든 통과하면", "`@Nested` 클래스의 테스트에도", "오버로드",
+                 "반복 실행 가운데 어느 실행에서든 통과하면", "표시는 클래스에만 단다", "`@Nested` 클래스의 테스트 포함",
+                 "메서드, 추상 클래스, 인터페이스에 단 표시는 표시가 아니고", "결과 보고서 파일 둘 이상에 나오면 표시가 아니다",
                  "이유는 500자까지이고 제어 문자나 줄을 나누는 문자를 담지 못한다"):
         assert text in evaluation, text
-    for text in ("이유는 500자까지", "오버로드"):   # what the agent cannot guess
+    for text in ("이유는 500자까지",):   # what the agent cannot guess
         assert text in writing, text
 
     # Given the main declaration: next to keeping the expectation when the target is wrong, an event-driven test is
