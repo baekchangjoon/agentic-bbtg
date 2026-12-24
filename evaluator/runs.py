@@ -24,6 +24,8 @@ TAIL_CHARACTERS = 20_000
 MAX_LOG_BYTES = 1024 * 1024 * 1024
 """A run whose output grows beyond this is ended and not evaluated (the disk is not filled without bound)."""
 MAX_NAMED = 10
+MAX_KNOWN_DEFECTS = 200
+"""At most this many marked tests are listed in the result; the number of the rest is given."""
 CONCRETE_KINDS = ("class_declaration", "record_declaration")
 METHOD_MARKERS = frozenset({"Test", "ParameterizedTest", "RepeatedTest"})
 """Markers whose cases the report names after the method itself."""
@@ -64,7 +66,10 @@ class RunsResult:
     in_container: bool = False
     """Decided once, before any command ran: a command running as root can remove the file the answer rests on."""
     known_defects: list[dict] = field(default_factory=list)
-    """Each marked test seen in a report: its name, reason, and per run (repeats and the fault run) whether it failed."""
+    """Marked tests seen in a report (at most MAX_KNOWN_DEFECTS, by name): name, reason, and per run (repeats and the
+    fault run) whether it failed."""
+    known_defects_more: int = 0
+    """How many more marked tests there were than are listed."""
 
 
 @dataclass
@@ -103,7 +108,7 @@ def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, t
                                  container))
     except UnsafeFolder as error:
         result.not_evaluated.append(str(error))
-    result.known_defects = _known_defects(repeated, targets.marks)
+    result.known_defects, result.known_defects_more = _known_defects(repeated, targets.marks)
     result.runs = [run.record for run in repeated]
     result.skipped_checks = sorted({check for run in repeated for check in run.skipped_checks})
     result.flaky = _flaky(repeated)
@@ -125,7 +130,7 @@ def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, t
                 result.not_evaluated.append(str(error))
                 return result
             result.runs.append(fault_run.record)
-            result.known_defects = _known_defects([*repeated, fault_run], targets.marks)
+            result.known_defects, result.known_defects_more = _known_defects([*repeated, fault_run], targets.marks)
             result.skipped_checks = sorted({*result.skipped_checks, *fault_run.skipped_checks})
             result.fault = {"ran": True, "reason": "", "failed": fault_run.record["failed"]}
             result.unmet += fault_run.unmet
@@ -311,21 +316,25 @@ def _marked_problems(label: str, marked: dict[str, str], executed: set[str]) -> 
         problems.append(f"{label}: 표시한 테스트가 실행되지 않았다(건너뜀): {_names(not_run)}")
     errored = sorted(name for name, ending in marked.items() if ending == MARKED_ERROR)
     if errored:
-        problems.append(f"{label}: 표시한 테스트는 단언의 실패로 끝나야 한다. 예외로 끝나 실패로 센다: {_names(errored)}")
+        problems.append(f"{label}: 표시한 테스트는 단언의 실패로 끝나야 한다. 예외나 단언 오류가 아닌 failure로 끝나 "
+                        f"실패로 센다: {_names(errored)}")
     if executed and not executed - set(marked):
         problems.append(f"{label}: 표시하지 않은 테스트가 하나도 실행되지 않았다")
     return problems
 
 
-def _known_defects(runs: list[_Run], marks: Marks) -> list[dict]:
-    """The marked tests of the runs in name order, each with its reason and, per run it was reported in, the run's
-    index and kind and whether it failed (an assertion failure in every invocation, or an error)."""
+def _known_defects(runs: list[_Run], marks: Marks) -> tuple[list[dict], int]:
+    """The first MAX_KNOWN_DEFECTS marked tests of the runs in name order, each with its reason and, per run it was
+    reported in, the run's index and kind and whether it failed (an assertion failure in every invocation, or
+    another ending); and how many more there were."""
     seen: dict[str, list[dict]] = {}
     for run in runs:
         for name, ending in run.marked.items():
             seen.setdefault(name, []).append({"index": run.record["index"], "kind": run.record["kind"],
                                               "failed": ending in (MARKED_EXPECTED, MARKED_ERROR)})
-    return [{"test": name, "reason": marks.reason(name), "runs": entries} for name, entries in sorted(seen.items())]
+    listed = [{"test": name, "reason": marks.reason(name), "runs": entries}
+              for name, entries in sorted(seen.items())[:MAX_KNOWN_DEFECTS]]
+    return listed, max(0, len(seen) - MAX_KNOWN_DEFECTS)
 
 
 def _processes_before(container: bool) -> tuple[leftovers.Scan | None, str]:

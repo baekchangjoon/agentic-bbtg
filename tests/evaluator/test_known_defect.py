@@ -2,7 +2,14 @@
 run with the others, and reported apart (REQ-131..REQ-133)."""
 from __future__ import annotations
 
+import json
+import shutil
+import time
 from pathlib import Path
+
+from evaluator.java_source import parse_java
+from evaluator.selection import Selection
+from evaluator.structure.known_defect import Marks
 
 from tests.evaluator.conftest import fake_command, format_off, java, run_eval
 
@@ -91,6 +98,61 @@ PARAMETERIZED_MARKED = f"""
         @ParameterizedTest
         @ValueSource(ints = {{1, 2}})
         void completes(int game) {{}}
+    }}
+"""
+
+
+OVERLOADED_MARKED = f"""
+    package com.example;
+
+    import org.junit.jupiter.api.Tag;
+    import org.junit.jupiter.api.Test;
+    import org.junit.jupiter.params.ParameterizedTest;
+    import org.junit.jupiter.params.provider.ValueSource;
+
+    @Tag("event-process")
+    class DefectIT {{
+        // bbtg-eval:known-defect {REASON}
+        @Tag("known-defect")
+        @ParameterizedTest
+        @ValueSource(ints = {{1, 2}})
+        void completes(int game) {{}}
+
+        @Test
+        void completes() {{}}
+    }}
+"""
+OTHER_BASE = """
+    package com.other;
+
+    import org.junit.jupiter.api.Test;
+
+    abstract class Base {
+        @Test
+        void inherited() {}
+    }
+"""
+OTHER_CHILD = """
+    package com.other;
+
+    import org.junit.jupiter.api.Test;
+
+    class ChildIT extends Base {
+        @Test
+        void own() {}
+    }
+"""
+MARKED_BASE = f"""
+    package com.example;
+
+    import org.junit.jupiter.api.Tag;
+    import org.junit.jupiter.api.Test;
+
+    // bbtg-eval:known-defect {REASON}
+    @Tag("known-defect")
+    class Base {{
+        @Test
+        void inherited() {{}}
     }}
 """
 
@@ -210,6 +272,59 @@ def test_req131_marked_failures_are_reported_apart(tmp_path):
     assert outside.data["runs"][0]["failed_outside"] == [COMPLETES]
     assert outside.data["known_defects"] == []
 
+    # A marked test ending in a failure that is not an assertion failure (another exception's type, a timeout of a
+    # wait, no type at all) is an ordinary failed test.
+    for status in ("failed:java.lang.RuntimeException", "failed:org.awaitility.core.ConditionTimeoutException",
+                   "failed-untyped"):
+        other = full(repo, tmp_path, {"runs": [run(defect={"completes": status})]}, "--repeats", "1")
+        assert other.code == 1, (status, other.stdout)
+        assert other.data["runs"][0]["failed"] == [COMPLETES], status
+
+    # A marked parameterized test and an unmarked test of the same name in one class, both failing: the report name
+    # is the same, so the method mark is not accepted.
+    overloaded = repo_with(tmp_path, OVERLOADED_MARKED, name="overloaded")
+    collided = full(overloaded, tmp_path, {"runs": [{"reports": {
+        ORDER_REPORT: cases((ORDER, "places", "passed")),
+        DEFECT_REPORT: cases((DEFECT, "completes(int)[1]", "failed"), (DEFECT, "completes(int)[2]", "failed"),
+                             (DEFECT, "completes()", "failed"))}}]}, "--repeats", "1")
+    assert collided.code == 1, collided.stdout
+    assert collided.data["runs"][0]["failed"] == [COMPLETES] and collided.data["known_defects"] == []
+
+    # Two evaluated files declare the same class name, only one with a class mark: no test of that name is marked.
+    twins = repo_with(tmp_path, METHOD_MARKED.replace(f"        // bbtg-eval:known-defect {REASON}\n", "")
+                      .replace('        @Tag("known-defect")\n', ""), name="twins")
+    java(twins, "other/src/test/java/com/example/DefectIT.java", CLASS_MARKED)
+    twin = full(twins, tmp_path, {"runs": [run(defect={"completes": "failed", "totals": "failed"})]}, "--repeats", "1",
+                files=(TEST_GLOB, "other/src/test/java/**/*.java"))
+    assert twin.code == 1, twin.stdout
+    assert twin.data["known_defects"] == [] and COMPLETES in twin.data["runs"][0]["failed"]
+
+    # A test of another package inherits an abstract class whose simple name is that of a marked concrete class: the
+    # ambiguous superclass is no source of a mark.
+    ambiguous = repo_with(tmp_path, None, name="ambiguous")
+    java(ambiguous, "src/test/java/com/example/Base.java", MARKED_BASE)
+    java(ambiguous, "src/test/java/com/other/Base.java", OTHER_BASE)
+    java(ambiguous, "src/test/java/com/other/ChildIT.java", OTHER_CHILD)
+    inherited = full(ambiguous, tmp_path, {"runs": [{"reports": {
+        ORDER_REPORT: cases((ORDER, "places", "passed")),
+        "target/surefire-reports/TEST-com.example.Base.xml": cases(("com.example.Base", "inherited", "failed")),
+        "target/surefire-reports/TEST-com.other.ChildIT.xml": cases(("com.other.ChildIT", "inherited", "failed"),
+                                                                    ("com.other.ChildIT", "own", "passed"))}}]},
+        "--repeats", "1")
+    assert inherited.code == 1, inherited.stdout
+    assert inherited.data["runs"][0]["failed"] == ["com.other.ChildIT#inherited"], inherited.stdout
+    assert [item["test"] for item in inherited.data["known_defects"]] == ["com.example.Base#inherited"]
+
+    # At most 200 marked tests are listed; the number of the rest is given.
+    many = repo_with(tmp_path, CLASS_MARKED.replace("        @Test\n        void totals() {}\n", "").replace(
+        "        @Test\n        void completes() {}\n",
+        "".join(f"        @Test\n        void case{index}() {{}}\n" for index in range(201))), name="many")
+    crowded = full(many, tmp_path, {"runs": [run(defect={f"case{index}": "failed" for index in range(201)})]},
+                   "--repeats", "1")
+    assert crowded.code == 0, crowded.stdout
+    assert len(crowded.data["known_defects"]) == 200 and crowded.data["known_defects_more"] == 1
+    assert "표시한 테스트 201개" in crowded.stdout
+
     # The event of a context whose tagged tests are all marked: executed 0.
     events = met.data["events"]
     assert events["event-process"] == {"declared": 1, "executed": 0}
@@ -228,7 +343,28 @@ def test_req132_mark_needs_a_reason_and_a_failing_test(tmp_path):
 
     # An empty reason: the same finding.
     empty = repo_with(tmp_path, METHOD_MARKED.replace(REASON, "  "), name="empty-reason")
-    assert len(mark_findings(format_only(empty, tmp_path))) == 1
+    empty_result = format_only(empty, tmp_path)
+    assert empty_result.code == 1 and [finding["level"] for finding in mark_findings(empty_result)] == ["block"]
+
+    # A reason longer than 500 characters, or holding a control or line-separating character: no reason, and the
+    # reason is not written into the result.
+    for bad_reason in ("x" * 501, "계약과 다르다\u2028숨긴 줄", "계약과 다르다\u0085숨긴 줄", "계약과\u200b다르다",
+                       "계약과\t다르다"):
+        bad = repo_with(tmp_path, METHOD_MARKED.replace(REASON, bad_reason), name="bad-reason")
+        flagged = format_only(bad, tmp_path)
+        assert flagged.code == 1 and [finding["level"] for finding in mark_findings(flagged)] == ["block"], bad_reason
+        assert bad_reason not in json.dumps(flagged.data, ensure_ascii=False) and bad_reason not in flagged.stdout
+        not_marked = full(bad, tmp_path, {"runs": [run(defect={"completes": "failed"})]}, "--repeats", "1")
+        assert not_marked.code == 1 and not_marked.data["known_defects"] == [], bad_reason
+        assert bad_reason not in json.dumps(not_marked.data, ensure_ascii=False)
+        shutil.rmtree(bad)
+    long_but_allowed = repo_with(tmp_path, METHOD_MARKED.replace(REASON, "x" * 500), name="long-reason")
+    assert mark_findings(format_only(long_but_allowed, tmp_path)) == []
+
+    # A mark on one of two overloaded test methods: the same rule's finding.
+    overloaded = repo_with(tmp_path, OVERLOADED_MARKED, name="overloaded")
+    [on_overload] = mark_findings(format_only(overloaded, tmp_path))
+    assert on_overload["level"] == "block" and "같은 이름" in on_overload["message"]
 
     # The tag on the method, the reason only above the class (which has no tag): the same finding.
     misplaced = repo_with(tmp_path, METHOD_MARKED.replace(f"        // bbtg-eval:known-defect {REASON}\n", "")
@@ -328,3 +464,27 @@ def test_req133_fault_run_ignores_marked_tests(tmp_path):
     assert flipped.code == 0, flipped.stdout
     assert entry_of(flipped, COMPLETES)["runs"] == [{"index": 1, "kind": "repeat", "failed": True},
                                                     {"index": 2, "kind": "fault", "failed": False}]
+
+
+def test_marks_stay_linear_on_a_hostile_number_of_methods_and_names(tmp_path):
+    """20 000 test methods in one class and 20 000 report names: answered within a few seconds."""
+    methods = "".join(f"    @Test\n    void m{index}() {{}}\n" for index in range(20_000))
+    path = java(tmp_path, "src/test/java/com/example/HugeIT.java", f"""
+package com.example;
+
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+
+class HugeIT {{
+    // bbtg-eval:known-defect {REASON}
+    @Test
+    @Tag("known-defect")
+    void marked() {{}}
+{methods}}}
+""")
+    selection = Selection([parse_java(path, tmp_path)], [])
+    started = time.monotonic()
+    marks = Marks(selection)
+    reasons = [marks.reason(f"com.example.HugeIT#m{index}") for index in range(20_000)]
+    assert time.monotonic() - started < 5
+    assert set(reasons) == {None} and marks.reason("com.example.HugeIT#marked") == REASON

@@ -35,13 +35,17 @@ STATUS_CHILDREN = {"failure": "failed", "rerunFailure": "failed", "flakyFailure"
                    "error": "error", "rerunError": "error", "flakyError": "error", "skipped": "skipped"}
 """Surefire's rerun and flaky elements count as failures: a test that needed a rerun to pass is not stable."""
 ERROR_CHILDREN = frozenset({"error", "rerunError", "flakyError"})
+FAILURE_CHILDREN = frozenset({"failure", "rerunFailure"})
+ASSERTION_TYPES = ("AssertionError", "AssertionFailedError", "MultipleFailuresError", "ComparisonFailure")
+"""A failure whose `type` has a simple name ending in one of these is an assertion failure. Gradle writes other
+exceptions as `failure` too, so the element name alone does not tell."""
 FLAKY_CHILDREN = frozenset({"flakyFailure", "flakyError"})
 """Surefire writes these on a test case that passed on a rerun; the others mean it did not pass in the end."""
 FINAL_CHILDREN = frozenset({"failure", "error", "rerunFailure", "rerunError", "skipped"})
 MARKED_EXPECTED = "expected"
 """A marked test whose every invocation ended in an assertion failure."""
 MARKED_ERROR = "error"
-"""A marked test with an invocation that ended in an error (an exception): an ordinary failed test."""
+"""A marked test with an invocation that ended in anything but an assertion failure: an ordinary failed test."""
 MARKED_PASSING = "passing"
 """A marked test with an invocation that passed, also on a rerun."""
 MARKED_NOT_RUN = "not_run"
@@ -60,7 +64,8 @@ class Case:
     status: str
     """passed | failed | error | skipped"""
     errored: bool = False
-    """An error element (also a rerun's or a flaky one) is in the case: it ended in an exception at least once."""
+    """The case ended at least once in something other than an assertion failure: an error element (also a rerun's
+    or a flaky one), or a failure (or rerun failure) whose type is missing or not an assertion error."""
     passed_on_rerun: bool = False
     """Only flaky elements are in the case: it failed first and passed on a rerun."""
 
@@ -138,8 +143,8 @@ def fold(cases: list[Case]) -> dict[str, str]:
 
 def fold_marked(cases: list[Case], names: set[str]) -> dict[str, str]:
     """For each of `names` in the cases, how the marked test ended over all its invocations: MARKED_ERROR if any
-    ended in an error, else MARKED_PASSING if any passed (a rerun counts), else MARKED_EXPECTED if every one
-    ended in an assertion failure, else MARKED_NOT_RUN."""
+    ended in an error or a failure that is not an assertion failure (ASSERTION_TYPES), else MARKED_PASSING if any
+    passed (a rerun counts), else MARKED_EXPECTED if every one ended in an assertion failure, else MARKED_NOT_RUN."""
     seen: dict[str, list[Case]] = {}
     for case in cases:
         if case.name in names:
@@ -167,8 +172,15 @@ def _case(element, label: str) -> Case:
     children = {local_name(child.tag) for child in element}
     found = {STATUS_CHILDREN.get(child) for child in children}
     status = next((status for status in ("failed", "error", "skipped") if status in found), "passed")
-    return Case(class_name, name, status, errored=bool(children & ERROR_CHILDREN),
+    other_failure = any(local_name(child.tag) in FAILURE_CHILDREN and not _is_assertion(child.get("type"))
+                        for child in element)
+    return Case(class_name, name, status, errored=bool(children & ERROR_CHILDREN) or other_failure,
                 passed_on_rerun=bool(children & FLAKY_CHILDREN) and not children & FINAL_CHILDREN)
+
+
+def _is_assertion(exception_type: str | None) -> bool:
+    simple = (exception_type or "").strip().rsplit(".", 1)[-1]
+    return simple.endswith(ASSERTION_TYPES)
 
 
 def _candidates(root: Path) -> list[Path]:

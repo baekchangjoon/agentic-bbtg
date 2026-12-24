@@ -94,13 +94,14 @@ def test_reading_cases(tmp_path):
 def test_a_marked_test_is_an_expected_failure_only_when_every_invocation_ended_in_an_assertion_failure(tmp_path):
     report = write(tmp_path / "target/surefire-reports/TEST-x.xml", f"""
         <testsuite>
-          <testcase classname="{ORDER}" name="always"><failure/></testcase>
-          <testcase classname="{ORDER}" name="always"><failure/><rerunFailure/></testcase>
+          <testcase classname="{ORDER}" name="always"><failure type="java.lang.AssertionError"/></testcase>
+          <testcase classname="{ORDER}" name="always"><failure type="java.lang.AssertionError"/><rerunFailure
+              type="java.lang.AssertionError"/></testcase>
           <testcase classname="{ORDER}" name="rerunPassed"><flakyFailure/></testcase>
           <testcase classname="{ORDER}" name="rerunErrored"><failure/><rerunError/></testcase>
-          <testcase classname="{ORDER}" name="half(int)[1]"><failure/></testcase>
+          <testcase classname="{ORDER}" name="half(int)[1]"><failure type="java.lang.AssertionError"/></testcase>
           <testcase classname="{ORDER}" name="half(int)[2]"/>
-          <testcase classname="{ORDER}" name="partlySkipped(int)[1]"><failure/></testcase>
+          <testcase classname="{ORDER}" name="partlySkipped(int)[1]"><failure type="java.lang.AssertionError"/></testcase>
           <testcase classname="{ORDER}" name="partlySkipped(int)[2]"><skipped/></testcase>
           <testcase classname="{ORDER}" name="unmarked"><failure/></testcase>
         </testsuite>""".strip())
@@ -113,6 +114,32 @@ def test_a_marked_test_is_an_expected_failure_only_when_every_invocation_ended_i
         f"{ORDER}#half": reports.MARKED_PASSING,
         f"{ORDER}#partlySkipped": reports.MARKED_NOT_RUN,
     }
+
+
+def test_an_assertion_failure_is_told_by_the_type_of_the_failure(tmp_path):
+    entries = {
+        "surefire": '<failure message="x" type="org.opentest4j.AssertionFailedError"/>',
+        "plain": '<failure type="java.lang.AssertionError"/>',
+        "multiple": '<failure type="org.opentest4j.MultipleFailuresError"/>',
+        "comparison": '<failure type="org.junit.ComparisonFailure"/>',
+        "rerunAssertion": '<failure type="java.lang.AssertionError"/><rerunFailure type="java.lang.AssertionError"/>',
+        "error": '<error type="java.lang.IllegalStateException"/>',
+        "runtime": '<failure type="java.lang.RuntimeException"/>',
+        "timeout": '<failure type="org.awaitility.core.ConditionTimeoutException"/>',
+        "untyped": '<failure message="x"/>',
+        "rerunRuntime": '<failure type="java.lang.AssertionError"/><rerunFailure type="java.lang.RuntimeException"/>',
+        "nameInMiddle": '<failure type="com.example.AssertionErrorWrapper"/>',
+    }
+    report = write(tmp_path / "target/surefire-reports/TEST-x.xml", "<testsuite>" + "".join(
+        f'<testcase classname="{ORDER}" name="{name}">{body}</testcase>' for name, body in entries.items())
+        + "</testsuite>")
+    cases, _ = read_cases([report], root=tmp_path)
+    folded = fold_marked(cases, {f"{ORDER}#{name}" for name in entries})
+    expected = {"surefire", "plain", "multiple", "comparison", "rerunAssertion"}
+    assert {name for name in entries if folded[f"{ORDER}#{name}"] == reports.MARKED_EXPECTED} == expected
+    assert all(folded[f"{ORDER}#{name}"] == reports.MARKED_ERROR for name in set(entries) - expected)
+    # Unmarked tests fold as before: a failure of any type is a failure.
+    assert fold(cases)[f"{ORDER}#runtime"] == "failed" and fold(cases)[f"{ORDER}#error"] == "error"
 
 
 def test_fold_marks_skipped_only_when_every_invocation_was():

@@ -12,7 +12,9 @@ Plan format:
     RUN = {
       "exit_code": 0,
       "reports": {"<path relative to the working folder>": [["<classname>", "<name>", "<status>"], ...]},
-                                   status: passed | failed | error | skipped
+                                   status: passed | failed | error | skipped | failed-untyped | failed:<type>
+                                   (failed is an assertion failure as Surefire writes it: typed
+                                   org.opentest4j.AssertionFailedError; failed:<type> gives another type)
       "raw": {"<path>": "<text written as is>"},
       "shell": "<bash snippet>",   run first, with the runner's environment (so with $BBTG_EVAL_RUN_ID and
                                    $COMPOSE_PROJECT_NAME), in the working folder; a non-zero status ends
@@ -48,7 +50,10 @@ CHUNK = b"x" * (1024 * 1024 - 1) + b"\n"
 COVERAGE_PLACEHOLDER = b"fake coverage\n"
 NO_COVERAGE_DIR = 97
 SHELL_FAILED = 96
-STATUS_ELEMENTS = {"failed": '<failure message="planned"/>', "error": '<error message="planned"/>',
+ASSERTION_TYPE = "org.opentest4j.AssertionFailedError"
+STATUS_ELEMENTS = {"failed": f'<failure message="planned" type="{ASSERTION_TYPE}"/>',
+                   "failed-untyped": '<failure message="planned"/>',
+                   "error": '<error message="planned" type="java.lang.IllegalStateException"/>',
                    "skipped": "<skipped/>", "passed": ""}
 
 
@@ -92,9 +97,15 @@ def report_xml(cases: list[list[str]]) -> str:
     lines = [f'<testsuite name="fake" tests="{len(cases)}" timestamp="{time.time_ns()}">']
     for class_name, name, status in cases:
         lines.append(f"  <testcase classname={quoteattr(class_name)} name={quoteattr(name)}>"
-                     f"{STATUS_ELEMENTS[status]}</testcase>")
+                     f"{status_element(status)}</testcase>")
     lines.append("</testsuite>")
     return "\n".join(lines) + "\n"
+
+
+def status_element(status: str) -> str:
+    if status.startswith("failed:"):
+        return f'<failure message="planned" type={quoteattr(status.split(":", 1)[1])}/>'
+    return STATUS_ELEMENTS[status]
 
 
 def write_coverage(folder: Path, run: dict) -> None:
