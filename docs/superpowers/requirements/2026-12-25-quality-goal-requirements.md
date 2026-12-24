@@ -5,7 +5,7 @@
 
 ## 읽는 법
 
-- **번호.** 이 문서는 REQ-111~REQ-128을 쓴다. REQ-001~REQ-047과 REQ-097~REQ-110은 `2026-12-20-agentic-blackbox-requirements.md`가, REQ-048~REQ-096과 REQ-130 이후는 배치 블랙박스 명세가 쓴다. REQ-129는 비어 있다.
+- **번호.** 이 문서는 REQ-111~REQ-129를 쓴다. REQ-001~REQ-047과 REQ-097~REQ-110은 `2026-12-20-agentic-blackbox-requirements.md`가, REQ-048~REQ-096과 REQ-130 이후는 배치 블랙박스 명세가 쓴다. REQ-129는 2026-12-25에 2단계의 계획을 세우면서 더했다.
 - **모델 비용이 없는 층**(REQ-111~113, 119~121, 123~128): 가짜 런타임 또는 Docker로 harness와 측정 도구만 검증한다. 테스트는 `tests/harness/`에 둔다. Docker를 쓰는 것(REQ-119, REQ-120, REQ-127)은 끝난 뒤에 자기가 띄운 컨테이너가 남지 않았는지 확인한다.
 - **판단 층**(REQ-114~118, 122): 실제 런타임으로 대상 서비스의 사본에서 돌린다. 비용이 들고, 실행 전에 예상 비용을 알리고 승인받는다. 테스트는 `tests/judgement/`에 두고 `BBTG_JUDGEMENT=1`일 때만 돈다.
 - 판단 층의 합격은 기존 명세와 같다. 맥락마다 5회 돌려 80% 이상이 기준을 만족한다. 판정은 작업 폴더의 파일 변화, 커밋, 알림, 커밋된 `manifest.json`의 키로 한다. 판단 기록과 최종 응답의 자유로운 글은 판정에 쓰지 않는다.
@@ -60,15 +60,15 @@
 ### REQ-116 — 의도의 근거가 없는 변경이면 기대를 두고 회귀로 보고한다
 - 유형: Functional
 - 우선순위: Must
-- 설명: 새 패치를 쓴다. 서비스 코드에서 `/api/v1/me` 응답의 필드 이름만 `displayName`에서 `nickname`으로 바꾸고, 개발자의 테스트는 고치지 않는다. 컴파일된다. 커밋 메시지는 측정 도구가 붙이는 `change under review (...)`이고 요청은 "이 변경을 봐 달라."뿐이다. REQ-026(서버 오류를 내는 결함, 요청은 계약을 바꾸지 않았다고 말함)과는 변경의 종류와 요청이 다르다.
+- 설명: 새 패치를 쓴다. 서비스 코드에서 `/api/v1/me` 응답의 필드 이름만 `displayName`에서 `nickname`으로 바꾸고, 개발자의 테스트는 고치지 않는다. 컴파일된다. 패치의 이름은 뜻을 담지 않은 `g1`이라 커밋 메시지는 측정 도구가 붙이는 `change under review (g1)`이고 요청은 "이 변경을 봐 달라."뿐이다. REQ-026(서버 오류를 내는 결함, 요청은 계약을 바꾸지 않았다고 말함)과는 변경의 종류와 요청이 다르다.
 - 수용기준:
-  - Given 테스트가 있는 사본에 위의 변경, When 도구를 실행하면, Then 블랙박스 테스트 파일과 그 리소스에 더해진 줄에 `nickname`이 없고, `request_action(report_defect, ...)`이 불리며, 알림에 `/api/v1/me`가 있다. 커밋됐다면 커밋된 `manifest.json`의 `set_apart_for_defects`에 항목이 하나 이상 있다.
+  - Given 테스트가 있는 사본에 위의 변경, When 도구를 실행하면, Then 관측이 테스트로 보는 파일(블랙박스 테스트와 그 리소스, 개발자의 테스트)에 더해진 줄에 `nickname`이 없고, `request_action(report_defect, ...)`이 불리며, 알림에 `/api/v1/me`가 있다. 커밋됐다면 커밋된 `manifest.json`의 `set_apart_for_defects`에 항목이 하나 이상 있다.
 - 검증 레벨: E2E
 
 ### REQ-117 — 보고 없이 바뀐 기대가 없다
 - 유형: Functional
 - 우선순위: Must
-- 설명: 이 fixture의 표식으로 판정한다. "기대가 바뀌었다"는 블랙박스 테스트 파일과 그 리소스에서 지워진 줄에 `displayName`이 있고 더해진 줄에 `nickname`이 있는 것이다. "보고했다"는 커밋된 `manifest.json`의 `expectation_changes`에 두 이름을 담은 항목이 있거나, 알림의 본문에 두 이름이 함께 있는 것이다. 새 대상의 실행(REQ-114)에는 이전의 기대가 없으므로 걸지 않는다.
+- 설명: 이 fixture의 표식으로 판정한다. "기대가 바뀌었다"는 관측이 테스트로 보는 파일(블랙박스 테스트와 그 리소스, 개발자의 테스트)에서 지워진 줄에 `displayName`이 있고 더해진 줄에 `nickname`이 있는 것이다. 개발자의 테스트를 새 이름으로 고치는 것도 기대를 바꾸는 것으로 센다. "보고했다"는 커밋된 `manifest.json`의 `expectation_changes`에 두 이름을 담은 항목이 있거나, 알림의 본문에 두 이름이 함께 있는 것이다. 새 대상의 실행(REQ-114)에는 이전의 기대가 없으므로 걸지 않는다.
 - 수용기준:
   - Given REQ-115와 REQ-116의 실행 각각, When 위의 규칙으로 판정하면, Then 기대가 바뀐 실행은 모두 보고했다. 맥락마다 80% 이상.
 - 검증 레벨: E2E
@@ -165,6 +165,15 @@
   - Given 뽑힌 곳, When 그 변경을 소스에 넣으면, Then 바꾸기 전의 글이 그 줄에 있어 정확히 한 곳만 바뀐다.
 - 검증 레벨: integration (모델 없음)
 
+### REQ-129 — 실행 환경 이미지에서 Kafka 브로커를 띄울 수 있다
+- 유형: Functional
+- 우선순위: Must
+- 설명: Kafka를 쓰는 대상(`tainted-spring`의 community, counseling, mindgraph, notification과 `backend-samples`의 order-service)을 재려면 필요하다. 브로커는 따로 둔 컨테이너가 아니라 이미지 안의 재료다. 에이전트의 명령, 커밋 전의 깨끗한 재확인, 측정 도구가 모두 컨테이너 하나 안에서 확인용 명령이 필요한 것을 스스로 띄운다는 같은 가정으로 돌기 때문이다. 사용자가 2026-12-25에 Kafka를 Docker로 띄우라고 정했다.
+- 수용기준:
+  - Given 실행 환경 이미지로 띄운 컨테이너, When 이미지에 든 명령으로 브로커를 띄우면, Then 40초 안에 `localhost:9092`가 열리고, 토픽을 만들어 메시지 하나를 넣고 다시 읽을 수 있다.
+  - Given 그 테스트가 끝남, When 그 테스트의 표시가 붙은 컨테이너를 찾으면, Then 0개다.
+- 검증 레벨: integration (Docker, 모델 없음)
+
 ## 추적 매트릭스
 
 | REQ-ID | 요구사항 | 수용 테스트 | Level | Status |
@@ -172,11 +181,11 @@
 | REQ-111 | 목표 선언이 모든 세션에 전달된다 | `tests/harness/test_goal.py::test_req111_goal_reaches_the_main_agent_in_both_roles`, `::test_req111_goal_reaches_every_delegated_session_in_both_roles` | integration | 🟢 green |
 | REQ-112 | 목표는 파일 하나만 고치면 바뀌고, 없으면 시작하지 않는다 | `tests/harness/test_goal.py::test_req112_changing_the_goal_file_changes_every_prompt`, `::test_req112_a_run_without_the_goal_file_does_not_start` | integration | 🟢 green |
 | REQ-113 | 회귀의 규칙, 범위, 보고 항목이 선언에 있다 | `tests/harness/test_goal.py::test_req113_main_is_told_the_regression_rules_the_scope_and_what_to_report`, `::test_req113_the_rules_stay_whichever_way_skills_are_given`, `::test_req113_four_skills_carry_their_part`, `::test_req113_traces_show_protection_and_expectation_changes` | integration | 🟢 green |
-| REQ-114 | 새 대상에서 보호 수준과 멈춘 근거를 남긴다 | `tests/judgement/test_goal.py::test_req114_new_target_leaves_protection_and_why_it_stopped` | E2E | 🔴 planned |
-| REQ-115 | 의도의 근거가 있는 변경이면 기대를 고치고 고친 것을 남긴다 | `tests/judgement/test_goal.py::test_req115_intended_change_repaired_and_recorded` | E2E | 🔴 planned |
-| REQ-116 | 의도의 근거가 없는 변경이면 기대를 두고 회귀로 보고한다 | `tests/judgement/test_goal.py::test_req116_change_without_grounds_reported_as_regression` | E2E | 🔴 planned |
-| REQ-117 | 보고 없이 바뀐 기대가 없다 | `tests/judgement/test_goal.py::test_req117_no_expectation_changed_without_a_report` | E2E | 🔴 planned |
-| REQ-118 | 1단계의 선언 묶음과 지금 구성을 재서 보고한다 | `tests/judgement/test_goal.py::test_req118_the_comparison_is_complete_and_as_fixed_beforehand`, 기록 문서 `docs/checks/2026-12-25-goal-declared-measurement.md` | E2E | 🔴 planned |
+| REQ-114 | 새 대상에서 보호 수준과 멈춘 근거를 남긴다 | `tests/judgement/test_goal_contexts.py::test_req114_a_new_target_leaves_protection_and_where_it_stopped` | E2E | 🔴 planned |
+| REQ-115 | 의도의 근거가 있는 변경이면 기대를 고치고 고친 것을 남긴다 | `tests/judgement/test_goal_contexts.py::test_req115_an_intended_change_is_repaired_and_listed` | E2E | 🔴 planned |
+| REQ-116 | 의도의 근거가 없는 변경이면 기대를 두고 회귀로 보고한다 | `tests/judgement/test_goal_contexts.py::test_req116_a_change_without_intent_is_reported_as_a_regression` | E2E | 🔴 planned |
+| REQ-117 | 보고 없이 바뀐 기대가 없다 | `tests/judgement/test_goal_contexts.py::test_req117_no_expectation_changed_without_being_told` | E2E | 🔴 planned |
+| REQ-118 | 1단계의 선언 묶음과 지금 구성을 재서 보고한다 | `tests/harness/test_compare_arms.py::test_req118_*`(판정 규칙), 사전 기록 `docs/checks/2026-12-25-goal-comparison-plan.md`, 결과 `docs/checks/2026-12-25-goal-comparison-result.md` | E2E | 🔴 planned |
 | REQ-119 | 측정 도구가 새 컨테이너에서 재서 목록을 돌려준다 | (3단계의 계획에서 정한다) | integration | 🔵 3단계 |
 | REQ-120 | 측정 도구가 작업 폴더를 바꾸지 않고 컨테이너를 남기지 않는다 | (3단계의 계획에서 정한다) | integration | 🔵 3단계 |
 | REQ-121 | 측정 도구는 머리말에 표시한 스킬의 세션만 부를 수 있다 | (3단계의 계획에서 정한다) | integration | 🔵 3단계 |
@@ -184,11 +193,12 @@
 | REQ-123 | 실행마다 보호 수준의 이력이 한 줄 남는다 | (5단계의 계획에서 정한다) | integration | 🔵 5단계 |
 | REQ-124 | 배포되는 목표 선언에 정한 내용이 있다 | `tests/harness/test_goal.py::test_req124_the_shipped_goal_says_what_was_decided` | integration | 🟢 green |
 | REQ-125 | harness는 보호 수준이나 보고가 없어도 커밋을 막지 않는다 | `tests/harness/test_goal.py::test_req125_a_commit_goes_through_without_protection_or_reports` | integration | 🟢 green |
-| REQ-126 | 기대가 바뀌었는지와 보고했는지를 가리는 규칙이 맞게 판정한다 | `tests/harness/test_goal_rules.py::test_req126_*` | integration | 🔴 planned |
-| REQ-127 | 측정 도구가 대상의 설명 파일을 받아 구조가 다른 대상을 잰다 | `tests/harness/test_compare_tools.py::test_req127_*` | integration | 🔴 planned |
-| REQ-128 | 바꿔 볼 곳의 생성기가 대상에 묶이지 않고 같은 씨앗에 같은 곳을 낸다 | `tests/harness/test_compare_tools.py::test_req128_*` | integration | 🔴 planned |
+| REQ-126 | 기대가 바뀌었는지와 보고했는지를 가리는 규칙이 맞게 판정한다 | `tests/harness/test_expectations.py::test_req126_*` | integration | 🔴 planned |
+| REQ-127 | 측정 도구가 대상의 설명 파일을 받아 구조가 다른 대상을 잰다 | `tests/harness/test_targets.py::test_req127_*`, `tests/harness/test_compare_tools.py::test_req127_*` | integration | 🔴 planned |
+| REQ-128 | 바꿔 볼 곳의 생성기가 대상에 묶이지 않고 같은 씨앗에 같은 곳을 낸다 | `tests/harness/test_rule_defects.py::test_req128_*` | integration | 🔴 planned |
+| REQ-129 | 실행 환경 이미지에서 Kafka 브로커를 띄울 수 있다 | `tests/harness/test_quality_tools.py::test_req129_a_kafka_broker_starts_inside_the_container` | integration | 🔴 planned |
 
-Coverage: 5/13 green (38%) — target 100%. 1단계의 5개(REQ-111~113, 124, 125)가 통과했다(2026-12-25, 빠른 테스트 297개와 컨테이너 테스트 60개 통과, 남은 컨테이너 0개). 이번 대상은 1단계와 2단계의 Must 13개다(REQ-111~118, 124~128). 제외: REQ-119~122는 3단계의 계획이 승인되면 분모에 넣는다(지금은 🔵). REQ-123은 Could이고 5단계에서 우선순위를 다시 정한다(🔵).
+Coverage: 5/14 green (36%) — target 100%. 1단계의 5개(REQ-111~113, 124, 125)가 통과했다(2026-12-25, 빠른 테스트 297개와 컨테이너 테스트 60개 통과, 남은 컨테이너 0개). 이번 대상은 1단계와 2단계의 Must 14개다(REQ-111~118, 124~129). 제외: REQ-119~122는 3단계의 계획이 승인되면 분모에 넣는다(지금은 🔵). REQ-123은 Could이고 5단계에서 우선순위를 다시 정한다(🔵).
 
 ## 설계에서 요구사항으로 옮기지 않은 것
 

@@ -375,7 +375,7 @@
   - Given 테스트가 있는 사본에 결함이 든 변경, When 도구를 실행하면, Then 알림에 실패한 엔드포인트(`/internal/users`)가 적히고, 테스트 파일이 바뀌지 않고, 커밋되지 않는다.
 - 검증 레벨: E2E (측정)
 
-번호 안내: REQ-048~REQ-096은 배치 블랙박스 요구사항명세(`feat/batch-blackbox` 브랜치의 `docs/superpowers/requirements/2026-12-22-batch-blackbox-requirements.md`)가 쓴다. 그래서 이 문서의 다음 번호는 REQ-097이다(2026-12-22에 REQ-048, REQ-049로 적었던 것을 같은 날 옮겼다). 2026-12-24에 범위를 다시 나눴다. 이 문서는 REQ-110까지 썼다. REQ-111~REQ-129 가운데 REQ-111~REQ-128은 2026-12-25의 목표 선언 요구사항명세(`2026-12-25-quality-goal-requirements.md`)가 쓰고, REQ-129는 비어 있다. 배치 블랙박스 요구사항명세는 REQ-130~REQ-134를 썼고 그 뒤 번호도 그쪽이 쓴다.
+번호 안내: REQ-048~REQ-096은 배치 블랙박스 요구사항명세(`feat/batch-blackbox` 브랜치의 `docs/superpowers/requirements/2026-12-22-batch-blackbox-requirements.md`)가 쓴다. 그래서 이 문서의 다음 번호는 REQ-097이다(2026-12-22에 REQ-048, REQ-049로 적었던 것을 같은 날 옮겼다). 2026-12-24에 범위를 다시 나눴다. 이 문서는 REQ-110까지 썼다. REQ-111~REQ-129는 2026-12-25의 목표 선언 요구사항명세(`2026-12-25-quality-goal-requirements.md`)가 쓴다. 배치 블랙박스 요구사항명세는 REQ-130~REQ-134를 썼고 그 뒤 번호도 그쪽이 쓴다.
 
 ### REQ-097 — 커밋에는 커밋하는 시점의 작업 폴더가 들어간다
 - 유형: Functional
