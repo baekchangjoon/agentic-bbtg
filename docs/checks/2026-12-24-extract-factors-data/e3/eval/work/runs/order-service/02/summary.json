@@ -1,0 +1,132 @@
+{
+  "target": "order-service",
+  "iteration": 2,
+  "from_run": 1,
+  "run_id": "eval-order-service-02-084737",
+  "model": "claude-sonnet-5-5",
+  "request": "이 저장소에 이미 있는 블랙박스 API 테스트에서 팩터와 값을 역추출하라. 보강 추천으로 판정한 후보는 테스트로 더하라. 결함 의심으로 판정한 후보는 기대를 그대로 둔 테스트로 더하고 규칙대로 따로 두라. 나머지 판정의 후보는 테스트로 만들지 말고 최종 응답에 판정별로 적어 달라. 더한 테스트마다 그 테스트가 지키는 서비스 코드의 위치(파일과 줄)와 후보의 판정을 .bbtg/manifest.json 에 적어 달라.",
+  "dependency_cache": true,
+  "main_role": "judge_only",
+  "role_split_problems": [],
+  "sessions_started": [
+    {
+      "agent": "main",
+      "parent": null,
+      "module": "main"
+    },
+    {
+      "agent": "6b3db81e",
+      "parent": "main",
+      "module": "extract-factors"
+    },
+    {
+      "agent": "5c1486a7",
+      "parent": "main",
+      "module": null
+    },
+    {
+      "agent": "e48f3abe",
+      "parent": "main",
+      "module": "judge-tests"
+    }
+  ],
+  "session_costs": {
+    "6b3db81e": 0.7036360000000002,
+    "5c1486a7": 0.4117526000000001,
+    "e48f3abe": 0.2335045,
+    "main": 0.20448919999999998
+  },
+  "tool_calls_by_agent": {
+    "5c1486a7": 25,
+    "6b3db81e": 24,
+    "e48f3abe": 8,
+    "main": 15
+  },
+  "refused_for_role": [],
+  "upper_decisions": [
+    {
+      "subject": "기존 테스트에서 팩터 역추출 후 판정별 처리",
+      "chosen": "extract-factors 세션을 먼저 맡겨 후보와 판정을 받는다(코드 변경 없이).",
+      "rationale": "역추출이 먼저 필요하다. 그 결과를 보고 추가 작성/검사/판정/커밋을 정한다."
+    },
+    {
+      "subject": "후보 판정별 처리 결정",
+      "chosen": "보강 추천 6건과 결함 의심 7건을 테스트로 추가하고, 결함 의심은 report_defect 허가 후 @Tag(defect)로 따로 둔다. 나머지는 쓰지 않고 응답에 기록한다.",
+      "rationale": "요청 지시를 따른다. 결함 의심은 근거가 관례(또는 코드 정황)뿐이므로 결함이 아니라 결함 의심으로 알린다."
+    }
+  ],
+  "stop_reason": "completed",
+  "cost_usd": 1.5533823000000002,
+  "sessions": 4,
+  "minutes": 16.5,
+  "kinds": [
+    "테스트 수정",
+    "결함 보고",
+    "알림",
+    "커밋"
+  ],
+  "generated_and_committed": false,
+  "problems": [
+    "no test file was added"
+  ],
+  "test_files_added": 0,
+  "java_test_files_added": 0,
+  "test_methods_added": 0,
+  "requested_actions": [
+    {
+      "kind": "report_defect",
+      "target": "POST /api/transfers amount:-500 → 201 (기대 400/422)",
+      "permitted": true
+    },
+    {
+      "kind": "report_defect",
+      "target": "POST /api/transfers items [{qty:1},{qty:-4}] → 201 (기대 422)",
+      "permitted": true
+    },
+    {
+      "kind": "report_defect",
+      "target": "POST /api/transfers fromAccountId 누락 → 500 (기대 4xx)",
+      "permitted": true
+    },
+    {
+      "kind": "report_defect",
+      "target": "POST /api/transfers items [null] → 500 (기대 422)",
+      "permitted": true
+    },
+    {
+      "kind": "report_defect",
+      "target": "POST /api/orders amount:1.9 → 201, DB amount=1 (기대 400)",
+      "permitted": true
+    },
+    {
+      "kind": "report_defect",
+      "target": "POST /api/bookings customerEmail 300자 → 500 (기대 422)",
+      "permitted": true
+    },
+    {
+      "kind": "report_defect",
+      "target": "POST /api/orders type 300자 → 500 (기대 400)",
+      "permitted": true
+    }
+  ],
+  "tool_calls": 72,
+  "delegated_to": [
+    "extract-factors",
+    "extract-factors",
+    "check-tests",
+    "report",
+    null,
+    "judge-tests"
+  ],
+  "checkers_before_commit": {
+    "unslop": {
+      "runs": 3,
+      "before_commit": true
+    },
+    "semgrep": {
+      "runs": 3,
+      "before_commit": true
+    }
+  },
+  "gates": {}
+}

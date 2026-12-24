@@ -1,0 +1,11 @@
+{
+  "targets": [
+    {"endpoint": "POST /OrderApi/order/create", "tests": ["src/test/java/com/example/order/blackbox/OrderCreatePostBlackBoxTest.java"], "status": "active"},
+    {"endpoint": "GET /OrderApi/order/detail", "tests": ["src/test/java/com/example/order/blackbox/OrderDetailGetBlackBoxTest.java"], "status": "active"}
+  ],
+  "quarantined": [],
+  "set_apart_for_defects": [],
+  "how_to_run": "bash scripts/run-blackbox.sh",
+  "last_result": {"passed": 67, "failed": 0, "at": "2026-12-24T08:31:30+09:00"},
+  "notes": "테스트 67개(생성 45, 조회 22)는 다른 도구(bbtg v1.1.0)가 2026-08-28에 만든 것이다. scripts/run-blackbox.sh 가 MySQL(13306), WireMock(9090), 서비스(8080)를 컨테이너 안의 프로세스로 띄우고 mvn test 를 돌린다. 서비스에는 OpenTelemetry 에이전트를 붙인다. 테스트가 요청에 실은 baggage(tid)가 결제 호출까지 전파돼야 WireMock stub이 테스트마다 따로 맞는다. 테스트 데이터는 src/test/resources/sql 의 setup/teardown SQL 템플릿으로 넣고 지운다."
+}

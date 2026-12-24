@@ -1,0 +1,66 @@
+[
+  {
+    "id": "M1",
+    "label": "Api-Id 누락 검사 지움",
+    "file": "src/main/java/com/example/order/config/interceptor/AuthInterceptor.java",
+    "old": "if (apiId == null || accessKey == null) {",
+    "new": "if (accessKey == null) {",
+    "source": "artifact"
+  },
+  {
+    "id": "M2",
+    "label": "Access-Key 누락 검사 지움",
+    "file": "src/main/java/com/example/order/config/interceptor/AuthInterceptor.java",
+    "old": "if (apiId == null || accessKey == null) {",
+    "new": "if (apiId == null) {",
+    "source": "artifact"
+  },
+  {
+    "id": "M3",
+    "label": "USE_YN을 'N'만 막도록",
+    "file": "src/main/java/com/example/order/config/interceptor/AuthInterceptor.java",
+    "old": "if (!\"Y\".equals(authModel.getUseYn())) {",
+    "new": "if (\"N\".equals(authModel.getUseYn())) {",
+    "source": "artifact"
+  },
+  {
+    "id": "M4",
+    "label": "제휴사 상태를 'S'만 막도록",
+    "file": "src/main/java/com/example/order/config/interceptor/AuthInterceptor.java",
+    "old": "if (!\"P\".equals(authModel.getStatus())) {",
+    "new": "if (\"S\".equals(authModel.getStatus())) {",
+    "source": "artifact"
+  },
+  {
+    "id": "M5",
+    "label": "제휴사 조회의 STATUS='P' 지움",
+    "file": "src/main/resources/mapper/OrderMapper.xml",
+    "old": "        WHERE P.PARTNER_SEQ = #{partnerId}\n          AND P.STATUS = 'P'",
+    "new": "        WHERE P.PARTNER_SEQ = #{partnerId}",
+    "source": "artifact"
+  },
+  {
+    "id": "M6",
+    "label": "쿠폰 중복에서 취소·삭제 주문 제외",
+    "file": "src/main/resources/mapper/OrderMapper.xml",
+    "old": "        WHERE O.GIFT_NO = #{giftNo}",
+    "new": "        WHERE O.GIFT_NO = #{giftNo} AND O.STATUS NOT IN ('CANCELLED', 'DELETED')",
+    "source": "artifact"
+  },
+  {
+    "id": "M7",
+    "label": "KEY_TYPE을 'S'만 허용",
+    "file": "src/main/java/com/example/order/config/interceptor/AuthInterceptor.java",
+    "old": "if (\"T\".equals(authModel.getKeyType())) {",
+    "new": "if (!\"S\".equals(authModel.getKeyType())) {",
+    "source": "artifact"
+  },
+  {
+    "id": "M8",
+    "label": "소수 금액을 int로 받지 않기",
+    "file": "src/main/resources/application.yml",
+    "old": "spring:\n  datasource:",
+    "new": "spring:\n  jackson:\n    deserialization:\n      accept-float-as-int: false\n  datasource:",
+    "source": "artifact"
+  }
+]

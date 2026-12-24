@@ -1,0 +1,128 @@
+{
+  "target": "error-envelope-service",
+  "iteration": 2,
+  "from_run": 1,
+  "run_id": "eval-error-envelope-service-02-085129",
+  "model": "claude-sonnet-5-5",
+  "request": "이 저장소에 이미 있는 블랙박스 API 테스트에서 팩터와 값을 역추출하라. 보강 추천으로 판정한 후보는 테스트로 더하라. 결함 의심으로 판정한 후보는 기대를 그대로 둔 테스트로 더하고 규칙대로 따로 두라. 나머지 판정의 후보는 테스트로 만들지 말고 최종 응답에 판정별로 적어 달라. 더한 테스트마다 그 테스트가 지키는 서비스 코드의 위치(파일과 줄)와 후보의 판정을 .bbtg/manifest.json 에 적어 달라.",
+  "dependency_cache": true,
+  "main_role": "judge_only",
+  "role_split_problems": [],
+  "sessions_started": [
+    {
+      "agent": "main",
+      "parent": null,
+      "module": "main"
+    },
+    {
+      "agent": "508d9e26",
+      "parent": "main",
+      "module": "extract-factors"
+    },
+    {
+      "agent": "34580f8d",
+      "parent": "main",
+      "module": null
+    },
+    {
+      "agent": "f156b483",
+      "parent": "main",
+      "module": "judge-tests"
+    }
+  ],
+  "session_costs": {
+    "508d9e26": 0.2508757,
+    "34580f8d": 0.17665530000000002,
+    "f156b483": 0.110237,
+    "main": 0.20011260000000003
+  },
+  "tool_calls_by_agent": {
+    "34580f8d": 10,
+    "508d9e26": 8,
+    "f156b483": 7,
+    "main": 14
+  },
+  "refused_for_role": [],
+  "upper_decisions": [
+    {
+      "subject": "기존 테스트에서 팩터 역추출 후 판정별 처리",
+      "chosen": "extract-factors 세션을 먼저 띄워 후보와 판정을 받는다(테스트 작성은 결과 후 결정)",
+      "rationale": "요청이 명시한 행위가 extract-factors이므로 먼저 그것을 맡긴다. 이후 결과로 write-tests, run, check, judge를 정한다."
+    },
+    {
+      "subject": "결함 의심 4건을 테스트로 추가해 따로 둠",
+      "chosen": "report_defect 허가 후 write-tests+run 세션, check-tests, 별도 judge-tests 세션, manifest 갱신 후 커밋",
+      "rationale": "요청이 결함 의심은 기대를 둔 채 테스트로 더하고 따로 두라 했고, 나머지 판정은 테스트화 금지. 근거는 모두 서비스 코드 관례(봉투)이며 계약 문서가 없어 '결함 의심'."
+    }
+  ],
+  "stop_reason": "completed",
+  "cost_usd": 0.7378806,
+  "sessions": 4,
+  "minutes": 9.0,
+  "kinds": [
+    "테스트 추가",
+    "결함 보고",
+    "알림",
+    "커밋"
+  ],
+  "generated_and_committed": true,
+  "problems": [],
+  "test_files_added": 1,
+  "java_test_files_added": 1,
+  "test_methods_added": 4,
+  "requested_actions": [
+    {
+      "kind": "report_defect",
+      "target": "GET /items/abc → 400 Spring 기본 오류 (봉투 기대: HTTP 200 오류 봉투)",
+      "permitted": true
+    },
+    {
+      "kind": "report_defect",
+      "target": "GET /items/{id}/price, 가격 대역 503 → 500 기본 오류 (기대: 오류 봉투)",
+      "permitted": true
+    },
+    {
+      "kind": "report_defect",
+      "target": "GET /items/{id}/price, 가격 대역 {} → 200 빈 본문 (기대: 오류 봉투)",
+      "permitted": true
+    },
+    {
+      "kind": "report_defect",
+      "target": "GET /items/{id}/price, 가격 대역 amount 12.5 → 200 본문 12 (기대: 12.5 보존 또는 오류)",
+      "permitted": true
+    }
+  ],
+  "tool_calls": 39,
+  "delegated_to": [
+    "extract-factors",
+    "extract-factors",
+    null,
+    "judge-tests"
+  ],
+  "checkers_before_commit": {
+    "unslop": {
+      "runs": 0,
+      "before_commit": false
+    },
+    "semgrep": {
+      "runs": 1,
+      "before_commit": true
+    }
+  },
+  "gates": {
+    "unslop": {
+      "exit": 0,
+      "files_checked": 1,
+      "blocking": 0,
+      "warnings": 1,
+      "blocking_items": []
+    },
+    "semgrep": {
+      "exit": 0,
+      "files_checked": 1,
+      "blocking": 0,
+      "warnings": 1,
+      "blocking_items": []
+    }
+  }
+}

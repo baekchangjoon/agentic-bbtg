@@ -1,6 +1,9 @@
 # 측정 스크립트와 결과 (2026-12-23 ~ 12-24)
 
-`docs/checks/2026-12-23-extract-factors-main-line-comparison.md`의 수가 나온 곳이다.
+두 측정 기록의 수가 나온 곳이다.
+
+- `docs/checks/2026-12-23-extract-factors-main-line-comparison.md`: 메인 선언에 역추출을 적은 것과 적지 않은 것의 비교
+- `docs/checks/2026-12-24-extract-factors-candidates-to-tests.md`: 역추출의 후보를 테스트로 만든 측정. 그 결과는 아래 "후보를 테스트로 만든 측정" 절에 있다.
 
 ## 표를 다시 만들기
 
@@ -49,6 +52,30 @@ PYTHONPATH=.:<구성>/eval uv run python measure2.py repair   <구성>/eval <이
 ```
 
 `<이름>`은 이 실행이 띄우는 컨테이너에 붙는 라벨(`bbtg-eval-m2-<이름>`)이다. 끝날 때 그 라벨의 컨테이너만 지운다. 여러 구성을 함께 돌릴 때는 이름을 다르게 준다.
+
+## 후보를 테스트로 만든 측정 (`e3/`)
+
+| 파일 | 내용 |
+|---|---|
+| `e3/eval/work/runs/<대상>/02/summary.json` | 실행의 요약 |
+| `e3/eval/work/m2/mutants/<대상>.in.json` | 변형의 정의: 바꾼 파일, 원래 글, 바꾼 글, 겨눈 테스트 |
+| `e3/eval/work/m2/mutants/<대상>.json` | 변형마다 더하기 전 커밋(`before`)과 더한 뒤 커밋(`after`)에 돌린 결과와 실패한 테스트의 이름. `clean`은 변형 없이 돌린 것이다. |
+| `e3/eval/work/m2/setapart/<대상>.json` | 따로 둔 테스트만 돌린 결과. `order-api.under-M8.json`은 소수 금액을 받지 않게 한 서버에 돌린 것이다. |
+| `e3/eval/work/m2/coverage/<대상>.json`, `<대상>.run02.json` | 더하기 전과 더한 뒤의 커버리지. 세 대상의 더하기 전 값은 `r2/armA/`의 것과 같아 다시 재지 않았다. |
+| `e3/order-api-baseline/` | order-api를 대상으로 만들며 더한 파일 셋 (`gitignore`는 `.gitignore`로 놓는다) |
+
+`order-api.artifact.in.json`은 손으로 한 실험의 변형 8개를 이름대로 다시 쓴 것이고, `order-api.in.json`과 같다. `spring-petclinic.in.json`과 `order-service.in.json`의 변형은 더한 테스트를 보고 테스트마다 하나씩 만든 것이다.
+
+order-api의 출발점은 이렇게 만든다. `baekchangjoon/bbtg`의 `83ea6fd`에서 `tests/springboot-mybatis/`의 내용을 빈 폴더에 놓고, `examples/src/test/`를 그 폴더의 `src/test/`에 놓고, `e3/order-api-baseline/`의 파일 셋을 더해 커밋 하나로 만든다.
+
+```bash
+# 도구 저장소의 작업 폴더에서. <구성>/eval 은 e3 의 평가 폴더다
+PYTHONPATH=.:<구성>/eval uv run python measure2.py mutants  <구성>/eval <이름> <대상>
+PYTHONPATH=.:<구성>/eval uv run python measure2.py setapart <구성>/eval <이름> <대상>
+M2_RUN=2 PYTHONPATH=.:<구성>/eval uv run python measure2.py coverage <구성>/eval <이름> <대상>
+```
+
+`mutants`는 `<구성>/eval/work/m2/mutants/<대상>.in.json`을, `setapart`는 `<구성>/eval/work/m2/setapart/<대상>.in.json`을 읽는다.
 
 ## 알아 둘 것
 

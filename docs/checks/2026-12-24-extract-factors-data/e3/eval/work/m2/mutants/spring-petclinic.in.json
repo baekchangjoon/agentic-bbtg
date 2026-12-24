@@ -1,0 +1,38 @@
+[
+  {
+    "id": "P1",
+    "test": "ReservationFactorsIT.vipDepositJustBelowThresholdIs422",
+    "label": "VIP의 하루 요금을 150에서 140으로 (보증금 272.72가 받아들여짐)",
+    "file": "src/main/java/org/springframework/samples/petclinic/boarding/PriceTier.java",
+    "old": "VIP(150.0)",
+    "new": "VIP(140.0)",
+    "source": "designed for the added test"
+  },
+  {
+    "id": "P2",
+    "test": "ReservationFactorsIT.vipDepositAtThresholdIs201",
+    "label": "VIP의 하루 요금을 150에서 160으로 (보증금 272.73이 거절됨)",
+    "file": "src/main/java/org/springframework/samples/petclinic/boarding/PriceTier.java",
+    "old": "VIP(150.0)",
+    "new": "VIP(160.0)",
+    "source": "designed for the added test"
+  },
+  {
+    "id": "P3",
+    "test": "ReservationFactorsIT.deletePendingCheckingInInTwoDaysIs409AndReservationRemains",
+    "label": "삭제를 막는 시간을 48시간에서 24시간으로",
+    "file": "src/main/java/org/springframework/samples/petclinic/boarding/ReservationService.java",
+    "old": "plusHours(48)",
+    "new": "plusHours(24)",
+    "source": "designed for the added test"
+  },
+  {
+    "id": "P4",
+    "test": "ReservationFactorsIT.putZeroNightsWithCancelledIs422AndStatusStaysPending",
+    "label": "수정에서 숙박일 0을 받아들임",
+    "file": "src/main/java/org/springframework/samples/petclinic/boarding/ReservationService.java",
+    "old": "if (req.nights() != null) {\n\t\t\tif (req.nights() < 1 || req.nights() > 30) {",
+    "new": "if (req.nights() != null) {\n\t\t\tif (req.nights() < 0 || req.nights() > 30) {",
+    "source": "designed for the added test"
+  }
+]

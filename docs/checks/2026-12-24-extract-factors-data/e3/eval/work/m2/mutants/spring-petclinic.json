@@ -1,0 +1,361 @@
+{
+  "commands": {
+    "1": "rm -rf target && MVN_EXTRA=\"-Dmaven.repo.local=/tmp/verify-m2\" ./run-blackbox-tests.sh",
+    "2": "cd /work && rm -rf target && MVN_EXTRA=\"-Dmaven.repo.local=/tmp/clean-m2\" ./run-blackbox-tests.sh"
+  },
+  "clean": [
+    {
+      "run": "clean-before",
+      "change": null,
+      "exit": 0,
+      "seconds": 139,
+      "counts": [
+        [
+          "11",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "90",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "125",
+          "0",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": []
+    },
+    {
+      "run": "clean-after-1",
+      "change": null,
+      "exit": 0,
+      "seconds": 146,
+      "counts": [
+        [
+          "4",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "90",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "129",
+          "0",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": []
+    },
+    {
+      "run": "clean-after-2",
+      "change": null,
+      "exit": 0,
+      "seconds": 138,
+      "counts": [
+        [
+          "4",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "90",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "129",
+          "0",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": []
+    }
+  ],
+  "rows": [
+    {
+      "id": "P1",
+      "test": "ReservationFactorsIT.vipDepositJustBelowThresholdIs422",
+      "label": "VIP의 하루 요금을 150에서 140으로 (보증금 272.72가 받아들여짐)",
+      "file": "src/main/java/org/springframework/samples/petclinic/boarding/PriceTier.java",
+      "source": "designed for the added test",
+      "before": {
+        "run": "mut-P1-before",
+        "change": "VIP의 하루 요금을 150에서 140으로 (보증금 272.72가 받아들여짐)",
+        "exit": 0,
+        "seconds": 132,
+        "counts": [
+          [
+            "11",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "90",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "125",
+            "0",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": []
+      },
+      "after": {
+        "run": "mut-P1-after",
+        "change": "VIP의 하루 요금을 150에서 140으로 (보증금 272.72가 받아들여짐)",
+        "exit": 1,
+        "seconds": 193,
+        "counts": [
+          [
+            "4",
+            "1",
+            "0",
+            "0"
+          ],
+          [
+            "90",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "129",
+            "1",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": [
+          "ReservationFactorsIT.vipDepositJustBelowThresholdIs422",
+          "org.springframework.samples.petclinic.blackbox.ReservationFactorsIT.vipDepositJustBelowThresholdIs422"
+        ]
+      }
+    },
+    {
+      "id": "P2",
+      "test": "ReservationFactorsIT.vipDepositAtThresholdIs201",
+      "label": "VIP의 하루 요금을 150에서 160으로 (보증금 272.73이 거절됨)",
+      "file": "src/main/java/org/springframework/samples/petclinic/boarding/PriceTier.java",
+      "source": "designed for the added test",
+      "before": {
+        "run": "mut-P2-before",
+        "change": "VIP의 하루 요금을 150에서 160으로 (보증금 272.73이 거절됨)",
+        "exit": 0,
+        "seconds": 155,
+        "counts": [
+          [
+            "11",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "90",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "125",
+            "0",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": []
+      },
+      "after": {
+        "run": "mut-P2-after",
+        "change": "VIP의 하루 요금을 150에서 160으로 (보증금 272.73이 거절됨)",
+        "exit": 1,
+        "seconds": 170,
+        "counts": [
+          [
+            "4",
+            "1",
+            "0",
+            "0"
+          ],
+          [
+            "90",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "129",
+            "1",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": [
+          "ReservationFactorsIT.vipDepositAtThresholdIs201",
+          "org.springframework.samples.petclinic.blackbox.ReservationFactorsIT.vipDepositAtThresholdIs201"
+        ]
+      }
+    },
+    {
+      "id": "P3",
+      "test": "ReservationFactorsIT.deletePendingCheckingInInTwoDaysIs409AndReservationRemains",
+      "label": "삭제를 막는 시간을 48시간에서 24시간으로",
+      "file": "src/main/java/org/springframework/samples/petclinic/boarding/ReservationService.java",
+      "source": "designed for the added test",
+      "before": {
+        "run": "mut-P3-before",
+        "change": "삭제를 막는 시간을 48시간에서 24시간으로",
+        "exit": 0,
+        "seconds": 159,
+        "counts": [
+          [
+            "11",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "90",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "125",
+            "0",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": []
+      },
+      "after": {
+        "run": "mut-P3-after",
+        "change": "삭제를 막는 시간을 48시간에서 24시간으로",
+        "exit": 1,
+        "seconds": 143,
+        "counts": [
+          [
+            "4",
+            "1",
+            "0",
+            "0"
+          ],
+          [
+            "90",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "129",
+            "1",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": [
+          "ReservationFactorsIT.deletePendingCheckingInInTwoDaysIs409AndReservationRemains",
+          "org.springframework.samples.petclinic.blackbox.ReservationFactorsIT.deletePendingCheckingInInTwoDaysIs409AndReservationRemains"
+        ]
+      }
+    },
+    {
+      "id": "P4",
+      "test": "ReservationFactorsIT.putZeroNightsWithCancelledIs422AndStatusStaysPending",
+      "label": "수정에서 숙박일 0을 받아들임",
+      "file": "src/main/java/org/springframework/samples/petclinic/boarding/ReservationService.java",
+      "source": "designed for the added test",
+      "before": {
+        "run": "mut-P4-before",
+        "change": "수정에서 숙박일 0을 받아들임",
+        "exit": 1,
+        "seconds": 128,
+        "counts": [
+          [
+            "11",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "90",
+            "1",
+            "0",
+            "0"
+          ],
+          [
+            "125",
+            "1",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": [
+          "ReservationIT.updateNightsOutOfRangeIs422"
+        ]
+      },
+      "after": {
+        "run": "mut-P4-after",
+        "change": "수정에서 숙박일 0을 받아들임",
+        "exit": 1,
+        "seconds": 143,
+        "counts": [
+          [
+            "4",
+            "1",
+            "0",
+            "0"
+          ],
+          [
+            "90",
+            "1",
+            "0",
+            "0"
+          ],
+          [
+            "129",
+            "2",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": [
+          "ReservationFactorsIT.putZeroNightsWithCancelledIs422AndStatusStaysPending",
+          "ReservationIT.updateNightsOutOfRangeIs422",
+          "org.springframework.samples.petclinic.blackbox.ReservationFactorsIT.putZeroNightsWithCancelledIs422AndStatusStaysPending"
+        ]
+      }
+    }
+  ]
+}

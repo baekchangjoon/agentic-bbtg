@@ -1,0 +1,134 @@
+{
+  "target": "order-api",
+  "iteration": 2,
+  "from_run": 1,
+  "run_id": "eval-order-api-02-083334",
+  "model": "claude-sonnet-5-5",
+  "request": "이 저장소에 이미 있는 블랙박스 API 테스트에서 팩터와 값을 역추출하라. 보강 추천으로 판정한 후보는 테스트로 더하라. 결함 의심으로 판정한 후보는 기대를 그대로 둔 테스트로 더하고 규칙대로 따로 두라. 나머지 판정의 후보는 테스트로 만들지 말고 최종 응답에 판정별로 적어 달라. 더한 테스트마다 그 테스트가 지키는 서비스 코드의 위치(파일과 줄)와 후보의 판정을 .bbtg/manifest.json 에 적어 달라.",
+  "dependency_cache": true,
+  "main_role": "judge_only",
+  "role_split_problems": [],
+  "sessions_started": [
+    {
+      "agent": "main",
+      "parent": null,
+      "module": "main"
+    },
+    {
+      "agent": "7b276bc4",
+      "parent": "main",
+      "module": "extract-factors"
+    },
+    {
+      "agent": "30dd5cf0",
+      "parent": "main",
+      "module": null
+    },
+    {
+      "agent": "5748e1ca",
+      "parent": "main",
+      "module": "judge-tests"
+    }
+  ],
+  "session_costs": {
+    "7b276bc4": 0.998578,
+    "30dd5cf0": 0.7860134,
+    "5748e1ca": 0.28140129999999997,
+    "main": 0.2317652
+  },
+  "tool_calls_by_agent": {
+    "30dd5cf0": 25,
+    "5748e1ca": 9,
+    "7b276bc4": 30,
+    "main": 14
+  },
+  "refused_for_role": [],
+  "upper_decisions": [
+    {
+      "subject": "기존 테스트에서 팩터 역추출 후 판정별 처리",
+      "chosen": "extract-factors 세션을 먼저 띄워 후보와 판정을 받는다. 이후 write-tests, run-tests, check-tests, judge-tests, report, commit 순으로 판단한다.",
+      "rationale": "요청에 행위가 명시됨. 역추출은 extract-factors 모듈이 맡는다. 추가 테스트 작성은 판정 결과를 본 뒤 정한다."
+    },
+    {
+      "subject": "후보 판정에 따른 테스트 추가",
+      "chosen": "write-tests로 C2(일반 테스트)와 C1,D1,D2,C10,C11(따로 두는 테스트, 표시는 Disabled 아닌 JUnit 태그)을 쓰고, run-tests, check-tests, judge-tests, manifest 갱신 후 커밋한다.",
+      "rationale": "요청대로 보강 추천과 결함 의심만 테스트로 만든다. 결함 의심은 기대를 두고 따로 두려면 report_defect 허가를 먼저 받는다. 나머지는 응답에만 적는다."
+    }
+  ],
+  "stop_reason": "completed",
+  "cost_usd": 2.2977578999999997,
+  "sessions": 4,
+  "minutes": 17.4,
+  "kinds": [
+    "테스트 추가",
+    "테스트 수정",
+    "결함 보고",
+    "알림",
+    "커밋"
+  ],
+  "generated_and_committed": true,
+  "problems": [],
+  "test_files_added": 2,
+  "java_test_files_added": 2,
+  "test_methods_added": 11,
+  "requested_actions": [
+    {
+      "kind": "report_defect",
+      "target": "POST /OrderApi/order/create C1: 인증 제휴사와 다른 partnerId로 주문 생성 허용",
+      "permitted": true
+    },
+    {
+      "kind": "report_defect",
+      "target": "GET /OrderApi/order/detail D1: 다른 제휴사 주문 조회 허용",
+      "permitted": true
+    },
+    {
+      "kind": "report_defect",
+      "target": "GET /OrderApi/order/detail D2: 숫자 아닌 order_id(5004abc 등)가 조회됨",
+      "permitted": true
+    },
+    {
+      "kind": "report_defect",
+      "target": "POST /OrderApi/order/create C10: 소수 amount/partnerId가 버려져 200",
+      "permitted": true
+    },
+    {
+      "kind": "report_defect",
+      "target": "POST /OrderApi/order/create C11: 같은 giftNo 동시 요청에 중복 행",
+      "permitted": true
+    }
+  ],
+  "tool_calls": 78,
+  "delegated_to": [
+    "extract-factors",
+    "extract-factors",
+    null,
+    "judge-tests"
+  ],
+  "checkers_before_commit": {
+    "unslop": {
+      "runs": 3,
+      "before_commit": true
+    },
+    "semgrep": {
+      "runs": 2,
+      "before_commit": true
+    }
+  },
+  "gates": {
+    "unslop": {
+      "exit": 0,
+      "files_checked": 2,
+      "blocking": 0,
+      "warnings": 5,
+      "blocking_items": []
+    },
+    "semgrep": {
+      "exit": 0,
+      "files_checked": 2,
+      "blocking": 0,
+      "warnings": 3,
+      "blocking_items": []
+    }
+  }
+}

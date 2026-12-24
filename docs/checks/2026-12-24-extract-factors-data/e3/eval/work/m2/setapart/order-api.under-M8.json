@@ -1,0 +1,35 @@
+{
+  "run": "set-apart-under-M8",
+  "change": "소수 금액을 int로 받지 않기",
+  "exit": 1,
+  "seconds": 108,
+  "counts": [
+    [
+      "7",
+      "5",
+      "0",
+      "0"
+    ],
+    [
+      "1",
+      "1",
+      "0",
+      "0"
+    ],
+    [
+      "8",
+      "6",
+      "0",
+      "0"
+    ]
+  ],
+  "branch_coverage": [],
+  "failed_tests": [
+    "OrderCreateCrossPartnerBlackBoxTest.defectSuspect_create_bodyPartnerDiffersFromAuthPartner_rejected",
+    "OrderCreateCrossPartnerBlackBoxTest.defectSuspect_create_concurrentSameGiftNo_singleRow",
+    "OrderDetailOwnershipBlackBoxTest.defectSuspect_detail_orderIdDecimalSuffix_2001",
+    "OrderDetailOwnershipBlackBoxTest.defectSuspect_detail_orderIdLeadingZeros_2001",
+    "OrderDetailOwnershipBlackBoxTest.defectSuspect_detail_orderIdTrailingLetters_2001",
+    "OrderDetailOwnershipBlackBoxTest.defectSuspect_detail_orderOwnedByOtherPartner_2001"
+  ]
+}

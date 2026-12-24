@@ -1,0 +1,31 @@
+{
+  "run": "set-apart",
+  "change": null,
+  "exit": 1,
+  "seconds": 297,
+  "counts": [
+    [
+      "4",
+      "4"
+    ]
+  ],
+  "branch_coverage": [],
+  "failed_tests": [
+    "ItemDefectApiTest.fractionalAmountIsPreservedOrRejectedNeverTruncated",
+    "ItemDefectApiTest.nonNumericItemIdReturnsEnvelopeWithHttp200",
+    "ItemDefectApiTest.pricingEmptyObjectReturnsEnvelope",
+    "ItemDefectApiTest.pricingHttp503ReturnsEnvelope"
+  ],
+  "listed": [
+    "ItemDefectApiTest.nonNumericItemIdReturnsEnvelopeWithHttp200",
+    "ItemDefectApiTest.pricingHttp503ReturnsEnvelope",
+    "ItemDefectApiTest.pricingEmptyObjectReturnsEnvelope",
+    "ItemDefectApiTest.fractionalAmountIsPreservedOrRejectedNeverTruncated"
+  ],
+  "listed_and_failed": [
+    "ItemDefectApiTest.nonNumericItemIdReturnsEnvelopeWithHttp200",
+    "ItemDefectApiTest.pricingHttp503ReturnsEnvelope",
+    "ItemDefectApiTest.pricingEmptyObjectReturnsEnvelope",
+    "ItemDefectApiTest.fractionalAmountIsPreservedOrRejectedNeverTruncated"
+  ]
+}

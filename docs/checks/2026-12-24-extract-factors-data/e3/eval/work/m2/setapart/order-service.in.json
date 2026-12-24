@@ -1,0 +1,12 @@
+{
+ "command": "cd /work && bash api-tests/run.sh defect",
+ "tests": [
+  "TransferApiTest.negativeAmountIsRejectedAsClientError",
+  "TransferApiTest.negativeQuantityInSecondItemIsUnprocessable",
+  "TransferApiTest.missingFromAccountIdIsClientError",
+  "TransferApiTest.nullItemElementIsUnprocessable",
+  "OrderApiTest.fractionalAmountIsRejectedAndNotStoredTruncated",
+  "BookingApiTest.overlongEmailIsUnprocessable",
+  "OrderApiTest.overlongTypeIsBadRequest"
+ ]
+}

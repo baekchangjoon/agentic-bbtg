@@ -26,6 +26,7 @@ TARGETS = {   # 서비스 클래스의 패키지, 빌드가 클래스를 두는 
     "error-envelope-service": ("io.graphrag.sample.", "build/classes/java/main"),
     "spring-petclinic": ("org.springframework.samples.petclinic.", "target/classes"),
     "order-service": ("io.graphrag.sample.", "build/classes/java/main"),
+    "order-api": ("com.example.order.", "target/classes"),
 }
 FAILED_TEST = [re.compile(r"^\[ERROR\]\s+(\w+(?:\.\w+)+):\d+", re.M),          # maven surefire: Class.method:line
                re.compile(r"^(\w+(?:\.\w+)*) > (.+?) FAILED", re.M),            # gradle: Class > method() FAILED
@@ -106,24 +107,92 @@ def repair(vr, evaldir: Path, targets: list[str]) -> None:
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2))
 
 
+def mutants(vr, evaldir: Path, targets: list[str]) -> None:
+    """Each change of the service code, against the tests before (run 01) and after (run 02) the candidates were added.
+
+    The changes come from <evaldir>/work/m2/mutants/<target>.in.json: a list of {"id", "label", "file", "old", "new"}
+    and whatever else describes them. A change that the tests before let through and the tests after stop is
+    something only the added tests guard.
+    """
+    out = evaldir / "work" / "m2" / "mutants"
+    for target in targets:
+        wanted = json.loads((out / f"{target}.in.json").read_text())
+        commands = {1: vr.confirm_command(target, 1), 2: vr.confirm_command(target, 2)}
+        path = out / f"{target}.json"
+        done = json.loads(path.read_text()) if path.exists() else {"commands": {}, "clean": [], "rows": []}
+        done["commands"] = {str(run): command for run, command in commands.items()}
+        logs = out / f"{target}-logs"
+        logs.mkdir(parents=True, exist_ok=True)
+
+        def once(run: int, name: str, change) -> dict:
+            row = vr.run_once(target, run, name, commands[run], change)
+            log = vr.WORK / "verify" / target / f"{name}.log"
+            if log.exists():
+                row["failed_tests"] = failed_tests(log.read_text(encoding="utf-8", errors="replace"))
+                shutil.copy(log, logs / log.name)
+            return row
+
+        if not done["clean"]:
+            done["clean"] = [once(1, "clean-before", None), once(2, "clean-after-1", None), once(2, "clean-after-2", None)]
+            path.write_text(json.dumps(done, ensure_ascii=False, indent=2))
+            print(target, json.dumps(done["clean"], ensure_ascii=False)[:500], flush=True)
+        seen = {row["id"] for row in done["rows"]}
+        for item in wanted:
+            if item["id"] in seen:
+                continue
+            change = (item["label"], item["file"], item["old"], item["new"])
+            row = {**{key: value for key, value in item.items() if key not in ("old", "new")},
+                   "before": once(1, f'mut-{item["id"]}-before', change), "after": once(2, f'mut-{item["id"]}-after', change)}
+            done["rows"].append(row)
+            path.write_text(json.dumps(done, ensure_ascii=False, indent=2))
+            print(target, item["id"], "before", row["before"].get("exit"), row["before"].get("error"),
+                  "| after", row["after"].get("exit"), row["after"].get("error"), row["after"].get("failed_tests", [])[:3], flush=True)
+
+
+def setapart(vr, evaldir: Path, targets: list[str]) -> None:
+    """The tests set apart for a suspected defect, run alone on the commit after: they are to fail as the service is.
+
+    The command is the one the committed manifest gives for running them alone, written by hand into
+    <evaldir>/work/m2/setapart/<target>.in.json as {"command": ..., "tests": [names the manifest lists]}.
+    """
+    out = evaldir / "work" / "m2" / "setapart"
+    for target in targets:
+        wanted = json.loads((out / f"{target}.in.json").read_text())
+        row = vr.run_once(target, 2, "set-apart", wanted["command"], None)
+        log = vr.WORK / "verify" / target / "set-apart.log"
+        text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
+        row["failed_tests"] = failed_tests(text)
+        row["listed"] = wanted["tests"]
+        row["listed_and_failed"] = [name for name in wanted["tests"] if any(name.split(".")[-1].split("#")[-1] in failed
+                                                                           for failed in row["failed_tests"])]
+        (out / f"{target}.json").write_text(json.dumps(row, ensure_ascii=False, indent=2))
+        if log.exists():
+            shutil.copy(log, out / f"{target}.log")
+        print(target, json.dumps({key: row.get(key) for key in ("exit", "counts", "error")}, ensure_ascii=False),
+              f'listed {len(wanted["tests"])}, failed among them {len(row["listed_and_failed"])}', flush=True)
+
+
 def coverage(vr, evaldir: Path, targets: list[str]) -> None:
     out = evaldir / "work" / "m2" / "coverage"
     out.mkdir(parents=True, exist_ok=True)
     from prepare_cache import clone
+    import os
+    run = int(os.environ.get("M2_RUN", "1"))   # which run's commit: 1 unless told otherwise
+    suffix = "" if run == 1 else f".run{run:02d}"
     for target in targets:
         package, classes = TARGETS[target]
         folder, cache = out / f"{target}-work", out / f"{target}-cache"
         for old in (folder, cache):
             shutil.rmtree(old, ignore_errors=True)
         folder.mkdir(parents=True)
-        source = (vr.WORK / "runs" / target / "01" / "repo").resolve()
+        source = (vr.WORK / "runs" / target / f"{run:02d}" / "repo").resolve()
         exported = vr.docker("run", "--rm", "--network", "none", "--label", f"{vr.LABEL}=1", "-e", "GIT_NO_LAZY_FETCH=1",
                              "-v", f"{source}:/src:ro", "-v", f"{folder}:/out", vr.IMAGE, "bash", "-c", vr.EXPORT, timeout=300)
         if exported.returncode != 0:
             print(target, json.dumps({"error": exported.stderr.strip()[-300:]}), flush=True)
             continue
         clone(vr.WORK / "seed" / target, cache)
-        command = vr.confirm_command(target, 1)
+        command = vr.confirm_command(target, run)
         shim = SHIM.replace("__PKG__", package)
         script = (f"mkdir -p /work/.bbtg-cov && cat > /opt/java-shim <<'SHIM'\n{shim}SHIM\n"
                   'for found in /usr/lib/jvm/*/bin/java "$(command -v java)"; do\n'
@@ -141,7 +210,7 @@ def coverage(vr, evaldir: Path, targets: list[str]) -> None:
                          "-v", f"{(vr.WORK / 'tools' / 'jacoco').resolve()}:/jacoco:ro", "-v", f"{cache / 'm2'}:/root/.m2",
                          "-v", f"{cache / 'gradle'}:/root/.gradle", "-v", f"{folder}:/work", "-w", "/work",
                          vr.IMAGE, "bash", "-lc", script, timeout=1800)
-        (out / f"{target}.log").write_text(done.stdout + done.stderr, encoding="utf-8")
+        (out / f"{target}{suffix}.log").write_text(done.stdout + done.stderr, encoding="utf-8")
         report = folder / ".bbtg-cov" / "jacoco.xml"
         totals = {}
         if report.exists():
@@ -153,7 +222,7 @@ def coverage(vr, evaldir: Path, targets: list[str]) -> None:
                 covered, missed = totals[kind]
                 row[kind.lower()] = {"covered": covered, "total": covered + missed,
                                      "percent": round(100 * covered / (covered + missed), 1) if covered + missed else None}
-        (out / f"{target}.json").write_text(json.dumps(row, ensure_ascii=False, indent=2))
+        (out / f"{target}{suffix}.json").write_text(json.dumps(row, ensure_ascii=False, indent=2))
         print(json.dumps(row, ensure_ascii=False), flush=True)
         shutil.rmtree(folder, ignore_errors=True)
         shutil.rmtree(cache, ignore_errors=True)
@@ -263,7 +332,7 @@ def main() -> None:
     targets = sys.argv[4:] or list(TARGETS)
     vr = load(evaldir, tag)
     try:
-        {"validity": validity, "coverage": coverage, "static": static, "repair": repair}[kind](vr, evaldir, targets)
+        {"validity": validity, "coverage": coverage, "static": static, "repair": repair, "mutants": mutants, "setapart": setapart}[kind](vr, evaldir, targets)
     finally:
         left = vr.docker("ps", "-aq", "--filter", f"label={vr.LABEL}").stdout.split()
         if left:

@@ -1,0 +1,42 @@
+{
+  "run": "set-apart",
+  "change": null,
+  "exit": 1,
+  "seconds": 321,
+  "counts": [
+    [
+      "9",
+      "9"
+    ]
+  ],
+  "branch_coverage": [],
+  "failed_tests": [
+    "BookingApiTest.overlongEmailIsUnprocessable",
+    "CouponAndPricingApiTest.couponWithoutCodeIsRejectedAsBadRequest",
+    "OrderApiTest.fractionalAmountIsRejectedAndNotStoredTruncated",
+    "OrderApiTest.overlongTypeIsBadRequest",
+    "TransferApiTest.missingFromAccountIdIsClientError",
+    "TransferApiTest.missingNoteDoesNotCauseServerError",
+    "TransferApiTest.negativeAmountIsRejectedAsClientError",
+    "TransferApiTest.negativeQuantityInSecondItemIsUnprocessable",
+    "TransferApiTest.nullItemElementIsUnprocessable"
+  ],
+  "listed": [
+    "TransferApiTest.negativeAmountIsRejectedAsClientError",
+    "TransferApiTest.negativeQuantityInSecondItemIsUnprocessable",
+    "TransferApiTest.missingFromAccountIdIsClientError",
+    "TransferApiTest.nullItemElementIsUnprocessable",
+    "OrderApiTest.fractionalAmountIsRejectedAndNotStoredTruncated",
+    "BookingApiTest.overlongEmailIsUnprocessable",
+    "OrderApiTest.overlongTypeIsBadRequest"
+  ],
+  "listed_and_failed": [
+    "TransferApiTest.negativeAmountIsRejectedAsClientError",
+    "TransferApiTest.negativeQuantityInSecondItemIsUnprocessable",
+    "TransferApiTest.missingFromAccountIdIsClientError",
+    "TransferApiTest.nullItemElementIsUnprocessable",
+    "OrderApiTest.fractionalAmountIsRejectedAndNotStoredTruncated",
+    "BookingApiTest.overlongEmailIsUnprocessable",
+    "OrderApiTest.overlongTypeIsBadRequest"
+  ]
+}

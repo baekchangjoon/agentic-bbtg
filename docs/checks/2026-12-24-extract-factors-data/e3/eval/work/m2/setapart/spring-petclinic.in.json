@@ -1,0 +1,10 @@
+{
+ "command": "cd /work && DEFECTS=1 ./run-blackbox-tests.sh",
+ "tests": [
+  "ReservationFactorsIT.loyaltyPointsOverflowWithWelcomePromoIsRejectedAndNotStoredNegative",
+  "ReservationFactorsIT.createWithFractionalNightsIsRejected",
+  "ReservationFactorsIT.updateWithFractionalNightsIsRejectedAndNightsUnchanged",
+  "ReservationFactorsIT.promoCodeLongerThanColumnIs422",
+  "ReservationFactorsIT.ownerEmailLongerThanColumnIs422"
+ ]
+}

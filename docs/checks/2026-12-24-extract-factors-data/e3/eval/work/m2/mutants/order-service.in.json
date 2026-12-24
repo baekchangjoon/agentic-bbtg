@@ -1,0 +1,56 @@
+[
+  {
+    "id": "S1",
+    "test": "OrderApiTest.expressEmbargoedIsCheckedBeforeBackorderMode",
+    "label": "재고가 BACKORDER이면 금수 지역 검사를 건너뜀",
+    "file": "src/main/java/io/graphrag/sample/orders/OrderController.java",
+    "old": "if (\"EMBARGOED\".equals(stock.region())) {",
+    "new": "if (\"EMBARGOED\".equals(stock.region()) && !\"BACKORDER\".equals(String.valueOf(stock.mode()))) {",
+    "source": "designed for the added test"
+  },
+  {
+    "id": "S2",
+    "test": "OrderApiTest.expressWithoutRegionInInventoryResponseCreatesOrder",
+    "label": "재고 응답에 지역이 없으면 예외가 남",
+    "file": "src/main/java/io/graphrag/sample/orders/OrderController.java",
+    "old": "if (\"EMBARGOED\".equals(stock.region())) {",
+    "new": "if (stock.region().equals(\"EMBARGOED\")) {",
+    "source": "designed for the added test"
+  },
+  {
+    "id": "S3",
+    "test": "TransferApiTest.lowercaseClearFraudStatusConflicts",
+    "label": "사기 점검 결과의 대소문자를 무시함",
+    "file": "src/main/java/io/graphrag/sample/orders/TransferController.java",
+    "old": "if (!\"CLEAR\".equals(fraud.status())) {",
+    "new": "if (!\"CLEAR\".equalsIgnoreCase(fraud.status())) {",
+    "source": "designed for the added test"
+  },
+  {
+    "id": "S4",
+    "test": "TransferApiTest.fraudResponseWithoutStatusConflicts",
+    "label": "사기 점검 결과에 상태가 없으면 통과시킴",
+    "file": "src/main/java/io/graphrag/sample/orders/TransferController.java",
+    "old": "if (!\"CLEAR\".equals(fraud.status())) {",
+    "new": "if (fraud.status() != null && !\"CLEAR\".equals(fraud.status())) {",
+    "source": "designed for the added test"
+  },
+  {
+    "id": "S5",
+    "test": "BookingApiTest.bookingCheckingInTodayIsVisibleWithIncludeStaleFalse",
+    "label": "체크인이 오늘인 예약도 지난 것으로 봄",
+    "file": "src/main/java/io/graphrag/sample/orders/BookingController.java",
+    "old": "if (!includeStale && b.getCheckInDate().isBefore(LocalDate.now())) {",
+    "new": "if (!includeStale && !b.getCheckInDate().isAfter(LocalDate.now())) {",
+    "source": "designed for the added test"
+  },
+  {
+    "id": "S6",
+    "test": "BookingApiTest.vipWithLoyaltyPointsAboveMinimumIsAccepted",
+    "label": "VIP의 포인트 하한을 500에서 5000으로",
+    "file": "src/main/java/io/graphrag/sample/orders/BookingController.java",
+    "old": "req.loyaltyPoints() < 500",
+    "new": "req.loyaltyPoints() < 5000",
+    "source": "designed for the added test"
+  }
+]

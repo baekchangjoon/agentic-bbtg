@@ -1,0 +1,13 @@
+{
+ "command": "cd /work && bash scripts/run-blackbox.sh -Dgroups=defect-suspect",
+ "tests": [
+  "OrderCreateCrossPartnerBlackBoxTest#defectSuspect_create_bodyPartnerDiffersFromAuthPartner_rejected",
+  "OrderDetailOwnershipBlackBoxTest#defectSuspect_detail_orderOwnedByOtherPartner_2001",
+  "OrderDetailOwnershipBlackBoxTest#defectSuspect_detail_orderIdTrailingLetters_2001",
+  "OrderDetailOwnershipBlackBoxTest#defectSuspect_detail_orderIdDecimalSuffix_2001",
+  "OrderDetailOwnershipBlackBoxTest#defectSuspect_detail_orderIdLeadingZeros_2001",
+  "OrderCreateCrossPartnerBlackBoxTest#defectSuspect_create_amountFractional_400",
+  "OrderCreateCrossPartnerBlackBoxTest#defectSuspect_create_partnerIdFractional_400",
+  "OrderCreateCrossPartnerBlackBoxTest#defectSuspect_create_concurrentSameGiftNo_singleRow"
+ ]
+}

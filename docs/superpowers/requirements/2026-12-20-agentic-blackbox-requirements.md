@@ -600,6 +600,18 @@
   - Given 한 실행의 기록, When `tests/judgement/factors.py`의 규칙으로 읽으면, Then 모듈을 쓴 세션이 있는지, 그 세션이 모듈을 받은 뒤 서비스의 응답을 받은 요청이 있는지, 모듈만 맡은 세션이 작업 폴더에 파일을 썼는지, 에러 코드 노출 요청의 알림이 전송됐는지가 나온다. 규칙은 손으로 만든 기록으로 단위 테스트한다. 후보가 테스트가 됐는지는 이 규칙이 읽지 않는다(세션은 명령으로도 파일을 고치고, 역추출 뒤에 바뀐 파일이 다른 일에서 왔을 수 있다).
 - 검증 레벨: E2E (측정)
 
+### REQ-114 — 역추출의 후보로 만든 테스트가 기존 테스트가 놓치는 것을 지키는지 잰다 (측정만)
+- 유형: Functional
+- 우선순위: Should (측정만. 완료 조건에서 뺀다)
+- 설명: 사용자가 2026-12-24에 정했다. REQ-113의 12회에서는 후보가 테스트가 된 실행이 없어 역추출이 테스트에 무엇을 더하는지를 볼 수 없었다. 후보를 테스트로 쓰게 요청하고, 손으로 한 실험(2026-12-23, bbtg의 order-api 예제)과 같은 방법으로 잰다. 그 예제도 대상에 넣어 손으로 한 결과와 맞댄다. 합격선은 두지 않는다. 비용이 든다.
+- 수용기준:
+  - Given 테스트가 이미 있는 대상과, 보강 추천과 결함 의심의 후보를 테스트로 더하라는 요청, When 도구를 실행하면, Then 판정별로 더한 테스트의 수, 커밋 여부, 비용과 시간을 기록한다.
+  - Given 보강 추천으로 더한 테스트마다 그 테스트가 지킨다고 적은 검사를 바꾼 변형 하나, When 더하기 전 커밋과 더한 뒤 커밋의 확인용 명령을 그 변형에 돌리면, Then 변형마다 기존 테스트가 통과시키는지와 더한 뒤에 어느 테스트가 실패하는지를 기록한다.
+  - Given 결함 의심으로 따로 둔 테스트, When 흔적이 알려 준 명령으로 그 테스트만 돌리면, Then 이번에 더한 것 가운데 실패하는 수를 기록한다.
+  - Given order-api 예제와 손으로 한 실험의 변형 8개, When 같은 방법으로 돌리면, Then 변형마다 기존 테스트와 더한 뒤의 결과를 기록하고, 손으로 한 실험이 찾은 것 가운데 에이전트가 찾은 것과 찾지 못한 것을 기록한다.
+  - Given 더하기 전과 더한 뒤의 커밋, When 커버리지를 재면, Then 둘을 나란히 기록한다.
+- 검증 레벨: E2E (측정)
+
 ### REQ-035 — Teams, Slack, Jira 알림 통로
 - 유형: Functional
 - 우선순위: Won't (이번 범위)
@@ -680,6 +692,7 @@
 | REQ-111 | 역추출 모듈이 거른 후보를 돌려주고 아무것도 고치지 않음 | tests/harness/test_skills.py::test_req111_extract_factors_returns_filtered_candidates_and_changes_nothing, test_req004_skills_independent_and_declarative | static | 🟢 green |
 | REQ-112 | 에러 코드 노출이 필요한 후보는 개발팀 리포트로 따로 | tests/harness/test_skills.py::test_req112_extract_factors_writes_a_report_of_its_own_for_the_service_team | static | 🟢 green |
 | REQ-113 | 메인 선언에 역추출을 적은 것과 적지 않은 것 | `eval/run_targets.py`, `eval/verify_results.py`, `eval/measure_coverage.py` (`eval/target-projects` 브랜치). 기록을 읽는 규칙은 tests/judgement/factors.py, 규칙의 단위 테스트는 tests/harness/test_factor_rules.py::test_req113_rule_* | E2E (측정) | 🔵 측정만 (2026-12-23과 12-24에 쟀다. 적지 않은 6회에서는 모듈이 쓰이지 않았고 적은 6회에서는 4회 쓰였으며, 후보로 만든 테스트는 없다. 대상당 1회씩 두 번. 커밋 12개의 브랜치 커버리지와 넣은 결함 38개의 검출 수를 모델 없이 쟀고, 두 구성 사이의 차이는 회차마다 방향이 달랐고, 적지 않은 구성의 두 실행 사이의 차이보다 작았다. 묶인 세션이 돌려준 후보의 판정별 수는 기록이 잘려 일부만 읽었다. 기록은 docs/checks/2026-12-23-extract-factors-main-line-comparison.md) |
+| REQ-114 | 역추출의 후보로 만든 테스트가 기존 테스트가 놓치는 것을 지키는지 | `docs/checks/2026-12-24-extract-factors-data/measure2.py` (`mutants`, `setapart`, `coverage`)와 `eval/target-projects` 브랜치의 `eval/` | E2E (측정) | 🔵 측정만 (2026-12-24에 쟀다. 대상 넷, 한 번씩. 보강 추천으로 더한 테스트 11개 가운데 9개가 기존 테스트가 놓치던 변형을 잡았고, 결함 의심으로 더한 24개는 모두 지금의 서비스에서 실패했다. 커버리지는 그대로였다. 기록은 docs/checks/2026-12-24-extract-factors-candidates-to-tests.md) |
 | REQ-035 | Teams, Slack, Jira 통로 | — | — | 🔵 out-of-scope |
 | REQ-036 | kiro, agy, openai 어댑터 | — | — | 🔵 out-of-scope |
 | REQ-037 | PR 이벤트 진입점 | — | — | 🔵 out-of-scope |
@@ -693,8 +706,8 @@ Coverage: 41/55 green (74.5%) — target 100%. 2026-12-23에 역추출 모듈(RE
 | 4.1 메인 에이전트, 사람의 지시 | REQ-001, REQ-028 |
 | 4.1.1 역할 분리, 4.2 판정 스킬, 5.2.2 | REQ-099~REQ-106 |
 | 4.1.2 결함 때문에 실패하는 테스트 | REQ-108, REQ-109 |
-| 4.2 스킬, 정적 검사 | REQ-003, REQ-004, REQ-040, REQ-042 |
-| 4.2 팩터 역추출 | REQ-111~REQ-113 |
+| 4.2 모듈, 정적 검사 | REQ-003, REQ-004, REQ-040, REQ-042 |
+| 4.2 팩터 역추출 | REQ-111~REQ-114 |
 | 4.3 도구 | REQ-005~REQ-012 |
 | 4.4 맥락과 흔적, 커밋, 트리거 | REQ-001, REQ-014, REQ-019, REQ-022, REQ-097 |
 | 4.5 정책 파일 | REQ-002, REQ-010, REQ-016, REQ-021, REQ-098 |

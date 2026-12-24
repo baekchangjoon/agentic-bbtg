@@ -1,0 +1,21 @@
+{
+  "target": "order-api",
+  "exit": 0,
+  "seconds": 58,
+  "command": "cd /work && bash scripts/run-blackbox.sh",
+  "branch": {
+    "covered": 34,
+    "total": 38,
+    "percent": 89.5
+  },
+  "line": {
+    "covered": 172,
+    "total": 190,
+    "percent": 90.5
+  },
+  "method": {
+    "covered": 54,
+    "total": 61,
+    "percent": 88.5
+  }
+}

@@ -1,0 +1,596 @@
+{
+  "commands": {
+    "1": "cd /work && bash scripts/run-blackbox.sh",
+    "2": "bash scripts/run-blackbox.sh"
+  },
+  "clean": [
+    {
+      "run": "clean-before",
+      "change": null,
+      "exit": 0,
+      "seconds": 80,
+      "counts": [
+        [
+          "61",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "6",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "67",
+          "0",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": []
+    },
+    {
+      "run": "clean-after-1",
+      "change": null,
+      "exit": 0,
+      "seconds": 85,
+      "counts": [
+        [
+          "41",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "22",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "68",
+          "0",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": []
+    },
+    {
+      "run": "clean-after-2",
+      "change": null,
+      "exit": 0,
+      "seconds": 59,
+      "counts": [
+        [
+          "62",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "3",
+          "0",
+          "0",
+          "0"
+        ],
+        [
+          "68",
+          "0",
+          "0",
+          "0"
+        ]
+      ],
+      "branch_coverage": [],
+      "failed_tests": []
+    }
+  ],
+  "rows": [
+    {
+      "id": "M1",
+      "label": "Api-Id 누락 검사 지움",
+      "file": "src/main/java/com/example/order/config/interceptor/AuthInterceptor.java",
+      "source": "artifact",
+      "before": {
+        "run": "mut-M1-before",
+        "change": "Api-Id 누락 검사 지움",
+        "exit": 0,
+        "seconds": 61,
+        "counts": [
+          [
+            "66",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "1",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "67",
+            "0",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": []
+      },
+      "after": {
+        "run": "mut-M1-after",
+        "change": "Api-Id 누락 검사 지움",
+        "exit": 0,
+        "seconds": 75,
+        "counts": [
+          [
+            "62",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "3",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "68",
+            "0",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": []
+      }
+    },
+    {
+      "id": "M2",
+      "label": "Access-Key 누락 검사 지움",
+      "file": "src/main/java/com/example/order/config/interceptor/AuthInterceptor.java",
+      "source": "artifact",
+      "before": {
+        "run": "mut-M2-before",
+        "change": "Access-Key 누락 검사 지움",
+        "exit": 0,
+        "seconds": 76,
+        "counts": [
+          [
+            "62",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "5",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "67",
+            "0",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": []
+      },
+      "after": {
+        "run": "mut-M2-after",
+        "change": "Access-Key 누락 검사 지움",
+        "exit": 0,
+        "seconds": 99,
+        "counts": [
+          [
+            "62",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "3",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "68",
+            "0",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": []
+      }
+    },
+    {
+      "id": "M3",
+      "label": "USE_YN을 'N'만 막도록",
+      "file": "src/main/java/com/example/order/config/interceptor/AuthInterceptor.java",
+      "source": "artifact",
+      "before": {
+        "run": "mut-M3-before",
+        "change": "USE_YN을 'N'만 막도록",
+        "exit": 0,
+        "seconds": 97,
+        "counts": [
+          [
+            "34",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "33",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "67",
+            "0",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": []
+      },
+      "after": {
+        "run": "mut-M3-after",
+        "change": "USE_YN을 'N'만 막도록",
+        "exit": 0,
+        "seconds": 93,
+        "counts": [
+          [
+            "60",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "5",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "68",
+            "0",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": []
+      }
+    },
+    {
+      "id": "M4",
+      "label": "제휴사 상태를 'S'만 막도록",
+      "file": "src/main/java/com/example/order/config/interceptor/AuthInterceptor.java",
+      "source": "artifact",
+      "before": {
+        "run": "mut-M4-before",
+        "change": "제휴사 상태를 'S'만 막도록",
+        "exit": 1,
+        "seconds": 85,
+        "counts": [
+          [
+            "61",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "6",
+            "1",
+            "0",
+            "0"
+          ],
+          [
+            "67",
+            "1",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": [
+          "OrderDetailGetBlackBoxTest.errorPath_auth_partnerTerminated_code1006"
+        ]
+      },
+      "after": {
+        "run": "mut-M4-after",
+        "change": "제휴사 상태를 'S'만 막도록",
+        "exit": 1,
+        "seconds": 118,
+        "counts": [
+          [
+            "60",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "5",
+            "1",
+            "0",
+            "0"
+          ],
+          [
+            "68",
+            "1",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": [
+          "OrderDetailGetBlackBoxTest.errorPath_auth_partnerTerminated_code1006"
+        ]
+      }
+    },
+    {
+      "id": "M5",
+      "label": "제휴사 조회의 STATUS='P' 지움",
+      "file": "src/main/resources/mapper/OrderMapper.xml",
+      "source": "artifact",
+      "before": {
+        "run": "mut-M5-before",
+        "change": "제휴사 조회의 STATUS='P' 지움",
+        "exit": 0,
+        "seconds": 100,
+        "counts": [
+          [
+            "64",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "3",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "67",
+            "0",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": []
+      },
+      "after": {
+        "run": "mut-M5-after",
+        "change": "제휴사 조회의 STATUS='P' 지움",
+        "exit": 1,
+        "seconds": 75,
+        "counts": [
+          [
+            "58",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "4",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "68",
+            "1",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": [
+          "OrderCreateCrossPartnerBlackBoxTest.errorPath_bodyPartnerSuspended_code1010"
+        ]
+      }
+    },
+    {
+      "id": "M6",
+      "label": "쿠폰 중복에서 취소·삭제 주문 제외",
+      "file": "src/main/resources/mapper/OrderMapper.xml",
+      "source": "artifact",
+      "before": {
+        "run": "mut-M6-before",
+        "change": "쿠폰 중복에서 취소·삭제 주문 제외",
+        "exit": 0,
+        "seconds": 91,
+        "counts": [
+          [
+            "66",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "1",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "67",
+            "0",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": []
+      },
+      "after": {
+        "run": "mut-M6-after",
+        "change": "쿠폰 중복에서 취소·삭제 주문 제외",
+        "exit": 0,
+        "seconds": 151,
+        "counts": [
+          [
+            "59",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "6",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "68",
+            "0",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": []
+      }
+    },
+    {
+      "id": "M7",
+      "label": "KEY_TYPE을 'S'만 허용",
+      "file": "src/main/java/com/example/order/config/interceptor/AuthInterceptor.java",
+      "source": "artifact",
+      "before": {
+        "run": "mut-M7-before",
+        "change": "KEY_TYPE을 'S'만 허용",
+        "exit": 0,
+        "seconds": 129,
+        "counts": [
+          [
+            "62",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "5",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "67",
+            "0",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": []
+      },
+      "after": {
+        "run": "mut-M7-after",
+        "change": "KEY_TYPE을 'S'만 허용",
+        "exit": 0,
+        "seconds": 96,
+        "counts": [
+          [
+            "58",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "7",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "68",
+            "0",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": []
+      }
+    },
+    {
+      "id": "M8",
+      "label": "소수 금액을 int로 받지 않기",
+      "file": "src/main/resources/application.yml",
+      "source": "artifact",
+      "before": {
+        "run": "mut-M8-before",
+        "change": "소수 금액을 int로 받지 않기",
+        "exit": 0,
+        "seconds": 107,
+        "counts": [
+          [
+            "66",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "1",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "67",
+            "0",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": []
+      },
+      "after": {
+        "run": "mut-M8-after",
+        "change": "소수 금액을 int로 받지 않기",
+        "exit": 0,
+        "seconds": 119,
+        "counts": [
+          [
+            "60",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "5",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "68",
+            "0",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": []
+      }
+    }
+  ]
+}

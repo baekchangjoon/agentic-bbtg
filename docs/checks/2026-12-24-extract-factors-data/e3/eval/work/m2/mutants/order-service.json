@@ -1,0 +1,237 @@
+{
+  "commands": {
+    "1": "cd /work && bash api-tests/run.sh",
+    "2": "cd /work && bash api-tests/run.sh"
+  },
+  "clean": [
+    {
+      "run": "clean-before",
+      "change": null,
+      "exit": 0,
+      "seconds": 377,
+      "counts": [],
+      "branch_coverage": [],
+      "failed_tests": []
+    },
+    {
+      "run": "clean-after-1",
+      "change": null,
+      "exit": 0,
+      "seconds": 488,
+      "counts": [],
+      "branch_coverage": [],
+      "failed_tests": []
+    },
+    {
+      "run": "clean-after-2",
+      "change": null,
+      "exit": 0,
+      "seconds": 472,
+      "counts": [],
+      "branch_coverage": [],
+      "failed_tests": []
+    }
+  ],
+  "rows": [
+    {
+      "id": "S1",
+      "test": "OrderApiTest.expressEmbargoedIsCheckedBeforeBackorderMode",
+      "label": "재고가 BACKORDER이면 금수 지역 검사를 건너뜀",
+      "file": "src/main/java/io/graphrag/sample/orders/OrderController.java",
+      "source": "designed for the added test",
+      "before": {
+        "run": "mut-S1-before",
+        "change": "재고가 BACKORDER이면 금수 지역 검사를 건너뜀",
+        "exit": 0,
+        "seconds": 394,
+        "counts": [],
+        "branch_coverage": [],
+        "failed_tests": []
+      },
+      "after": {
+        "run": "mut-S1-after",
+        "change": "재고가 BACKORDER이면 금수 지역 검사를 건너뜀",
+        "exit": 1,
+        "seconds": 292,
+        "counts": [
+          [
+            "115",
+            "1"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": [
+          "OrderApiTest.expressEmbargoedIsCheckedBeforeBackorderMode"
+        ]
+      }
+    },
+    {
+      "id": "S2",
+      "test": "OrderApiTest.expressWithoutRegionInInventoryResponseCreatesOrder",
+      "label": "재고 응답에 지역이 없으면 예외가 남",
+      "file": "src/main/java/io/graphrag/sample/orders/OrderController.java",
+      "source": "designed for the added test",
+      "before": {
+        "run": "mut-S2-before",
+        "change": "재고 응답에 지역이 없으면 예외가 남",
+        "exit": 0,
+        "seconds": 250,
+        "counts": [],
+        "branch_coverage": [],
+        "failed_tests": []
+      },
+      "after": {
+        "run": "mut-S2-after",
+        "change": "재고 응답에 지역이 없으면 예외가 남",
+        "exit": 1,
+        "seconds": 133,
+        "counts": [
+          [
+            "115",
+            "1"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": [
+          "OrderApiTest.expressWithoutRegionInInventoryResponseCreatesOrder"
+        ]
+      }
+    },
+    {
+      "id": "S3",
+      "test": "TransferApiTest.lowercaseClearFraudStatusConflicts",
+      "label": "사기 점검 결과의 대소문자를 무시함",
+      "file": "src/main/java/io/graphrag/sample/orders/TransferController.java",
+      "source": "designed for the added test",
+      "before": {
+        "run": "mut-S3-before",
+        "change": "사기 점검 결과의 대소문자를 무시함",
+        "exit": 0,
+        "seconds": 111,
+        "counts": [],
+        "branch_coverage": [],
+        "failed_tests": []
+      },
+      "after": {
+        "run": "mut-S3-after",
+        "change": "사기 점검 결과의 대소문자를 무시함",
+        "exit": 1,
+        "seconds": 107,
+        "counts": [
+          [
+            "115",
+            "1"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": [
+          "TransferApiTest.lowercaseClearFraudStatusConflicts"
+        ]
+      }
+    },
+    {
+      "id": "S4",
+      "test": "TransferApiTest.fraudResponseWithoutStatusConflicts",
+      "label": "사기 점검 결과에 상태가 없으면 통과시킴",
+      "file": "src/main/java/io/graphrag/sample/orders/TransferController.java",
+      "source": "designed for the added test",
+      "before": {
+        "run": "mut-S4-before",
+        "change": "사기 점검 결과에 상태가 없으면 통과시킴",
+        "exit": 0,
+        "seconds": 148,
+        "counts": [],
+        "branch_coverage": [],
+        "failed_tests": []
+      },
+      "after": {
+        "run": "mut-S4-after",
+        "change": "사기 점검 결과에 상태가 없으면 통과시킴",
+        "exit": 1,
+        "seconds": 113,
+        "counts": [
+          [
+            "115",
+            "1"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": [
+          "TransferApiTest.fraudResponseWithoutStatusConflicts"
+        ]
+      }
+    },
+    {
+      "id": "S5",
+      "test": "BookingApiTest.bookingCheckingInTodayIsVisibleWithIncludeStaleFalse",
+      "label": "체크인이 오늘인 예약도 지난 것으로 봄",
+      "file": "src/main/java/io/graphrag/sample/orders/BookingController.java",
+      "source": "designed for the added test",
+      "before": {
+        "run": "mut-S5-before",
+        "change": "체크인이 오늘인 예약도 지난 것으로 봄",
+        "exit": 0,
+        "seconds": 101,
+        "counts": [],
+        "branch_coverage": [],
+        "failed_tests": []
+      },
+      "after": {
+        "run": "mut-S5-after",
+        "change": "체크인이 오늘인 예약도 지난 것으로 봄",
+        "exit": 1,
+        "seconds": 125,
+        "counts": [
+          [
+            "115",
+            "1"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": [
+          "BookingApiTest.bookingCheckingInTodayIsVisibleWithIncludeStaleFalse"
+        ]
+      }
+    },
+    {
+      "id": "S6",
+      "test": "BookingApiTest.vipWithLoyaltyPointsAboveMinimumIsAccepted",
+      "label": "VIP의 포인트 하한을 500에서 5000으로",
+      "file": "src/main/java/io/graphrag/sample/orders/BookingController.java",
+      "source": "designed for the added test",
+      "before": {
+        "run": "mut-S6-before",
+        "change": "VIP의 포인트 하한을 500에서 5000으로",
+        "exit": 1,
+        "seconds": 122,
+        "counts": [
+          [
+            "109",
+            "1"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": [
+          "BookingApiTest.createReturnsAllFields"
+        ]
+      },
+      "after": {
+        "run": "mut-S6-after",
+        "change": "VIP의 포인트 하한을 500에서 5000으로",
+        "exit": 1,
+        "seconds": 103,
+        "counts": [
+          [
+            "115",
+            "2"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": [
+          "BookingApiTest.createReturnsAllFields",
+          "BookingApiTest.vipWithLoyaltyPointsAboveMinimumIsAccepted"
+        ]
+      }
+    }
+  ]
+}

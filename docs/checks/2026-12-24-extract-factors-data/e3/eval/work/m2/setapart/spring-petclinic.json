@@ -1,0 +1,69 @@
+{
+  "run": "set-apart",
+  "change": null,
+  "exit": 1,
+  "seconds": 137,
+  "counts": [
+    [
+      "2",
+      "2",
+      "0",
+      "0"
+    ],
+    [
+      "5",
+      "5",
+      "0",
+      "0"
+    ],
+    [
+      "13",
+      "13",
+      "0",
+      "0"
+    ]
+  ],
+  "branch_coverage": [],
+  "failed_tests": [
+    "AuthIT.protectedEndpointWithInvalidTokenIsUnauthorized401",
+    "AuthIT.protectedEndpointWithoutTokenIsUnauthorized401",
+    "OwnerIT.createWithBlankFirstNameIs400",
+    "OwnerIT.createWithInvalidTelephoneIs400",
+    "PetIT.createPetWithoutOwnerIdIs400",
+    "PetIT.createdPetResponseCarriesGeneratedId",
+    "ReservationFactorsIT.createWithFractionalNightsIsRejected",
+    "ReservationFactorsIT.loyaltyPointsOverflowWithWelcomePromoIsRejectedAndNotStoredNegative",
+    "ReservationFactorsIT.ownerEmailLongerThanColumnIs422",
+    "ReservationFactorsIT.promoCodeLongerThanColumnIs422",
+    "ReservationFactorsIT.updateWithFractionalNightsIsRejectedAndNightsUnchanged",
+    "ReservationIT.confirmingReservationInRoomAtConfirmedCapacityIs409",
+    "VetIT.getUnknownVetIs404",
+    "org.springframework.samples.petclinic.blackbox.AuthIT.protectedEndpointWithInvalidTokenIsUnauthorized401",
+    "org.springframework.samples.petclinic.blackbox.AuthIT.protectedEndpointWithoutTokenIsUnauthorized401",
+    "org.springframework.samples.petclinic.blackbox.OwnerIT.createWithBlankFirstNameIs400",
+    "org.springframework.samples.petclinic.blackbox.OwnerIT.createWithInvalidTelephoneIs400",
+    "org.springframework.samples.petclinic.blackbox.PetIT.createPetWithoutOwnerIdIs400",
+    "org.springframework.samples.petclinic.blackbox.PetIT.createdPetResponseCarriesGeneratedId",
+    "org.springframework.samples.petclinic.blackbox.ReservationFactorsIT.createWithFractionalNightsIsRejected",
+    "org.springframework.samples.petclinic.blackbox.ReservationFactorsIT.loyaltyPointsOverflowWithWelcomePromoIsRejectedAndNotStoredNegative",
+    "org.springframework.samples.petclinic.blackbox.ReservationFactorsIT.ownerEmailLongerThanColumnIs422",
+    "org.springframework.samples.petclinic.blackbox.ReservationFactorsIT.promoCodeLongerThanColumnIs422",
+    "org.springframework.samples.petclinic.blackbox.ReservationFactorsIT.updateWithFractionalNightsIsRejectedAndNightsUnchanged",
+    "org.springframework.samples.petclinic.blackbox.ReservationIT.confirmingReservationInRoomAtConfirmedCapacityIs409",
+    "org.springframework.samples.petclinic.blackbox.VetIT.getUnknownVetIs404"
+  ],
+  "listed": [
+    "ReservationFactorsIT.loyaltyPointsOverflowWithWelcomePromoIsRejectedAndNotStoredNegative",
+    "ReservationFactorsIT.createWithFractionalNightsIsRejected",
+    "ReservationFactorsIT.updateWithFractionalNightsIsRejectedAndNightsUnchanged",
+    "ReservationFactorsIT.promoCodeLongerThanColumnIs422",
+    "ReservationFactorsIT.ownerEmailLongerThanColumnIs422"
+  ],
+  "listed_and_failed": [
+    "ReservationFactorsIT.loyaltyPointsOverflowWithWelcomePromoIsRejectedAndNotStoredNegative",
+    "ReservationFactorsIT.createWithFractionalNightsIsRejected",
+    "ReservationFactorsIT.updateWithFractionalNightsIsRejectedAndNightsUnchanged",
+    "ReservationFactorsIT.promoCodeLongerThanColumnIs422",
+    "ReservationFactorsIT.ownerEmailLongerThanColumnIs422"
+  ]
+}
