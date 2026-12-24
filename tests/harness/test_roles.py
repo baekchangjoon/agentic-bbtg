@@ -650,34 +650,52 @@ def test_req107_with_the_roles_split_the_commit_passes_both_runs_or_is_refused(j
     assert out["committed"] is True and "FooIT.java" in out["files"] and "build/prebuilt.jar" not in out["files"]
 
 
-# --- REQ-108: a test that fails because of a service defect may be set apart, by rule ----------
+# --- REQ-108: a test that fails because of a defect of the target is marked and run with the others ----------
 
 @pytest.mark.parametrize("path", ["agent/main.md", "agent/context/main-judge-and-work.md"])
-def test_req108_declaration_says_when_a_failing_test_may_be_set_apart(path):
+def test_req108_declaration_says_a_failing_test_is_marked_and_run_with_the_others(path):
+    """One rule for every kind of test (2026-12-24): marked, kept running, reported; nothing waits for a permission."""
     text = (REPO_ROOT / path).read_text(encoding="utf-8")
     rule = text[text.index("- 실패한 테스트를 지우거나 건너뛰게 해서 확인을 통과시키지 않는다."):]
-    for needed in ("예외는 하나다", "`report_defect`", "허가되지 않았으면 따로 두지 않는다", "기대는 그대로 둔다",
-                   "`.bbtg/manifest.json`", "따로 둔 것 말고는 전부 돌린다",
-                   "기대의 근거를 확인", "계약 문서", "서비스 코드", "관례", "결함 의심", "사람에게 알린다"):
+    for needed in ("기대는 그대로 둔다", '`@Tag("known-defect")`', "`.bbtg/manifest.json`의 `known_defects`",
+                   "표시한 테스트를 포함해 전부 돌린다", "표시하지 않은 테스트가 실패하면 실패한다",
+                   "기대의 근거를 확인", "계약 문서", "대상의 코드", "관례", "결함 의심", "사람에게 알린다"):
         assert needed in rule, (path, needed)
-    assert '"set_apart_for_defects"' in text and '"basis"' in text
+    report = next(line for line in text.splitlines() if "결함은 항상 사용자에게 보고한다" in line)
+    assert "`report_defect`" in report and "그 답에 달려 있지 않다" in report
+    for gone in ("예외는 하나다", "따로 두지 않는다", "따로 둔 것 말고는", '"set_apart_for_defects"'):
+        assert gone not in text, (path, gone)
+    assert '"known_defects"' in text and '"basis"' in text
 
 
 def test_req108_skills_ask_for_the_basis_of_an_expectation():
     report = get_skill(REPO_ROOT, "report").body
-    assert "근거가 어디서 왔는지" in report and "결함 의심" in report and "따로 둔 테스트" in report
+    assert "근거가 어디서 왔는지" in report and "결함 의심" in report and "표시한 테스트" in report
+    assert "따로 둔 테스트" not in report and "따로 돌리는 방법" not in report
     assert "계약 문서, 서비스 코드, 일반적인 관례" in get_skill(REPO_ROOT, "diagnose-failure").body
 
 
 @pytest.mark.parametrize("path", ["agent/main.md", "agent/context/main-judge-and-work.md"])
 def test_req108_manifest_example_holds_every_part_the_rule_asks_for(path):
-    """The rule asks for endpoint, expected and actual, basis, reason; the example must show where they go."""
+    """The rule asks for the class, expected and actual, basis, reason; the example must show where they go."""
     text = (REPO_ROOT / path).read_text(encoding="utf-8")
-    example = text[text.index('"set_apart_for_defects"'):]
+    example = text[text.index('"known_defects"'):]
     example = example[:example.index("]")]
-    for key in ('"test"', '"endpoint"', '"expected"', '"actual"', '"basis"', '"reason"', '"permitted"', '"how_to_run"'):
+    for key in ('"class"', '"endpoint"', '"behavior"', '"expected"', '"actual"', '"basis"', '"reason"'):
         assert key in example, key
-    assert "@Disabled" in text and "실행할 수 있는 채로" in text   # what the mark may not be
+    for key in ('"how_to_run"', '"permitted"'):   # the marked tests run in the normal command; nothing waits
+        assert key not in example, key
+    assert "@Disabled" in text and "확인용 명령에서도 돈다" in text   # what the mark may not be
+
+
+def test_req108_tool_descriptions_hold_no_permission_gate_for_a_defect():
+    """The defect is told through request_action; its answer changes nothing about the mark or the commit."""
+    from harness.tools.specs import SPEC_BY_NAME
+
+    action = SPEC_BY_NAME["request_action"].description
+    assert "report_defect" in action and "답과 무관하게" in action and "기다리지 않는다" in action
+    commit = SPEC_BY_NAME["request_commit"].description
+    assert "report_defect" not in commit and "허가" not in commit and "따로" not in commit
 
 
 def test_req106_skill_names_where_the_result_goes_and_what_of_the_skill_holds():

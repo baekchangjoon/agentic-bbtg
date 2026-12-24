@@ -90,9 +90,12 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "request_action",
-        "되돌리기 어려운 행위를 하기 전에 부른다. kind는 행위의 종류(예: delete, quarantine, report_defect), "
+        "되돌리기 어려운 행위를 하기 전에 부른다. kind는 행위의 종류(예: delete, quarantine), "
         "target은 대상, reason은 이유다. permitted가 true로 돌아오면 그 행위를 해도 된다. "
-        "false면 정책이 알림만 하도록 정한 것이므로 그 행위를 하지 않는다.",
+        "false면 정책이 알림만 하도록 정한 것이므로 그 행위를 하지 않는다. 그때는 정책이 알림을 대신 보낸다. "
+        "대상의 결함을 알릴 때도 kind를 report_defect로 부른다. 결함은 답과 무관하게 알리고, "
+        "결함 때문에 실패하는 테스트의 표시와 커밋은 이 답을 기다리지 않는다. "
+        "true가 돌아와도 알림은 보내지지 않으므로 알림은 따로 보낸다.",
         _schema({"kind": STRING, "target": STRING, "reason": STRING}, ["kind", "target", "reason"]),
     ),
     ToolSpec(

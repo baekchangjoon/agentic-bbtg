@@ -261,17 +261,27 @@ def test_req092_named_tools_declared(make_ctx, fake_runtime, project_root):
     assert "## 선언: write-event-tests" in message and demoted in message
 
 
+# Phrases of the earlier rule of main (REQ-108 before 2026-12-24): a failing test set apart from the verification
+# command, and a mark or a report that waits for a permission. None of them may come back into a declaration.
+SET_APART = ("확인용 명령에서 따로", "확인용 명령에서만 빠지", "따로 둔 테스트", "따로 둘 수 있다", "따로 두지 않는다",
+             "따로 둔 것", "기대를 둔 채 따로", "따로 돌리는 방법", "set_apart_for_defects")
+MARK_WAITS_FOR_PERMISSION = ("허가되지 않았으면 표시하지", "허가되지 않았으면 따로", "알려 허가를 받았다",
+                             "결함의 보고는 되돌리기 어려운 행위", "결함 보고는 되돌리기 어려운 행위",
+                             "결함 보고 등)", "허가가 있을 때만 보낸다")
+
+
 def test_req130_known_defect_rule_reaches_the_agent(make_ctx, fake_runtime, project_root):
     from harness.skills import get_skill
     from tests.harness.conftest import REPO_ROOT
 
-    # Given the assembled first message, the event definition says a test failing for a defect of the target
-    # is marked and kept, and names the tag.
+    # Given the assembled first message, the definition says, in the part both kinds of test share (so it holds
+    # for event tests and REST tests alike), that a test failing for a defect of the target is marked and kept,
+    # and names the tag.
     prompt, _ = _real_run(make_ctx, fake_runtime, project_root / "policy/policy.yaml")
     definition = prompt.split("# 다루는 테스트의 정의", 1)[1]
-    event_definition = definition.split("## 이벤트 기반 동작 테스트", 1)[1].split("\n## ", 1)[0]
-    assert "대상의 결함 때문에 실패하는 테스트는 표시하고 그대로 둔다" in event_definition
-    assert "known-defect" in event_definition
+    common = definition.split("\n## ", 1)[0]
+    assert "대상의 결함 때문에 실패하는 테스트는 표시하고 그대로 둔다" in common
+    assert "known-defect" in common
 
     # Given the body of the skill that writes event tests: the tag and the reason comment, run together, an
     # unmarked failure fails the command, the failure stays a failure in the report and is an assertion failure,
@@ -304,13 +314,24 @@ def test_req130_known_defect_rule_reaches_the_agent(make_ctx, fake_runtime, proj
         assert text in evaluation, text
     for text in ("이유는 500자까지",):   # what the agent cannot guess
         assert text in writing, text
+
+    # Given the body of the skill that writes REST tests: the same rule of the mark (a class of its own with the
+    # tag and the reason, run together with the others, an unmarked failure fails the command).
+    rest_writing = get_skill(REPO_ROOT, "write-tests").body
+    for text in ('`@Tag("known-defect")`', "`// bbtg-eval:known-defect <계약의 어느 내용과 어긋나는지>`",
+                 "그 테스트들만 든 구체 클래스를 따로 두고", "표시한 테스트도 함께 돌린다",
+                 "표시한 테스트의 실패만으로는 그 명령이 실패하지 않는다(종료 코드 0)",
+                 "표시하지 않은 테스트가 실패하면 그 명령은 실패한다", "단언의 실패로 끝나야 한다",
+                 "결함마다 무엇이 어긋나는지를 남긴다", "테스트 자신의 잘못이나 불안정함에는 이 표시를 쓰지 않는다"):
+        assert text in rest_writing, text
     # One report file per run for the marked class, and no subclass of it: both in the writing and the evaluation.
     for body in (writing, evaluation):
         assert "결과 보고서 파일 하나에만 남" in body and "다른 테스트 클래스가 표시한 클래스를 상속하지 않" in body
 
     # Given the main declaration (the default one and the earlier one of a main agent that also works): next to
-    # keeping the expectation when the target is wrong, an event-driven test is marked and keeps running, and
-    # keeping a marked test is neither deleting nor skipping it.
+    # keeping the expectation when the target is wrong, the test (of either kind) is marked and keeps running,
+    # keeping a marked test is neither deleting nor skipping it, and a defect is always reported without the mark
+    # waiting for the answer.
     for role in ("judge_only", "judge_and_work"):
         write_policy(project_root, agent={"main_role": role, "skill_exposure": "delegate"})
         prompt, _ = _real_run(make_ctx, fake_runtime, project_root / "policy/policy.yaml")
@@ -319,7 +340,21 @@ def test_req130_known_defect_rule_reaches_the_agent(make_ctx, fake_runtime, proj
         keep = "기대가 맞고 대상이 틀렸으면 기대를 그대로 두고 보고한다."
         sentence = next(line for line in constraints.splitlines() if keep in line)
         after = sentence.split(keep, 1)[1]
-        assert "이벤트 기반 동작 테스트에서는" in after and '`@Tag("known-defect")`' in after and "함께 돌린다" in after
+        assert '`@Tag("known-defect")`' in after and "함께 돌린다" in after
+        assert "이벤트 기반 동작 테스트에서는" not in after   # one rule for every kind of test
         assert "지우거나 건너뛰게 하거나 격리하는 것이 아니다" in after
         no_skip = next(line for line in constraints.splitlines() if "실패한 테스트를 지우거나 건너뛰게 해서" in line)
         assert "표시해 함께 돌리는 것은 지우거나 건너뛰게 하는 것이 아니다" in no_skip
+        assert "결함은 항상 사용자에게 보고한다" in constraints and "그 답에 달려 있지 않다" in constraints
+
+    # Given the main declarations, the context files and every skill: no sentence offers to set a failing test
+    # apart from the verification command, and none makes the mark (or the report) wait for a permission.
+    declarations = {path.relative_to(REPO_ROOT).as_posix(): path.read_text(encoding="utf-8")
+                    for path in [REPO_ROOT / "agent/main.md", *sorted((REPO_ROOT / "agent/context").glob("*.md")),
+                                 *sorted((REPO_ROOT / "skills").glob("*/SKILL.md"))]}
+    for path, text in declarations.items():
+        for banned in SET_APART + MARK_WAITS_FOR_PERMISSION:
+            assert banned not in text, (path, banned)
+    # The skill that tells a person sends the defect whatever the answer was; quarantine is not the place for it.
+    assert "답과 무관하게" in get_skill(REPO_ROOT, "report").body
+    assert "대상의 결함 때문에 실패하는 테스트는 격리하지 않는다" in get_skill(REPO_ROOT, "retire-or-quarantine").body
