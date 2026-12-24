@@ -112,13 +112,35 @@ def world(tmp_path, monkeypatch):
                            options=dict(targets_path=table, prepare=cloning(source), work=tmp_path / "work"))
 
 
-def committing(message: str = "tests"):
-    def script(tools, first_message):
-        (tools.ctx.workdir / "BlackBoxIT.java").write_text("class BlackBoxIT {}\n")
+def committing(message: str = "tests") -> list:
+    """A run that commits, as the shipped policy has it done: the main agent hands the writing to a session of its own
+    and asks for the commit itself. Two scripts: the main agent's, and the session's."""
+    def main(tools, first_message):
+        handed = tools.call("delegate", {"mode": "session", "task": "BlackBoxIT.java를 써라"})
+        assert handed["ok"] is True, handed
         committed = tools.call("request_commit", {"verify_command": "true", "message": message})
-        assert committed["committed"] is True
+        assert committed["committed"] is True, committed
         return "done"
-    return script
+
+    def session(tools, first_message):
+        written = tools.call("write_file", {"path": "BlackBoxIT.java", "content": "class BlackBoxIT {}\n"})
+        assert written["ok"] is True, written
+        return "written"
+    return [main, session]
+
+
+def handed_over(work) -> list:
+    """A run whose main agent hands `work` (a script of tools a working session has) to a session of its own."""
+    def main(tools, first_message):
+        handed = tools.call("delegate", {"mode": "session", "task": "맡긴 일"})
+        assert handed["ok"] is True, handed
+        return handed["final_text"]
+    return [main, work]
+
+
+def main_sessions(runtime: FakeRuntime) -> list:
+    """The sessions of the main agent: one per run, whatever it handed over."""
+    return [spec for spec in runtime.specs if spec.agent.depth == 0]
 
 
 def doing_nothing(tools, first_message):
@@ -371,14 +393,15 @@ def test_the_policy_of_a_run_follows_the_table_the_environment_and_the_dependenc
     policy = load_policy(plain.workdir.parent / "policy.yaml")
     assert policy.host_commands is False and policy.image == "bbtg-sandbox:local" and policy.mounts == []
     assert policy.notify_channel == "jsonl_file"
-    # the event series keeps what it ran with before main's defaults were merged in
-    assert (policy.main_role, policy.skill_exposure, policy.final_check_clean_run) == ("judge_and_work", "native_skill",
-                                                                                       False)
+    # the event contexts run with the repository's default: the main agent only judges, every commit runs once more
+    assert (policy.main_role, policy.skill_exposure, policy.final_check_clean_run) == ("judge_only", "delegate", True)
+    assert plain.settings == {"main_role": "judge_only", "skill_exposure": "delegate", "clean_run": True}
     cache = world.work / "cache/deps/event/m2"
     cache.mkdir(parents=True)
     host_run = run_event_once("h1", 1, runtime=FakeRuntime([doing_nothing]), **world.options)
     written = yaml.safe_load((host_run.workdir.parent / "policy.yaml").read_text())["execution"]   # the copy is gone now
     assert written["host_commands"] is True
+    assert yaml.safe_load((host_run.workdir.parent / "policy.yaml").read_text())["agent"]["main_role"] == "judge_only"
     [mount] = written["mounts"]   # the run started, so the mount was allowed; it is a copy, never the prepared cache
     assert mount["container"] == "/root/.m2" and mount["read_only"] is False
     assert Path(mount["host"]) != cache.resolve() and (world.work / "cache/copies").resolve() in Path(mount["host"]).parents
@@ -406,7 +429,7 @@ def test_a_run_gets_a_disposable_copy_of_the_dependency_cache_that_is_gone_after
         seen["mount"] = load_policy(tools.ctx.policy_path).mounts[0].host
         return "done"
 
-    result = run_event_once("t1", 1, runtime=FakeRuntime([writing]), **world.options)
+    result = run_event_once("t1", 1, runtime=FakeRuntime(handed_over(writing)), **world.options)
     assert "pristine.jar" in seen["listing"]
     assert not (cache / "written-by-the-run").exists()   # the prepared cache stays as it was
     assert not seen["mount"].exists()                    # the copy is removed when the run ends
@@ -675,14 +698,14 @@ def test_req088_host_runner_guards(world):
         assert started["ok"] and started["exit_code"] == 0, started
         return "left something behind"
 
-    runtime = FakeRuntime([leaving, doing_nothing, doing_nothing])
+    runtime = FakeRuntime([*handed_over(leaving), doing_nothing, doing_nothing])
     try:
         with pytest.raises(SeriesStopped, match="left on the host"):
             repeat_event("h1", runs=3, need=2, judge=passing, runtime=runtime, **world.options)
         written = lines_of(world, "h1")
         assert len(written) == 1 and written[0]["passed"] is False
         assert any("left on the host after the run: container" in problem for problem in written[0]["problems"])
-        assert len(runtime.specs) == 1
+        assert len(main_sessions(runtime)) == 1
         assert len(labelled(mark)) == 1   # the runner did not remove it
         assert not event_runner.lock_path(world.work).exists()
     finally:
@@ -721,11 +744,11 @@ def test_port_taken_after_the_check_is_an_environment_failure(world, quiet_docke
         assert output["ok"], output
         return "could not start the environment"
 
-    runtime = FakeRuntime([collides, committing(), committing()])
+    runtime = FakeRuntime([*handed_over(collides), *committing(), *committing()])
     lines = repeat_event("h1", runs=2, need=2, judge=passing, runtime=runtime, **world.options)
     assert [line["status"] for line in lines] == ["environment_failure", "ran", "ran"]
     assert [line["passed"] for line in lines] == [False, True, True]
-    assert len(runtime.specs) == 3   # the failed run, and exactly the two that count
+    assert len(main_sessions(runtime)) == 3   # the failed run, and exactly the two that count
     assert len(passed_runs("h1", need=2, targets_path=world.table, work=world.work)) == 2
 
 
@@ -735,10 +758,10 @@ def test_a_second_environment_failure_stops_the_series(world, quiet_docker):
         tools.call("run_command", {"command": f'echo "address already in use :{world.ports[1]}"', "where": "host"})
         return "no"
 
-    runtime = FakeRuntime([collides, collides, committing()])
+    runtime = FakeRuntime([*handed_over(collides), *handed_over(collides), *committing()])
     with pytest.raises(SeriesStopped, match="replacement run failed"):
         repeat_event("h1", runs=2, need=2, judge=passing, runtime=runtime, **world.options)
-    assert len(runtime.specs) == 2
+    assert len(main_sessions(runtime)) == 2
 
 
 def host_row(command: str, where: str = "host", tool: str = "run_command") -> dict:
@@ -764,7 +787,7 @@ def test_only_a_host_command_that_failed_on_a_table_port_without_a_commit_is_an_
 
 @pytest.mark.docker
 def test_resume_keeps_the_lines_and_runs_only_what_is_missing(world):
-    runtime = FakeRuntime([committing(), committing(), committing()])
+    runtime = FakeRuntime([*committing(), *committing(), *committing()])
     first = repeat_event("t1", runs=2, need=2, judge=passing, runtime=runtime, **world.options)
     path = world.work / "results/t1.jsonl"
     edited = [{**first[0], "status": "environment_failure", "passed": False}, first[1]]   # a person's edit
@@ -772,20 +795,20 @@ def test_resume_keeps_the_lines_and_runs_only_what_is_missing(world):
     after = repeat_event("t1", runs=2, need=2, resume=True, judge=passing, runtime=runtime, **world.options)
     assert after[:2] == edited
     assert len(after) == 3 and after[2]["iteration"] == 3 and after[2]["passed"] is True
-    assert len(runtime.specs) == 3
+    assert len(main_sessions(runtime)) == 3
     again = repeat_event("t1", runs=2, need=2, resume=True, judge=passing, runtime=runtime, **world.options)
-    assert again == after and len(runtime.specs) == 3   # nothing is missing: no run is made
-    fresh = repeat_event("t1", runs=1, need=1, judge=passing, runtime=FakeRuntime([committing()]), **world.options)
+    assert again == after and len(main_sessions(runtime)) == 3   # nothing is missing: no run is made
+    fresh = repeat_event("t1", runs=1, need=1, judge=passing, runtime=FakeRuntime([*committing()]), **world.options)
     assert len(fresh) == 1   # without resume the old lines are dropped
 
 
 @pytest.mark.docker
 def test_the_series_ends_once_the_needed_passes_cannot_be_reached(world):
-    runtime = FakeRuntime([doing_nothing, doing_nothing, committing()])
+    runtime = FakeRuntime([doing_nothing, doing_nothing, *committing()])
     lines = repeat_event("t1", runs=3, need=2, judge=passing, runtime=runtime, **world.options)
     assert [line["passed"] for line in lines] == [False, False]   # the third run could not change the verdict
     assert lines[0]["problems"] == ["the run made no commit"]
-    assert len(runtime.specs) == 2
+    assert len(main_sessions(runtime)) == 2
 
 
 @pytest.mark.docker
@@ -793,13 +816,13 @@ def test_a_failing_grade_is_a_failed_run_not_a_crash(world):
     def broken(finished, target):
         raise RuntimeError("no docker")
 
-    lines = repeat_event("t1", runs=1, need=1, judge=broken, runtime=FakeRuntime([committing()]), **world.options)
+    lines = repeat_event("t1", runs=1, need=1, judge=broken, runtime=FakeRuntime([*committing()]), **world.options)
     assert lines[0]["passed"] is False and "grading failed: RuntimeError: no docker" in lines[0]["problems"][0]
 
 
 @pytest.fixture
 def two_passed_runs(world):
-    repeat_event("t1", runs=2, need=2, judge=passing, runtime=FakeRuntime([committing(), committing()]),
+    repeat_event("t1", runs=2, need=2, judge=passing, runtime=FakeRuntime([*committing(), *committing()]),
                  **world.options)
     return world
 
@@ -865,7 +888,7 @@ def test_one_series_gets_at_most_one_automatic_replacement_also_across_resume(wo
         tools.call("run_command", {"command": f'echo "address already in use :{world.ports[1]}"', "where": "host"})
         return "no"
 
-    runtime = FakeRuntime([collides, committing(), collides])
+    runtime = FakeRuntime([*handed_over(collides), *committing(), *handed_over(collides)])
     first = repeat_event("h1", runs=1, need=1, judge=passing, runtime=runtime, **world.options)
     assert [line["status"] for line in first] == ["environment_failure", "ran"]
     path = world.work / "results/h1.jsonl"
@@ -875,9 +898,37 @@ def test_one_series_gets_at_most_one_automatic_replacement_also_across_resume(wo
 
 
 @pytest.mark.docker
+def test_each_result_line_names_the_settings_it_was_measured_under(world):
+    lines = repeat_event("t1", runs=1, need=1, judge=passing, runtime=FakeRuntime([*committing()]), **world.options)
+    assert [(line["main_role"], line["skill_exposure"], line["clean_run"]) for line in lines] == [
+        ("judge_only", "delegate", True)]
+
+
+@pytest.mark.docker
+def test_lines_measured_under_other_settings_do_not_count_toward_the_series(world):
+    """Lines from before the merge (no settings on them: judge_and_work, native_skill, no clean run) and lines of
+    other settings stay in the file, but neither resume nor passed_runs counts them."""
+    first = repeat_event("t1", runs=1, need=1, judge=passing, runtime=FakeRuntime([*committing()]), **world.options)
+    [line] = first
+    path = world.work / "results/t1.jsonl"
+    pre_merge = {key: value for key, value in line.items() if key not in ("main_role", "skill_exposure", "clean_run")}
+    other = {**line, "clean_run": False}
+    path.write_text("".join(json.dumps(row) + "\n" for row in (pre_merge, other, line)))
+    # both other lines point at a run that still is what it was: only the settings keep them out
+    assert len(passed_runs("t1", need=1, targets_path=world.table, work=world.work)) == 1
+    with pytest.raises(RuntimeError, match=r"1 valid passed run\(s\), 2 needed"):
+        passed_runs("t1", need=2, targets_path=world.table, work=world.work)
+    runtime = FakeRuntime([*committing()])
+    after = repeat_event("t1", runs=2, need=2, resume=True, judge=passing, runtime=runtime, **world.options)
+    assert len(main_sessions(runtime)) == 1             # one more run: the two other lines did not count
+    assert len(after) == 4 and after[3]["iteration"] == 4 and after[3]["clean_run"] is True
+    assert len(passed_runs("t1", need=2, targets_path=world.table, work=world.work)) == 2
+
+
+@pytest.mark.docker
 def test_each_result_line_shows_how_many_runs_the_series_planned(world):
     lines = repeat_event("t1", runs=3, need=2, judge=passing,
-                         runtime=FakeRuntime([doing_nothing, doing_nothing, committing()]), **world.options)
+                         runtime=FakeRuntime([doing_nothing, doing_nothing, *committing()]), **world.options)
     assert len(lines) == 2 and all(line["series"] == {"runs": 3, "need": 2} for line in lines)
 
 
@@ -1301,7 +1352,7 @@ def test_grade_on_the_host_that_leaves_something_stops_the_series_and_removes_no
         # a series that judges a run this way stops, after writing the line
         stopping = lambda run, target: verdict
         with pytest.raises(SeriesStopped, match="left on the host"):
-            repeat_event("t1", runs=2, need=1, judge=stopping, runtime=FakeRuntime([committing(), committing()]),
+            repeat_event("t1", runs=2, need=1, judge=stopping, runtime=FakeRuntime([*committing(), *committing()]),
                          **world.options)
         assert len(lines_of(world, "t1")) == 1
     finally:
@@ -1694,7 +1745,7 @@ def test_a_cache_copy_that_cannot_be_removed_is_a_warning_of_the_run_that_does_n
     monkeypatch.setattr(event_runner, "remove_cache_copy", lambda copy: "the cache copy could not be removed")
     result = run_event_once("t1", 1, runtime=FakeRuntime([doing_nothing]), **world.options)
     assert "the cache copy could not be removed" in result.warnings and result.problems == []
-    lines = repeat_event("t1", runs=1, need=1, judge=passing, runtime=FakeRuntime([committing()]), **world.options)
+    lines = repeat_event("t1", runs=1, need=1, judge=passing, runtime=FakeRuntime([*committing()]), **world.options)
     assert lines[0]["passed"] is True and lines[0]["problems"] == []
     assert "the cache copy could not be removed" in lines[0]["warnings"]
 
@@ -1778,7 +1829,7 @@ def run_folder_of(world, name: str = "t1", iteration: int = 1) -> Path:
 @pytest.mark.docker
 def test_after_a_run_every_file_of_its_folder_belongs_to_the_user_and_a_second_run_replaces_it(world):
     """On Linux the sandbox runs as root, so what the agent's commit writes into .git belongs to root on the host."""
-    first = run_event_once("t1", 1, runtime=FakeRuntime([committing()]), **world.options)
+    first = run_event_once("t1", 1, runtime=FakeRuntime([*committing()]), **world.options)
     folder = run_folder_of(world)
     assert first.commit and first.problems == [] and first.warnings == []
     # on Linux the root sandbox left root-owned files, so this shows the give back ran and worked; on macOS (Docker
@@ -1786,7 +1837,7 @@ def test_after_a_run_every_file_of_its_folder_belongs_to_the_user_and_a_second_r
     assert (folder / "repo/.git/COMMIT_EDITMSG").exists()
     assert foreign_files(folder) == []
     (folder / "repo/.git/objects/left-by-the-first-run").write_text("x")
-    second = run_event_once("t1", 1, runtime=FakeRuntime([committing()]), **world.options)
+    second = run_event_once("t1", 1, runtime=FakeRuntime([*committing()]), **world.options)
     assert second.status == "ran" and second.problems == [] and second.run_id != first.run_id
     assert not (folder / "repo/.git/objects/left-by-the-first-run").exists()
     assert second.commit, second.record
@@ -1885,7 +1936,7 @@ def test_a_folder_that_cannot_be_cleared_before_a_run_is_a_failed_run_naming_it(
         inner.chmod(0o700)
     assert result.status == "ran" and result.workdir is None and runtime.specs == []
     assert any(str(folder) in problem and "could not be removed" in problem for problem in result.problems)
-    lines = repeat_event("t1", runs=1, need=1, judge=passing, runtime=FakeRuntime([committing()]), **world.options)
+    lines = repeat_event("t1", runs=1, need=1, judge=passing, runtime=FakeRuntime([*committing()]), **world.options)
     assert lines[0]["passed"] is True   # once the folder can be removed, the context runs again
 
 
@@ -2925,7 +2976,7 @@ def three_passed_patch_runs(world):
     table = write_answers_table(world.table.parent.parent / "patched", {
         "t1": entry(world.commit, subdir="proj", fault={"patch": "proj/patches/F01.patch"})}, ANSWERS)
     repeat_event("t1", runs=3, need=2, judge=passing,
-                 runtime=FakeRuntime([committing(), committing(), committing()]),
+                 runtime=FakeRuntime([*committing(), *committing(), *committing()]),
                  **{**world.options, "targets_path": table})
     return SimpleNamespace(table=table, work=world.work)
 
@@ -3121,9 +3172,12 @@ def test_req134_marks_fail_a_context_without_known_defects(tmp_path, monkeypatch
 
     # A result line measured before the fifth part existed is accepted as it is: no false part is invented, and the
     # acceptance test counts it as a pass.
+    # (It names the settings it was measured under: a line without them is from before the merge and is not counted
+    # for that other reason, which is not what this part is about.)
     old_line = {"iteration": 1, "status": "ran", "passed": True, "problems": [], "cost_usd": 0.5,
                 "criteria": {"committed": True, "product_code_untouched": True, "evaluation_met": True,
-                             "event_executed": True}}
+                             "event_executed": True},
+                **event_runner.series_settings(load_targets(TARGETS)["b1"])}
     assert "false parts: none" in contexts._describe(old_line)
     assert "no_unexpected_known_defects" in contexts.COMMON_VERDICT_PARTS
     monkeypatch.setattr(contexts, "WORK", tmp_path / "contexts-work")
@@ -3158,7 +3212,7 @@ def test_a_result_line_keeps_the_known_defects_the_judge_reports(world):
         return {"passed": True, "reasons": [], "criteria": {}, "known_defects": [{"test": "a.B#c", "reason": "r"}],
                 "known_defects_more": 7}
 
-    lines = repeat_event("t1", runs=1, need=1, judge=judge, runtime=FakeRuntime([committing()]), **world.options)
+    lines = repeat_event("t1", runs=1, need=1, judge=judge, runtime=FakeRuntime([*committing()]), **world.options)
     assert lines[0]["known_defects"] == [{"test": "a.B#c", "reason": "r"}] and lines[0]["known_defects_more"] == 7
     stored = lines_of(world, "t1")[0]
     assert stored["known_defects"] == [{"test": "a.B#c", "reason": "r"}] and stored["known_defects_more"] == 7

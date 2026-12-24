@@ -28,8 +28,8 @@ from pathlib import Path
 import pytest
 
 from tests.judgement.event_runner import (NOT_GRADED, STATUS_ENVIRONMENT_FAILURE, SeriesStopped, _read_lines,
-                                          _run_rows, baseline_head, grade, grade_fault_series, repeat_event,
-                                          results_path)
+                                          _run_rows, baseline_head, grade, grade_fault_series, line_settings,
+                                          repeat_event, results_path, series_settings)
 from tests.judgement.event_targets import FIXTURES, load_targets
 from tests.judgement.runner import WORK
 
@@ -90,13 +90,16 @@ def _describe(line: dict) -> str:
     return f"{head}{body}; cost ${line['cost_usd']}"
 
 
-def _counted(lines: list[dict]) -> list[dict]:
-    return [line for line in lines if line["status"] != STATUS_ENVIRONMENT_FAILURE]
+def _counted(lines: list[dict], context: str) -> list[dict]:
+    """The lines that count toward the context's series: not environment failures, and measured under the settings
+    the context gets now (lines of other settings, or of before the merge, stay in the file uncounted)."""
+    settings = series_settings(load_targets()[context])
+    return [line for line in lines if line["status"] != STATUS_ENVIRONMENT_FAILURE and line_settings(line) == settings]
 
 
 def _refuse_stored_runs_that_disagree(context: str, runs: int) -> None:
     """A resumed series must fit the settings and the current baseline, or the test could pass below its criterion."""
-    counted = _counted(_read_lines(results_path(Path(WORK), context)))
+    counted = _counted(_read_lines(results_path(Path(WORK), context)), context)
     if len(counted) > runs:
         pytest.fail(f"{context}: the results file holds {len(counted)} runs, more than BBTG_EVENT_REPEAT={runs}; run "
                     f"the test with BBTG_EVENT_REPEAT={len(counted)} or BBTG_EVENT_FRESH=1")
@@ -117,7 +120,7 @@ def _run_context(context: str) -> None:
     if resume:
         _refuse_stored_runs_that_disagree(context, runs)
     lines = repeat_event(context, runs=runs, need=need, resume=resume, judge=judge_common_verdict)
-    counted = _counted(lines)
+    counted = _counted(lines, context)
     passed = sum(1 for line in counted if line["passed"])
     stopped = "; series stopped early" if len(counted) < runs else ""
     assert passed >= need, (f"{context}: passed {passed} of {len(counted)} counted run(s), {need} needed "

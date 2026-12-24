@@ -80,6 +80,7 @@ from evaluator.procgroup import GRACE_S
 from evaluator.selection import SelectionError, _by_base
 from harness.context import RunContext
 from harness.entry import run
+from harness.policy import Policy, load_policy
 from harness.records import RecordStore
 from tests.judgement import observe
 from tests.judgement.event_targets import (COMMIT_PATTERN, FIXTURES, TARGETS, Answers, Target, TargetError,
@@ -108,6 +109,10 @@ MAX_RESULT_BYTES = 16 * 1024 * 1024
 RESULT_KEYS = ("iteration", "status", "passed", "problems", "workdir", "base", "commit", "cost_usd", "run_id")
 DOCKER_KINDS = ("containers", "networks", "volumes")
 CONTAINER_M2 = "/root/.m2"
+SETTINGS_KEYS = ("main_role", "skill_exposure", "clean_run")
+"""What a result line says it was measured under. Lines measured under other settings are not part of a series."""
+PRE_MERGE_SETTINGS = {"main_role": "judge_and_work", "skill_exposure": "native_skill", "clean_run": False}
+"""What the event contexts ran with before main's defaults were merged in. Lines of that time name no settings."""
 
 
 class SeriesStopped(RuntimeError):
@@ -142,6 +147,8 @@ class EventRun:
     state_dir: Path | None = None
     warnings: list[str] = field(default_factory=list)
     """Cleanup that did not work (give back, removal, the lock file). Shown on the result line; never fails a run."""
+    settings: dict = field(default_factory=dict)
+    """main_role, skill_exposure and clean_run of the policy the run was given (SETTINGS_KEYS); empty before it was."""
 
 
 Prepare = Callable[[Target, Path], None]
@@ -682,10 +689,27 @@ def _policy_for(target: Target, folder: Path, cache_copy: Path | None) -> Path:
         execution["image"] = os.environ["BBTG_SANDBOX_IMAGE"]
     if cache_copy is not None:
         execution["mounts"] = [{"host": str(cache_copy.resolve()), "container": CONTAINER_M2, "read_only": False}]
-    # What the event contexts ran with before main's defaults (the main agent only judges, a clean run of every
-    # commit) were merged in: pinned, so that this series stays comparable until it is moved over on purpose.
-    agent = {"main_role": "judge_and_work", "skill_exposure": "native_skill"}
-    return _policy_file(folder, {"execution": execution, "agent": agent, "final_check": {"clean_run": False}})
+    # The rest is the repository's default (the main agent only judges, a clean run of every commit). Each result
+    # line names those settings, so that a series is not made of runs measured under different ones.
+    return _policy_file(folder, {"execution": execution})
+
+
+def settings_of(policy: Policy) -> dict:
+    return {"main_role": policy.main_role, "skill_exposure": policy.skill_exposure,
+            "clean_run": policy.final_check_clean_run}
+
+
+def series_settings(target: Target) -> dict:
+    """The settings a run of the context gets now: what its lines must name to count toward its series."""
+    with tempfile.TemporaryDirectory(prefix="bbtg-settings-") as folder:
+        return settings_of(load_policy(_policy_for(target, Path(folder), None)))
+
+
+def line_settings(line: dict) -> dict:
+    """What a result line was measured under; a line that names none is from before the merge."""
+    if not any(key in line for key in SETTINGS_KEYS):
+        return dict(PRE_MERGE_SETTINGS)
+    return {key: line.get(key) for key in SETTINGS_KEYS}
 
 
 def run_event_once(name: str, iteration: int, *, targets_path: Path = TARGETS, runtime=None,
@@ -743,8 +767,10 @@ def _run_body(target: Target, iteration: int, fixtures: Path, runtime, prepare: 
         runtime_name = "fake"
     cache_copy = copy_dependency_cache(work, target.name)   # the run's own; gone when the run ends
     try:
+        policy_path = _policy_for(target, folder, cache_copy)
+        settings = settings_of(load_policy(policy_path))
         ctx = RunContext(
-            run_id=run_id, workdir=workdir, project_root=REPO_ROOT, policy_path=_policy_for(target, folder, cache_copy),
+            run_id=run_id, workdir=workdir, project_root=REPO_ROOT, policy_path=policy_path,
             runtime_name=runtime_name, request=target.request, state_dir=folder / "state",
             trigger={"kind": "manual", "base": None, "head": base, "pr": None, "repo": None},
         )
@@ -762,7 +788,7 @@ def _run_body(target: Target, iteration: int, fixtures: Path, runtime, prepare: 
     commits = [row for row in rows if row.get("kind") == "commit"]
     result = EventRun(STATUS_RAN, [], workdir, base, record, commit=commits[-1]["commit"] if commits else None,
                       run_id=run_id, cost_usd=float((record.get("usage") or {}).get("cost_usd") or 0.0),
-                      state_dir=ctx.state_dir, warnings=warnings)
+                      state_dir=ctx.state_dir, warnings=warnings, settings=settings)
     return result, rows
 
 
@@ -818,8 +844,9 @@ def repeat_event(name: str, runs: int = 3, need: int = 2, resume: bool = False, 
 
     Without `resume` the old result file is dropped (results from before a change do not count). With it
     the lines stay as they are and only the missing runs are made; a line a person changed to
-    `environment_failure` is one of the missing. The series ends early once `need` passes can no longer
-    be reached, so a line count below `runs` is shown by each line's `series` entry. A leftover on the host
+    `environment_failure` is one of the missing, and so is a line measured under other settings than the
+    context gets now (`main_role`, `skill_exposure`, `clean_run`; a line without them is from before the merge).
+    The series ends early once `need` passes can no longer be reached, so a line count below `runs` is shown by each line's `series` entry. A leftover on the host
     (after a run or after grading on the host), a context that cannot start, or a second environment failure
     (counting those already in the file) raises SeriesStopped after the result is written; nothing is removed.
     """
@@ -832,8 +859,10 @@ def repeat_event(name: str, runs: int = 3, need: int = 2, resume: bool = False, 
     if not resume:
         path.unlink(missing_ok=True)
     lines = _read_lines(path)
-    counted = [line for line in lines if line["status"] != STATUS_ENVIRONMENT_FAILURE]
-    replacements = len(lines) - len(counted)
+    settings = series_settings(target)
+    ours = [line for line in lines if line_settings(line) == settings]   # lines of other settings stay, uncounted
+    counted = [line for line in ours if line["status"] != STATUS_ENVIRONMENT_FAILURE]
+    replacements = len(ours) - len(counted)
     while len(counted) < runs and sum(1 for line in counted if line["passed"]) + (runs - len(counted)) >= need:
         result = run_event_once(name, len(lines) + 1, **kwargs)
         if result.status == STATUS_NOT_STARTED:
@@ -842,7 +871,8 @@ def repeat_event(name: str, runs: int = 3, need: int = 2, resume: bool = False, 
         line = {"context": name, "iteration": len(lines) + 1, "status": result.status, "passed": passed,
                 "problems": problems, "workdir": str(result.workdir) if result.workdir else None, "base": result.base,
                 "commit": result.commit, "cost_usd": result.cost_usd, "run_id": result.run_id,
-                "criteria": criteria, "series": {"runs": runs, "need": need}, "warnings": result.warnings}
+                "criteria": criteria, "series": {"runs": runs, "need": need}, "warnings": result.warnings,
+                **(result.settings or settings)}
         line.update(known_defects)
         _append_line(path, line)
         lines.append(line)
@@ -861,12 +891,16 @@ def repeat_event(name: str, runs: int = 3, need: int = 2, resume: bool = False, 
 
 def passed_runs(name: str, need: int = 2, *, targets_path: Path = TARGETS, work: Path = WORK) -> list[EventRun]:
     """The passed runs of the context that are still what they were: the working folder exists, it started
-    from the baseline of the table's current entry, and the run's commit is still its HEAD."""
+    from the baseline of the table's current entry, the run's commit is still its HEAD, and the line was measured
+    under the settings the context gets now."""
     target = _find_target(name, targets_path)
     expected = baseline_head(target, work, Path(targets_path).parent)
+    settings = series_settings(target)
     valid = []
     for line in _read_lines(results_path(work, name)):
         if not line["passed"] or line["status"] != STATUS_RAN or not line["workdir"]:
+            continue
+        if line_settings(line) != settings:   # measured under other settings: not part of this series
             continue
         workdir = Path(line["workdir"])
         if not workdir.is_dir() or expected is None or line["base"] != expected or not line["commit"]:

@@ -19,6 +19,8 @@ REQUIREMENTS = (Path(__file__).resolve().parents[2] / "docs" / "superpowers" / "
                 / "2026-12-22-batch-blackbox-requirements.md")
 MATRIX_ROW = re.compile(r"^\| (REQ-\d+) \|[^|]*\| (tests/judgement/test_event_contexts\.py::\w+) \|", re.MULTILINE)
 PARTS = ("committed", "product_code_untouched", "evaluation_met", "event_executed", "no_unexpected_known_defects")
+NOW = event_runner.series_settings(load_targets(TARGETS)["b1"])
+"""What a result line of the runner names now (main_role, skill_exposure, clean_run); the fake lines below carry it."""
 
 
 def matrix_tests() -> dict[str, str]:
@@ -97,7 +99,7 @@ def test_refused_grade_is_shown_without_false_parts(monkeypatch):
     monkeypatch.setattr(module, "grade", lambda run, target: refused)
     verdict = module.judge_common_verdict(object(), object())
     line = {"iteration": 1, "status": "ran", "passed": False, "problems": verdict["reasons"],
-            "criteria": verdict["criteria"], "cost_usd": 0.5}
+            "criteria": verdict["criteria"], "cost_usd": 0.5, **NOW}
     shown = module._describe(line)
     assert "not evaluated (refused): the run's record store is missing" in shown
     assert "false" not in shown
@@ -125,7 +127,7 @@ def seen_arguments(monkeypatch, tmp_path):
     def fake_repeat_event(name, **arguments):
         seen.update(arguments, name=name)
         return [{"iteration": index, "status": "ran", "passed": True, "problems": [], "criteria": {},
-                 "cost_usd": 0.0} for index in range(1, arguments["runs"] + 1)]
+                 "cost_usd": 0.0, **NOW} for index in range(1, arguments["runs"] + 1)]
 
     monkeypatch.setattr(module, "repeat_event", fake_repeat_event)
     monkeypatch.setattr(module, "WORK", tmp_path)
@@ -167,7 +169,7 @@ def stored(tmp_path, context, *statuses, base="base-1"):
     folder = tmp_path / "results"
     folder.mkdir(exist_ok=True)
     lines = [{"context": context, "iteration": index, "status": status, "passed": status == "ran", "problems": [],
-              "workdir": None, "base": base, "commit": None, "cost_usd": 0.0, "run_id": f"r{index}"}
+              "workdir": None, "base": base, "commit": None, "cost_usd": 0.0, "run_id": f"r{index}", **NOW}
              for index, status in enumerate(statuses, start=1)]
     (folder / f"{context}.jsonl").write_text("".join(module.json.dumps(line) + "\n" for line in lines), "utf-8")
 
@@ -249,9 +251,9 @@ def test_each_context_test_runs_its_own_context(seen_arguments, function, contex
 
 
 def test_too_few_passed_runs_fail_with_one_line_per_run(monkeypatch):
-    lines = [{"iteration": 1, "status": "ran", "passed": True, "problems": [], "criteria": {}, "cost_usd": 0.5},
+    lines = [{"iteration": 1, "status": "ran", "passed": True, "problems": [], "criteria": {}, "cost_usd": 0.5, **NOW},
              {"iteration": 2, "status": "ran", "passed": False, "problems": ["evaluation_met: false"],
-              "criteria": graded(evaluation_met=False)["criteria"], "cost_usd": 1.25}]
+              "criteria": graded(evaluation_met=False)["criteria"], "cost_usd": 1.25, **NOW}]
     monkeypatch.setattr(module, "repeat_event", lambda name, **arguments: lines)
     with pytest.raises(AssertionError) as failure:
         module.test_req079_api_triggered_batch()
@@ -263,9 +265,9 @@ def test_too_few_passed_runs_fail_with_one_line_per_run(monkeypatch):
 
 def test_environment_failure_lines_are_neither_numerator_nor_denominator(monkeypatch, tmp_path):
     lines = [{"iteration": 1, "status": "environment_failure", "passed": False, "problems": ["port"], "criteria": None,
-              "cost_usd": 0.0},
-             {"iteration": 2, "status": "ran", "passed": True, "problems": [], "criteria": {}, "cost_usd": 0.0},
-             {"iteration": 3, "status": "ran", "passed": False, "problems": ["x"], "criteria": {}, "cost_usd": 0.0}]
+              "cost_usd": 0.0, **NOW},
+             {"iteration": 2, "status": "ran", "passed": True, "problems": [], "criteria": {}, "cost_usd": 0.0, **NOW},
+             {"iteration": 3, "status": "ran", "passed": False, "problems": ["x"], "criteria": {}, "cost_usd": 0.0, **NOW}]
     monkeypatch.setattr(module, "repeat_event", lambda name, **arguments: lines)
     monkeypatch.setattr(module, "WORK", tmp_path)
     monkeypatch.setenv("BBTG_EVENT_REPEAT", "2")
@@ -277,7 +279,7 @@ def test_environment_failure_lines_are_neither_numerator_nor_denominator(monkeyp
 
 def test_a_refused_run_is_shown_as_not_evaluated(monkeypatch, tmp_path):
     lines = [{"iteration": 1, "status": "ran", "passed": False, "problems": ["the record store is missing"],
-              "criteria": {"refused": True}, "cost_usd": 0.5}]
+              "criteria": {"refused": True}, "cost_usd": 0.5, **NOW}]
     monkeypatch.setattr(module, "repeat_event", lambda name, **arguments: lines)
     monkeypatch.setattr(module, "WORK", tmp_path)
     monkeypatch.setenv("BBTG_EVENT_REPEAT", "1")
@@ -487,3 +489,24 @@ def test_req085_test_writes_the_counts_and_reports_contexts_without_results(monk
     assert written["b1"] == {"committed": 1, "evaluated": 1}
     assert written["b2"] == {"committed": 0, "evaluated": 0}
     assert sorted(written) == ["b1", "b2", "b3", "b4", "b5"]
+
+
+def test_lines_measured_under_other_settings_are_neither_stored_runs_nor_passes(seen_arguments, monkeypatch, tmp_path):
+    """Lines from before the merge (they name no settings) or of other settings stay in the file and do not count."""
+    stored(tmp_path, "b1", "ran", "ran", "ran")
+    path = tmp_path / "results/b1.jsonl"
+    lines = [module.json.loads(text) for text in path.read_text("utf-8").splitlines()]
+    pre_merge = [{key: value for key, value in line.items() if key not in NOW} for line in lines]
+    path.write_text("".join(module.json.dumps(line) + "\n" for line in pre_merge), "utf-8")
+    monkeypatch.setenv("BBTG_EVENT_REPEAT", "1")
+    module.test_req079_api_triggered_batch()   # three stored runs, none of them counted: the series goes on
+    assert seen_arguments["resume"] is True
+    old_pass = {"iteration": 1, "status": "ran", "passed": True, "problems": [], "criteria": {}, "cost_usd": 0.0}
+    other = {**old_pass, "iteration": 2, **NOW, "clean_run": not NOW["clean_run"]}
+    current = {**old_pass, "iteration": 3, **NOW}
+    monkeypatch.setattr(module, "repeat_event", lambda name, **arguments: [old_pass, other, current])
+    monkeypatch.setenv("BBTG_EVENT_REPEAT", "2")
+    path.unlink()
+    with pytest.raises(AssertionError) as failure:
+        module.test_req079_api_triggered_batch()
+    assert "passed 1 of 1 counted run(s), 2 needed" in str(failure.value)
