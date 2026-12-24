@@ -254,3 +254,53 @@ def test_req092_named_tools_declared(make_ctx, fake_runtime, project_root):
     _, message = _real_run(make_ctx, fake_runtime, project_root / "policy/policy.yaml")
     demoted = "\n".join("#" + line if line.startswith("## ") else line for line in body.strip().splitlines())
     assert "## 선언: write-event-tests" in message and demoted in message
+
+
+def test_req130_known_defect_rule_reaches_the_agent(make_ctx, fake_runtime, project_root):
+    from harness.modules import get_module
+    from tests.harness.conftest import REPO_ROOT
+
+    # Given the assembled first message, the event definition says a test failing for a defect of the target
+    # is marked and kept, and names the tag.
+    prompt, _ = _real_run(make_ctx, fake_runtime, project_root / "policy/policy.yaml")
+    definition = prompt.split("# 다루는 테스트의 정의", 1)[1]
+    event_definition = definition.split("## 이벤트 기반 동작 테스트", 1)[1].split("\n## ", 1)[0]
+    assert "대상의 결함 때문에 실패하는 테스트는 표시하고 그대로 둔다" in event_definition
+    assert "known-defect" in event_definition
+
+    # Given the body of the module that writes event tests: the tag and the reason comment, run together, an
+    # unmarked failure fails the command, the failure stays a failure in the report and is an assertion failure,
+    # the failure is not worked around, each defect is reported, and the mark is not for the test's own faults.
+    writing = get_module(REPO_ROOT, "write-event-tests").body
+    for text in ('`@Tag("known-defect")`', "`// bbtg-eval:known-defect <계약의 어느 내용과 어긋나는지>`",
+                 "표시한 테스트도 함께 돌린다",
+                 "표시한 테스트의 실패만으로는 그 명령이 실패하지 않는다(종료 코드 0)",
+                 "표시하지 않은 테스트가 실패하면 그 명령은 실패한다",
+                 "표시한 테스트의 실패는 결과 보고서에 실패로 남는다", "통과나 건너뜀으로 바꾸지 않는다",
+                 "단언의 실패로 끝나야 한다",
+                 "다시 시도하게 하거나, 호출을 하나씩만 보내게 해서 그 실패를 피해 가지 않는다",
+                 "결함마다 무엇이 어긋나는지를 남긴다", "테스트 자신의 잘못이나 불안정함에는 이 표시를 쓰지 않는다",
+                 "추상 클래스와 인터페이스"):
+        assert text in writing, text
+    assert "testFailureIgnore" not in writing and "ignoreFailures" not in writing   # no build-tool recipe
+
+    # Given the body of the evaluation module: marked failures are reported apart and are not unmet; a mark without
+    # a reason and a passing or skipped mark are unmet; marks in files not handed over are not recognised.
+    evaluation = get_module(REPO_ROOT, "evaluate-tests").body
+    for text in ("`known_defects`에 따로 보고된다", "그것만으로는 미충족이 아니다",
+                 "이유 없는 표시", "예외 주석으로 없앨 수 없다", "통과하면", "미충족이고, 표시를 떼야 한다고 보고된다",
+                 "건너뛴 표시한 테스트도 미충족이다", "표시하지 않은 테스트가 하나도 실행되지 않은 실행도 미충족이다",
+                 "평가 대상으로 넘기지 않은 파일의 표시는 알아보지 않는다"):
+        assert text in evaluation, text
+
+    # Given the main declaration: next to keeping the expectation when the target is wrong, an event-driven test is
+    # marked and keeps running, and keeping a marked test is neither deleting nor skipping it.
+    main = prompt.split("# 다루는 테스트의 정의", 1)[0]
+    constraints = _section(main, "## 제약")
+    keep = "기대가 맞고 대상이 틀렸으면 기대를 그대로 두고 보고한다."
+    sentence = next(line for line in constraints.splitlines() if keep in line)
+    after = sentence.split(keep, 1)[1]
+    assert "이벤트 기반 동작 테스트에서는" in after and '`@Tag("known-defect")`' in after and "함께 돌린다" in after
+    assert "지우거나 건너뛰게 하거나 격리하는 것이 아니다" in after
+    no_skip = next(line for line in constraints.splitlines() if "실패한 테스트를 지우거나 건너뛰게 해서" in line)
+    assert "표시해 함께 돌리는 것은 지우거나 건너뛰게 하는 것이 아니다" in no_skip
