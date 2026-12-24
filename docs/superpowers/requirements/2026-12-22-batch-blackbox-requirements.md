@@ -735,13 +735,13 @@
 | REQ-094 | 규칙 목록 명령 | tests/evaluator/test_rules_config.py::test_req094_rules_command | integration | 🟢 green |
 | REQ-095 | 시험 대상 표 | tests/harness/test_event_runner.py::test_req095_targets_come_from_the_table, ::test_req095_baseline_holds_only_the_project_folder, ::test_req095_patch_fault_needs_answers | integration | 🟢 green |
 | REQ-096 | 기준 커밋으로 파일 고르기 | tests/evaluator/test_output.py::test_req096_base_selects_changed_files | integration | 🟢 green |
-| REQ-130 | 알려진 결함의 표시가 선언으로 전달된다 | tests/harness/test_entry.py::test_req130_known_defect_rule_reaches_the_agent | integration | 🔴 planned |
-| REQ-131 | 표시한 테스트의 실패는 따로 보고 | tests/evaluator/test_known_defect.py::test_req131_marked_failures_are_reported_apart, tests/evaluator/test_in_sandbox.py::test_req131_real_maven_project_with_a_marked_test | integration | 🔴 planned |
-| REQ-132 | 이유 없는 표시와 통과하는 표시 | tests/evaluator/test_known_defect.py::test_req132_mark_needs_a_reason_and_a_failing_test | integration | 🔴 planned |
-| REQ-133 | 결함 주입과 결함 채점은 표시한 테스트를 세지 않는다 | tests/evaluator/test_known_defect.py::test_req133_fault_run_ignores_marked_tests, tests/harness/test_event_runner.py::test_req133_fault_grade_ignores_marked_tests | integration | 🔴 planned |
-| REQ-134 | 결함 없는 대상의 표시는 불합격 | tests/harness/test_event_runner.py::test_req134_marks_fail_a_context_without_known_defects | integration | 🔴 planned |
+| REQ-130 | 알려진 결함의 표시가 선언으로 전달된다 | tests/harness/test_entry.py::test_req130_known_defect_rule_reaches_the_agent | integration | 🟢 green |
+| REQ-131 | 표시한 테스트의 실패는 따로 보고 | tests/evaluator/test_known_defect.py::test_req131_marked_failures_are_reported_apart, tests/evaluator/test_in_sandbox.py::test_req131_real_maven_project_with_a_marked_test | integration | 🟢 green |
+| REQ-132 | 이유 없는 표시와 통과하는 표시 | tests/evaluator/test_known_defect.py::test_req132_mark_needs_a_reason_and_a_failing_test | integration | 🟢 green |
+| REQ-133 | 결함 주입과 결함 채점은 표시한 테스트를 세지 않는다 | tests/evaluator/test_known_defect.py::test_req133_fault_run_ignores_marked_tests, tests/harness/test_event_runner.py::test_req133_fault_grade_ignores_marked_tests | integration | 🟢 green |
+| REQ-134 | 결함 없는 대상의 표시는 불합격 | tests/harness/test_event_runner.py::test_req134_marks_fail_a_context_without_known_defects | integration | 🟢 green |
 
-Coverage: 40/53 green (75%) — target 100% (대상: Must 52 + 미연기 Should 1) — 측정만: 1 (REQ-085)
+Coverage: 45/53 green (85%) — target 100% (대상: Must 52 + 미연기 Should 1) — 측정만: 1 (REQ-085)
 
 ## 설계 문서와의 대응
 

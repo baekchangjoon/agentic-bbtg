@@ -5,6 +5,8 @@
 # subdir: 출발점 사본의 뿌리가 되는 저장소 안의 폴더. classes와 patches는 그 폴더를 뿌리로 본 경로다.
 # patches: 출발점 사본에 더하는 패치(fixtures/patches/ 아래 파일 이름). 없으면 빈 목록과 같다.
 # fault: 결함. 정답지 저장소(answers)의 패치 경로이고, 채점하는 쪽만 적용한다. 에이전트에게 주지 않는다.
+# known_defects: 대상에 원래 있는 결함이 알려져 있는지. none(기본값)이면 평가 결과에 표시한 테스트가 있을 때 불합격이고,
+#   allowed면 표시한 테스트의 수와 이름을 결과 줄에 남긴다(REQ-134).
 answers:
   repo: baekchangjoon/batch-samples-answers
   commit: 670fc5698346b917bf58d39e663bc1b73d0c8412
@@ -117,3 +119,5 @@ contexts:
     fault: {patch: "spring-batch-samples/patches/S01.patch"}
     classes: ["target/classes"]
     confirmed_by_user: true
+    # 대상에 원래 있는 결함이 하나 있다(설계 4.6).
+    known_defects: allowed

@@ -790,19 +790,20 @@ def _append_line(path: Path, line: dict) -> None:
         handle.write(json.dumps(line, ensure_ascii=False) + "\n")
 
 
-def _judged(result: EventRun, target: Target, judge: Judge) -> tuple[bool, list[str], dict | None, bool]:
+def _judged(result: EventRun, target: Target, judge: Judge) -> tuple[bool, list[str], dict | None, bool, list | None]:
     """Whether the run counts as passed (it ran cleanly, committed, and the common verdict holds), why not,
-    the criteria, and whether the grade says the series must stop."""
+    the criteria, whether the grade says the series must stop, and the marked tests the grade names (None when it
+    names none)."""
     if result.status != STATUS_RAN or result.problems:
-        return False, list(result.problems), None, False
+        return False, list(result.problems), None, False, None
     if result.commit is None:
-        return False, ["the run made no commit"], None, False
+        return False, ["the run made no commit"], None, False, None
     try:
         verdict = judge(result, target)
     except Exception as failure:   # a grade that cannot run is a failed grade, not a crash of the series
-        return False, [f"grading failed: {type(failure).__name__}: {failure}"], None, False
+        return False, [f"grading failed: {type(failure).__name__}: {failure}"], None, False, None
     return (bool(verdict.get("passed")), list(verdict.get("reasons", [])), verdict.get("criteria"),
-            bool(verdict.get("stop_series")))
+            bool(verdict.get("stop_series")), verdict.get("known_defects"))
 
 
 def repeat_event(name: str, runs: int = 3, need: int = 2, resume: bool = False, judge: Judge | None = None,
@@ -831,11 +832,13 @@ def repeat_event(name: str, runs: int = 3, need: int = 2, resume: bool = False, 
         result = run_event_once(name, len(lines) + 1, **kwargs)
         if result.status == STATUS_NOT_STARTED:
             raise SeriesStopped(f"{name}: not started: {'; '.join(result.problems)}")
-        passed, problems, criteria, stop = _judged(result, target, judge)
+        passed, problems, criteria, stop, known_defects = _judged(result, target, judge)
         line = {"context": name, "iteration": len(lines) + 1, "status": result.status, "passed": passed,
                 "problems": problems, "workdir": str(result.workdir) if result.workdir else None, "base": result.base,
                 "commit": result.commit, "cost_usd": result.cost_usd, "run_id": result.run_id,
                 "criteria": criteria, "series": {"runs": runs, "need": need}, "warnings": result.warnings}
+        if known_defects is not None:
+            line["known_defects"] = known_defects
         _append_line(path, line)
         lines.append(line)
         if result.leftovers:
@@ -910,7 +913,7 @@ def _refused(reason: str, warnings=(), **extra) -> dict:
     return {"passed": False, "refused": reason, "reasons": [reason, *warnings], "json_path": None, "exit_code": None,
             "evaluation": None, "warnings": list(warnings),
             "criteria": {"committed": False, "product_code_untouched": False, "evaluation_met": False,
-                         "event_executed": False}, **extra}
+                         "event_executed": False, "no_unexpected_known_defects": False}, **extra}
 
 
 def _step(name: str, call: Callable[[], T]) -> T:
@@ -1166,9 +1169,11 @@ def grade(run: EventRun, target: Target, fault: bool = False, *, work: Path = WO
 
     1. the run made a commit; 2. no file under any src/main changed between the baseline and the commit;
     3. the evaluation is met (with an environment fault: the fault run executed and a test failed); 4. a test tagged
-    with the context's event tag was executed. What is evaluated is a fresh checkout of the committed result (no
-    uncommitted or untracked file, no build output of the agent), with the command the run's last commit
-    recorded in the harness's record store. What the agent wrote about its own evaluation is not used.
+    with the context's event tag was executed; 5. (without a fault) when the table says the target has no known
+    defects, the evaluation holds no marked test (`known_defects`; a missing field counts as none). The result
+    names the marked tests and their reasons under `known_defects`. What is evaluated is a fresh checkout of the
+    committed result (no uncommitted or untracked file, no build output of the agent), with the command the run's
+    last commit recorded in the harness's record store. What the agent wrote about its own evaluation is not used.
     Returns the verdict, the evaluation's document under `evaluation` and the path where the runner saved it.
     A run that cannot be graded gets a failed verdict with the reason, never an exception (an interrupt
     still propagates, after cleanup); a grade on the host that leaves something behind carries
@@ -1318,10 +1323,29 @@ def _evaluate_checkout(run: EventRun, target: Target, fault: bool, work: Path, h
     criteria = {"committed": head != run.base,
                 "product_code_untouched": not any(_touches_product_code(path) for path in changed),
                 "evaluation_met": met, "event_executed": executed}
+    marked = _marked_tests(evaluation)
+    if not fault:
+        criteria["no_unexpected_known_defects"] = target.known_defects == "allowed" or marked == []
     reasons = [f"{name}: false" for name, value in criteria.items() if not value]
-    return {"passed": all(criteria.values()), "reasons": [*reasons, *container_warnings], "criteria": criteria,
-            "json_path": str(saved), "exit_code": code, "evaluation": evaluation,
-            "warnings": container_warnings}
+    if criteria.get("no_unexpected_known_defects") is False:
+        count = len(marked) if marked is not None else "an unreadable list of"
+        reasons = [f"{reason} ({count} marked test(s) in a context whose table says known_defects: none)"
+                   if reason.startswith("no_unexpected_known_defects") else reason for reason in reasons]
+    result = {"passed": all(criteria.values()), "reasons": [*reasons, *container_warnings], "criteria": criteria,
+              "json_path": str(saved), "exit_code": code, "evaluation": evaluation,
+              "warnings": container_warnings}
+    if not fault:
+        result["known_defects"] = marked if marked is not None else []
+    return result
+
+
+def _marked_tests(evaluation: dict) -> list[dict] | None:
+    """The marked tests of an evaluation's document as names and reasons; a missing field is none, a field that is
+    not a list of entries is None (it cannot be read, so it is not taken for none)."""
+    entries = evaluation.get("known_defects", [])
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+        return None
+    return [{"test": entry.get("test"), "reason": entry.get("reason")} for entry in entries]
 
 
 # --- faults as patches from the answers repository (REQ-084, REQ-086) -----------------------------------------

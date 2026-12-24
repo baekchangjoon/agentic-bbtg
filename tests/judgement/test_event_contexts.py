@@ -2,7 +2,8 @@
 
 Each context test puts the tool in front of one context several times with the real runtime and passes when
 at least `need` runs meet the common verdict of the judgement layer (`grade`: committed, product code untouched,
-evaluation met, a test of the context's event executed). The fault tests grade the faults of the passed runs and
+evaluation met, a test of the context's event executed, no marked test where the table says the target has no
+known defects). The fault tests grade the faults of the passed runs and
 start no agent: run the context test first.
 
 Settings (environment):
@@ -34,7 +35,9 @@ from tests.judgement.runner import WORK
 
 pytestmark = pytest.mark.judgement
 
-COMMON_VERDICT_PARTS = ("committed", "product_code_untouched", "evaluation_met", "event_executed")
+COMMON_VERDICT_PARTS = ("committed", "product_code_untouched", "evaluation_met", "event_executed",
+                        "no_unexpected_known_defects")
+"""Result lines measured before the fifth part existed (REQ-134) lack it; they are read as they are."""
 EVALUATION_TOOL = "bbtg-eval"
 FAULT_NEED = 2
 
@@ -54,12 +57,13 @@ def _resume() -> bool:
 
 
 def judge_common_verdict(run, target) -> dict:
-    """The runner's judge contract: the common verdict (REQ-079..REQ-083, parts 1 to 4) as pass or fail with reasons.
-    A part that is not true (also a missing one, as in a refused grade) fails the run."""
+    """The runner's judge contract: the common verdict (REQ-079..REQ-083 and REQ-134, parts 1 to 5) as pass or fail
+    with reasons. A part that is not true (also a missing one, as in a refused grade) fails the run. The marked tests
+    the grade names go on to the result line."""
     verdict = grade(run, target)
     criteria = verdict.get("criteria") if isinstance(verdict.get("criteria"), dict) else {}
     false_parts = [part for part in COMMON_VERDICT_PARTS if criteria.get(part) is not True]
-    if verdict.get("refused"):   # the runner sets all four parts false for a refusal: they say nothing here
+    if verdict.get("refused"):   # the runner sets every part false for a refusal: they say nothing here
         reasons = list(verdict.get("reasons") or [verdict["refused"]])
     else:
         reasons = [f"{part}: false" for part in false_parts]
@@ -69,6 +73,8 @@ def judge_common_verdict(run, target) -> dict:
               "criteria": {"refused": True} if verdict.get("refused") else shown}
     if verdict.get("stop_series"):
         judged["stop_series"] = True
+    if "known_defects" in verdict:
+        judged["known_defects"] = verdict["known_defects"]
     return judged
 
 

@@ -18,7 +18,7 @@ from tests.judgement.event_targets import TARGETS, load_targets
 REQUIREMENTS = (Path(__file__).resolve().parents[2] / "docs" / "superpowers" / "requirements"
                 / "2026-12-22-batch-blackbox-requirements.md")
 MATRIX_ROW = re.compile(r"^\| (REQ-\d+) \|[^|]*\| (tests/judgement/test_event_contexts\.py::\w+) \|", re.MULTILINE)
-PARTS = ("committed", "product_code_untouched", "evaluation_met", "event_executed")
+PARTS = ("committed", "product_code_untouched", "evaluation_met", "event_executed", "no_unexpected_known_defects")
 
 
 def matrix_tests() -> dict[str, str]:
@@ -102,6 +102,12 @@ def test_refused_grade_is_shown_without_false_parts(monkeypatch):
     assert "not evaluated (refused): the run's record store is missing" in shown
     assert "false" not in shown
     assert "false parts" not in shown
+
+
+def test_judge_passes_the_marked_tests_of_the_grade_on_to_the_result_line(monkeypatch):
+    named = [{"test": "a.B#c", "reason": "the contract says X"}]
+    assert judged_with(monkeypatch, {**graded(), "known_defects": named})["known_defects"] == named
+    assert "known_defects" not in judged_with(monkeypatch, graded())
 
 
 def test_judge_keeps_the_stop_request_of_the_grade(monkeypatch):

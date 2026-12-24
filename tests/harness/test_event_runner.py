@@ -913,7 +913,7 @@ def commit_row(**overrides) -> dict:
 
 
 TARGET = SimpleNamespace(name="t1", event_tag="event-api", host_commands=False, classes=["app/target/classes"],
-                         fault_env={"FAULT": "F01"}, fault_patch=None, subdir="", host_ports=[])
+                         fault_env={"FAULT": "F01"}, fault_patch=None, subdir="", host_ports=[], known_defects="none")
 
 
 @pytest.mark.docker
@@ -1004,7 +1004,8 @@ def test_grade_runs_the_recorded_command_whole_on_a_fresh_checkout_and_judges_th
     evaluation = Evaluation(monkeypatch, captured(MET, 0))
     verdict = grade(finished, TARGET, work=work)
     assert verdict["passed"] is True and verdict["reasons"] == []
-    assert set(verdict["criteria"]) == {"committed", "product_code_untouched", "evaluation_met", "event_executed"}
+    assert set(verdict["criteria"]) == {"committed", "product_code_untouched", "evaluation_met", "event_executed",
+                                        "no_unexpected_known_defects"}
     call = evaluation.calls[0]
     argv = call["argv"]
     assert argv[:3] == ["bbtg-eval", "full", "--base"] and argv[3] == finished.base
@@ -3022,3 +3023,95 @@ def test_req080_run_that_names_the_answers_is_refused(tmp_path, monkeypatch, qui
     Evaluation(monkeypatch, captured(MET, 0))
     finished, _ = graded_run(tmp_path / "3", answer_key_rows("container", in_arguments=True))
     assert grade(finished, TARGET, work=tmp_path / "work", answers=answers)["passed"] is True
+
+
+# --- known defects of the target: marked tests (REQ-133, REQ-134) ---------------------------------------------
+
+MARKED_TEST = {"test": "a.B#marked", "reason": "the contract fills COMPLETES, the target leaves it NULL",
+               "runs": [{"index": 1, "kind": "repeat", "failed": True}]}
+ONLY_MARKED_FAIL = {**CONTROL_MET, "known_defects": [MARKED_TEST]}
+
+
+@pytest.mark.docker
+def test_req133_fault_grade_ignores_marked_tests(tmp_path, monkeypatch):
+    finished, _ = graded_run(tmp_path, [commit_row()])
+    work = tmp_path / "work"
+
+    # Control and fault evaluation both have only the marked test failing (the tool keeps it out of runs[].failed,
+    # so both are met): not caught.
+    fake = FakeAnswers(tmp_path)
+    SeenEvaluations(monkeypatch, captured(ONLY_MARKED_FAIL, 0), captured(ONLY_MARKED_FAIL, 0))
+    verdict = grade(finished, PATCH_TARGET, fault=True, work=work, fetch_answers=fake.fetch, answers=fake.answers)
+    assert verdict["fault"]["outcome"] == "not_caught" and verdict["fault"]["failed_tests"] == [], verdict["fault"]
+    assert verdict["passed"] is False
+
+    # The control has only the marked test failing (met), the fault evaluation an unmarked one: caught, and only the
+    # unmarked test is named.
+    unmarked_fails = {**MET, "known_defects": [MARKED_TEST],
+                      "runs": [{"index": 1, "kind": "repeat", "tests": 2, "skipped": 0, "failed": ["a.B#c"]}]}
+    fake = FakeAnswers(tmp_path / "second")
+    SeenEvaluations(monkeypatch, captured(ONLY_MARKED_FAIL, 0), captured(unmarked_fails, 1))
+    verdict = grade(finished, PATCH_TARGET, fault=True, work=work, fetch_answers=fake.fetch, answers=fake.answers)
+    assert verdict["fault"]["outcome"] == "caught", verdict["fault"]
+    assert verdict["fault"]["failed_tests"] == ["a.B#c"] and verdict["passed"] is True
+
+
+@pytest.mark.docker
+def test_req134_marks_fail_a_context_without_known_defects(tmp_path, monkeypatch):
+    from tests.judgement import test_event_contexts as contexts
+
+    finished, _ = graded_run(tmp_path, [commit_row()])
+    work = tmp_path / "work"
+    with_mark = {**MET, "known_defects": [MARKED_TEST]}
+
+    # A context whose table says none, and an evaluation that is met but holds one marked test: failed, and the
+    # reason gives the number of marked tests.
+    Evaluation(monkeypatch, captured(with_mark, 0))
+    verdict = grade(finished, TARGET, work=work)
+    assert verdict["passed"] is False
+    assert verdict["criteria"] == {"committed": True, "product_code_untouched": True, "evaluation_met": True,
+                                   "event_executed": True, "no_unexpected_known_defects": False}
+    assert any("no_unexpected_known_defects: false" in reason and "1 marked test" in reason
+               for reason in verdict["reasons"]), verdict["reasons"]
+
+    # The same evaluation in a context whose table says allowed: the fifth part does not fail it, and the result
+    # names the marked tests.
+    allowed = SimpleNamespace(**{**vars(TARGET), "known_defects": "allowed"})
+    verdict = grade(finished, allowed, work=work)
+    assert verdict["passed"] is True and verdict["criteria"]["no_unexpected_known_defects"] is True
+    assert verdict["known_defects"] == [{"test": "a.B#marked", "reason": MARKED_TEST["reason"]}]
+
+    # An evaluation without the field counts as one without marked tests.
+    Evaluation(monkeypatch, captured(MET, 0))
+    verdict = grade(finished, TARGET, work=work)
+    assert verdict["passed"] is True and verdict["criteria"]["no_unexpected_known_defects"] is True
+    assert verdict["known_defects"] == []
+
+    # The table: a context without the entry is none, allowed is read, anything else is refused.
+    table = write_table(tmp_path / "table", {"t1": entry("a" * 40), "t2": entry("a" * 40, known_defects="allowed")})
+    assert {name: target.known_defects for name, target in load_targets(table).items()} == {"t1": "none",
+                                                                                           "t2": "allowed"}
+    for bad in ("yes", True, None, "", ["allowed"]):
+        table = write_table(tmp_path / "bad", {"t1": entry("a" * 40, known_defects=bad)})
+        with pytest.raises(TargetError, match="t1: known_defects"):
+            load_targets(table)
+    # The committed table: only b5 has known defects.
+    assert {name: target.known_defects for name, target in load_targets(TARGETS).items()} == {
+        "b1": "none", "b2": "none", "b3": "none", "b4": "none", "b5": "allowed"}
+
+    # A result line measured before the fifth part existed is accepted as it is: no false part is invented.
+    old_line = {"iteration": 1, "status": "ran", "passed": True, "problems": [], "cost_usd": 0.5,
+                "criteria": {"committed": True, "product_code_untouched": True, "evaluation_met": True,
+                             "event_executed": True}}
+    assert "false parts: none" in contexts._describe(old_line)
+    assert "no_unexpected_known_defects" in contexts.COMMON_VERDICT_PARTS
+
+
+@pytest.mark.docker
+def test_a_result_line_keeps_the_known_defects_the_judge_reports(world):
+    def judge(finished, target):
+        return {"passed": True, "reasons": [], "criteria": {}, "known_defects": [{"test": "a.B#c", "reason": "r"}]}
+
+    lines = repeat_event("t1", runs=1, need=1, judge=judge, runtime=FakeRuntime([committing()]), **world.options)
+    assert lines[0]["known_defects"] == [{"test": "a.B#c", "reason": "r"}]
+    assert lines_of(world, "t1")[0]["known_defects"] == [{"test": "a.B#c", "reason": "r"}]
