@@ -2327,7 +2327,9 @@ def answers_folders() -> list[str]:
 class SeenEvaluations:
     """Stands in for the evaluation in its container: answers in turn and records what each call saw. Each call
     checks that no answers folder is on disk while it runs, and leaves a marker in its checkout."""
-    def __init__(self, monkeypatch, *answers, events: list[str] | None = None, results: Path | None = None):
+    def __init__(self, monkeypatch, *answers, events: list[str] | None = None, results: Path | None = None,
+                 first_takes: float = 0.0):
+        self.first_takes = first_takes   # how long the first evaluation (the control) takes
         self.answers = list(answers)
         self.calls: list[dict] = []
         self.events = events if events is not None else []
@@ -2336,6 +2338,7 @@ class SeenEvaluations:
 
     def container(self, checkout, cache, argv, timeout=None):
         checkout = Path(checkout)
+        started_ns = time.time_ns()
         self.events.append("evaluation")
         times = {os.lstat(checkout).st_mtime_ns} | {os.lstat(os.path.join(root, name)).st_mtime_ns
                                                     for root, folders, files in os.walk(checkout)
@@ -2344,10 +2347,12 @@ class SeenEvaluations:
         self.calls.append({"argv": argv, "readme": readme.read_text() if readme.exists() else None, "cache": cache,
                            "checkout": checkout, "marker_seen": (checkout / "left-by-an-evaluation").exists(),
                            "answers_on_disk": answers_folders(), "has_git": (checkout / ".git").exists(),
-                           "times": times,
+                           "times": times, "started_ns": started_ns,
                            "results": sorted(path.name for path in self.results.glob("*"))
                            if self.results is not None and self.results.exists() else []})
         (checkout / "left-by-an-evaluation").write_text("x")
+        if len(self.calls) == 1 and self.first_takes:
+            time.sleep(self.first_takes)
         answer = self.answers.pop(0)
         if isinstance(answer, BaseException):
             raise answer
@@ -2377,7 +2382,7 @@ def test_req084_fault_patch_grade_caught(tmp_path, monkeypatch):
     (work / "cache/deps/event/m2").mkdir(parents=True)
     fake = FakeAnswers(tmp_path)
     evaluations = SeenEvaluations(monkeypatch, captured(CONTROL_MET, 0), captured(FAULT_FAILING, 1),
-                                  events=fake.events, results=work / "results")
+                                  events=fake.events, results=work / "results", first_takes=3.0)
     docker_calls = []
     real_run = subprocess.run
     monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: docker_calls.append(list(argv)) or real_run(argv, **kwargs))
@@ -2411,8 +2416,11 @@ def test_req084_fault_patch_grade_caught(tmp_path, monkeypatch):
         assert argv[argv.index("--files") + 1:argv.index("--files") + 2] == ["tests/BlackBoxIT.java"]
         assert argv[argv.index("--files") + 2].startswith("--")
     assert control["cache"] != fault["cache"]
-    # file times do not tell the trees apart: one value for every entry, the same in both trees
-    assert len(control["times"]) == 1 and control["times"] == fault["times"]
+    # file times do not tell the trees apart: one value for every entry of a tree, set right before its evaluation
+    # starts (the control takes 3 s here: a time shared with the control would be that much older in the fault tree)
+    for call in (control, fault):
+        [settled] = call["times"]
+        assert 0 <= call["started_ns"] - settled < 2_000_000_000
     # the control's document is saved only after the fault evaluation ended
     assert not any(name.endswith("-grade-control.json") for name in fault["results"])
     assert json.loads(Path(verdict["fault"]["json"]).read_text())["exit_code"] == 1

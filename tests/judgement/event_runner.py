@@ -1557,8 +1557,7 @@ def _grade_fault_patch(run: EventRun, target: Target, work: Path, head: str, row
     removals: list[str] = []
     try:
         try:
-            result = _fault_steps(run, target, work, head, row, where, answers, fetch, folders, cache_copies,
-                                  time.time_ns())
+            result = _fault_steps(run, target, work, head, row, where, answers, fetch, folders, cache_copies)
         except _AnswersLeft as refusal:
             result = _fault_result(target, NOT_GRADED, str(refusal), stop_series=True)
         except _Refused as refusal:
@@ -1589,11 +1588,11 @@ def _plain_tree(run: EventRun, head: str, checkout: Path, what: str) -> list[str
 
 
 def _fault_steps(run: EventRun, target: Target, work: Path, head: str, row: dict, where: str, answers: Answers,
-                 fetch: FetchAnswers, folders: list[Path], cache_copies: list, stamp_ns: int) -> dict:
+                 fetch: FetchAnswers, folders: list[Path], cache_copies: list) -> dict:
     fault_id = PurePosixPath(target.fault_patch).stem
 
     def evaluate(checkout: Path, files: list[str]) -> tuple[dict, int, list[str]] | dict:
-        _settle_times(checkout, stamp_ns)
+        _settle_times(checkout, time.time_ns())   # the time of this evaluation's own start, never a shared one
         try:
             return _evaluate(target, work, where, checkout, _fault_arguments(row, target, files), _time_limit(1),
                              cache_copies, lambda body: guarded_under_lock(target, body))
