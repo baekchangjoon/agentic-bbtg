@@ -260,4 +260,16 @@ def test_a_copy_of_a_dependency_cache_leaves_out_what_is_no_file_folder_or_link(
 def test_containers_are_started_without_the_right_to_make_device_files():
     assert compare_tests.RESTRICT == ("--cap-drop", "MKNOD")
     source = Path(compare_tests.__file__).read_text()
-    assert source.count("*RESTRICT") == source.count('docker("run"') == 2
+    assert source.count("*RESTRICT") == source.count('"docker", "run"') == 2
+
+
+def test_the_host_keeps_only_the_tail_of_what_a_command_prints(monkeypatch):
+    monkeypatch.setattr(compare_tests, "OUTPUT_LIMIT", 20)
+    code, text = compare_tests.tail_of(
+        ["bash", "-c", "head -c 3000000 /dev/zero | tr '\\0' x; echo; echo to-stderr >&2; echo last; exit 4"], timeout=30)
+    assert code == 4 and len(text) == 20 and text.endswith("to-stderr\nlast\n")
+
+
+def test_a_command_that_does_not_end_in_time_is_killed_and_told_apart():
+    code, text = compare_tests.tail_of(["bash", "-c", "echo started; exec sleep 30"], timeout=0.5)
+    assert code is None and text == "started\n"

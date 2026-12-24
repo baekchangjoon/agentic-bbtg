@@ -28,6 +28,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -49,8 +50,9 @@ JARS = {"agent.jar": f"{CENTRAL}/org.jacoco.agent/{VERSION}/org.jacoco.agent-{VE
         "cli.jar": f"{CENTRAL}/org.jacoco.cli/{VERSION}/org.jacoco.cli-{VERSION}-nodeps.jar"}
 # As the harness runs its own containers: no device files can be made in what is mounted from the host.
 RESTRICT = ("--cap-drop", "MKNOD")
-# The command's output stays in a file inside the container; only its tail reaches the host, so that
-# output without end cannot use up the host's memory. The exit code is the command's own.
+# Output without end must not use up the host's memory. The host keeps only the tail of what a
+# container prints (tail_of). Inside the container the command's output goes to a file and only its
+# tail is printed, which keeps the stream small in the usual case; the host does not rely on it.
 OUTPUT_FILE, OUTPUT_LIMIT = "/tmp/.bbtg-compare-output", 400_000
 _BOUNDED = 'bash -lc "$1" >"$2" 2>&1 </dev/null; code=$?; tail -c "$3" "$2" 2>/dev/null; rm -f "$2"; exit $code'
 COUNTS = re.compile(r"Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)")
@@ -104,6 +106,33 @@ def docker(*args: str, timeout: int | None = None) -> subprocess.CompletedProces
     return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout, errors="replace")
 
 
+def tail_of(argv: list[str], timeout: float) -> tuple[int | None, str]:
+    """Runs a command and returns its exit code with the last OUTPUT_LIMIT bytes it printed.
+
+    The output is read as it comes and all but its tail is dropped. The code is None where the
+    command did not end in time; it is then killed, and what it started is the caller's to remove.
+    """
+    process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    tail = bytearray()
+
+    def pump() -> None:
+        while chunk := process.stdout.read(65536):
+            tail.extend(chunk)
+            if len(tail) > OUTPUT_LIMIT:
+                del tail[:-OUTPUT_LIMIT]
+
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
+    try:
+        code = process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        code = None
+    reader.join(timeout=10)
+    return code, bytes(tail).decode("utf-8", errors="replace")
+
+
 def bounded(script: str) -> list[str]:
     """What to run in a container so that only the tail of the script's output comes back."""
     return ["bash", "-c", _BOUNDED, "_", script, OUTPUT_FILE, str(OUTPUT_LIMIT)]
@@ -152,11 +181,15 @@ def verify_command(run_folder: Path) -> str:
 def export(run_folder: Path, dest: Path) -> str | None:
     shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True)
-    done = docker("run", "--rm", "--network", "none", "--label", f"{LABEL}=1", *RESTRICT,
-                  "--security-opt", "no-new-privileges", "-e", "GIT_NO_LAZY_FETCH=1",
-                  "-v", f"{(run_folder / 'repo').resolve()}:/src:ro", "-v", f"{dest}:/out", IMAGE, *bounded(EXPORT),
-                  timeout=300)
-    return None if done.returncode == 0 else (done.stdout + done.stderr).strip()[-300:]
+    container = f"bbtg-compare-export-{dest.name}-{int(time.time())}"
+    code, text = tail_of(["docker", "run", "--rm", "--name", container, "--network", "none", "--label", f"{LABEL}=1",
+                          *RESTRICT, "--security-opt", "no-new-privileges", "-e", "GIT_NO_LAZY_FETCH=1",
+                          "-v", f"{(run_folder / 'repo').resolve()}:/src:ro", "-v", f"{dest}:/out", IMAGE,
+                          *bounded(EXPORT)], timeout=300)
+    if code is None:
+        docker("rm", "-f", container)
+        return "timed out"
+    return None if code == 0 else text.strip()[-300:]
 
 
 COUNTER = re.compile(r'<counter type="([A-Z]+)" missed="(\d+)" covered="(\d+)"/>')
@@ -232,14 +265,12 @@ def job(arm: str, number: str, run_folder: Path, name: str, change: tuple | None
                   " --xml /work/.bbtg-cov/jacoco.xml >/dev/null\nexit $code")
     container = f"bbtg-compare-{key}-{name}-{int(time.time())}"
     started = time.time()
-    try:
-        done = docker("run", "--rm", "--name", container, "--label", f"{LABEL}=1", *RESTRICT,
-                      "-v", f"{tools()}:/jacoco:ro", "-v", f"{cache}:/root/.m2", "-v", f"{folder}:/work", "-w", "/work",
-                      IMAGE, *bounded(script), timeout=1500)
-        code, text = done.returncode, done.stdout + done.stderr
-    except subprocess.TimeoutExpired:
+    code, text = tail_of(["docker", "run", "--rm", "--name", container, "--label", f"{LABEL}=1", *RESTRICT,
+                          "-v", f"{tools()}:/jacoco:ro", "-v", f"{cache}:/root/.m2", "-v", f"{folder}:/work",
+                          "-w", "/work", IMAGE, *bounded(script)], timeout=1500)
+    if code is None:
         docker("rm", "-f", container)
-        code, text = None, "timed out"
+        text += "\ntimed out"
     (OUT / "logs").mkdir(parents=True, exist_ok=True)
     (OUT / "logs" / f"{key}-{name}.log").write_text(text[-60000:], encoding="utf-8")
     found = [tuple(int(value) for value in match.groups()) for match in COUNTS.finditer(text)]
