@@ -194,6 +194,8 @@ description: "테스트가 어떤 엔드포인트를 다루지 않는지 찾는�
 
 스킬에는 절차(순서가 있는 단계)를 적지 않는다. 다른 스킬의 이름도 적지 않는다. 그래야 스킬 하나를 고쳐도 다른 스킬을 건드리지 않는다. 메인 에이전트의 선언은 `agent/main.md`, 위임받은 세션의 공통 선언은 `agent/context/subagent.md`다.
 
+모든 세션이 받는 목표는 `agent/context/goal.md` 한 곳에 있다. 이 파일만 고치면 메인 에이전트와 맡은 세션이 받는 목표가 함께 바뀐다. 파일이 없으면 실행을 시작하지 않는다.
+
 ### 알림 통로 더하기
 
 `harness/notify/`에 `send(title, body, context)`를 가진 클래스를 만들고 `harness/notify/__init__.py`에서 이름을 등록한다. 그 이름을 정책의 `notify.channel`에 적는다. `harness/notify/jsonl_file.py`가 가장 짧은 예다.

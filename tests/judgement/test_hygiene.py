@@ -48,6 +48,7 @@ def test_req033_no_global_change_no_leak(tmp_path):
     (project / "agent/main.md").write_text("요청받은 일을 주어진 도구로 수행한다. 판단은 record_decision으로 남긴다.\n")
     (project / "agent/context/test-definition.md").write_text(
         (REPO_ROOT / "agent/context/test-definition.md").read_text())
+    (project / "agent/context/goal.md").write_text((REPO_ROOT / "agent/context/goal.md").read_text())
     policy = tmp_path / "policy.yaml"
     policy.write_text((REPO_ROOT / "policy/policy.yaml").read_text().replace("max_cost: null", "max_cost: 1.0"))
     run_id = "smoke-" + uuid.uuid4().hex[:6]

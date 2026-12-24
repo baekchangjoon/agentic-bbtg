@@ -91,6 +91,7 @@ def project_root(tmp_path: Path) -> Path:
         definition.read_text() if definition.exists() else "REST Assured\n"
     )
     (root / "agent/main.md").write_text("# 메인 에이전트 (시험용)\n")
+    (root / "agent/context/goal.md").write_text("# 목표 (시험용)\n")
     add_skill(root, "sample-skill", "시험용 스킬")
     return root
 

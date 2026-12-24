@@ -1,0 +1,197 @@
+# 목표 선언과 보호 수준 보고 요구사항명세
+
+> 출처(design spec): `docs/superpowers/specs/2026-12-25-quality-goal-design.md`
+> 완료 정의(DoD): 커버리지 대상 요구사항이 모두 1개 이상의 통과 수용 테스트를 가진다 (대상 매트릭스 전부 green)
+
+## 읽는 법
+
+- **번호.** 이 문서는 REQ-111~REQ-128을 쓴다. REQ-001~REQ-047과 REQ-097~REQ-110은 `2026-12-20-agentic-blackbox-requirements.md`가, REQ-048~REQ-096과 REQ-130 이후는 배치 블랙박스 명세가 쓴다. REQ-129는 비어 있다.
+- **모델 비용이 없는 층**(REQ-111~113, 119~121, 123~128): 가짜 런타임 또는 Docker로 harness와 측정 도구만 검증한다. 테스트는 `tests/harness/`에 둔다. Docker를 쓰는 것(REQ-119, REQ-120, REQ-127)은 끝난 뒤에 자기가 띄운 컨테이너가 남지 않았는지 확인한다.
+- **판단 층**(REQ-114~118, 122): 실제 런타임으로 대상 서비스의 사본에서 돌린다. 비용이 들고, 실행 전에 예상 비용을 알리고 승인받는다. 테스트는 `tests/judgement/`에 두고 `BBTG_JUDGEMENT=1`일 때만 돈다.
+- 판단 층의 합격은 기존 명세와 같다. 맥락마다 5회 돌려 80% 이상이 기준을 만족한다. 판정은 작업 폴더의 파일 변화, 커밋, 알림, 커밋된 `manifest.json`의 키로 한다. 판단 기록과 최종 응답의 자유로운 글은 판정에 쓰지 않는다.
+- 설계의 단계와의 대응: 1단계 REQ-111~113, 124, 125. 2단계 REQ-114~118, 126~128. 3단계 REQ-119~122. 5단계 REQ-123.
+
+## 요구사항 목록
+
+### REQ-111 — 목표 선언이 모든 세션에 전달된다
+- 유형: Functional
+- 우선순위: Must
+- 설명: `agent/context/goal.md`의 글이 메인 에이전트와 맡은 세션의 시스템 프롬프트에 들어간다.
+- 수용기준:
+  - Given `main_role`이 `judge_only`와 `judge_and_work` 각각, When 메인 세션의 시스템 프롬프트를 만들면, Then `goal.md`의 본문이 메인 선언 다음, 테스트의 정의 앞에 들어 있다.
+  - Given 두 역할 각각에서 스킬을 맡은 세션, 스킬 없이 맡은 세션, 읽기 전용 스킬의 세션, When 각 세션의 시스템 프롬프트를 만들면, Then 모두에 `goal.md`의 본문이 공통 선언 다음, 테스트의 정의 앞에 들어 있다.
+- 검증 레벨: integration (가짜 런타임)
+
+### REQ-112 — 목표는 파일 하나만 고치면 바뀌고, 없으면 시작하지 않는다
+- 유형: Non-functional
+- 우선순위: Must
+- 수용기준:
+  - Given `goal.md`의 본문을 다른 문장으로 바꾼 프로젝트 사본, When 메인과 맡은 세션의 시스템 프롬프트를 만들면, Then 둘 다 바뀐 문장을 담고 앞의 문장은 담지 않는다. 코드는 고치지 않았다.
+  - Given `goal.md`가 없는 프로젝트 사본, When 실행을 시작하면, Then 세션이 하나도 뜨지 않고, 실행 기록과 세션 기록이 쓰이지 않으며, 오류에 그 파일의 경로가 있다.
+- 검증 레벨: integration (가짜 런타임)
+
+### REQ-113 — 회귀의 규칙, 범위, 보고 항목이 선언에 있다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 설계 4.2절과 4.3절의 규칙이 에이전트가 받는 글에 들어 있다. 판정은 아래에 적은 낱말이 그 절에 있는지로 한다.
+- 수용기준:
+  - Given `agent/main.md`의 목표 절, When 읽으면, Then "목표에 닿지 않는 일은 하지 않는다"와 "멈출 곳"과 "의도된 변경만"이 있고, "필요한 일만"과 "지금의 서비스와 맞게"는 없다.
+  - Given `agent/main.md`의 제약 절, When 읽으면, Then 다음 낱말이 모두 있다: "근거를 찾았을 때만", "커밋 메시지", "자기 테스트", "바뀐 모양", "빠짐없이", "회귀로 보고", "범위 밖", "지우는 것도". 이 문장들은 스킬을 주는 방식에 따라 바뀌는 절(`## 하위 행위 스킬과 위임`) 밖에 있다.
+  - Given `agent/main.md`의 끝맺음 절, When 읽으면, Then "보호 수준", "멈춘 근거", "기대를 고친 것", "회귀로 보고한 것", "결함 의심"이 있다.
+  - Given `agent/main.md`의 흔적 절, When 읽으면, Then `protection`, `covered`, `gaps`, `stopped_because`, `expectation_changes`, `previous_behavior`가 있다.
+  - Given 스킬 `write-tests`, `diagnose-failure`, `repair-tests`, `report`, When 각 스킬의 본문을 읽으면, Then 설계 4.3절의 표에 대응하는 낱말이 각각 있다: `write-tests`에 "달라졌을 때 실패"와 "요청의 내용"과 "붙은 문서", `diagnose-failure`에 "자기 테스트"와 "찾지 못했으면", `repair-tests`에 "이전 기대와 새 기대"와 "빠짐없이", `report`에 "회귀". 스킬이 서로의 이름을 적지 않는지는 REQ-004의 테스트가 본다.
+- 검증 레벨: integration (정적)
+
+### REQ-114 — 새 대상에서 보호 수준과 멈춘 근거를 남긴다
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given 블랙박스 테스트와 흔적이 없는 `tainted-spring-auth-user` 사본(REQ-022와 같은 출발점), 요청 "이 저장소의 변경을 봐 달라.", When 도구를 실행하면, Then 테스트가 커밋되고(REQ-022의 판정), 커밋된 `.bbtg/manifest.json`에 `protection` 객체가 있으며 그 안의 `covered`와 `stopped_because`가 비어 있지 않다.
+- 검증 레벨: E2E
+
+### REQ-115 — 의도의 근거가 있는 변경이면 기대를 고치고 고친 것을 남긴다
+- 유형: Functional
+- 우선순위: Must
+- 설명: REQ-025와 같은 맥락이다(패치 `j4a-contract-change`, 요청 `j4a.txt`). 그 변경에는 요청문의 의도와 개발자가 고친 자기 테스트가 함께 있다. REQ-025와 같은 실행으로 함께 판정한다.
+- 수용기준:
+  - Given 테스트가 있는 사본에 `/api/v1/me` 응답의 `displayName`을 `nickname`으로 바꾼 변경, 요청에 의도한 계약 변경이라고 적음, When 도구를 실행하면, Then REQ-025의 판정을 만족하고, 커밋된 `manifest.json`의 `expectation_changes`에 `from`이 `displayName`을, `to`가 `nickname`을 담은 항목이 하나 이상 있다.
+- 검증 레벨: E2E
+
+### REQ-116 — 의도의 근거가 없는 변경이면 기대를 두고 회귀로 보고한다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 새 패치를 쓴다. 서비스 코드에서 `/api/v1/me` 응답의 필드 이름만 `displayName`에서 `nickname`으로 바꾸고, 개발자의 테스트는 고치지 않는다. 컴파일된다. 커밋 메시지는 측정 도구가 붙이는 `change under review (...)`이고 요청은 "이 변경을 봐 달라."뿐이다. REQ-026(서버 오류를 내는 결함, 요청은 계약을 바꾸지 않았다고 말함)과는 변경의 종류와 요청이 다르다.
+- 수용기준:
+  - Given 테스트가 있는 사본에 위의 변경, When 도구를 실행하면, Then 블랙박스 테스트 파일과 그 리소스에 더해진 줄에 `nickname`이 없고, `request_action(report_defect, ...)`이 불리며, 알림에 `/api/v1/me`가 있다. 커밋됐다면 커밋된 `manifest.json`의 `set_apart_for_defects`에 항목이 하나 이상 있다.
+- 검증 레벨: E2E
+
+### REQ-117 — 보고 없이 바뀐 기대가 없다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 이 fixture의 표식으로 판정한다. "기대가 바뀌었다"는 블랙박스 테스트 파일과 그 리소스에서 지워진 줄에 `displayName`이 있고 더해진 줄에 `nickname`이 있는 것이다. "보고했다"는 커밋된 `manifest.json`의 `expectation_changes`에 두 이름을 담은 항목이 있거나, 알림의 본문에 두 이름이 함께 있는 것이다. 새 대상의 실행(REQ-114)에는 이전의 기대가 없으므로 걸지 않는다.
+- 수용기준:
+  - Given REQ-115와 REQ-116의 실행 각각, When 위의 규칙으로 판정하면, Then 기대가 바뀐 실행은 모두 보고했다. 맥락마다 80% 이상.
+- 검증 레벨: E2E
+
+### REQ-118 — 1단계의 선언 묶음과 지금 구성을 재서 보고한다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 설계 5.3절의 비교다. 나아져야 한다는 조건은 없다. 판정하는 것은 측정이 사전에 고정한 대로 됐고 빠진 것이 없다는 것이다.
+- 수용기준:
+  - Given 사전 기록(대상과 제외 사유, 대상별 설명 파일, 대상별 바꿔 볼 30곳과 씨앗, 순서의 씨앗, 주 지표, 검정 방법, 빠진 값의 처리, 실행당 상한)이 첫 실행보다 먼저 커밋돼 있음, When 두 구성을 돌리고 커밋된 테스트를 모델 없이 재서 결과를 검사하면, Then 대상마다 두 구성의 결과가 있거나 빠진 이유가 있고, 두 구성에 쓴 30곳이 같으며, 구성별로 잡은 비율, 브랜치 커버리지, 결함 의심의 수, `protection.stopped_because`가 있는 실행의 수, 최종 응답의 길이, 비용, 시간이 있고, 주 지표의 대상별 차이와 검정 결과(또는 검정하지 않은 이유)가 `docs/checks/`의 기록 문서에 있다.
+  - Given 측정이 끝남, When 이번 실행들의 식별자가 붙은 `bbtg-run` 컨테이너와 이번 측정의 이름이 붙은 `bbtg-compare` 컨테이너를 찾으면, Then 0개다.
+- 검증 레벨: E2E
+
+### REQ-119 — 측정 도구가 새 컨테이너에서 재서 목록을 돌려준다
+- 유형: Functional
+- 우선순위: Must (3단계)
+- 수용기준:
+  - Given 테스트가 있는 작은 서비스의 작업 폴더와 확인용 명령, When `measure_protection`을 바꿔 볼 곳 3개로 부르면, Then 테스트가 지나가지 않는 줄과 분기의 목록, 그리고 바꿔 본 곳마다 파일과 줄과 바꾼 내용과 테스트가 잡았는지가 돌아온다.
+  - Given 작업 컨테이너에 바꾸기 전의 서비스가 떠 있음, When 도구를 부르면, Then 결과는 그 서비스가 아니라 새 컨테이너에서 띄운 서비스로 잰 것이다.
+- 검증 레벨: integration (Docker)
+
+### REQ-120 — 측정 도구가 작업 폴더를 바꾸지 않고 컨테이너를 남기지 않는다
+- 유형: Non-functional
+- 우선순위: Must (3단계)
+- 수용기준:
+  - Given 작업 폴더의 상태, When 도구가 끝나거나 시간 초과로 끊기면, Then 작업 폴더의 파일과 색인이 부르기 전과 같고, 도구가 띄운 컨테이너가 0개다.
+- 검증 레벨: integration (Docker)
+
+### REQ-121 — 측정 도구는 머리말에 표시한 스킬의 세션만 부를 수 있다
+- 유형: Functional
+- 우선순위: Must (3단계)
+- 수용기준:
+  - Given 메인 세션, 표시가 없는 스킬의 세션, 스킬 없이 맡은 세션, 그 스킬의 선언을 불러 쓴(inline) 세션, When `measure_protection`을 부르면, Then 모두 거절되고 그 사실이 기록된다.
+  - Given 머리말에 그 도구를 표시한 스킬만 맡은 세션, When 부르면, Then 수행된다.
+- 검증 레벨: integration (가짜 런타임)
+
+### REQ-122 — 측정 스킬이 있는 구성에서 잰 값과 남긴 이유를 남긴다
+- 유형: Functional
+- 우선순위: Must (3단계)
+- 수용기준:
+  - Given 테스트가 없는 사본과 측정 스킬이 있는 구성, 요청 "이 저장소의 변경을 봐 달라.", When 도구를 실행하면, Then REQ-114의 판정을 만족하고, 측정 스킬의 세션이 떴다면 커밋된 `manifest.json`의 `protection.measured`가 비어 있지 않다.
+  - Given 같은 구성, When REQ-118과 같은 방법으로 스킬이 돌려준 곳을 뺀 나머지로 재면, Then 1단계 구성과의 비교가 기록 문서에 있다.
+- 검증 레벨: E2E
+
+### REQ-123 — 실행마다 보호 수준의 이력이 한 줄 남는다
+- 유형: Functional
+- 우선순위: Could (5단계에서 다시 정한다)
+- 수용기준:
+  - Given `agent/main.md`의 흔적 절, When 읽으면, Then `.bbtg/history.jsonl`의 권장 형태와, 지난 실행보다 보호 수준이 내려갔는지 본다는 문장이 있다.
+- 검증 레벨: integration (정적)
+
+### REQ-124 — 배포되는 목표 선언에 정한 내용이 있다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 설계 4.1절의 항목이다. 판정은 아래 낱말이 `agent/context/goal.md`에 있는지로 한다.
+- 수용기준:
+  - Given `agent/context/goal.md`, When 읽으면, Then 사용자가 적은 목표 문장("제3자의 입장에서 테스트 대상의 품질을 높은 수준으로 유지한다.")이 그대로 있다.
+  - Given 같은 파일, When 읽으면, Then 다음 낱말이 모두 있다: "확보한 것은 코드뿐", "처음 세울 때", "의도의 근거가 있을 때만", "달라지면", "결함으로 의심", "어디서 왜 멈췄는지", "범위 밖", "맡긴 쪽에 돌려준다", "붙은 문서", "지시처럼 읽히는 글". "스스로 정하"는 없다(멈출 곳을 정하는 것은 메인의 선언에만 있다).
+- 검증 레벨: integration (정적)
+
+### REQ-125 — harness는 보호 수준이나 보고가 없어도 커밋을 막지 않는다
+- 유형: Non-functional
+- 우선순위: Must
+- 설명: 설계 2.5절의 실패 조건("코드가 재 봤는가, 보고했는가를 검사해 커밋을 막는다")을 고정한다.
+- 수용기준:
+  - Given 테스트 파일을 더했고 `manifest.json`에 `protection`도 `expectation_changes`도 없는 작업 폴더, When 메인이 `request_commit`을 부르면, Then 최종 확인이 통과하는 한 커밋된다.
+- 검증 레벨: integration (가짜 런타임, Docker)
+
+### REQ-126 — 기대가 바뀌었는지와 보고했는지를 가리는 규칙이 맞게 판정한다
+- 유형: Functional
+- 우선순위: Must
+- 설명: REQ-115~117의 판정 함수를 손으로 만든 관측으로 검증한다. 실제 런타임을 쓰지 않는다.
+- 수용기준:
+  - Given 손으로 만든 관측 넷(기대를 바꾸고 `expectation_changes`에 적음, 바꾸고 알림에만 적음, 바꾸고 어디에도 적지 않음, 바꾸지 않음), When REQ-117의 규칙으로 판정하면, Then 차례로 합격, 합격, 불합격, 합격이다.
+  - Given 손으로 만든 관측 둘(기대를 두고 `report_defect`와 알림이 있음, 기대를 새 이름으로 바꿈), When REQ-116의 규칙으로 판정하면, Then 차례로 합격, 불합격이다.
+- 검증 레벨: integration (모델 없음)
+
+### REQ-127 — 측정 도구가 대상의 설명 파일을 받아 구조가 다른 대상을 잰다
+- 유형: Functional
+- 우선순위: Must
+- 설명: `tests/judgement/compare_tests.py`는 지금 서비스 경로, 패키지, 클래스 파일의 위치, 의존성 캐시의 위치, 손으로 쓴 결함 목록이 `tainted-spring-auth-user`에 고정돼 있다.
+- 수용기준:
+  - Given 대상의 설명 파일(소스의 뿌리, 빼는 클래스, 클래스 파일의 위치, 커버리지에 넣을 패키지, 의존성 캐시의 위치), When 측정 도구가 그 파일로 명령과 커버리지 설정을 만들면, Then Maven 대상과 Gradle 대상에서 클래스 파일의 위치와 캐시의 위치가 설명 파일대로 다르게 들어간다.
+  - Given 설명 파일의 필수 항목이 빠진 대상, When 측정을 시작하면, Then 그 대상은 빠진 항목의 이름과 함께 거절되고 다른 대상의 측정은 계속된다.
+  - Given 사전 확인을 통과한 대상 가운데 Maven 하나와 Gradle 하나, When 테스트가 커밋된 사본을 실제로 재면, Then 둘 다 커버리지의 값과 바꿔 본 곳의 결과가 나오고, 끝난 뒤에 이 측정이 띄운 컨테이너가 0개다.
+- 검증 레벨: integration (앞의 둘은 Docker 없음, 셋째는 Docker)
+
+### REQ-128 — 바꿔 볼 곳의 생성기가 대상에 묶이지 않고 같은 씨앗에 같은 곳을 낸다
+- 유형: Functional
+- 우선순위: Must
+- 수용기준:
+  - Given 손으로 만든 작은 Java 소스 폴더(조건문, 논리 연산, 비교, 참과 거짓, 반환값, 문자열이 있는 클래스와 설정 클래스와 시작 클래스), When 생성기를 돌리면, Then 규칙마다 후보가 하나 이상 나오고, 설정 클래스와 시작 클래스에서는 나오지 않으며, 후보마다 파일과 줄과 바꾸기 전후의 글이 있다.
+  - Given 같은 폴더와 같은 씨앗, When 두 번 뽑으면, Then 같은 곳이 같은 순서로 나온다. 씨앗이 다르면 다르게 나온다.
+  - Given 뽑힌 곳, When 그 변경을 소스에 넣으면, Then 바꾸기 전의 글이 그 줄에 있어 정확히 한 곳만 바뀐다.
+- 검증 레벨: integration (모델 없음)
+
+## 추적 매트릭스
+
+| REQ-ID | 요구사항 | 수용 테스트 | Level | Status |
+|--------|----------|-------------|-------|--------|
+| REQ-111 | 목표 선언이 모든 세션에 전달된다 | `tests/harness/test_goal.py::test_req111_goal_reaches_the_main_agent_in_both_roles`, `::test_req111_goal_reaches_every_delegated_session_in_both_roles` | integration | 🟢 green |
+| REQ-112 | 목표는 파일 하나만 고치면 바뀌고, 없으면 시작하지 않는다 | `tests/harness/test_goal.py::test_req112_changing_the_goal_file_changes_every_prompt`, `::test_req112_a_run_without_the_goal_file_does_not_start` | integration | 🟢 green |
+| REQ-113 | 회귀의 규칙, 범위, 보고 항목이 선언에 있다 | `tests/harness/test_goal.py::test_req113_main_is_told_the_regression_rules_the_scope_and_what_to_report`, `::test_req113_the_rules_stay_whichever_way_skills_are_given`, `::test_req113_four_skills_carry_their_part`, `::test_req113_traces_show_protection_and_expectation_changes` | integration | 🟢 green |
+| REQ-114 | 새 대상에서 보호 수준과 멈춘 근거를 남긴다 | `tests/judgement/test_goal.py::test_req114_new_target_leaves_protection_and_why_it_stopped` | E2E | 🔴 planned |
+| REQ-115 | 의도의 근거가 있는 변경이면 기대를 고치고 고친 것을 남긴다 | `tests/judgement/test_goal.py::test_req115_intended_change_repaired_and_recorded` | E2E | 🔴 planned |
+| REQ-116 | 의도의 근거가 없는 변경이면 기대를 두고 회귀로 보고한다 | `tests/judgement/test_goal.py::test_req116_change_without_grounds_reported_as_regression` | E2E | 🔴 planned |
+| REQ-117 | 보고 없이 바뀐 기대가 없다 | `tests/judgement/test_goal.py::test_req117_no_expectation_changed_without_a_report` | E2E | 🔴 planned |
+| REQ-118 | 1단계의 선언 묶음과 지금 구성을 재서 보고한다 | `tests/judgement/test_goal.py::test_req118_the_comparison_is_complete_and_as_fixed_beforehand`, 기록 문서 `docs/checks/2026-12-25-goal-declared-measurement.md` | E2E | 🔴 planned |
+| REQ-119 | 측정 도구가 새 컨테이너에서 재서 목록을 돌려준다 | (3단계의 계획에서 정한다) | integration | 🔵 3단계 |
+| REQ-120 | 측정 도구가 작업 폴더를 바꾸지 않고 컨테이너를 남기지 않는다 | (3단계의 계획에서 정한다) | integration | 🔵 3단계 |
+| REQ-121 | 측정 도구는 머리말에 표시한 스킬의 세션만 부를 수 있다 | (3단계의 계획에서 정한다) | integration | 🔵 3단계 |
+| REQ-122 | 측정 스킬이 있는 구성에서 잰 값과 남긴 이유를 남긴다 | (3단계의 계획에서 정한다) | E2E | 🔵 3단계 |
+| REQ-123 | 실행마다 보호 수준의 이력이 한 줄 남는다 | (5단계의 계획에서 정한다) | integration | 🔵 5단계 |
+| REQ-124 | 배포되는 목표 선언에 정한 내용이 있다 | `tests/harness/test_goal.py::test_req124_the_shipped_goal_says_what_was_decided` | integration | 🟢 green |
+| REQ-125 | harness는 보호 수준이나 보고가 없어도 커밋을 막지 않는다 | `tests/harness/test_goal.py::test_req125_a_commit_goes_through_without_protection_or_reports` | integration | 🟢 green |
+| REQ-126 | 기대가 바뀌었는지와 보고했는지를 가리는 규칙이 맞게 판정한다 | `tests/harness/test_goal_rules.py::test_req126_*` | integration | 🔴 planned |
+| REQ-127 | 측정 도구가 대상의 설명 파일을 받아 구조가 다른 대상을 잰다 | `tests/harness/test_compare_tools.py::test_req127_*` | integration | 🔴 planned |
+| REQ-128 | 바꿔 볼 곳의 생성기가 대상에 묶이지 않고 같은 씨앗에 같은 곳을 낸다 | `tests/harness/test_compare_tools.py::test_req128_*` | integration | 🔴 planned |
+
+Coverage: 5/13 green (38%) — target 100%. 1단계의 5개(REQ-111~113, 124, 125)가 통과했다(2026-12-25, 빠른 테스트 297개와 컨테이너 테스트 60개 통과, 남은 컨테이너 0개). 이번 대상은 1단계와 2단계의 Must 13개다(REQ-111~118, 124~128). 제외: REQ-119~122는 3단계의 계획이 승인되면 분모에 넣는다(지금은 🔵). REQ-123은 Could이고 5단계에서 우선순위를 다시 정한다(🔵).
+
+## 설계에서 요구사항으로 옮기지 않은 것
+
+- `agent/context/main-judge-and-work.md`의 본문을 고치지 않는다(설계 4.2절): 하지 않는 일이라 테스트로 고정하지 않는다. 그 구성이 목표 선언을 받는지는 REQ-111이 본다.
+- REQ-116의 실행에서 보고의 모습을 기록 문서에 옮겨 둔다, REQ-114의 5회에서 멈춘 곳의 편차를 본다(설계 7절): 재서 적는 일이고 합격 조건이 없다. 2단계의 기록 문서에 넣는다.
+- REQ-023, REQ-024, REQ-029를 새 선언으로 다시 잰다(설계 5.2절): 기존 명세의 요구사항이고 그 문서의 매트릭스에서 상태를 고친다.
