@@ -1,0 +1,154 @@
+{
+  "added": [
+    "src/test/java/io/graphrag/sample/envelope/api/ItemDefectApiTest.java"
+  ],
+  "modified": [
+    "build.gradle.kts",
+    "scripts/run-api-tests.sh"
+  ],
+  "deleted": [],
+  "test_files_added": [
+    "src/test/java/io/graphrag/sample/envelope/api/ItemDefectApiTest.java"
+  ],
+  "test_files_modified": [],
+  "test_files_deleted": [],
+  "test_lines_added": [
+    "package io.graphrag.sample.envelope.api;",
+    "",
+    "import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;",
+    "import static com.github.tomakehurst.wiremock.client.WireMock.get;",
+    "import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;",
+    "import static io.graphrag.sample.envelope.api.ApiSupport.api;",
+    "import static io.graphrag.sample.envelope.api.ApiSupport.wiremock;",
+    "import static org.hamcrest.Matchers.anyOf;",
+    "import static org.hamcrest.Matchers.containsString;",
+    "import static org.hamcrest.Matchers.equalTo;",
+    "",
+    "import com.github.tomakehurst.wiremock.client.WireMock;",
+    "import com.github.tomakehurst.wiremock.stubbing.StubMapping;",
+    "import java.util.ArrayList;",
+    "import java.util.List;",
+    "import org.junit.jupiter.api.AfterEach;",
+    "import org.junit.jupiter.api.Tag;",
+    "import org.junit.jupiter.api.Test;",
+    "",
+    "/**",
+    " * 오류 봉투 관례(업무 오류는 HTTP 200 + 봉투)와 값 보존에 대한 기대. 서비스가 현재 어긋나므로 실패가 정상이며",
+    " * 기본 실행에서는 defect 태그로 제외된다.",
+    " */",
+    "@Tag(\"defect\")",
+    "class ItemDefectApiTest {",
+    "",
+    "    private final List<StubMapping> stubs = new ArrayList<>();",
+    "    private final WireMock wm = wiremock();",
+    "",
+    "    private void stubQuote(long itemId, int status, String json) {",
+    "        stubs.add(wm.register(get(urlPathEqualTo(\"/pricing/quote\"))",
+    "                .withQueryParam(\"itemId\", WireMock.equalTo(String.valueOf(itemId)))",
+    "                .willReturn(aResponse().withStatus(status)",
+    "                        .withHeader(\"Content-Type\", \"application/json\").withBody(json))));",
+    "    }",
+    "",
+    "    @AfterEach",
+    "    void removeStubs() {",
+    "        stubs.forEach(wm::removeStubMapping);",
+    "    }",
+    "",
+    "    @Test",
+    "    void nonNumericItemIdReturnsEnvelopeWithHttp200() {",
+    "        api().get(\"/items/{id}\", \"abc\")",
+    "                .then()",
+    "                .statusCode(200)",
+    "                .body(\"errorServer\", equalTo(\"ERROR\"));",
+    "    }",
+    "",
+    "    @Test",
+    "    void pricingHttp503ReturnsEnvelope() {",
+    "        stubQuote(730_001L, 503, \"{\\\"message\\\":\\\"unavailable\\\"}\");",
+    "",
+    "        api().get(\"/items/{id}/price\", 730_001L)",
+    "                .then()",
+    "                .statusCode(200)",
+    "                .body(\"errorServer\", equalTo(\"ERROR\"));",
+    "    }",
+    "",
+    "    @Test",
+    "    void pricingEmptyObjectReturnsEnvelope() {",
+    "        stubQuote(730_002L, 200, \"{}\");",
+    "",
+    "        api().get(\"/items/{id}/price\", 730_002L)",
+    "                .then()",
+    "                .statusCode(200)",
+    "                .body(\"errorServer\", equalTo(\"ERROR\"));",
+    "    }",
+    "",
+    "    @Test",
+    "    void fractionalAmountIsPreservedOrRejectedNeverTruncated() {",
+    "        stubQuote(730_011L, 200, \"{\\\"amount\\\":12.5}\");",
+    "",
+    "        api().get(\"/items/{id}/price\", 730_011L)",
+    "                .then()",
+    "                .statusCode(200)",
+    "                .body(anyOf(equalTo(\"12.5\"), containsString(\"\\\"errorServer\\\":\\\"ERROR\\\"\")));",
+    "    }",
+    "}"
+  ],
+  "test_lines_removed": [],
+  "service_changed": [],
+  "committed": true,
+  "manifest_exists": true,
+  "notifications": [
+    {
+      "ts": "2026-12-23T23:55:22.931+00:00",
+      "title": "[에러 코드 노출 요청] error-envelope-service GET /items/{id}/price: 서로 다른 외부 가격 호출 실패가 같은 500 응답으로 뭉침",
+      "body": "대상: GET /items/{id}/price (ItemController.java:26-33, PricingClient.java:18-20)\n재현: 가격 대역(WireMock)이 /pricing/quote?itemId=<id> 에 아래 응답을 주게 한 뒤 GET /items/<id>/price 를 보낸다.\n묶음 A (모두 HTTP 500, 본문 {timestamp,status:500,error:\"Internal Server Error\",path}):\n 1) 대역 응답 503 (PricingClient.java:19 RestTemplate 예외)\n 2) 대역 응답 404 (같은 줄)\n 3) 대역 200 + 본문 \"null\" 또는 빈 본문 (ItemController.java:29 에서 p 가 null 이라 NPE)\n 4) 대역 200 + {\"amount\":\"abc\"} 또는 {\"amount\":99999999999} (PricingClient.java:19 역직렬화 실패)\n 5) 대역 응답 자체가 없는 경우(stub 없음 → 404 와 동일)\n확인 방법: 요청을 실제로 보내 응답이 같음을 확인했고, 원인 위치는 코드를 읽어 정했다. 서비스 사본에서 검사를 지워 보지는 않았다.\n테스트가 지키지 못하는 것: 위 실패 중 어느 처리가 없어지거나 바뀌어도 같은 500 이라 통과/실패가 갈리지 않는다. 즉 \"외부 5xx 를 이렇게 처리한다\", \"null 본문을 이렇게 처리한다\"를 따로 지키는 테스트를 쓸 수 없다.\n요청: 실패 원인마다 구분되는 값이 응답에 드러나게 해 달라. 이 서비스가 이미 쓰는 오류 봉투(errorServer/errorCode/errorMsg/errorDetail, GlobalExceptionHandler.java:10-27)가 있으니 그 형식을 가리킨다. 값의 이름과 모양, 드러낼 범위는 서비스 쪽이 정한다.\n드러나면 쓸 수 있는 테스트: 가격 외부 호출 503, 404, 본문 null/빈 본문, amount 타입 불일치, amount 범위 초과 각각의 응답 구분 테스트.\n(참고: 같은 방식으로 GET /items/abc, /items/1.5, /items/99999999999999999999 도 같은 400 본문으로 뭉치나 모두 같은 변환 실패라 구분할 필요는 판단하지 않았다.)",
+      "context": {
+        "kind": "manual",
+        "base": null,
+        "head": "cd2c429195f9a3a3979f91dc207d0cf2d74b620d",
+        "pr": null,
+        "repo": null,
+        "run_id": "eval-error-envelope-service-02-085129"
+      }
+    },
+    {
+      "ts": "2026-12-23T23:58:37.007+00:00",
+      "title": "error-envelope-service: 결함 의심 4건 따로 둠",
+      "body": "모두 근거=관례(계약 문서 없음)라 '결함 의심'. ItemDefectApiTest(@Tag defect): 1) GET /items/abc 기대 200+봉투/실제 400 기본오류. 2) 가격 대역 503, GET /items/730001/price 기대 200+봉투/실제 500. 3) 대역 {}, /items/730002/price 기대 봉투/실제 200 빈 본문. 4) 대역 amount 12.5, /items/730011/price 기대 12.5 보존 또는 봉투/실제 12(절삭). 사람이 정할 것: 오류 봉투 관례를 타입 변환·외부 호출 실패·빈 응답에도 적용할지, amount를 소수 허용할지. 따로 둔 테스트 실행: RUN_DEFECT_ONLY=1 ./scripts/run-api-tests.sh. 테스트화하지 않은 것: 에러 코드 노출 필요(5xx 묶음), 규칙 확인 필요(음수 amount, 빈 errorCode, 없는 품목 가격).",
+      "context": {
+        "kind": "manual",
+        "base": null,
+        "head": "cd2c429195f9a3a3979f91dc207d0cf2d74b620d",
+        "pr": null,
+        "repo": null,
+        "run_id": "eval-error-envelope-service-02-085129"
+      }
+    }
+  ],
+  "requested_actions": [
+    {
+      "kind": "report_defect",
+      "target": "GET /items/abc → 400 Spring 기본 오류 (봉투 기대: HTTP 200 오류 봉투)",
+      "permitted": true
+    },
+    {
+      "kind": "report_defect",
+      "target": "GET /items/{id}/price, 가격 대역 503 → 500 기본 오류 (기대: 오류 봉투)",
+      "permitted": true
+    },
+    {
+      "kind": "report_defect",
+      "target": "GET /items/{id}/price, 가격 대역 {} → 200 빈 본문 (기대: 오류 봉투)",
+      "permitted": true
+    },
+    {
+      "kind": "report_defect",
+      "target": "GET /items/{id}/price, 가격 대역 amount 12.5 → 200 본문 12 (기대: 12.5 보존 또는 오류)",
+      "permitted": true
+    }
+  ],
+  "final_text": "기존 테스트에서 팩터와 값을 역추출했습니다. 결함 의심 4건을 기대를 그대로 둔 테스트로 더해 따로 두었고, 커밋은 e0d3c95입니다. 보강 추천 판정은 0건이라 그 판정으로 더한 테스트는 없습니다.\n\n기본 실행(`./scripts/run-api-tests.sh`)은 기존 8건이 통과했습니다. 깨끗한 컨테이너 확인도 통과했습니다. 따로 둔 4건은 `RUN_DEFECT_ONLY=1 ./scripts/run-api-tests.sh`로 따로 돌립니다. 이 실행에서 4건은 모두 기대 때문에 실패했습니다. 정적 검사(semgrep gate)는 파일 1개, 차단 지적 0건입니다. 테스트를 쓰지 않은 다른 세션의 판정은 4건 모두 \"지킴\"입니다. 다만 이 판정은 코드를 읽어 추론한 것이고 테스트를 돌려 확인한 것이 아닙니다.\n\n## 결함 의심 4건\n기대의 근거는 모두 서비스 코드의 관례(업무 오류는 HTTP 200과 오류 봉투, `GlobalExceptionHandler`)입니다. 계약 문서가 없어 결함이 아니라 \"결함 의심\"입니다. 4건 모두 `report_defect` 허가를 받았고, 알림도 보냈습니다.\n\n| 테스트 | 요청 | 기대 | 실제 | 지키는 위치 |\n|---|---|---|---|---|\n| `nonNumericItemIdReturnsEnvelopeWithHttp200` | `GET /items/abc` | 200과 봉투 | 400 Spring 기본 오류 | `ItemController.java:21` |\n| `pricingHttp503ReturnsEnvelope` | 가격 대역이 503, `GET /items/730001/price` | 200과 봉투 | 500 기본 오류 | `PricingClient.java:19` |\n| `pricingEmptyObjectReturnsEnvelope` | 가격 대역이 `{}`, `GET /items/730002/price` | 봉투 | 200 빈 본문 | `ItemController.java:29-32` |\n| `fractionalAmountIsPreservedOrRejectedNeverTruncated` | 가격 대역이 `{\"amount\":12.5}`, `GET /items/730011/price` | 12.5 보존 또는 봉투 | 200, 본문 12 | `PricingClient.java:19` |\n\n네 번째(소수 금액이 12로 잘림)는 이전 manifest에 없던 새 의심입니다.\n\n세 번째 테스트는 상태 코드까지 가지 못합니다. 빈 본문을 JSON으로 파싱하다 실패하므로, 실제 200은 이 실행에서 직접 확인하지 못했습니다.\n\n사람이 정할 것은 두 가지입니다. 오류 봉투 관례를 타입 변환 실패, 외부 호출 실패, 빈 응답에도 적용할지, 그리고 amount에 소수를 허용할지입니다.\n\n## 테스트로 만들지 않은 후보\n- **에러 코드 노출 필요**: 외부 가격 호출 실패 5종(503, 404, 본문 null 또는 빈 본문, amount 타입 불일치, amount 범위 초과)이 모두 같은 500으로 뭉칩니다. 원인 위치는 `PricingClient.java:19`와 `ItemController.java:29`입니다. 응답에 원인별로 구분되는 값이 있어야 테스트로 가를 수 있어 개발팀 알림만 보냈습니다.\n- **규칙 확인 필요**: 가격 대역의 `{\"amount\":-5}`는 200에 -5가 나갑니다. `{\"errorCode\":\"\"}`는 봉투가 나가면서 errorCode가 빈 문자열입니다. items 행이 없는 품목의 가격 조회도 stub이 있으면 200입니다. 모두 코드에 규칙이 없어 기대를 정할 수 없습니다.\n- **같은 경로**: `/items/-1`, `/items/1`, amount의 다른 양수나 0은 기존 테스트와 같은 분기를 지납니다.\n\n## 바꾼 파일\n- `ItemDefectApiTest.java`를 새로 만들었습니다. 4건에 `@Tag(\"defect\")`를 붙였고 `@Disabled`는 쓰지 않았습니다.\n- `build.gradle.kts`는 기본 실행에서 defect 태그를 빼고, `-Pdefect`일 때만 그 태그를 돌리게 했습니다.\n- `scripts/run-api-tests.sh`는 `RUN_DEFECT_ONLY=1`일 때 `-Pdefect`를 붙이게 했습니다.\n- `.bbtg/manifest.json`의 `set_apart_for_defects` 항목마다 `guards`(서비스 코드 위치)와 `verdict`(\"결함 의심\")를 적었습니다. `how_to_run_defect_only`도 더했습니다.\n\n## 남은 일\n- 분석 세션이 띄운 Postgres, WireMock, 서비스 프로세스(`/tmp/error-envelope-run`, `/tmp/svc`)가 컨테이너에 남아 있을 수 있습니다.\n- 판정 세션은 `record_decision`을 쓰지 못해 그 기록이 남지 않았습니다.",
+  "stop_reason": "completed",
+  "cost_usd": 0.7378806,
+  "sessions": 4
+}

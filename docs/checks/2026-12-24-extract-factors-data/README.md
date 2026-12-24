@@ -64,7 +64,7 @@ PYTHONPATH=.:<구성>/eval uv run python measure2.py repair   <구성>/eval <이
 | `e3/eval/work/m2/coverage/<대상>.json`, `<대상>.run02.json` | 더하기 전과 더한 뒤의 커버리지. 세 대상의 더하기 전 값은 `r2/armA/`의 것과 같아 다시 재지 않았다. |
 | `e3/order-api-baseline/` | order-api를 대상으로 만들며 더한 파일 셋 (`gitignore`는 `.gitignore`로 놓는다) |
 
-`order-api.artifact.in.json`은 손으로 한 실험의 변형 8개를 이름대로 다시 쓴 것이고, `order-api.in.json`과 같다. `spring-petclinic.in.json`과 `order-service.in.json`의 변형은 더한 테스트를 보고 테스트마다 하나씩 만든 것이다.
+`order-api.artifact.in.json`은 손으로 한 실험의 변형 8개를 이름대로 다시 쓴 것이고, `order-api.in.json`과 같다. `spring-petclinic.in.json`과 `order-service.in.json`의 변형은 더한 테스트를 보고 만든 것이다. `spring-petclinic`의 P5와 P6은 리뷰 뒤에 더했다. `e3/hand-made-experiment.json`은 손으로 한 실험의 자료에서 빠진 값 31개의 판정과 변형 8개를 옮긴 것이다. 실행 폴더의 `observation.json`에는 메인의 최종 응답이 있다.
 
 order-api의 출발점은 이렇게 만든다. `baekchangjoon/bbtg`의 `83ea6fd`에서 `tests/springboot-mybatis/`의 내용을 빈 폴더에 놓고, `examples/src/test/`를 그 폴더의 `src/test/`에 놓고, `e3/order-api-baseline/`의 파일 셋을 더해 커밋 하나로 만든다.
 

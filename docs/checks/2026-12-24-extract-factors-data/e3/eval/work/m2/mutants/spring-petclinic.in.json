@@ -34,5 +34,23 @@
     "old": "if (req.nights() != null) {\n\t\t\tif (req.nights() < 1 || req.nights() > 30) {",
     "new": "if (req.nights() != null) {\n\t\t\tif (req.nights() < 0 || req.nights() > 30) {",
     "source": "designed for the added test"
+  },
+  {
+    "id": "P5",
+    "test": "ReservationFactorsIT.vipDepositJustBelowThresholdIs422, ReservationFactorsIT.vipDepositAtThresholdIs201",
+    "label": "보증금 비교식의 1.1을 1.2로 (테스트가 지킨다고 적은 줄 자체)",
+    "file": "src/main/java/org/springframework/samples/petclinic/boarding/ReservationService.java",
+    "old": "req.depositAmount() * 1.1 <",
+    "new": "req.depositAmount() * 1.2 <",
+    "source": "added after review: the line the manifest names"
+  },
+  {
+    "id": "P6",
+    "test": "ReservationFactorsIT.putZeroNightsWithCancelledIs422AndStatusStaysPending",
+    "label": "숙박일이 틀려 거절하면서도 함께 온 상태는 저장함",
+    "file": "src/main/java/org/springframework/samples/petclinic/boarding/ReservationService.java",
+    "old": "if (req.nights() != null) {\n\t\t\tif (req.nights() < 1 || req.nights() > 30) {\n\t\t\t\tthrow new ReservationValidationException(\"nights must be between 1 and 30\");",
+    "new": "if (req.nights() != null) {\n\t\t\tif (req.nights() < 1 || req.nights() > 30) {\n\t\t\t\tif (req.status() != null) {\n\t\t\t\t\texisting.setStatus(req.status());\n\t\t\t\t\trepository.save(existing);\n\t\t\t\t}\n\t\t\t\tthrow new ReservationValidationException(\"nights must be between 1 and 30\");",
+    "source": "added after review: the combination the test is about"
   }
 ]

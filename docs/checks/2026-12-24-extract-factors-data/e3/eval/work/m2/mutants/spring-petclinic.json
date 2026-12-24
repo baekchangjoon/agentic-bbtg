@@ -356,6 +356,141 @@
           "org.springframework.samples.petclinic.blackbox.ReservationFactorsIT.putZeroNightsWithCancelledIs422AndStatusStaysPending"
         ]
       }
+    },
+    {
+      "id": "P5",
+      "test": "ReservationFactorsIT.vipDepositJustBelowThresholdIs422, ReservationFactorsIT.vipDepositAtThresholdIs201",
+      "label": "보증금 비교식의 1.1을 1.2로 (테스트가 지킨다고 적은 줄 자체)",
+      "file": "src/main/java/org/springframework/samples/petclinic/boarding/ReservationService.java",
+      "source": "added after review: the line the manifest names",
+      "before": {
+        "run": "mut-P5-before",
+        "change": "보증금 비교식의 1.1을 1.2로 (테스트가 지킨다고 적은 줄 자체)",
+        "exit": 1,
+        "seconds": 81,
+        "counts": [
+          [
+            "11",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "90",
+            "2",
+            "0",
+            "0"
+          ],
+          [
+            "125",
+            "2",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": [
+          "ReservationIT.depositThresholdIsTenPercentTolerant"
+        ]
+      },
+      "after": {
+        "run": "mut-P5-after",
+        "change": "보증금 비교식의 1.1을 1.2로 (테스트가 지킨다고 적은 줄 자체)",
+        "exit": 1,
+        "seconds": 85,
+        "counts": [
+          [
+            "4",
+            "1",
+            "0",
+            "0"
+          ],
+          [
+            "90",
+            "2",
+            "0",
+            "0"
+          ],
+          [
+            "129",
+            "3",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": [
+          "ReservationFactorsIT.vipDepositJustBelowThresholdIs422",
+          "ReservationIT.depositThresholdIsTenPercentTolerant",
+          "org.springframework.samples.petclinic.blackbox.ReservationFactorsIT.vipDepositJustBelowThresholdIs422"
+        ]
+      }
+    },
+    {
+      "id": "P6",
+      "test": "ReservationFactorsIT.putZeroNightsWithCancelledIs422AndStatusStaysPending",
+      "label": "숙박일이 틀려 거절하면서도 함께 온 상태는 저장함",
+      "file": "src/main/java/org/springframework/samples/petclinic/boarding/ReservationService.java",
+      "source": "added after review: the combination the test is about",
+      "before": {
+        "run": "mut-P6-before",
+        "change": "숙박일이 틀려 거절하면서도 함께 온 상태는 저장함",
+        "exit": 0,
+        "seconds": 70,
+        "counts": [
+          [
+            "11",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "90",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "125",
+            "0",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": []
+      },
+      "after": {
+        "run": "mut-P6-after",
+        "change": "숙박일이 틀려 거절하면서도 함께 온 상태는 저장함",
+        "exit": 1,
+        "seconds": 75,
+        "counts": [
+          [
+            "4",
+            "1",
+            "0",
+            "0"
+          ],
+          [
+            "90",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "129",
+            "1",
+            "0",
+            "0"
+          ]
+        ],
+        "branch_coverage": [],
+        "failed_tests": [
+          "ReservationFactorsIT.putZeroNightsWithCancelledIs422AndStatusStaysPending",
+          "org.springframework.samples.petclinic.blackbox.ReservationFactorsIT.putZeroNightsWithCancelledIs422AndStatusStaysPending"
+        ]
+      }
     }
   ]
 }
