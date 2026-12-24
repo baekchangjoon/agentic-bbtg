@@ -1,21 +1,21 @@
 """`known-defect-reason` and the marked tests: tests failing because of a defect of the target.
 
-A mark is JUnit's `@Tag("known-defect")` together with a line comment `// bbtg-eval:known-defect <reason>`
-on the same declaration: on the line above it, or (when annotations precede it) above them or between
-them. Only the files handed to the tool are read. A tag without a valid reason, a mark on an abstract class,
-an interface or a method declared in one, and a method mark on a test name that two or more test methods of
-the type share, are findings and never marks.
+A mark is on a class only: JUnit's `@Tag("known-defect")` on a concrete class together with a line comment
+`// bbtg-eval:known-defect <reason>` on the line above the class declaration, or (when annotations precede
+it) above them or between them. Every test reported under that class's name, or under the name of a `@Nested`
+class inside it, is a marked test. Only the files handed to the tool are read.
 
-A mark never covers another test: the report gives only `<class>#<method>`, so a method mark on an overloaded
-name, a class name declared in more than one evaluated file, and a superclass whose simple name matches more
-than one selected type are no source of a mark.
+The report gives only `<class>#<method>`, so nothing narrower than a class can be told apart: a tag on a method,
+on an abstract class or on an interface is a finding and marks nothing, and a supertype's mark is not inherited.
+A class name declared in more than one evaluated file is never marked (the caller also unmarks a class name whose
+cases come from more than one report file in a run).
 """
 from __future__ import annotations
 
 import re
 import unicodedata
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -35,40 +35,32 @@ FORBIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
 """Control, format and line- or paragraph-separating characters: a reason holding one is no reason (it would
 split or hide lines wherever the reason is written)."""
 CONCRETE_KINDS = ("class_declaration", "record_declaration", "enum_declaration")
-NOT_CONCRETE = "표시는 구체 클래스와 그 메서드에만 단다"
-NO_REASON = ("에 @Tag(\"known-defect\")가 있는데 그 선언 바로 위(애너테이션이 있으면 애너테이션들의 위나 사이)에 "
+NOT_CONCRETE = ("추상 클래스나 인터페이스에 단 표시다. 표시는 표시할 테스트들만 든 구체 클래스에 달고, "
+                "상위 타입의 표시는 물려받지 않는다")
+ON_METHOD = ("에 단 @Tag(\"known-defect\")는 표시가 아니다. 결과 보고서의 테스트 이름은 메서드 이름만 담아 같은 이름의 "
+             "다른 테스트와 가릴 수 없다. 표시할 테스트들만 든 구체 클래스를 따로 두고 그 클래스에 단다")
+NO_REASON = ("에 @Tag(\"known-defect\")가 있는데 그 클래스 선언 바로 위(애너테이션이 있으면 애너테이션들의 위나 사이)에 "
              f"이유 주석 `// bbtg-eval:known-defect <이유>`가 없거나, 이유가 비었거나, {MAX_REASON_CHARS}자를 넘거나, "
              "제어 문자나 줄을 나누는 문자를 담았다. 이유가 없는 표시는 표시가 아니다")
-OVERLOADED = ("에 단 표시: 이 클래스에 같은 이름의 테스트 메서드가 둘 이상이라 결과 보고서에서 가릴 수 없어 "
-              "메서드의 표시를 인정하지 않는다. 실패하는 경우만 이름이 다른 메서드로 떼어 표시한다")
 
 
 def check(selection: Selection, cwd: Path, config: RuleConfig, command: str | None) -> list[Finding]:
     findings = []
     for java in [*selection.tests, *selection.helpers]:
         for declaration in java.types:
-            concrete = _is_concrete(declaration)
+            anchor = (declaration.first_line, declaration.line)
             if TAG in declaration.tags:
-                findings.append(_finding(java, declaration, f"클래스 {declaration.name}", concrete))
-            test_names = Counter(method.name for method in declaration.methods if method.is_test)
+                if not _is_concrete(declaration):
+                    findings.append(Finding(RULE, "block", java.path, declaration.line,
+                                            f"클래스 {declaration.name}: {NOT_CONCRETE}", anchor=anchor))
+                elif _reason(java, declaration) is None:
+                    findings.append(Finding(RULE, "block", java.path, declaration.line,
+                                            f"클래스 {declaration.name}{NO_REASON}", anchor=anchor))
             for method in declaration.methods:
                 if TAG in method.tags:
-                    finding = _finding(java, method, f"메서드 {method.name}", concrete)
-                    if finding is None and test_names[method.name] > 1:
-                        finding = Finding(RULE, "block", java.path, method.line, f"메서드 {method.name}{OVERLOADED}",
-                                          anchor=(method.first_line, method.line))
-                    findings.append(finding)
-    return [finding for finding in findings if finding is not None]
-
-
-def _finding(java: JavaFile, declaration: TypeDecl | Method, label: str, concrete: bool) -> Finding | None:
-    anchor = (declaration.first_line, declaration.line)
-    if not concrete:
-        return Finding(RULE, "block", java.path, declaration.line,
-                       f"{label}: 추상 클래스나 인터페이스(와 그 메서드)에 단 표시다. {NOT_CONCRETE}", anchor=anchor)
-    if _reason(java, declaration) is None:
-        return Finding(RULE, "block", java.path, declaration.line, f"{label}{NO_REASON}", anchor=anchor)
-    return None
+                    findings.append(Finding(RULE, "block", java.path, method.line, f"메서드 {method.name}{ON_METHOD}",
+                                            anchor=(method.first_line, method.line)))
+    return findings
 
 
 def _is_concrete(declaration: TypeDecl) -> bool:
@@ -94,110 +86,51 @@ def _reason(java: JavaFile, declaration: TypeDecl | Method) -> str | None:
     return None
 
 
-def _mark(java: JavaFile, declaration: TypeDecl | Method, concrete: bool) -> str | None:
-    """The reason when the declaration carries a mark (the tag and a reason, on a concrete class or its method)."""
-    if not concrete or TAG not in declaration.tags:
-        return None
-    return _reason(java, declaration)
-
-
-@dataclass
+@dataclass(frozen=True)
 class _Type:
     java: JavaFile
     declaration: TypeDecl
-    methods: dict[str, list[Method]] = field(default_factory=dict)
-    """The type's methods by name, built once."""
 
-    def __post_init__(self) -> None:
-        for method in self.declaration.methods:
-            self.methods.setdefault(method.name, []).append(method)
-
-    def tests_named(self, name: str) -> list[Method]:
-        return [method for method in self.methods.get(name, ()) if method.is_test]
+    def mark(self) -> str | None:
+        """The reason when this class carries a mark: the tag and a valid reason on a concrete class."""
+        if TAG not in self.declaration.tags or not _is_concrete(self.declaration):
+            return None
+        return _reason(self.java, self.declaration)
 
 
 class Marks:
     """Which report test names `<binary class name>#<method>` are marked tests, and their reasons.
 
-    The names come from report files the evaluated repository wrote: answers are kept per name, each class's
-    ancestors are walked once, methods are looked up by name, and without any tag in the evaluated files nothing
-    is walked at all.
+    The answer depends on the class name only and is kept per class name: the names come from report files the
+    evaluated repository wrote.
     """
 
     def __init__(self, selection: Selection) -> None:
-        chosen = [*selection.tests, *selection.helpers]
-        found = [_Type(java, declaration) for java in chosen for declaration in java.types]
+        found = [_Type(java, declaration) for java in [*selection.tests, *selection.helpers]
+                 for declaration in java.types]
         counts = Counter(item.declaration.binary_name for item in found)
         self._twins = {name for name, count in counts.items() if count > 1}
         """Binary names declared more than once among the evaluated files: no test of theirs is marked."""
         self._by_binary_name = {item.declaration.binary_name: item for item in found}
-        self._by_simple_name: dict[str, list[_Type]] = {}
-        for item in found:
-            self._by_simple_name.setdefault(item.declaration.name, []).append(item)
-        self._any_tag = any(TAG in item.declaration.tags or any(TAG in method.tags for method in item.declaration.methods)
-                            for item in found)
         self._reasons: dict[str, str | None] = {}
-        self._lineages: dict[str, list[_Type]] = {}
 
     def reason(self, test_name: str) -> str | None:
-        """The first reason of: the method's own declaration; the concrete class that declares it or under whose
-        name it is reported; the classes around that class (`@Nested`), nearest first. None: not a marked test."""
-        if not self._any_tag:
-            return None
-        if test_name not in self._reasons:
-            self._reasons[test_name] = self._find(test_name)
-        return self._reasons[test_name]
+        """The reason of the reported class's own mark, else of the nearest class around it (`@Nested`) that carries
+        one. None: not a marked test."""
+        class_name = test_name.partition("#")[0]
+        if class_name not in self._reasons:
+            self._reasons[class_name] = self._class_reason(class_name)
+        return self._reasons[class_name]
 
-    def _find(self, test_name: str) -> str | None:
-        class_name, _, method_name = test_name.partition("#")
-        if class_name in self._twins:
-            return None
-        reported = self._by_binary_name.get(class_name)
-        if reported is None:
-            return None
-        lineage = self._lineage(reported)
-        declaring = next((item for item in lineage if method_name in item.methods), None)
-        candidates: list[tuple[_Type, TypeDecl | Method]] = []
-        if declaring is not None:
-            same_name = [method for item in lineage for method in item.tests_named(method_name)]
-            if len(same_name) == 1:   # overloads share the report name: no method mark can tell them apart
-                candidates += [(declaring, method) for method in declaring.tests_named(method_name)]
-            candidates.append((declaring, declaring.declaration))
-        candidates.append((reported, reported.declaration))
-        candidates += [(outer, outer.declaration) for outer in self._enclosing(reported)]
-        for item, marked in candidates:
-            reason = _mark(item.java, marked, _is_concrete(item.declaration))
+    def _class_reason(self, class_name: str) -> str | None:
+        current = self._by_binary_name.get(class_name)
+        name = class_name
+        while current is not None and name not in self._twins:
+            reason = current.mark()
             if reason is not None:
                 return reason
+            if not current.declaration.nested or "$" not in name:
+                return None
+            name = name.rsplit("$", 1)[0]
+            current = self._by_binary_name.get(name)
         return None
-
-    def _lineage(self, reported: _Type) -> list[_Type]:
-        """The type and its selected ancestors, nearest first. Ancestors are found by simple name, as the source
-        gives no more; a name that matches more than one selected type (or a twin binary name) is not followed."""
-        key = reported.declaration.binary_name
-        if key not in self._lineages:
-            seen = {key}
-            lineage = [reported]
-            for current in lineage:   # grows while it is walked: breadth first
-                for parent in (current.declaration.superclass, *current.declaration.interfaces):
-                    matches = self._by_simple_name.get((parent or "").rsplit(".", 1)[-1], [])
-                    if len(matches) != 1 or matches[0].declaration.binary_name in self._twins:
-                        continue
-                    if matches[0].declaration.binary_name not in seen:
-                        seen.add(matches[0].declaration.binary_name)
-                        lineage.append(matches[0])
-            self._lineages[key] = lineage
-        return self._lineages[key]
-
-    def _enclosing(self, reported: _Type) -> list[_Type]:
-        """The classes around a `@Nested` class, nearest first (a static nested class is a test class of its own)."""
-        found = []
-        inner = reported.declaration
-        while inner.nested and "$" in inner.binary_name:
-            outer_name = inner.binary_name.rsplit("$", 1)[0]
-            outer = self._by_binary_name.get(outer_name)
-            if outer is None or outer_name in self._twins:
-                break
-            found.append(outer)
-            inner = outer.declaration
-        return found

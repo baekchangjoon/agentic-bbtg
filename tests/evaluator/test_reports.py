@@ -80,7 +80,8 @@ def test_reading_cases(tmp_path):
         </testsuites>""".strip())
     cases, unreadable = read_cases([report], root=tmp_path)
     assert unreadable == []
-    assert Case(ORDER, "places", "passed") in cases
+    assert Case(ORDER, "places", "passed", report="target/surefire-reports/TEST-x.xml") in cases
+    assert {case.report for case in cases} == {"target/surefire-reports/TEST-x.xml"}   # each case knows its file
     assert [case.status for case in cases if case.method == "byAmount"] == ["failed", "passed"]
     assert fold(cases) == {
         f"{ORDER}#places": "passed",
@@ -162,7 +163,7 @@ def test_unsafe_or_broken_reports_are_unreadable(tmp_path, monkeypatch):
         cases, unreadable = read_cases([linked, doctype, large, good], root=tmp_path)
     finally:
         secret.unlink()
-    assert cases == [Case(ORDER, "places", "passed")]
+    assert cases == [Case(ORDER, "places", "passed", report="target/surefire-reports/TEST-good.xml")]
     assert [path for path, _reason in unreadable] == [linked, doctype, large]
     assert all(reason for _path, reason in unreadable)
 
@@ -180,7 +181,7 @@ def test_reports_are_bounded_in_total(tmp_path, monkeypatch):
     second = write(tmp_path / "target/surefire-reports/TEST-2.xml", GOOD)
     monkeypatch.setattr(reports, "MAX_TOTAL_REPORT_BYTES", len(GOOD) + 1)
     cases, unreadable = read_cases([first, second], root=tmp_path)
-    assert cases == [Case(ORDER, "places", "passed")]
+    assert cases == [Case(ORDER, "places", "passed", report="target/surefire-reports/TEST-1.xml")]
     assert [path for path, _reason in unreadable] == [second]
 
     monkeypatch.setattr(reports, "MAX_TOTAL_REPORT_BYTES", 10 * len(GOOD))

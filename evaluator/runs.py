@@ -91,7 +91,23 @@ class _Run:
     skipped_checks: list[str] = field(default_factory=list)
     coverage_folder: Path | None = None
     marked: dict[str, str] = field(default_factory=dict)
-    """The marked target tests in this run's reports and how each ended (`fold_marked`)."""
+    """The marked target tests in this run's reports and how each ended (`fold_marked`); set by `_settle`."""
+    pending: _Pending | None = None
+    """What `_settle` needs to judge the run's tests once it is known which classes are unmarked; None when the
+    run has no cases to judge."""
+    collided: set[str] = field(default_factory=set)
+    """Class names whose cases came from more than one report file in this run."""
+
+
+@dataclass
+class _Pending:
+    kind: str
+    label: str
+    cases: list
+    statuses: dict[str, str]
+    target_names: set[str]
+    outcome: object
+    timeout_s: float
 
 
 def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, timeout_s: float,
@@ -108,6 +124,10 @@ def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, t
                                  container))
     except UnsafeFolder as error:
         result.not_evaluated.append(str(error))
+    # A class name with cases from two report files in any repeat is unmarked in every run of the evaluation.
+    unmarked = {name for run in repeated for name in run.collided}
+    for run in repeated:
+        _settle(run, targets.marks, unmarked)
     result.known_defects, result.known_defects_more = _known_defects(repeated, targets.marks)
     result.runs = [run.record for run in repeated]
     result.skipped_checks = sorted({check for run in repeated for check in run.skipped_checks})
@@ -129,6 +149,7 @@ def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, t
             except UnsafeFolder as error:
                 result.not_evaluated.append(str(error))
                 return result
+            _settle(fault_run, targets.marks, unmarked | fault_run.collided)
             result.runs.append(fault_run.record)
             result.known_defects, result.known_defects_more = _known_defects([*repeated, fault_run], targets.marks)
             result.skipped_checks = sorted({*result.skipped_checks, *fault_run.skipped_checks})
@@ -275,8 +296,9 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
     statuses = fold(cases)
     target_names = {case.name for case in cases if case.class_name in targets.classes}
     executed = {name for name in target_names if statuses[name] != "skipped"}
-    marked = fold_marked(cases, {name for name in target_names if targets.marks.reason(name) is not None})
-    failed = {name for name, status in statuses.items() if status in ("failed", "error")} - _set_aside(kind, marked)
+    reports_by_class: dict[str, set[str]] = {}
+    for case in cases:
+        reports_by_class.setdefault(case.class_name, set()).add(case.report)
     present_classes = {case.class_name for case in cases}
     methods_by_class: dict[str, set[str]] = {}
     for case in cases:
@@ -284,7 +306,6 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
     not_carried = sorted(name for name, type_info in targets.uncarried.items()
                          if not _carried_by_report(type_info, methods_by_class))
     record.update(tests=len(target_names), skipped=len(target_names - executed),
-                  failed=sorted(failed & target_names), failed_outside=sorted(failed - target_names),
                   missing_classes=sorted((targets.expected_classes - present_classes) | set(not_carried)),
                   not_carried=not_carried,
                   missing_tests=sorted(targets.expected_tests - set(statuses)))
@@ -292,10 +313,29 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
         searched = f"; 찾아본 곳: {', '.join(REPORT_PATTERNS)}" if not paths else ""
         not_evaluated.append(f"{label}: 평가 대상인 테스트 가운데 실행된 것이 0개다 "
                              f"(이번 실행의 결과 보고서 {len(paths)}개, {_ending(outcome, timeout_s)}{searched})")
-    marked_unmet = _marked_problems(label, marked, executed) if kind == "repeat" else []
-    return _Run(record, executed, failed,
-                [*_unmet(label, kind, record, outcome, timeout_s), *marked_unmet, *leftover_unmet],
-                not_evaluated, skipped_checks, run_coverage, marked)
+    return _Run(record, executed, set(), leftover_unmet, not_evaluated, skipped_checks, run_coverage,
+                pending=_Pending(kind, label, cases, statuses, target_names, outcome, timeout_s),
+                collided={name for name, reports in reports_by_class.items() if len(reports) > 1})
+
+
+def _settle(run: _Run, marks: Marks, unmarked: set[str]) -> None:
+    """Judges the run's failed tests and marked tests, a class name in `unmarked` counting as not marked; adds the
+    run's failed tests to its record and its validity problems to `run.unmet`. A run without cases is left as is."""
+    pending = run.pending
+    if pending is None:
+        return
+    record = run.record
+    marked_names = {name for name in pending.target_names
+                    if name.partition("#")[0] not in unmarked and marks.reason(name) is not None}
+    run.marked = fold_marked(pending.cases, marked_names)
+    run.failed = ({name for name, status in pending.statuses.items() if status in ("failed", "error")}
+                  - _set_aside(pending.kind, run.marked))
+    record.update(failed=sorted(run.failed & pending.target_names),
+                  failed_outside=sorted(run.failed - pending.target_names))
+    marked_unmet = _marked_problems(pending.label, run.marked, run.executed) if pending.kind == "repeat" else []
+    run.unmet = [*_unmet(pending.label, pending.kind, record, pending.outcome, pending.timeout_s), *marked_unmet,
+                 *run.unmet]
+    run.pending = None
 
 
 def _set_aside(kind: str, marked: dict[str, str]) -> set[str]:
@@ -310,7 +350,8 @@ def _marked_problems(label: str, marked: dict[str, str], executed: set[str]) -> 
     passing = sorted(name for name, ending in marked.items() if ending == MARKED_PASSING)
     if passing:
         problems.append(f"{label}: 표시한 테스트가 통과하거나 통과하는 호출이 있다. 결함이 고쳐졌거나 표시가 틀렸으니 "
-                        f"표시를 떼야 한다(실패하는 경우만 따로 떼어 표시한다): {_names(passing)}")
+                        f"표시를 떼야 한다(그 테스트를 표시한 클래스에서 빼고, 실패하는 경우만 표시한 클래스에 둔다): "
+                        f"{_names(passing)}")
     not_run = sorted(name for name, ending in marked.items() if ending == MARKED_NOT_RUN)
     if not_run:
         problems.append(f"{label}: 표시한 테스트가 실행되지 않았다(건너뜀): {_names(not_run)}")

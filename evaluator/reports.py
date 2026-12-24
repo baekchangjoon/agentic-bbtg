@@ -68,6 +68,8 @@ class Case:
     or a flaky one), or a failure (or rerun failure) whose type is missing or not an assertion error."""
     passed_on_rerun: bool = False
     """Only flaky elements are in the case: it failed first and passed on a rerun."""
+    report: str = ""
+    """The report file the case was read from, relative to the working folder."""
 
     @property
     def name(self) -> str:
@@ -175,7 +177,7 @@ def _case(element, label: str) -> Case:
     other_failure = any(local_name(child.tag) in FAILURE_CHILDREN and not _is_assertion(child.get("type"))
                         for child in element)
     return Case(class_name, name, status, errored=bool(children & ERROR_CHILDREN) or other_failure,
-                passed_on_rerun=bool(children & FLAKY_CHILDREN) and not children & FINAL_CHILDREN)
+                passed_on_rerun=bool(children & FLAKY_CHILDREN) and not children & FINAL_CHILDREN, report=label)
 
 
 def _is_assertion(exception_type: str | None) -> bool:
