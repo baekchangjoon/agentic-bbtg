@@ -452,45 +452,463 @@ def test_req073_host_verification_finds_evaluator(executor_with_policy):
     assert out["ok"] is True and out["committed"] is True and out["verified"] is True
 
 
-def test_host_verification_of_a_judging_main_is_refused_before_anything_runs(make_ctx, project_root, fake_runtime,
-                                                                            monkeypatch):
-    """Until REQ-136: its check runs in the working container only, which must not be recorded as host."""
+# --- REQ-135, REQ-136: a check on the host, by a judging main, and its clean copy ------------------------------
+
+ONLY_HERE = "only-here"   # an ignored file of the working folder: never staged, so never in the clean copy
+
+
+def in_the_copy(command: str) -> str:
+    """A verify command that does `command` only where the ignored file is missing, that is on the clean copy."""
+    return f"if [ -e {ONLY_HERE} ]; then true; else {command}; fi"
+
+
+def keep_a_file_out_of_the_copy(workdir):
+    (workdir / ".gitignore").write_text(f"{ONLY_HERE}\n")
+    (workdir / ONLY_HERE).write_text("in the working folder only")
+
+
+def spy_on_both_host_runs(monkeypatch):
+    """Every command sent to the host, with the folder it ran in and what that folder was while it ran: the check
+    where the work was done goes through the executor, the run on the clean copy through the sandbox module."""
+    import os
+    import stat
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from harness import sandbox
+    from harness.tools import executor as executor_module
+
+    sent = []
+
+    def wrap(real):
+        def recording(command, cwd, timeout_s=600, **kwargs):
+            folder = Path(cwd).resolve()
+            info = os.stat(folder)
+            sent.append(SimpleNamespace(command=command, cwd=folder, mode=stat.S_IMODE(info.st_mode),
+                                        owner=info.st_uid, env=kwargs.get("env")))
+            return real(command, cwd, timeout_s, **kwargs)
+        return recording
+
+    monkeypatch.setattr(executor_module, "run_on_host", wrap(executor_module.run_on_host))
+    monkeypatch.setattr(sandbox, "run_on_host", wrap(sandbox.run_on_host))
+    return sent
+
+
+def spy_on_containers(monkeypatch):
+    """Every command run in a container of the run (the real call still happens), and every clean container."""
+    from harness import sandbox
+    from harness.tools import executor as executor_module
+
+    ran = []
+    real_exec, real_copy = sandbox.Sandbox.exec, executor_module.run_on_a_copy
+
+    def recording_exec(self, command, timeout_s=600):
+        ran.append((self.kind, command))
+        return real_exec(self, command, timeout_s)
+
+    def recording_copy(run_id, image, archive, files, command, timeout_s=1800):
+        ran.append(("clean", command))
+        return real_copy(run_id, image, archive, files, command, timeout_s)
+
+    monkeypatch.setattr(sandbox.Sandbox, "exec", recording_exec)
+    monkeypatch.setattr(executor_module, "run_on_a_copy", recording_copy)
+    return ran
+
+
+def executor_as(make_ctx, project_root, fake_runtime, role: str, **policy):
     from harness.context import MAIN_AGENT
-    from harness.sandbox import Sandbox
     from harness.tools.executor import build_executor
 
-    write_policy(project_root, agent={"main_role": "judge_only", "skill_exposure": "delegate"}, host_commands=True)
-    sent = spy_on_host(monkeypatch)
-    ran = []
-    monkeypatch.setattr(Sandbox, "exec", lambda self, command, timeout_s=600: ran.append(command))
-    executor = build_executor(make_ctx(), MAIN_AGENT, fake_runtime([]))
-    before = head(executor.ctx.workdir)
-    out = executor.call("request_commit", {"verify_command": "touch made-by-check", "message": "m", "where": "host"})
-    assert out["ok"] is False and "host" in out["error"] and "not" in out["error"]
-    assert sent == [] and ran == []
-    assert head(executor.ctx.workdir) == before and not (executor.ctx.workdir / "made-by-check").exists()
+    write_policy(project_root, agent={"main_role": role, "skill_exposure": "delegate"}, **policy)
+    return build_executor(make_ctx(), MAIN_AGENT, fake_runtime([]))
+
+
+def staged(workdir) -> str:
+    return git(workdir, "diff", "--cached", "--name-only")
 
 
 @pytest.mark.docker
-def test_clean_run_is_skipped_and_said_for_a_verification_on_the_host(executor_with_policy, monkeypatch):
-    """Until REQ-135: the clean container has no Docker, so a check meant for the host is not run there."""
-    from harness.tools import executor as module
-
-    copies = []
-    monkeypatch.setattr(module, "run_on_a_copy", lambda *args, **kwargs: copies.append(args))
-    executor = executor_with_policy(host_commands=True, clean_run=True)
-    workdir = executor.ctx.workdir
+def test_req136_judging_main_verifies_on_the_host_only_when_switched_on(make_ctx, project_root, fake_runtime,
+                                                                        monkeypatch):
+    sent = spy_on_both_host_runs(monkeypatch)
+    ran = spy_on_containers(monkeypatch)
+    main = executor_as(make_ctx, project_root, fake_runtime, "judge_only", host_commands=True, clean_run=False)
+    workdir = main.ctx.workdir
     (workdir / "a.txt").write_text("x")
-    out = executor.call("request_commit", {"verify_command": "test ! -e /.dockerenv", "message": "m",
-                                           "where": "host"})
-    assert out["committed"] is True and out["verified"] is True and out["commit"] == head(workdir)
-    assert copies == []
-    assert "skipped" in out["clean_run_skipped"] and "host" in out["clean_run_skipped"]
-    # a check in the container still gets its clean run, and the result says nothing was skipped
+    # host commands on: the check runs on the host (/.dockerenv is there in the container only), and only there
+    check = "test ! -e /.dockerenv"
+    out = main.call("request_commit", {"verify_command": check, "message": "m", "where": "host"})
+    assert out["ok"] is True and out["committed"] is True and out["verified"] is True, out
+    assert out["commit"] == head(workdir) and "a.txt" in out["files"]
+    assert [(call.command, call.cwd) for call in sent] == [(check, workdir.resolve())]
+    assert not any(command == check for _, command in ran)          # never in a container as well
+    assert "clean_run_skipped" not in out
+    [row] = stored_commit_rows(main)
+    assert row["where"] == "host" and row["verified"] is True
+    # the main agent still runs no command on the host itself
+    refused = main.call("run_command", {"command": "touch made-on-host", "where": "host"})
+    assert refused["ok"] is False and "host" in refused["error"]
+    assert not (workdir / "made-on-host").exists() and len(sent) == 1
+    # host commands off: refused with the policy's answer before anything runs, git included
+    off = executor_as(make_ctx, project_root, fake_runtime, "judge_only", host_commands=False, clean_run=False)
     (workdir / "b.txt").write_text("y")
-    monkeypatch.setattr(module, "run_on_a_copy", lambda *args, **kwargs: (copies.append(args), _passed())[1])
-    out = executor.call("request_commit", {"verify_command": "true", "message": "m"})
-    assert out["committed"] is True and len(copies) == 1 and "clean_run_skipped" not in out
+    before, sent_before, ran_before = head(workdir), len(sent), len(ran)
+    out = off.call("request_commit", {"verify_command": "touch made-by-check", "message": "m", "where": "host"})
+    assert out["ok"] is False and "host_commands" in out["error"]
+    assert len(sent) == sent_before and len(ran) == ran_before
+    assert head(workdir) == before and not (workdir / "made-by-check").exists()
+
+
+@pytest.mark.docker
+def test_req136_a_change_the_host_check_makes_is_put_back_and_refused(make_ctx, project_root, fake_runtime):
+    main = executor_as(make_ctx, project_root, fake_runtime, "judge_only", host_commands=True, clean_run=False)
+    workdir = main.ctx.workdir
+    (workdir / "a.txt").write_text("x")
+    before = head(workdir)
+    out = main.call("request_commit", {"verify_command": "echo changed > README.md", "message": "m",
+                                       "where": "host"})
+    assert out["committed"] is False and "README.md" in out["error"] and "undone" in out["error"]
+    assert (workdir / "README.md").read_text() == "# target\n"   # the tracked file is as it was
+    assert head(workdir) == before and staged(workdir) == ""
+    # a check that changes nothing then commits what the work left, and nothing of the earlier check
+    out = main.call("request_commit", {"verify_command": "true", "message": "m", "where": "host"})
+    assert out["committed"] is True and "a.txt" in out["files"] and "README.md" not in out["files"]
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("role", ["judge_only", "judge_and_work"])
+def test_req135_host_verification_runs_again_on_a_clean_copy(role, make_ctx, project_root, fake_runtime,
+                                                             monkeypatch):
+    import os
+
+    from tests.harness.conftest import REPO_ROOT
+
+    sent = spy_on_both_host_runs(monkeypatch)
+    ran = spy_on_containers(monkeypatch)
+    main = executor_as(make_ctx, project_root, fake_runtime, role, host_commands=True, clean_run=True)
+    workdir = main.ctx.workdir
+    keep_a_file_out_of_the_copy(workdir)
+    (workdir / "a.txt").write_text("x")
+    before = head(workdir)
+    # passes where the work was done only because of a file that is not staged: refused by the run on the copy
+    leaning = main.call("request_commit", {"verify_command": f"test -f {ONLY_HERE}", "message": "m",
+                                           "where": "host"})
+    assert leaning["ok"] is True and leaning["committed"] is False and leaning["exit_code"] == 1, leaning
+    assert "clean copy" in leaning["error"] and "host" in leaning["error"]
+    assert head(workdir) == before and staged(workdir) == ""
+    assert [call.cwd == workdir.resolve() for call in sent] == [True, False]
+    assert not sent[1].cwd.exists()
+    # passes on what is staged alone: it runs twice on the host, where the work was done and on the copy, and
+    # the copy holds the staged files, not the ignored one, as a history of exactly one commit
+    sent.clear()
+    probe = in_the_copy(f'[ "$(git rev-list --count HEAD)" = 1 ] && [ "$(git log -1 --format=%s)" = state ] '
+                        f'&& test -f a.txt && test -f .gitignore && test ! -e {ONLY_HERE} && test -z "$(git status --porcelain)"')
+    out = main.call("request_commit", {"verify_command": probe, "message": "m", "where": "host"})
+    assert out["committed"] is True and out["verified"] is True and "a.txt" in out["files"], out
+    assert [call.command for call in sent] == [probe, probe]
+    first, copy = sent
+    assert first.cwd == workdir.resolve() and copy.cwd != workdir.resolve()
+    assert not copy.cwd.exists()                                     # removed once the request ended
+    assert copy.mode == 0o700 and copy.owner == os.getuid()
+    for folder in (workdir, project_root, main.ctx.state_dir, REPO_ROOT):
+        assert folder.resolve() not in copy.cwd.parents and copy.cwd != folder.resolve()
+    assert not any(command == probe for _, command in ran)          # no run of the check in a container
+    # the commit's row says where the check ran and that the clean run ran, on the host, and passed
+    [row] = stored_commit_rows(main)
+    assert row["where"] == "host" and row["verified"] is True
+    assert row["clean_run"] == {"ran": True, "where": "host", "result": "passed"}
+
+
+@pytest.mark.docker
+def test_req135_with_the_clean_run_off_the_host_check_runs_once(make_ctx, project_root, fake_runtime, monkeypatch):
+    sent = spy_on_both_host_runs(monkeypatch)
+    main = executor_as(make_ctx, project_root, fake_runtime, "judge_only", host_commands=True, clean_run=False)
+    keep_a_file_out_of_the_copy(main.ctx.workdir)
+    out = main.call("request_commit", {"verify_command": f"test -f {ONLY_HERE}", "message": "m", "where": "host"})
+    assert out["committed"] is True and len(sent) == 1 and sent[0].cwd == main.ctx.workdir.resolve()
+    [row] = stored_commit_rows(main)
+    assert row["clean_run"] == {"ran": False, "where": None, "result": None, "reason": "switched off"}
+
+
+@pytest.mark.docker
+def test_commit_row_says_where_the_clean_run_ran_for_a_check_in_the_container(executor_with_policy):
+    executor = executor_with_policy(clean_run=True)
+    (executor.ctx.workdir / "a.txt").write_text("x")
+    assert executor.call("request_commit", {"verify_command": "true", "message": "m"})["committed"] is True
+    disabled = executor_with_policy(clean_run=True, final_check_enabled=False)
+    (disabled.ctx.workdir / "b.txt").write_text("y")
+    assert disabled.call("request_commit", {"verify_command": "true", "message": "m"})["committed"] is True
+    [row] = stored_commit_rows(executor)
+    assert row["where"] == "container" and row["clean_run"] == {"ran": True, "where": "container", "result": "passed"}
+    [row] = stored_commit_rows(disabled)
+    assert row["verified"] is False
+    assert row["clean_run"] == {"ran": False, "where": None, "result": None, "reason": "no final check"}
+
+
+@pytest.mark.docker
+def test_req135_a_staged_link_to_outside_is_written_as_a_link_and_never_followed(make_ctx, project_root,
+                                                                                fake_runtime, tmp_path):
+    import os
+    import shlex
+
+    main = executor_as(make_ctx, project_root, fake_runtime, "judge_and_work", host_commands=True, clean_run=True)
+    workdir = main.ctx.workdir
+    keep_a_file_out_of_the_copy(workdir)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("keep")
+    os.chmod(outside / "secret.txt", 0o600)
+    os.symlink(outside / "secret.txt", workdir / "escape")
+    os.symlink(outside, workdir / "escape-dir")
+    probe = in_the_copy(f"test -L escape && [ \"$(readlink escape)\" = {shlex.quote(str(outside / 'secret.txt'))} ] "
+                        "&& test -L escape-dir")
+    out = main.call("request_commit", {"verify_command": probe, "message": "m", "where": "host"})
+    assert out["committed"] is True and "escape" in out["files"], out
+    assert sorted(path.name for path in outside.iterdir()) == ["secret.txt"]
+    assert (outside / "secret.txt").read_text() == "keep" and (os.stat(outside / "secret.txt").st_mode & 0o777) == 0o600
+
+
+@pytest.mark.docker
+def test_req135_a_copy_run_past_the_time_cap_leaves_no_folder_and_no_process(make_ctx, project_root,
+                                                                          fake_runtime, monkeypatch):
+    import os
+    import re
+
+    sent = spy_on_both_host_runs(monkeypatch)
+    main = executor_as(make_ctx, project_root, fake_runtime, "judge_only", host_commands=True, clean_run=True)
+    monkeypatch.setattr(main, "_within_wall_limit", lambda timeout_s: 3)
+    keep_a_file_out_of_the_copy(main.ctx.workdir)
+    sleeping = in_the_copy("echo shell=$$; sleep 120 & echo child=$!; wait")
+    out = main.call("request_commit", {"verify_command": sleeping, "message": "m", "where": "host"})
+    assert out["committed"] is False and out["timed_out"] is True and "clean copy" in out["error"], out
+    pids = [int(pid) for pid in re.findall(r"(?:shell|child)=(\d+)", out["output"])]
+    assert len(pids) == 2
+    for pid in pids:
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+    assert len(sent) == 2 and not sent[1].cwd.exists()
+    assert staged(main.ctx.workdir) == ""
+
+
+@pytest.mark.docker
+def test_req135_a_judging_mains_copy_run_that_writes_into_the_working_folder_is_put_back(make_ctx, project_root,
+                                                                                         fake_runtime):
+    import shlex
+
+    main = executor_as(make_ctx, project_root, fake_runtime, "judge_only", host_commands=True, clean_run=True)
+    workdir = main.ctx.workdir
+    keep_a_file_out_of_the_copy(workdir)
+    (workdir / "a.txt").write_text("x")
+    before = head(workdir)
+    writing = in_the_copy(f"echo changed > {shlex.quote(str(workdir / 'README.md'))}")
+    out = main.call("request_commit", {"verify_command": writing, "message": "m", "where": "host"})
+    assert out["committed"] is False and "README.md" in out["error"] and "undone" in out["error"], out
+    assert (workdir / "README.md").read_text() == "# target\n"
+    assert head(workdir) == before and staged(workdir) == ""
+
+
+@pytest.mark.docker
+def test_req135_what_the_copy_run_stages_in_the_working_folder_is_not_committed(make_ctx, project_root, fake_runtime):
+    import shlex
+
+    main = executor_as(make_ctx, project_root, fake_runtime, "judge_and_work", host_commands=True, clean_run=True)
+    workdir = main.ctx.workdir
+    keep_a_file_out_of_the_copy(workdir)
+    (workdir / "a.txt").write_text("x")
+    before = head(workdir)
+    folder = shlex.quote(str(workdir))
+    sneaking = in_the_copy(f"printf y > {folder}/sneak.txt && git -C {folder} add sneak.txt")
+    out = main.call("request_commit", {"verify_command": sneaking, "message": "m", "where": "host"})
+    # Docker Desktop shows a file the host replaced as missing to a running container for a moment, so the paths
+    # named can be more than sneak.txt; what holds is the refusal and that nothing of it is committed or staged
+    assert out["committed"] is False and "changed while the verify command ran on the clean copy" in out["error"], out
+    assert head(workdir) == before and staged(workdir) == ""
+
+
+@pytest.mark.docker
+def test_req135_the_copy_is_made_outside_the_working_folder_or_not_at_all(make_ctx, project_root, fake_runtime,
+                                                                         monkeypatch):
+    import tempfile
+
+    main = executor_as(make_ctx, project_root, fake_runtime, "judge_and_work", host_commands=True, clean_run=True)
+    workdir = main.ctx.workdir
+    (workdir / ".gitignore").write_text("temp-inside/\n")
+    inside = workdir / "temp-inside"
+    inside.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(inside))
+    (workdir / "a.txt").write_text("x")
+    out = main.call("request_commit", {"verify_command": "touch ran-here", "message": "m", "where": "host"})
+    assert out["committed"] is False and "could not be set up" in out["error"], out
+    assert list(inside.iterdir()) == [] and staged(workdir) == ""
+
+
+@pytest.mark.docker
+def test_req135_git_settings_of_the_harness_environment_do_not_reach_the_copy(make_ctx, project_root, fake_runtime,
+                                                                            monkeypatch):
+    main = executor_as(make_ctx, project_root, fake_runtime, "judge_and_work", host_commands=True, clean_run=True)
+    workdir = main.ctx.workdir
+    keep_a_file_out_of_the_copy(workdir)
+    probe = in_the_copy('[ -z "${GIT_DIR+x}" ] && [ -z "${GIT_BBTG_PROBE+x}" ] && [ "$(git log -1 --format=%s)" = state ]')
+    with monkeypatch.context() as patch:
+        patch.setenv("GIT_DIR", str(workdir / ".git"))   # git in the copy would read the working folder's history
+        patch.setenv("GIT_BBTG_PROBE", "1")
+        out = main.call("request_commit", {"verify_command": probe, "message": "m", "where": "host"})
+    assert out["committed"] is True, out
+
+
+@pytest.mark.docker
+def test_req135_the_copy_is_removed_when_the_harness_is_terminated(make_ctx, project_root, fake_runtime, monkeypatch):
+    from evaluator.procgroup import Terminated
+    from harness import sandbox
+
+    seen = []
+
+    def terminated(command, cwd, timeout_s=600, **kwargs):
+        seen.append(cwd)
+        raise Terminated("SIGTERM")
+
+    monkeypatch.setattr(sandbox, "run_on_host", terminated)
+    main = executor_as(make_ctx, project_root, fake_runtime, "judge_only", host_commands=True, clean_run=True)
+    (main.ctx.workdir / "a.txt").write_text("x")
+    with pytest.raises(Terminated):
+        main.call("request_commit", {"verify_command": "true", "message": "m", "where": "host"})
+    assert len(seen) == 1 and not seen[0].exists()
+
+
+# The copy on the host, laid out from an archive (no Docker): what may not be in it, and what is always removed.
+
+def _archive_of(tmp_path, members):
+    """A tar file of (name, type, payload) members, the way the harness's archive with a history looks."""
+    import io
+    import tarfile
+
+    path = tmp_path / "state.tar"
+    with tarfile.open(path, "w") as tar:
+        for name, kind, payload in members:
+            info = tarfile.TarInfo(name)
+            if kind == "file":
+                info.size = len(payload)
+                tar.addfile(info, io.BytesIO(payload))
+                continue
+            info.type = {"dir": tarfile.DIRTYPE, "link": tarfile.SYMTYPE, "hard": tarfile.LNKTYPE,
+                         "fifo": tarfile.FIFOTYPE}[kind]
+            if kind == "dir":
+                info.mode = 0o755
+            else:
+                info.linkname = payload
+            tar.addfile(info)
+    return path
+
+
+HISTORY = [("./.git", "dir", None), ("./.git/HEAD", "file", b"ref: refs/heads/master\n")]
+
+
+@pytest.fixture
+def host_temp(tmp_path, monkeypatch):
+    """The temporary folder of this test stands in for the system's, so that what is left in it can be seen."""
+    import tempfile
+
+    folder = tmp_path / "temp"
+    folder.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))
+    return folder
+
+
+@pytest.mark.parametrize("case", ["hard link", "fifo", "a .GIT folder", "a nested .git", "a way up",
+                                  "through a link", "a file missing", "no history"])
+def test_req135_a_copy_that_cannot_be_laid_out_safely_is_a_setup_failure(case, tmp_path, host_temp):
+    from harness.sandbox import run_on_a_host_copy
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    marker = tmp_path / "command-ran"
+    members, files = {
+        "hard link": ([*HISTORY, ("./a.txt", "file", b"a"), ("./b.txt", "hard", "a.txt")], 2),
+        "fifo": ([*HISTORY, ("./pipe", "fifo", "")], 1),
+        "a .GIT folder": ([*HISTORY, ("./.GIT", "dir", None), ("./.GIT/config", "file", b"[core]\n")], 1),
+        "a nested .git": ([*HISTORY, ("./sub", "dir", None), ("./sub/.git", "dir", None),
+                           ("./sub/.git/config", "file", b"[core]\n")], 1),
+        "a way up": ([*HISTORY, ("../escaped.txt", "file", b"x")], 1),
+        "through a link": ([*HISTORY, ("./out", "link", str(outside)), ("./out/planted.txt", "file", b"x")], 2),
+        "a file missing": ([*HISTORY, ("./a.txt", "file", b"a")], 2),
+        "no history": ([("./a.txt", "file", b"a")], 1),
+    }[case]
+    archive_path = _archive_of(tmp_path, members)
+    with archive_path.open("rb") as archive:
+        done = run_on_a_host_copy(archive, files, f"touch {marker}", 10, keep_out=(tmp_path / "workdir",))
+    assert done.setup_failed is True and done.exit_code != 0, done
+    assert not marker.exists()
+    assert list(host_temp.iterdir()) == []                         # the folder is gone
+    assert list(outside.iterdir()) == [] and not (tmp_path / "escaped.txt").exists()
+
+
+def test_req135_a_whole_copy_runs_the_command_in_a_folder_of_its_own(tmp_path, host_temp):
+    from harness.sandbox import run_on_a_host_copy
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    members = [*HISTORY, ("./a.txt", "file", b"a"), ("./sub", "dir", None), ("./sub/b.txt", "file", b"b"),
+               ("./link", "link", str(outside))]
+    with _archive_of(tmp_path, members).open("rb") as archive:
+        done = run_on_a_host_copy(archive, 3, 'test -f a.txt && test -f sub/b.txt && test -L link && pwd -P; exit 4',
+                                  10, keep_out=(tmp_path / "workdir",))
+    assert done.setup_failed is False and done.exit_code == 4, done
+    assert str(host_temp.resolve()) in done.output
+    assert list(host_temp.iterdir()) == [] and list(outside.iterdir()) == []
+
+
+def test_req135_a_copy_inside_a_folder_it_must_stay_out_of_is_refused(tmp_path, host_temp):
+    from harness.sandbox import run_on_a_host_copy
+
+    marker = tmp_path / "command-ran"
+    with _archive_of(tmp_path, [*HISTORY, ("./a.txt", "file", b"a")]).open("rb") as archive:
+        done = run_on_a_host_copy(archive, 1, f"touch {marker}", 10, keep_out=(tmp_path,))
+    assert done.setup_failed is True and "outside" in done.output and not marker.exists()
+    assert list(host_temp.iterdir()) == []
+
+
+def test_req135_a_copy_the_command_made_hard_to_remove_is_still_removed(tmp_path, host_temp):
+    from harness.sandbox import run_on_a_host_copy
+
+    with _archive_of(tmp_path, [*HISTORY, ("./sub", "dir", None), ("./sub/b.txt", "file", b"b")]).open("rb") as archive:
+        done = run_on_a_host_copy(archive, 1, "chmod 000 sub && chmod 500 .", 10, keep_out=(tmp_path / "workdir",))
+    assert done.exit_code == 0 and done.setup_failed is False, done
+    assert list(host_temp.iterdir()) == []
+
+
+def test_req135_a_terminated_copy_run_leaves_no_folder_and_no_process(tmp_path, host_temp):
+    import os
+    import re
+    import signal
+    import threading
+
+    from evaluator.procgroup import Terminated
+    from harness.sandbox import run_on_a_host_copy
+
+    class NotCaught(Exception):
+        pass
+
+    def not_caught(_number, _frame):   # only seen if the copy run did not take SIGTERM over
+        raise NotCaught()
+
+    previous = signal.signal(signal.SIGTERM, not_caught)
+    log = tmp_path / "pids.txt"
+    timer = threading.Timer(2.0, os.kill, (os.getpid(), signal.SIGTERM))
+    try:
+        with _archive_of(tmp_path, [*HISTORY, ("./a.txt", "file", b"a")]).open("rb") as archive:
+            timer.start()
+            with pytest.raises(Terminated):
+                run_on_a_host_copy(archive, 1, f"echo shell=$$ >> {log}; sleep 120 & echo child=$! >> {log}; wait",
+                                   60, keep_out=(tmp_path / "workdir",))
+    finally:
+        timer.cancel()
+        signal.signal(signal.SIGTERM, previous)
+    pids = [int(pid) for pid in re.findall(r"=(\d+)", log.read_text())]
+    assert len(pids) == 2
+    for pid in pids:
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+    assert list(host_temp.iterdir()) == []
 
 
 def _passed():
@@ -682,8 +1100,9 @@ def test_req107_too_little_time_left_is_told_apart_from_a_failing_command(execut
 
     executor = executor_with_policy(clean_run=True)
     monkeypatch.setattr(module, "remaining_wall_seconds", lambda policy, records: 5)
-    refusal = executor._clean_run("true")
-    assert refusal["committed"] is False and "time limit" in refusal["error"]
+    for where in ("container", "host"):   # the clean copy on the host is held to the same time
+        refusal = executor._clean_run("true", where)
+        assert refusal["committed"] is False and "time limit" in refusal["error"]
 
 
 @pytest.mark.docker
@@ -784,3 +1203,16 @@ def test_req130_refused_defect_report_changes_nothing_about_the_commit(executor_
     out = executor.call("request_commit", {"verify_command": ONLY_MARKED_FAIL, "message": "m"})
     assert out["committed"] is True and out["verified"] is True
     assert "src/test/java/OrderKnownDefectIT.java" in committed_files(executor.ctx.workdir, out["commit"])
+
+
+def test_req135_request_commit_tells_where_a_host_check_runs_its_second_time():
+    """What the agent reads about request_commit matches REQ-135 and REQ-136, and nothing provisional is left."""
+    from harness.tools.specs import SPEC_BY_NAME
+
+    description = SPEC_BY_NAME["request_commit"].description
+    assert "호스트의 새 임시 폴더" in description and "커밋 하나짜리 이력" in description
+    assert "호스트의 의존성 캐시" in description             # the copy on the host is not as clean as a container
+    assert "판단만 하는 메인 에이전트도" in description and "되돌려지고 커밋되지 않는다" in description
+    assert "git은 어느 쪽이든 컨테이너 안에서 돈다" in description
+    for provisional in ("아직", "하지 않고", "건너뛴", "하지 않은 사실"):
+        assert provisional not in description, provisional

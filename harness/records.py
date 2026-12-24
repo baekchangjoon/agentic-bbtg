@@ -84,13 +84,16 @@ class RecordStore:
         return self._append("tool_call", agent, {"tool": tool, "args": args, "result": result})
 
     def append_commit(self, agent: AgentRef, verify_command: str, where: str, commit: str,
-                      verified: bool) -> str:
+                      verified: bool, clean_run: dict) -> str:
         """Notes the verification command of a successful commit, whole, so it can be run again.
 
-        `verified` is whether the final check actually ran and passed for this commit.
+        `where` is where the final check ran (container or host), `verified` whether it actually ran
+        and passed for this commit, and `clean_run` what came of the second run on a clean copy:
+        {"ran", "where", "result"}, and "reason" when it did not run. Rows written before
+        `clean_run` existed do not have it.
         """
         return self._append("commit", agent, {"verify_command": verify_command, "where": where,
-                                              "commit": commit, "verified": verified})
+                                              "commit": commit, "verified": verified, "clean_run": clean_run})
 
     def append_session(self, agent: AgentRef, role_hint: str | None, usage: dict | None) -> str:
         return self._append("session", agent, {"role_hint": role_hint, "usage": usage})

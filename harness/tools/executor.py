@@ -20,7 +20,7 @@ from harness.notify.base import get_notifier
 from harness.policy import Policy, load_policy, refuse_unsafe_mounts
 from harness.records import RecordStore
 from harness.runtime.base import SessionSpec
-from harness.sandbox import ArchiveError, Sandbox, run_on_a_copy, run_on_host
+from harness.sandbox import ArchiveError, Sandbox, run_on_a_copy, run_on_a_host_copy, run_on_host
 from harness.tools.specs import SPEC_BY_NAME, role_of, tool_specs, validate_args
 
 GIT_BASE = (
@@ -231,12 +231,13 @@ class ToolExecutor:
     def _commit_block(self) -> Path:
         return Path(self.ctx.state_dir) / "commit-blocked"
 
-    def _verify_without_changing(self, command: str) -> tuple[dict | None, str | None]:
+    def _verify_without_changing(self, command: str, where: str) -> tuple[dict | None, str | None]:
         """Runs the main agent's verify command where the work was done, and lets it change nothing.
 
-        The command runs in the working container, where it can write. Whatever it changes of what
-        would be committed is put back, on every outcome, and the commit is refused: otherwise the
-        main agent could write files through this command, in this call or a later one.
+        The command runs in the working container, or on the host when where is host (the policy
+        allows host commands: checked before), where it can write. Whatever it changes of what would
+        be committed is put back, on every outcome, and the commit is refused: otherwise the main
+        agent could write files through this command, in this call or a later one.
         Returns (what to hand back when there is no commit, the verified state).
         """
         before = self._working_folder_state()
@@ -248,27 +249,36 @@ class ToolExecutor:
                      "target, leave it alone: this target needs agent.main_role judge_and_work") if nested else \
                   "could not tell the state of the working folder before the check"
             return ({"ok": True, "committed": False, "error": why + ". Nothing was committed."}, None)
-        done = self.sandbox.exec(command, self._within_wall_limit(1800))
-        after = self._working_folder_state()
-        if after != before:
-            changed = self._paths_between(before, after) if after else ["(unknown paths)"]
-            restored = self._put_back(before)
-            if not restored:   # what the command left could ride on a later commit: no more commits
-                self._commit_block().parent.mkdir(parents=True, exist_ok=True)
-                self._commit_block().write_text("a verify command changed the working folder and it could "
-                                                "not be put back\n", encoding="utf-8")
-            return ({"ok": True, "committed": False, "exit_code": done.exit_code, "timed_out": done.timed_out,
-                     "output": done.output,
-                     "error": "the verify command changed what would be committed: " + ", ".join(changed[:20])
-                              + (". The change was undone." if restored else
-                                 ". The change could NOT be undone: this run commits nothing more.")
-                              + " The main agent does not change the working folder: have a session make the "
-                                "change, or name what the command leaves behind in an ignore rule, then ask again."},
-                    None)
+        if where == "host":
+            done = run_on_host(command, self.ctx.workdir, self._within_wall_limit(1800))
+        else:
+            done = self.sandbox.exec(command, self._within_wall_limit(1800))
+        changed = self._changed_since(before, done)
+        if changed is not None:
+            return changed, None
         if done.exit_code != 0:
             return ({"ok": True, "committed": False, "exit_code": done.exit_code,
                      "timed_out": done.timed_out, "output": done.output}, None)
         return None, before
+
+    def _changed_since(self, before: str, done) -> dict | None:
+        """None when what would be committed is still that state; else it is put back and the refusal returned."""
+        after = self._working_folder_state()
+        if after == before:
+            return None
+        changed = self._paths_between(before, after) if after else ["(unknown paths)"]
+        restored = self._put_back(before)
+        if not restored:   # what the command left could ride on a later commit: no more commits
+            self._commit_block().parent.mkdir(parents=True, exist_ok=True)
+            self._commit_block().write_text("a verify command changed the working folder and it could "
+                                            "not be put back\n", encoding="utf-8")
+        return {"ok": True, "committed": False, "exit_code": done.exit_code, "timed_out": done.timed_out,
+                "output": done.output,
+                "error": "the verify command changed what would be committed: " + ", ".join(changed[:20])
+                         + (". The change was undone." if restored else
+                            ". The change could NOT be undone: this run commits nothing more.")
+                         + " The main agent does not change the working folder: have a session make the "
+                           "change, or name what the command leaves behind in an ignore rule, then ask again."}
 
     def _stage_working_folder(self) -> tuple[int | None, str]:
         """Builds the commit from the working folder as it is now, not from the index the agent left.
@@ -308,8 +318,12 @@ class ToolExecutor:
         code, _ = self._git("rev-parse", "-q", "--verify", "HEAD")
         self._git("read-tree", "HEAD") if code == 0 else self._git("read-tree", "--empty")
 
-    def _clean_run(self, command: str) -> dict | None:
-        """The verify command once more, on what is staged and nothing else. None when it passed."""
+    def _clean_run(self, command: str, where: str) -> dict | None:
+        """The verify command once more, on what is staged and nothing else. None when it passed.
+
+        Where the check ran: a check in the container runs again in a new container, a check on the
+        host in a new folder on the host.
+        """
         nothing = {"ok": True, "committed": False, "verified": False}
         left = remaining_wall_seconds(self.policy, self.records)
         if left is not None and left < 60:
@@ -319,10 +333,12 @@ class ToolExecutor:
         tree = staged.strip().splitlines()[-1].strip() if code == 0 and staged.strip() else ""
         with tempfile.TemporaryFile() as archive:
             try:
-                files = self.git_sandbox.archive(tree, archive)
+                files = self.git_sandbox.archive(tree, archive, history=where == "host")
             except ArchiveError as error:
                 return {**nothing, "error": f"what would be committed could not be laid out for the clean run: "
                                             f"{error}. Nothing was committed."}
+            if where == "host":
+                return self._clean_run_on_host(command, tree, archive, files)
             clean = run_on_a_copy(self.ctx.run_id, self.policy.image, archive, files, command,
                                   self._within_wall_limit(1800))
         if clean.exit_code == 0 and not clean.setup_failed:
@@ -337,6 +353,47 @@ class ToolExecutor:
                          "policy, no running service, no ignored build output, and a history of one commit. "
                          "Nothing was committed."}
 
+    def _clean_run_on_host(self, command: str, tree: str, archive, files: int) -> dict | None:
+        """The second run of a check that ran on the host: in a new folder on the host, then nothing moved.
+
+        A host command can write to the working folder and its .git. With the roles split, a change
+        to what would be committed is put back and refused, as for the first run. Whatever the role,
+        the commit is made only if the index and HEAD are still what was laid out in the copy.
+        """
+        nothing = {"ok": True, "committed": False, "verified": False}
+        _, head_before = self._git("rev-parse", "-q", "--verify", "HEAD")
+        before = self._working_folder_state() if self.role == "judge" else None
+        if self.role == "judge" and before is None:
+            return {**nothing, "error": "could not tell the state of the working folder before the clean run. "
+                                        "Nothing was committed."}
+        clean = run_on_a_host_copy(archive, files, command, self._within_wall_limit(1800),
+                                   keep_out=(self.ctx.workdir, self.ctx.project_root, self.ctx.state_dir))
+        if before is not None:
+            changed = self._changed_since(before, clean)
+            if changed is not None:
+                return {**changed, "verified": False}
+        _, staged = self._git("write-tree")
+        _, head_after = self._git("rev-parse", "-q", "--verify", "HEAD")
+        if staged.strip() != tree or head_after.strip() != head_before.strip():
+            moved = self._paths_between(tree, staged.strip()) if staged.strip() != tree else []
+            return {**nothing, "error": "what would be committed changed while the verify command ran on the clean "
+                                        "copy: " + (", ".join(moved[:20]) if moved else "HEAD moved")
+                                        + ". Nothing was committed."}
+        if clean.left_behind:
+            return {**nothing, "error": f"the clean copy on the host could not be removed ({clean.left_behind}). "
+                                        "Nothing was committed."}
+        if clean.exit_code == 0 and not clean.setup_failed:
+            return None
+        if clean.setup_failed:
+            return {**nothing, "output": clean.output,
+                    "error": "the clean copy of what would be committed could not be set up on the host (this is "
+                             "not a failure of the verify command). Nothing was committed."}
+        return {**nothing, "exit_code": clean.exit_code, "timed_out": clean.timed_out, "output": clean.output,
+                "error": "the verify command passed on the host where the work was done but failed on a clean copy "
+                         "on the host that holds only what would be committed: no ignored or unstaged file of the "
+                         "working folder, and a history of one commit. Unlike a clean container, the host's own "
+                         "state (caches, running services) is still there. Nothing was committed."}
+
     def _has_traces_folder(self) -> bool:
         try:
             return stat.S_ISDIR(os.lstat(Path(self.ctx.workdir) / ".bbtg").st_mode)
@@ -349,10 +406,6 @@ class ToolExecutor:
             refusal = self._host_refusal()
             if refusal:
                 return refusal
-            if self.role == "judge":
-                # Its check runs in the working container only; run there, it would be recorded as host.
-                return {"ok": False, "error": "a verify command of the main agent that only judges cannot run "
-                                              "on the host yet: ask without where, or with where container"}
         code, output = self._git("rev-parse", "--is-inside-work-tree")
         if code != 0:
             return {"ok": False, "error": f"the working folder is not a git repository: {output.strip()[:300]}"}
@@ -362,7 +415,7 @@ class ToolExecutor:
         verified, expected = False, None
         if self.role == "judge":
             if self.policy.final_check_enabled:
-                refusal, expected = self._verify_without_changing(args["verify_command"])
+                refusal, expected = self._verify_without_changing(args["verify_command"], where)
                 if refusal is not None:
                     return refusal
                 verified = True
@@ -393,19 +446,19 @@ class ToolExecutor:
                 return {"ok": True, "committed": False, "verified": True,
                         "error": "the working folder changed after the check: " + ", ".join(moved[:20])
                                  + ". Nothing was committed. Stop what is still writing there and ask again."}
-        clean_run_skipped = None
-        if verified and self.policy.final_check_clean_run:
-            if where == "host":
-                # The clean container has no Docker and none of the host's tools: a host check cannot run there.
-                clean_run_skipped = ("the second, clean run was skipped: the verify command ran on the host, and "
-                                     "the clean container cannot run a command meant for the host")
-            else:
-                # Once more where nothing is left over from the work: only what is about to be committed,
-                # no attached cache, no running service. A check that passes only with those is refused.
-                refusal = self._clean_run(args["verify_command"])
-                if refusal is not None:
-                    self._unstage()
-                    return refusal
+        if not verified:
+            clean_run = {"ran": False, "where": None, "result": None, "reason": "no final check"}
+        elif not self.policy.final_check_clean_run:
+            clean_run = {"ran": False, "where": None, "result": None, "reason": "switched off"}
+        else:
+            # Once more where nothing is left over from the work: only what is about to be committed. In a
+            # container also no attached cache and no running service. A check that passes only with those
+            # is refused.
+            refusal = self._clean_run(args["verify_command"], where)
+            if refusal is not None:
+                self._unstage()
+                return refusal
+            clean_run = {"ran": True, "where": where, "result": "passed"}
         code, output = self._git("commit", "-m", args["message"])
         if code != 0:
             return {"ok": True, "committed": False, "verified": verified,
@@ -419,7 +472,7 @@ class ToolExecutor:
                                f"{sha.strip()[-300:]}"}
         warning = None
         try:
-            self.records.append_commit(self.agent, args["verify_command"], where, sha.strip(), verified)
+            self.records.append_commit(self.agent, args["verify_command"], where, sha.strip(), verified, clean_run)
         except Exception as failure:  # the commit exists; a failed note must not look like a failed commit
             warning = f"the commit was made but its record could not be written: {type(failure).__name__}: {failure}"
         # Told back so that the agent sees what went in: a commit can hold the run's traces only,
@@ -429,8 +482,6 @@ class ToolExecutor:
         result = {"ok": True, "committed": True, "commit": sha.strip(), "verified": verified,
                   "files": files[:COMMIT_FILES_SHOWN], "file_count": len(files),
                   "files_outside_traces": sum(1 for path in files if not path.startswith(".bbtg/"))}
-        if clean_run_skipped:
-            result["clean_run_skipped"] = clean_run_skipped
         if warning:
             result["warning"] = warning
         return result
@@ -477,7 +528,7 @@ class ToolExecutor:
         return {"ok": True, "content": text[:READ_LIMIT], "truncated": len(text) > READ_LIMIT}
 
     def _tool_write_file(self, args: dict) -> dict:
-        if _names_git_folder(args["path"]):
+        if safe_fs.names_git_folder(args["path"]):
             # the repository's own data is changed by request_commit only, whatever the tool
             return {"ok": False, "error": "write_file does not write inside a .git folder"}
         safe_fs.write_text(self.ctx.workdir, args["path"], args["content"])
@@ -545,21 +596,6 @@ def _brief(result: dict, limit: int = 2000) -> dict:
         else:
             brief[key] = value
     return brief
-
-
-def _names_git_folder(path: str) -> bool:
-    """Whether a path goes through a folder git treats as .git.
-
-    The host may fold case (macOS) and ignore some characters: compared the way git's own
-    protection does, without case, trailing dots and spaces, and zero-width characters.
-    """
-    ignorable = dict.fromkeys(map(ord, "\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e"
-                                       "\u206a\u206b\u206c\u206d\u206e\u206f\ufeff"))
-    for part in Path(str(path).replace("\\", "/")).parts:
-        name = part.translate(ignorable).rstrip(" .").casefold()
-        if name == ".git" or name.startswith("git~"):
-            return True
-    return False
 
 
 _WHY_NOT = {

@@ -104,3 +104,18 @@ def write_text(root: Path, path: str, text: str) -> None:
 def check_dir(root: Path, path: str) -> None:
     """Raises unless path is a real folder inside root reached without any link."""
     os.close(_open_dir(root, split(path), create=False))
+
+
+def names_git_folder(path: str) -> bool:
+    """Whether a path goes through a folder git treats as .git.
+
+    The host may fold case (macOS) and ignore some characters: compared the way git's own
+    protection does, without case, trailing dots and spaces, and zero-width characters.
+    """
+    ignorable = dict.fromkeys(map(ord, "\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e"
+                                       "\u206a\u206b\u206c\u206d\u206e\u206f\ufeff"))
+    for part in Path(str(path).replace("\\", "/")).parts:
+        name = part.translate(ignorable).rstrip(" .").casefold()
+        if name == ".git" or name.startswith("git~"):
+            return True
+    return False

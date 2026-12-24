@@ -7,14 +7,17 @@ from __future__ import annotations
 
 import os
 import shlex
+import shutil
 import subprocess
 import sysconfig
+import tarfile
 import tempfile
 import uuid
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from evaluator import procgroup
+from harness import safe_fs
 
 OUTPUT_LIMIT = 20000
 ARCHIVE_LIMIT = 1 << 30   # bytes of what would be committed that the clean run takes
@@ -43,6 +46,7 @@ class CommandResult:
     timed_out: bool
     truncated: bool
     setup_failed: bool = False   # the place to run it could not be laid out: the command did not run
+    left_behind: str = ""        # a copy on the host that could not be removed, and why
 
 
 def _docker(*args: str, timeout: float | None = None) -> subprocess.CompletedProcess:
@@ -123,22 +127,30 @@ class Sandbox:
         if started.returncode != 0 and not self._running():
             raise RuntimeError(f"could not start container: {started.stderr.strip()}")
 
-    def archive(self, tree: str, into, timeout_s: int = 300) -> int:
+    def archive(self, tree: str, into, timeout_s: int = 300, history: bool = False) -> int:
         """Writes one state of the repository into the open binary file as a tar stream.
 
         Laid out as a checkout would lay it out. Not git archive: that leaves out what the
         attributes mark export-ignore, so the copy would differ from the commit. Goes to a file
         and stops at ARCHIVE_LIMIT, so that a large repository cannot use up the memory of the
         harness. Returns the number of files in it. Raises ArchiveError when it cannot be made.
+        With history, the stream also holds a .git of a new repository whose one commit is that
+        state, made here in the container (no template, no hooks): git is never run on the host for
+        it. The number of files does not count that .git.
         """
         if not (len(tree) in (40, 64) and all(char in "0123456789abcdef" for char in tree)):
             raise ArchiveError("no state to write out")
         self.ensure()
         out = f"/run/.bbtg-export-{uuid.uuid4().hex[:8]}"
         git = "git -C /work -c safe.directory=/work -c core.hooksPath=/dev/null -c core.fsmonitor=false"
+        copy_git = (f"git -C {out} -c core.hooksPath=/dev/null -c core.fsmonitor=false -c commit.gpgSign=false "
+                    "-c user.name=bbtg -c user.email=bbtg@localhost")
+        one_commit = (f"unset GIT_INDEX_FILE; mkdir {out}.template; git init -q --template={out}.template {out}; "
+                      f"{copy_git} add -A -f; {copy_git} commit -q --allow-empty --no-verify -m state; "
+                      ) if history else ""
         script = (f"exec 3>&2 2>/dev/null; set -eo pipefail; mkdir -p {out}; export GIT_INDEX_FILE={out}.index; "
                   f"{git} read-tree {tree}; {git} checkout-index -a -f --prefix={out}/; "
-                  f"files=$(find {out} -mindepth 1 ! -type d -printf x | wc -c); "
+                  f"files=$(find {out} -mindepth 1 ! -type d -printf x | wc -c); {one_commit}"
                   f"tar -c -C {out} . | head -c {ARCHIVE_LIMIT + 1}; echo \"__BBTG_FILES__ $files\" >&3")
         try:
             done = subprocess.run(["docker", "exec", "-w", "/work", self.name, "bash", "-c", script],
@@ -146,7 +158,7 @@ class Sandbox:
         except subprocess.TimeoutExpired:
             raise ArchiveError("writing it out took too long") from None
         finally:
-            _docker("exec", self.name, "rm", "-rf", out, f"{out}.index")
+            _docker("exec", self.name, "rm", "-rf", out, f"{out}.index", f"{out}.template")
         into.flush()
         size = into.seek(0, 2)
         if size > ARCHIVE_LIMIT:
@@ -189,7 +201,7 @@ class Sandbox:
             _docker("rm", "-f", *ids)
 
 
-def run_on_host(command: str, cwd: Path, timeout_s: int = 600) -> CommandResult:
+def run_on_host(command: str, cwd: Path, timeout_s: int = 600, env: dict[str, str] | None = None) -> CommandResult:
     """Runs the command in a login shell of its own process group, on the host.
 
     The folder of this installation's console scripts is put first on PATH after the login shell has
@@ -199,13 +211,15 @@ def run_on_host(command: str, cwd: Path, timeout_s: int = 600) -> CommandResult:
     removed on every path. After a timeout, or when survivors must be ended, the call can exceed the
     requested limit by up to about 2 x GRACE_S plus the process-table read; background processes that
     the user's login profile starts inside the command's group are reported and ended like the command's own.
+    env is the command's environment; without it, the harness's own.
     """
     scripts = shlex.quote(sysconfig.get_path("scripts"))
     shell_command = f'export PATH={scripts}:"$PATH"; {command}'
     descriptor, name = tempfile.mkstemp(prefix="bbtg-host-", suffix=".log")
     log = Path(name)
     try:
-        result = procgroup.run_group(shell_command, Path(cwd), dict(os.environ), timeout_s, log,
+        environment = dict(os.environ if env is None else env)
+        result = procgroup.run_group(shell_command, Path(cwd), environment, timeout_s, log,
                                      login_shell=True, max_output_bytes=HOST_OUTPUT_CAP_BYTES)
         text, truncated = _tail_of(descriptor)
     finally:
@@ -300,3 +314,122 @@ def run_on_a_copy(run_id: str, image: str, archive, files: int, command: str, ti
     code = int(fields[0])
     size = int(fields[1]) if len(fields) > 1 and fields[1].isdigit() else 0
     return CommandResult(code, body, code in (124, 137), size > OUTPUT_LIMIT)
+
+
+def run_on_a_host_copy(archive, files: int, command: str, timeout_s: int,
+                       keep_out: tuple[Path, ...]) -> CommandResult:
+    """Runs a command on the host, in a new folder that holds one state of the repository and nothing else.
+
+    archive is that state as a tar stream with a history of one commit (Sandbox.archive with history), files
+    the number of files in it outside that history. The folder is made the way mkdtemp makes one (a name
+    nobody can guess, mode 0700, the harness's user) in the system's temporary folder, and refused when that
+    lies inside any of keep_out. It is laid out without following a link, and only plain files, folders and
+    links go in: a link is written as a link, whatever it points at. The command runs through run_on_host,
+    without the GIT_ variables of the harness's environment. The folder is removed on every path, also when
+    the harness is told to stop (SIGTERM, raised as procgroup.Terminated). setup_failed in the result means
+    the copy could not be laid out and the command did not run.
+    """
+    folder = None
+    with procgroup.sigterm_raises():
+        try:
+            folder = Path(tempfile.mkdtemp(prefix="bbtg-clean-copy-")).resolve()
+            problem = _lay_out_copy(archive, folder, files, keep_out)
+            if problem:
+                result = CommandResult(1, f"{SETUP_MARK} {problem}", False, False, setup_failed=True)
+            else:
+                environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+                result = run_on_host(command, folder, timeout_s, env=environment)
+        finally:
+            left = _remove_copy(folder) if folder is not None else None
+    if left:
+        result.left_behind = f"{folder}: {left}"
+    return result
+
+
+def _lay_out_copy(archive, folder: Path, files: int, keep_out: tuple[Path, ...]) -> str | None:
+    """Unpacks the archive into the empty folder. None when it is laid out whole, else what went wrong."""
+    for place in keep_out:
+        place = Path(place).resolve()
+        if folder == place or place in folder.parents:
+            return f"the temporary folder ({folder}) is not outside {place}"
+    archive.seek(0)
+    try:
+        with tarfile.open(fileobj=archive, mode="r:") as tar:
+            tar.errorlevel = 2   # every error raises: nothing may be left out quietly
+            tar.extractall(folder, filter=_copy_member)
+    except (tarfile.TarError, OSError, ValueError) as error:
+        return f"could not unpack it: {type(error).__name__}: {error}"
+    history = folder / ".git"
+    if history.is_symlink() or not history.is_dir():
+        return "it holds no history"
+    laid_out = 0
+    for root, folders, names in os.walk(folder):
+        if Path(root) == folder:
+            folders.remove(".git")
+        laid_out += len(names) + sum(1 for name in folders if os.path.islink(os.path.join(root, name)))
+    if laid_out != files:
+        return f"{laid_out} files were laid out, {files} were sent"
+    return None
+
+
+class _GitFolderInCopy(tarfile.FilterError):
+    def __init__(self, tarinfo: tarfile.TarInfo):
+        self.tarinfo = tarinfo
+        super().__init__(f"{tarinfo.name!r} goes through a git folder that is not the copy's own history")
+
+
+def _copy_member(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo | None:
+    """What of the archive goes into the copy: plain files, folders and links, nowhere outside the copy."""
+    parts = [part for part in PurePosixPath(member.name).parts if part != "."]
+    if not parts:
+        return None   # the copy's own folder: its mode stays 0700
+    if ".." in parts:
+        raise tarfile.OutsideDestinationError(member, member.name)
+    member = tarfile.tar_filter(member, path)   # no absolute path, nothing that resolves outside the copy
+    if not (member.isreg() or member.isdir() or member.issym()):
+        raise tarfile.SpecialFileError(member)
+    ours = parts[0] == ".git"   # the history made in the container
+    if (ours and member.issym()) or any(safe_fs.names_git_folder(part) for part in parts[1 if ours else 0:]):
+        raise _GitFolderInCopy(member)
+    if member.isdir():
+        return member.replace(mode=(member.mode or 0) | 0o700, deep=False)
+    if member.isreg():
+        return member.replace(mode=(member.mode or 0) | 0o600, deep=False)
+    return member
+
+
+def _remove_copy(folder: Path) -> str | None:
+    """Removes the copy whatever the command did to it. None when it is gone, else why it is not.
+
+    The command may have taken rights away from its folders or files: they are given back first, links
+    never followed. A link put in the folder's place is removed, not what it points at.
+    """
+    def open_up(path) -> None:
+        try:
+            if os.path.islink(path):
+                return
+            if hasattr(os, "chflags"):
+                os.chflags(path, 0)   # macOS: a file marked unchangeable cannot be removed
+            os.chmod(path, 0o700 if os.path.isdir(path) else 0o600)
+        except OSError:
+            pass
+
+    def again(function, path, _error) -> None:
+        open_up(os.path.dirname(path))
+        open_up(path)
+        function(path)
+
+    try:
+        if os.path.islink(folder):
+            os.unlink(folder)
+            return None
+        if not os.path.lexists(folder):
+            return None
+        open_up(folder)
+        for root, folders, _names in os.walk(folder):
+            for name in folders:
+                open_up(os.path.join(root, name))
+        shutil.rmtree(folder, onexc=again)
+    except OSError as error:
+        return f"{type(error).__name__}: {error}"
+    return "it is still there" if os.path.lexists(folder) else None
