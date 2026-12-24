@@ -33,6 +33,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -118,7 +119,7 @@ def coverage_script(command: str, target: Target) -> str:
             'chmod +x /opt/shim/java && export PATH="/opt/shim:$PATH"\n'
             f"{command}\ncode=$?\n"
             "pkill -TERM java; sleep 12\n"
-            f'"$REAL_JAVA" -jar /jacoco/cli.jar report /work/.bbtg-cov/jacoco.exec --classfiles /work/{target.class_files}'
+            f'"$REAL_JAVA" -jar /jacoco/cli.jar report /work/.bbtg-cov/jacoco.exec --classfiles {shlex.quote("/work/" + target.class_files)}'
             " --xml /work/.bbtg-cov/jacoco.xml >/dev/null\nexit $code")
 
 
@@ -319,7 +320,7 @@ def job(arm: str, number: str, run_folder: Path, name: str, change, coverage: bo
     key = f"{arm}-{number}"
     folder, cache = keep / "jobs" / f"{key}-{name}", keep / "jobs" / f"{key}-{name}-deps"
     named = None if not change else change["name"] if isinstance(change, dict) else change[0]
-    out = {"arm": arm, "run": number, "job": name, "defect": named}
+    out = {"arm": arm, "run": number, "job": name, "defect": named, "measure": MEASURE}
     failed = export(run_folder, folder)
     if failed:
         return {**out, "error": f"export: {failed}"}
@@ -381,8 +382,9 @@ def report(rows: list[dict]) -> dict:
     for arm in sorted({row["arm"] for row in last.values()}):
         mine = [row for row in usable if row["arm"] == arm]
         baseline = {row["run"]: row for row in mine if row["job"] == "coverage"}
-        again = [row for row in mine if row["job"].startswith("plain-")]   # the commit run again with nothing changed
-        flaky = {row["run"] for row in again if row["exit"] != 0}
+        # the commit run again with nothing changed: one that failed, or did not end, makes the run unusable
+        again = [row for row in last.values() if row["arm"] == arm and row["job"].startswith("plain-")]
+        flaky = {row["run"] for row in again if row.get("exit") != 0}
         sound = sorted(run for run, row in baseline.items() if row["exit"] == 0 and run not in flaky)
         covered = [baseline[run]["coverage"] for run in sound if baseline[run].get("coverage")]
         defects = [row for row in mine if row["job"] != "coverage" and not row["job"].startswith("plain-")
@@ -475,6 +477,7 @@ def main() -> None:
     except (TargetError, ValueError) as refused:
         raise SystemExit(f"compare_tests: {refused}")
     keep.mkdir(parents=True, exist_ok=True)
+    print(f"containers of this measurement carry {LABEL}={MEASURE}", flush=True)
     done = {(row["arm"], row["run"], row["job"]) for row in kept(results)
             if "error" not in row and row.get("exit") is not None}
 

@@ -10,6 +10,8 @@ import pytest
 
 from harness.context import RunContext
 from harness.entry import run
+from tests.judgement import budget
+from tests.judgement.runner import WORK
 from harness.records import RecordStore
 from harness.runtime.claude_cli import ClaudeCliRuntime
 
@@ -60,7 +62,13 @@ def test_req033_no_global_change_no_leak(tmp_path):
         trigger={"kind": "manual", "base": None, "head": None, "pr": None, "repo": None},
     )
     before = _fingerprint()
-    record = run(ctx, ClaudeCliRuntime(model=os.environ.get("BBTG_MODEL") or None))
+    # a paid run like the others: entered in the ledger, refused without BBTG_BUDGET, one at a time
+    entry = budget.start(WORK, "req033-hygiene", budget.from_env(), per_run_cap=1.0)
+    try:
+        record = run(ctx, ClaudeCliRuntime(model=os.environ.get("BBTG_MODEL") or None))
+        budget.finish(WORK, entry, (record.get("usage") or {}).get("cost_usd"), record.get("stop_reason"))
+    finally:
+        budget.release(WORK)
     print(json.dumps(record, ensure_ascii=False, indent=2))
     rows = RecordStore(ctx.state_dir, run_id, []).read_all()
     tools = [row["tool"] for row in rows if row["kind"] == "tool_call"]

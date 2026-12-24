@@ -102,7 +102,8 @@ def _policy_file(folder: Path, overrides: dict | None) -> Path:
 def run_once(name: str, iteration: int, base: str, request: str, patch: str | None = None,
              policy_overrides: dict | None = None, **prepare_args) -> tuple[Observation, Path]:
     folder = WORK / name / f"{iteration:02d}"
-    entry = budget.start(WORK, f"{name}/{iteration:02d}", budget.from_env())   # refused: nothing is touched
+    entry = budget.start(WORK, f"{name}/{iteration:02d}", budget.from_env(),   # refused: nothing is touched
+                         per_run_cap=float(os.environ.get("BBTG_MAX_COST", "5")))
     try:
         return _run_once(folder, name, iteration, base, request, patch, policy_overrides, entry, **prepare_args)
     finally:

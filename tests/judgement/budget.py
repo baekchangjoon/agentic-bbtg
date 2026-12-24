@@ -19,8 +19,12 @@ import time
 import uuid
 from pathlib import Path
 
-RESERVE = 10.0
 PER_RUN_CAP = 5.0
+RESERVE = 2 * PER_RUN_CAP   # with the default cap of one run
+
+
+def reserve(per_run_cap: float = PER_RUN_CAP) -> float:
+    return 2 * per_run_cap
 LEDGER, LOCK = "ledger.jsonl", ".paid.lock"
 
 
@@ -34,11 +38,20 @@ def from_env() -> float | None:
 
 
 def counted(cost_usd: float | None, stop_reason: str | None, cap: float = PER_RUN_CAP) -> float:
-    """What a finished run counts as."""
-    cost = float(cost_usd or 0.0)
-    if cost <= 0 or str(stop_reason or "").startswith(("limit:", "cut")):
+    """What a finished run counts as.
+
+    completed            its recorded cost (the cap, when none was recorded)
+    limit:max_cost       the cap or its recorded cost, whichever is larger: the sessions ended with their costs
+    anything else        the reserve or its recorded cost, whichever is larger. A session cut by the time limit,
+                         or one that died without its result, records no cost: what the run recorded is then
+                         only part of what it spent.
+    """
+    cost, reason = float(cost_usd or 0.0), str(stop_reason or "")
+    if reason == "completed" and cost > 0:
+        return cost
+    if reason in ("completed", "limit:max_cost"):
         return max(cost, cap)
-    return cost
+    return max(cost, reserve(cap))
 
 
 def _rows(work: Path) -> list[dict]:
@@ -61,46 +74,45 @@ def spent(work: Path) -> float:
     return sum(ended.get(row["id"], row.get("reserve", RESERVE)) for row in _rows(work) if row.get("event") == "start")
 
 
-def _alive(pid: int) -> bool:
+_held: dict[str, int] = {}   # the lock files this process holds, by ledger folder
+
+
+def _lock(work: Path) -> None:
+    """Holds the lock for as long as this process keeps the file open. The kernel lets it go if the process dies."""
+    key = str(work.resolve())
+    if key in _held:
+        return
+    descriptor = os.open(work / LOCK, os.O_CREAT | os.O_RDWR)
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(descriptor)
+        raise BudgetError("another paid run is going: they run one at a time") from None
+    _held[key] = descriptor
 
 
-def start(work: Path, label: str, budget: float | None) -> str:
-    """Takes the lock and sets the reserve aside. Returns the entry to hand to `finish`."""
+def start(work: Path, label: str, budget: float | None, per_run_cap: float = PER_RUN_CAP) -> str:
+    """Takes the lock and sets the reserve aside (twice the cap of one run). Returns the entry to hand to `finish`."""
     if budget is None:
         raise BudgetError("no budget: set BBTG_BUDGET to the total the paid runs may cost")
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
-    lock = work / LOCK
-    try:
-        descriptor = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        holder = lock.read_text(encoding="utf-8").strip()
-        if holder.isdigit() and _alive(int(holder)) and int(holder) != os.getpid():
-            raise BudgetError(f"another paid run is going (process {holder}): they run one at a time") from None
-        lock.unlink(missing_ok=True)   # left by a process that is gone, or by this one
-        descriptor = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    with os.fdopen(descriptor, "w") as handle:
-        handle.write(str(os.getpid()))
-    total = spent(work)
-    if total + RESERVE > budget:
-        lock.unlink(missing_ok=True)
+    _lock(work)
+    total, aside = spent(work), reserve(per_run_cap)
+    if total + aside > budget:
+        release(work)
         raise BudgetError(f"the budget is {budget:.2f} and {total:.2f} is spent or set aside: "
-                          f"a run needs {RESERVE:.2f} set aside before it starts")
+                          f"a run needs {aside:.2f} set aside before it starts")
     entry = uuid.uuid4().hex[:12]
-    _append(work, {"event": "start", "id": entry, "label": label, "reserve": RESERVE, "at": time.strftime("%F %T")})
+    _append(work, {"event": "start", "id": entry, "label": label, "reserve": aside, "cap": per_run_cap,
+                   "at": time.strftime("%F %T")})
     return entry
 
 
 def finish(work: Path, entry: str, cost_usd: float | None, stop_reason: str | None) -> float:
     """Writes down what the run counted as and lets the lock go. Returns that amount."""
-    amount = counted(cost_usd, stop_reason)
+    caps = {row["id"]: row.get("cap", PER_RUN_CAP) for row in _rows(work) if row.get("event") == "start"}
+    amount = counted(cost_usd, stop_reason, caps.get(entry, PER_RUN_CAP))
     _append(work, {"event": "end", "id": entry, "cost_usd": cost_usd, "stop_reason": stop_reason,
                    "counted": amount, "at": time.strftime("%F %T")})
     release(work)
@@ -108,5 +120,7 @@ def finish(work: Path, entry: str, cost_usd: float | None, stop_reason: str | No
 
 
 def release(work: Path) -> None:
-    """Lets the lock go without an end row: the run keeps its reserve in the sum."""
-    (Path(work) / LOCK).unlink(missing_ok=True)
+    """Lets the lock go without an end row: a run that had started keeps its reserve in the sum."""
+    descriptor = _held.pop(str(Path(work).resolve()), None)
+    if descriptor is not None:
+        os.close(descriptor)   # closing the file lets the lock go; the file itself stays

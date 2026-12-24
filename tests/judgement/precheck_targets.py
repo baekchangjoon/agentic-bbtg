@@ -16,12 +16,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+from harness import safe_fs
 from tests.judgement import compare_tests, rule_defects
 from tests.judgement.targets import TARGETS, Target, TargetError, load, names
 
@@ -33,6 +35,7 @@ SAFE_GIT = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null
 MAPPING = re.compile(r"^\s*@(?:Get|Post|Put|Delete|Patch)Mapping\b", re.MULTILINE)
 ROUTE = re.compile(r"\b(?:GET|POST|PUT|DELETE|PATCH)\(\s*\"|\.path\(\s*\"")
 MIN_CANDIDATES, WAIT_SECONDS = 40, 120
+LOG_READ_LIMIT = 5_000_000
 
 
 def baseline(target: Target) -> Path:
@@ -87,7 +90,8 @@ def usable(wanted: list[str], folder: Path = TARGETS) -> tuple[list[Target], dic
 def java_home(jdk: int | None) -> str:
     if not jdk:
         return ""
-    return (f'export JAVA_HOME="$(ls -d /usr/lib/jvm/java-{jdk}-openjdk-* | head -1)"\n'
+    return (f'export JAVA_HOME="$(ls -d /usr/lib/jvm/java-{int(jdk)}-openjdk-* 2>/dev/null | head -1)"\n'
+            f'[ -n "$JAVA_HOME" ] || {{ echo "__NO_JDK__ {int(jdk)}"; exit 91; }}\n'   # not silently the default one
             'export PATH="$JAVA_HOME/bin:$PATH"\n')
 
 
@@ -97,7 +101,7 @@ def script(target: Target) -> str:
     address = f"http://localhost:{start.get('port')}{start.get('probe') or '/'}"
     run = (f"( {start.get('prepare') or 'true'} ) >/work/.precheck/prepare.log 2>&1\n"
            f"( {start.get('command')} ) >/work/.precheck/service.log 2>&1 &\n"
-           f"for i in $(seq 1 {WAIT_SECONDS}); do code=$(curl -s -o /dev/null -m 5 -w '%{{http_code}}' {address});"
+           f"for i in $(seq 1 {WAIT_SECONDS}); do code=$(curl -s -o /dev/null -m 5 -w '%{{http_code}}' {shlex.quote(address)});"
            ' [ "$code" != 000 ] && break; sleep 1; done\n'
            'echo "__ANSWERED__ $code $i"; [ "$code" != 000 ]')
     return (java_home(target.jdk) + "mkdir -p /work/.precheck\n"
@@ -133,9 +137,11 @@ def check(target: Target, run_id: str) -> dict:
     (PRE / "logs").mkdir(parents=True, exist_ok=True)
     (PRE / "logs" / f"{target.name}.log").write_text(text[-40000:], encoding="utf-8")
     for name in ("build.log", "prepare.log", "service.log"):   # the tails, for a target that did not pass
-        kept = copy / ".precheck" / name
-        if kept.is_file() and not kept.is_symlink():
-            (PRE / "logs" / f"{target.name}.{name}").write_bytes(kept.read_bytes()[-40000:])
+        try:   # written inside the container by the target's own build: no link is followed on the way to it
+            text = safe_fs.read_text(copy, f".precheck/{name}", limit=LOG_READ_LIMIT)
+        except (OSError, ValueError):
+            continue
+        (PRE / "logs" / f"{target.name}.{name}").write_text(text[-40000:], encoding="utf-8")
     shutil.rmtree(copy, ignore_errors=True)
     return row
 

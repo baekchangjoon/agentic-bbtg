@@ -134,3 +134,28 @@ def test_req128_no_rule_fires_inside_a_text_or_a_comment(copy):
                     '    String rule() {\n        return "a == b && true";\n    }\n}\n', encoding="utf-8")
     found = rule_defects.candidates(copy, ROOT)
     assert [one["rule"] for one in found] == ["글자를 바꿈"]
+
+
+def test_a_file_with_windows_line_ends_keeps_them(copy):
+    path = copy / ROOT / "OrderService.java"
+    path.write_bytes(SERVICE.replace("\n", "\r\n").encode("utf-8"))
+    found = rule_defects.candidates(copy, ROOT)
+    assert found and all(not one["before"].endswith("\r") for one in found)
+    one = found[0]
+    assert rule_defects.apply(copy, ROOT, one) is None
+    after = path.read_bytes().decode("utf-8")
+    assert after.count("\r\n") == SERVICE.count("\n") and "\n\n" not in after.replace("\r\n", "\n").replace("\n\n", "\n")
+    assert after.split("\r\n")[one["line"] - 1] == one["after"]
+
+
+def test_a_file_that_cannot_be_written_back_as_read_is_left_alone(copy, monkeypatch):
+    path = copy / ROOT / "OrderService.java"
+    one = rule_defects.candidates(copy, ROOT)[0]
+    latin = SERVICE.replace("Looks an order up.", "Looks an order up. caf\xe9").encode("latin-1")   # no UTF-8
+    path.write_bytes(latin)
+    assert rule_defects.candidates(copy, ROOT) == []
+    assert rule_defects.apply(copy, ROOT, one) and path.read_bytes() == latin
+    path.write_text(SERVICE, encoding="utf-8")
+    monkeypatch.setattr(rule_defects, "SOURCE_LIMIT", len(SERVICE.encode("utf-8")) - 1)          # longer than is read
+    assert rule_defects.candidates(copy, ROOT) == []
+    assert rule_defects.apply(copy, ROOT, one) and path.read_text(encoding="utf-8") == SERVICE

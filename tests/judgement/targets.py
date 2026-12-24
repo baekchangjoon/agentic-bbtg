@@ -80,10 +80,13 @@ def load(name: str, folder: Path = TARGETS) -> Target:
         raise TargetError(f"{name}: dependency_caches must be absolute paths in a container")
     if not isinstance(data["coverage_includes"], str) or not INCLUDES.fullmatch(data["coverage_includes"]):
         raise TargetError(f"{name}: coverage_includes must be package patterns")
+    if data.get("jdk") is not None and (not isinstance(data["jdk"], int) or isinstance(data["jdk"], bool)):
+        raise TargetError(f"{name}: jdk must be a number")
     start = data.get("start")
     if start is not None and not (isinstance(start, dict) and isinstance(start.get("command"), str)
-                                  and isinstance(start.get("port"), int)):
-        raise TargetError(f"{name}: start must give command and port")
+                                  and isinstance(start.get("port"), int)
+                                  and re.fullmatch(r"/[A-Za-z0-9/_.{}-]*", start.get("probe") or "/")):
+        raise TargetError(f"{name}: start must give command and port, and a probe that is a plain path")
     return Target(name=name, source=source, source_root=data["source_root"], left_out=dict(left_out),
                   class_files=data["class_files"], coverage_includes=data["coverage_includes"],
                   dependency_caches=tuple(caches), jdk=data.get("jdk"), build=data.get("build"),

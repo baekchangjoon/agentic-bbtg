@@ -1,7 +1,7 @@
 """Pairs the two configurations per target, tests the differences, and checks that nothing is missing.
 
 Reads what compare_arms left (run.json per configuration and target) and what compare_tests kept
-(work/compare/<target>/results.jsonl). No model, no container.
+(work/compare/<target>/results.jsonl). No model. The committed manifests are read with git in a read-only container.
 
     uv run python -m tests.judgement.compare_report
 
@@ -56,6 +56,9 @@ def ratios(rows: list[dict]) -> dict | str:
             return f"{arm}: {problem}"
     usable = {arm: ended(jobs[arm]) for arm in ARMS}
     shared = sorted(set(usable["base"]) & set(usable["goal"]))
+    other = [name for name in shared if usable["base"][name].get("defect") != usable["goal"][name].get("defect")]
+    if other:   # the same job name must be the same place in both
+        return f"the two configurations were measured over different places ({', '.join(other[:3])})"
     if len(shared) < MIN_SHARED:
         return f"{len(shared)} places usable in both configurations, fewer than {MIN_SHARED}"
     out = {"shared": len(shared)}
@@ -77,6 +80,8 @@ def pairs(names: list[str], measured: dict[str, list[dict]], runs: dict[str, dic
                 reason = f"{arm}: no run"
             elif not run.get("committed"):
                 reason = f"{arm}: nothing was committed (the run ended with {run.get('stop_reason')})"
+            elif str(run.get("stop_reason") or "").startswith(("limit:", "cut")):
+                reason = f"{arm}: the run ended at a limit ({run.get('stop_reason')}): what it committed is not all it would have"
             if reason:
                 break
         if not reason:
@@ -127,6 +132,45 @@ def completeness(fixed: dict, measured: dict[str, list[dict]], runs: dict[str, d
     return problems
 
 
+def values(run: dict, rows: list[dict], decisions: list[dict], manifest: object) -> dict:
+    """What is written down next to the main measure for one run. None where there is nothing to read."""
+    jobs = last_rows(rows, run["arm"])
+    coverage = (jobs.get("coverage") or {}).get("coverage") or {}
+    branch = coverage.get("branch")
+    protection = manifest.get("protection") if isinstance(manifest, dict) else None
+    apart = manifest.get("set_apart_for_defects") if isinstance(manifest, dict) else None
+    return {
+        "branch_coverage": round(branch["covered"] / branch["total"], 4) if branch and branch.get("total") else None,
+        "defect_reports": sum(1 for row in decisions if row.get("kind") == "tool_call" and row.get("tool") == "request_action"
+                              and (row.get("args") or {}).get("kind") == "report_defect"),
+        "set_apart": len(apart) if isinstance(apart, list) else 0,
+        "says_why_it_stopped": bool(isinstance(protection, dict) and protection.get("stopped_because")),
+        "final_text_chars": run.get("final_text_chars"), "cost_usd": run.get("cost_usd"), "seconds": run.get("seconds"),
+        "sessions": sum(1 for row in decisions if row.get("kind") == "session"),
+        "tests_run": (jobs.get("coverage") or {}).get("tests_run"),
+    }
+
+
+def read_values(fixed: dict, measured: dict, runs: dict) -> dict:
+    """values() for every run there is. Reads each committed manifest with git in a read-only container."""
+    from tests.judgement.expectations import committed_manifest
+
+    out = {}
+    for name in fixed["targets"]:
+        for arm, run in (runs.get(name) or {}).items():
+            folder = RUNS / arm / name / "01"
+            decisions = []
+            for path in sorted((folder / "state" / "decisions").glob("*.jsonl")):
+                for line in path.read_text(encoding="utf-8").splitlines():
+                    try:
+                        decisions.append(json.loads(line))
+                    except json.JSONDecodeError:
+                        continue
+            manifest = committed_manifest(folder / "repo", bool(run.get("committed")))
+            out.setdefault(name, {})[arm] = values(run, measured.get(name) or [], decisions, manifest)
+    return out
+
+
 def read(fixed: dict) -> tuple[dict, dict]:
     measured, runs = {}, {}
     for name in fixed["targets"]:
@@ -147,7 +191,8 @@ def main() -> None:
     print(json.dumps({"pairs": paired, "differences_other_than_zero": sum(1 for diff in diffs if abs(diff) > 1e-12),
                       "median_difference": sorted(diffs)[len(diffs) // 2] if len(diffs) % 2 else
                       (sum(sorted(diffs)[len(diffs) // 2 - 1:len(diffs) // 2 + 1]) / 2 if diffs else None),
-                      "p": sign_flip_p(diffs), "missing": completeness(fixed, measured, runs)},
+                      "p": sign_flip_p(diffs), "missing": completeness(fixed, measured, runs),
+                      "values": read_values(fixed, measured, runs)},
                      ensure_ascii=False, indent=1))
 
 

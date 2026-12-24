@@ -41,6 +41,8 @@ def test_req127_a_description_missing_required_entries_is_refused_by_name(tmp_pa
     {"left_out": {"../Secret.java": "no"}}, {"left_out": ["A.java"]}, {"coverage_includes": "com.one.*,destfile=/x"},
     {"source": {"repo": "one"}}, {"source": {"repo": "a/b", "commit": "abc1234", "folder": None}},
     {"source": {"repo": "one", "commit": "abc1234", "folder": "../x"}},
+    {"jdk": "17"}, {"jdk": True}, {"start": {"command": "java -jar a.jar", "port": 8080, "probe": "/x?a=1&b=2"}},
+    {"start": {"command": "java -jar a.jar", "port": "8080"}}, {"start": {"command": "java -jar a.jar", "port": 8080, "probe": "x"}},
 ])
 def test_req127_paths_that_leave_the_copy_are_refused(tmp_path, change):
     write(tmp_path, {**MAVEN, **change})

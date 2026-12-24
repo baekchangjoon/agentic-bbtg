@@ -1,6 +1,8 @@
 """The check a candidate target must pass before it is measured. The rules, without Docker."""
 import json
 
+import pytest
+
 from tests.judgement import precheck_targets as precheck
 
 CONTROLLER = """package com.one.web;
@@ -85,3 +87,20 @@ def test_the_first_thirty_places_that_build_are_kept_in_their_order():
     assert len(asked) == 30 + len(dropped)        # nothing after the thirtieth is tried
     kept, dropped = pick_sites.choose(every[:10], lambda site: True, 30)
     assert len(kept) == 10 and dropped == []      # fewer candidates than wanted: all that build
+
+
+def test_a_log_behind_a_link_is_not_copied_out(tmp_path, monkeypatch):
+    """What the container left in the copy is read without following a link, as the code that keeps the logs does."""
+    import os
+    from harness import safe_fs
+
+    secret = tmp_path / "secret"
+    secret.mkdir()
+    (secret / "build.log").write_text("host file", encoding="utf-8")
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    os.symlink(secret, copy / ".precheck")
+    with pytest.raises((OSError, ValueError)):
+        safe_fs.read_text(copy, ".precheck/build.log", limit=precheck.LOG_READ_LIMIT)
+    import inspect
+    assert "read_bytes" not in inspect.getsource(precheck.check) and "safe_fs.read_text" in inspect.getsource(precheck.check)

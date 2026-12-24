@@ -53,33 +53,36 @@ def pick(target: Target, run_id: str, seed: int = SEED, count: int = COUNT) -> d
         (cache / compare_tests.cache_name(path)).mkdir(parents=True, exist_ok=True)
     found = rule_defects.candidates(copy, target.source_root, target.left_out)
     container = f"bbtg-precheck-{run_id}-sites-{target.name}"
-    started = compare_tests.docker("run", "-d", "--name", container, "--label", f"{LABEL}={run_id}",
-                                   *compare_tests.RESTRICT, *compare_tests.mounts(target, cache),
-                                   "-v", f"{copy}:/work", "-w", "/work", compare_tests.IMAGE, "sleep", "infinity")
-    if started.returncode != 0:
-        raise RuntimeError(f"could not start a container: {started.stderr.strip()}")
 
-    def build() -> bool:
-        done = compare_tests.docker("exec", "-w", "/work", container, "bash", "-lc",
-                                    java_home(target.jdk) + f"( {target.compile} ) >/tmp/build.log 2>&1", timeout=900)
+    def up() -> None:
+        compare_tests.docker("rm", "-f", container)
+        started = compare_tests.docker("run", "-d", "--name", container, "--label", f"{LABEL}={run_id}",
+                                       *compare_tests.RESTRICT, *compare_tests.mounts(target, cache),
+                                       "-v", f"{copy}:/work", "-w", "/work", compare_tests.IMAGE, "sleep", "infinity")
+        if started.returncode != 0:
+            raise RuntimeError(f"could not start a container: {started.stderr.strip()}")
+
+    def build(command: str, timeout: int = 900) -> bool:
+        try:
+            done = compare_tests.docker("exec", "-w", "/work", container, "bash", "-lc",
+                                        java_home(target.jdk) + f"( {command} ) >/tmp/build.log 2>&1", timeout=timeout)
+        except subprocess.TimeoutExpired:
+            up()   # the build would go on inside the container and write over the next one: start afresh
+            return False
         return done.returncode == 0
 
     def builds(site: dict) -> bool:
-        path = f"{target.source_root}/{site['file']}"
-        before = safe_fs.read_text(copy, path)
-        if rule_defects.apply(copy, target.source_root, site) is not None:
+        before = rule_defects._read(copy, target.source_root, site["file"])   # None for what cannot be written back as read
+        if before is None or rule_defects.apply(copy, target.source_root, site) is not None:
             return False
         try:
-            return build()
-        except subprocess.TimeoutExpired:
-            return False
-        finally:
-            safe_fs.write_text(copy, path, before)
+            return build(target.compile)
+        finally:   # no git on the host here: the build in the container has written to this folder
+            safe_fs.write_text(copy, f"{target.source_root}/{site['file']}", before)
 
     try:
-        first = compare_tests.docker("exec", "-w", "/work", container, "bash", "-lc",
-                                     java_home(target.jdk) + f"( {target.build} ) >/tmp/build.log 2>&1", timeout=1800)
-        if first.returncode != 0 or not build():
+        up()
+        if not build(target.build, 1800) or not build(target.compile):
             raise RuntimeError(f"{target.name}: the starting copy does not build")
         kept, dropped = choose(rule_defects.ordered(found, seed, target.name), builds, count)
     finally:

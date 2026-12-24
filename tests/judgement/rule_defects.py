@@ -112,9 +112,11 @@ def _code_lines(text: str):
 def _read(copy: Path, source_root: str, name: str) -> str | None:
     """The source file as text, or None where it is no plain file inside the copy."""
     try:
-        return safe_fs.read_text(copy, f"{source_root}/{name}", limit=SOURCE_LIMIT)
+        text = safe_fs.read_text(copy, f"{source_root}/{name}", limit=SOURCE_LIMIT + 1)
     except (OSError, ValueError, UnicodeDecodeError):
         return None
+    # Written back as it was read: a file cut at the limit, or one whose bytes are no UTF-8, would be damaged.
+    return None if len(text.encode("utf-8")) > SOURCE_LIMIT or "\ufffd" in text else text
 
 
 def candidates(copy: Path, source_root: str, left_out: Iterable[str] = ()) -> list[dict]:
@@ -154,11 +156,12 @@ def apply(copy: Path, source_root: str, site: dict) -> str | None:
     """
     text = _read(copy, source_root, site["file"])
     if text is None:
-        return f"{site['file']} is not a plain file inside the copy"
+        return f"{site['file']} is not a plain UTF-8 file inside the copy"
     lines = text.split("\n")
-    if lines.count(site["before"]) != 1:
+    places = [index for index, line in enumerate(lines) if line.rstrip("\r") == site["before"]]   # CRLF files keep their ends
+    if len(places) != 1:
         return f"the line to change is not in {site['file']} exactly once"
-    lines[lines.index(site["before"])] = site["after"]
+    lines[places[0]] = site["after"] + ("\r" if lines[places[0]].endswith("\r") else "")
     try:
         safe_fs.write_text(copy, f"{source_root}/{site['file']}", "\n".join(lines))
     except (OSError, ValueError) as refused:

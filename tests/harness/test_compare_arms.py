@@ -190,7 +190,7 @@ def test_a_run_that_does_not_end_is_cut_and_its_containers_removed(checkout, tmp
     row, removed = arm("goal", checkout, tmp_path, monkeypatch, run=fake(calls, code=None, cost=0.4))
     assert row["stop_reason"] == "cut" and row["exit"] is None
     assert removed == ["20261225-000000-abc123"]             # found by the folder the run left, removed by its own mark
-    assert budget.spent(tmp_path / "ledger") == 5.0          # a run that was cut counts as its cap
+    assert budget.spent(tmp_path / "ledger") == 10.0         # a run that was cut counts as what was set aside for it
 
 
 def test_a_run_refused_for_the_budget_touches_nothing(checkout, tmp_path, monkeypatch):
@@ -199,3 +199,74 @@ def test_a_run_refused_for_the_budget_touches_nothing(checkout, tmp_path, monkey
     with pytest.raises(budget.BudgetError):
         compare_arms.run_arm("base", checkout, target(), out=tmp_path / "out", ledger=tmp_path / "ledger")
     assert not (tmp_path / "out").exists()
+
+
+def test_req118_a_run_that_ended_at_a_limit_is_left_out_even_with_a_commit():
+    for stop in ("limit:max_cost", "limit:max_wall_minutes", "cut"):
+        runs = {"one": {"base": RAN, "goal": {**RAN, "stop_reason": stop}}}   # it committed before it was stopped
+        paired = compare_report.pairs(["one"], {"one": measured(15, 18)}, runs)
+        assert set(paired["one"]) == {"left_out"} and stop in paired["one"]["left_out"], stop
+
+
+def test_req118_the_same_job_must_be_the_same_place_in_both_configurations():
+    rows = [({**row, "defect": "another place"} if row["arm"] == "goal" and row["job"] == "site-03" else row) for row in measured(5, 5)]
+    assert "different places" in compare_report.ratios(rows) and "site-03" in compare_report.ratios(rows)
+
+
+def test_what_is_written_down_next_to_the_main_measure():
+    run = {**RAN, "arm": "goal", "final_text_chars": 812, "seconds": 640}
+    rows = sound("goal")
+    rows[0] = {**rows[0], "coverage": {"branch": {"covered": 30, "total": 40}}, "tests_run": 21}
+    decisions = [{"kind": "session"}, {"kind": "session"},
+                 {"kind": "tool_call", "tool": "request_action", "args": {"kind": "report_defect"}},
+                 {"kind": "tool_call", "tool": "request_action", "args": {"kind": "delete"}}]
+    manifest = {"protection": {"covered": ["x"], "stopped_because": "남은 곳은 외부 실패 경로뿐"}, "set_apart_for_defects": [{}, {}]}
+    told = compare_report.values(run, rows, decisions, manifest)
+    assert told == {"branch_coverage": 0.75, "defect_reports": 1, "set_apart": 2, "says_why_it_stopped": True,
+                    "final_text_chars": 812, "cost_usd": 1.4, "seconds": 640, "sessions": 2, "tests_run": 21}
+    bare = compare_report.values(run, [], [], None)
+    assert bare["branch_coverage"] is None and not bare["says_why_it_stopped"] and bare["defect_reports"] == 0
+
+
+def test_whatever_happens_to_the_run_its_containers_are_removed(checkout, tmp_path, monkeypatch):
+    def breaks(argv, cwd, log, timeout):
+        (Path(cwd) / ".run-state" / "20261225-000000-dead00").mkdir(parents=True)
+        raise OSError("the command could not be started")
+
+    removed = []
+    with pytest.raises(OSError):
+        arm("base", checkout, tmp_path, monkeypatch, run=breaks, remove=lambda run_id: (removed.append(run_id), 0)[1])
+    folder = tmp_path / "out/base/one/01"
+    assert removed == ["20261225-000000-dead00"] and not (folder / "run.json").exists()
+    assert budget.spent(tmp_path / "ledger") == 10.0      # what was set aside for it stays
+    with pytest.raises(RuntimeError) as refused:          # and it is not paid for again without anyone looking
+        arm("base", checkout, tmp_path, monkeypatch, run=fake([]))
+    assert "did not reach its end" in str(refused.value) and budget.spent(tmp_path / "ledger") == 10.0
+
+
+def test_a_run_that_left_no_state_or_an_unreadable_copy_is_still_written_down(checkout, tmp_path, monkeypatch):
+    def unreadable(repo):
+        raise RuntimeError("git rev-parse HEAD failed")
+
+    row, removed = arm("goal", checkout, tmp_path, monkeypatch, run=lambda *call: 1, head=unreadable)
+    assert row["run_id"] is None and removed == [] and row["stop_reason"] == "no record" and row["committed"] is None
+    assert len(row["problems"]) == 2 and (tmp_path / "out/goal/one/01/run.json").is_file()
+    assert budget.spent(tmp_path / "ledger") == 10.0      # no record of its cost: it counts as what was set aside
+    paired = compare_report.pairs(["one"], {"one": measured(3, 3)}, {"one": {"base": RAN, "goal": row}})
+    assert "nothing was committed" in paired["one"]["left_out"]
+
+
+def test_a_cut_ends_the_whole_group_the_command_started(tmp_path):
+    import subprocess, sys, time
+    marker = tmp_path / "child.pid"
+    script = (f"import subprocess, sys, time; child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)']); "
+              f"open({str(marker)!r}, 'w').write(str(child.pid)); time.sleep(600)")
+    started = time.time()
+    assert compare_arms._run([sys.executable, "-c", script], tmp_path, tmp_path / "log", 2) is None
+    assert time.time() - started < 30
+    child = int(marker.read_text())
+    for _ in range(50):   # the child of the command is gone too, not left to go on by itself
+        if subprocess.run(["ps", "-p", str(child)], capture_output=True).returncode != 0:
+            break
+        time.sleep(0.1)
+    assert subprocess.run(["ps", "-p", str(child), "-o", "stat="], capture_output=True, text=True).stdout.strip() in ("", "Z")

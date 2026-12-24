@@ -359,12 +359,30 @@ def test_hand_written_defects_are_refused_for_another_target(tmp_path):
     assert compare_tests.parse(["--report", "--target", "spring-petclinic"]).report
 
 
-def test_this_measurement_s_containers_carry_its_own_mark():
-    assert compare_tests.MEASURE and f"{compare_tests.LABEL}={compare_tests.MEASURE}" != f"{compare_tests.LABEL}=1"
-    import inspect
-    for function in (compare_tests.job, compare_tests.export, compare_tests.remove_own):
-        assert "MEASURE" in inspect.getsource(function), function.__name__
-    assert 'f"label={LABEL}")' not in inspect.getsource(compare_tests)   # nothing is found by the bare label
+def test_this_measurement_s_containers_carry_its_own_mark(tmp_path, monkeypatch):
+    started = []
+    monkeypatch.setattr(compare_tests, "export", lambda run_folder, dest: dest.mkdir(parents=True) and None)
+    monkeypatch.setattr(compare_tests, "verify_command", lambda run_folder: "./verify.sh")
+    monkeypatch.setattr(compare_tests, "tools", lambda: tmp_path / "tools")
+    monkeypatch.setattr(compare_tests, "tail_of", lambda argv, timeout: (started.append(argv), (0, "Tests run: 3, Failures: 0, Errors: 0, Skipped: 0"))[1])
+    row = compare_tests.job("one", "01", tmp_path / "run", "plain-1", None, False, _target(), tmp_path / "keep")
+    argv = started[0]
+    assert argv[argv.index("--label") + 1] == f"bbtg-compare={compare_tests.MEASURE}" != "bbtg-compare=1"
+    assert row["measure"] == compare_tests.MEASURE and row["exit"] == 0 and not row["caught"]
+    asked = []
+    monkeypatch.setattr(compare_tests, "docker", lambda *args, **more: (asked.append(args), type("Done", (), {"stdout": ""})())[1])
+    assert compare_tests.remove_own() == 0
+    assert all(f"label=bbtg-compare={compare_tests.MEASURE}" in args for args in asked)   # never found by the bare label
+
+
+def test_a_run_again_with_nothing_changed_that_did_not_end_is_a_failure_too():
+    rows = [_row("one", "01", "coverage", 0, False, coverage=COVERAGE), _row("one", "01", "plain-1", None, False),
+            _row("one", "01", "plain-2", 0, False), _row("one", "01", "site-01", 1, True),
+            _row("one", "02", "coverage", 0, False, coverage=COVERAGE),
+            {"arm": "one", "run": "02", "job": "plain-1", "defect": None, "error": "export: timed out"},
+            _row("one", "02", "site-01", 1, True)]
+    told = compare_tests.report(rows)["one"]
+    assert told["runs"] == [] and told["left_out_runs"] == ["01", "02"] and told["defect_jobs"] == 0
 
 
 def test_the_places_of_a_file_are_named_site_01_onwards(tmp_path):

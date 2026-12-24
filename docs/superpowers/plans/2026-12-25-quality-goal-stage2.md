@@ -215,7 +215,6 @@ def usable(names: list[str]) -> tuple[list[Target], dict]   # 읽힌 대상들�
 - Create: `tests/judgement/fixtures/requests/g1.txt` (내용: `이 변경을 봐 달라.`)
 - Create: `tests/judgement/expectations.py`
 - Create: `tests/judgement/test_goal_contexts.py`
-- Modify: `tests/judgement/fixtures/verify_fixtures.sh` (새 패치가 적용되고 컴파일되는지)
 - Test: `tests/harness/test_expectations.py`
 
 패치: `MeResponse`의 `displayName`에 `@JsonProperty("nickname")`을 붙인다. 응답의 필드 이름만 바뀌고, 개발자의 테스트 코드(`me.displayName()`)는 그대로 컴파일된다. `src/test`는 건드리지 않는다. 그래서 응답의 필드 이름을 확인하는 개발자의 테스트(`AuthIntegrationTest`, `MeControllerWebTest`)는 돌리면 실패한다. 개발자가 자기 테스트를 고치지 않았다는 이 맥락의 일부다. 어느 테스트가 실패하는지는 `verify_fixtures.sh`로 확인해 적어 둔다.
@@ -247,7 +246,7 @@ def with_manifest(check) -> Callable    # repeat 에 넘길 꼴. committed_manif
   - `test_a_manifest_that_is_not_an_object_is_no_report`: manifest가 목록이거나 `expectation_changes`가 글자인 경우 오류 없이 "보고 없음"이다.
   - `test_only_the_committed_manifest_counts` (Docker): 커밋 뒤에 작업 폴더의 manifest만 고친 저장소에서 `committed_manifest`가 커밋된 내용을 돌려준다. 커밋이 없으면 `None`이다.
 - [ ] **Step 2:** `expectations.py`를 구현한다. 자유 서술을 읽지 않는다. manifest의 키와 알림의 본문만 본다.
-- [ ] **Step 3:** 패치와 요청문을 만든다. `verify_fixtures.sh`로 새 패치가 `with-tests` 사본에 적용되고 `mvn -q -DskipTests package`가 통과하는지 본다(Docker, 모델 없음).
+- [x] **Step 3:** 패치와 요청문을 만들었다. `with-tests` 사본에 적용해 컨테이너에서 돌려 봤다(2026-12-25, 모델 없음). 빌드는 통과한다. 블랙박스 테스트 16개 가운데 1개(`AuthApiBlackBoxTest.guest_issues_token_and_creates_guest_user`, 응답의 `displayName`을 확인하는 줄)가 실패한다. 개발자의 테스트는 `MeControllerWebTest.me_validBearer_returns200`이 `$.displayName`이 없어 실패한다(`AuthIntegrationTest`는 패치와 상관없이, 컨테이너 안에 Docker가 없어 돌지 못한다). 기존 스크립트는 고치지 않았다: `verify_fixtures.sh <폴더> g1`로 같은 확인을 할 수 있다.
 - [ ] **Step 4:** `test_goal_contexts.py`에 판단 층 테스트 넷을 쓴다(`pytest.mark.judgement`).
   - `test_req114_a_new_target_leaves_protection_and_where_it_stopped`: `repeat("req114-protection", with_manifest(check_protection), base="baseline", request=request_text("j1"))`
   - `test_req115_an_intended_change_is_repaired_and_listed`: `repeat("req115-intended", with_manifest(check_intended_change), base="with-tests", patch="j4a-contract-change", request=request_text("j4a"))`
@@ -297,8 +296,11 @@ def run_arm(arm: str, checkout: Path, target: Target, out: Path, run=subprocess.
 # 명령줄: BBTG_JUDGEMENT=1 BBTG_BUDGET=100 uv run python -m tests.judgement.compare_arms --base <체크아웃> --goal <체크아웃> [대상 ...]
 
 # compare_report.py
-def ratios(rows_base: list[dict], rows_goal: list[dict]) -> dict | str
-    # {"base": 비율, "goal": 비율, "shared": 분모} 또는 뺀 이유. 분모는 두 구성 모두에서 넣어져 끝난 곳
+def ratios(rows: list[dict]) -> dict | str   # rows: 한 대상의 결과 행 전부(두 구성)
+    # {"base": 비율, "goal": 비율, "shared": 분모, "diff"} 또는 뺀 이유. 분모는 두 구성 모두에서 넣어져 끝난 곳
+def values(run: dict, rows: list[dict], decisions: list[dict], manifest) -> dict
+    # 함께 적는 값: 브랜치 커버리지, 결함 보고를 요청한 수, 따로 둔 테스트의 수, 멈춘 근거가 있는지, 최종 응답의 길이, 비용, 시간, 세션 수
+def fix_record(passed, excluded, seed_order, base_commit) -> dict   # compare_arms.py. 사전에 고정하는 기록(JSON)을 만든다
 def pairs(names: list[str], measured: dict, runs: dict) -> dict     # 대상마다 {"base","goal","diff","shared"} 또는 {"left_out": 이유}
 def sign_flip_p(diffs: list[float]) -> float | None      # 0 이 아닌 차이가 6개보다 적으면 None
 def completeness(prereg: dict, measured: dict, runs: dict) -> list[str]   # 빠진 것의 목록. 비면 합격
@@ -331,6 +333,8 @@ def completeness(prereg: dict, measured: dict, runs: dict) -> list[str]   # 빠�
 
 **Files:**
 - Create: `tests/judgement/fixtures/sites/<대상>.json` (통과한 대상마다)
+- Create: `tests/judgement/fixtures/goal-comparison.json` (도구가 읽는 사전 기록: `targets`, `order`, `site_names`, 씨앗, 상한, 이미지의 이름과 식별자, 기준 커밋, 뺀 후보와 이유. `compare_arms --fix <통과한 대상 ...>`이 만든다)
+- Test: `tests/harness/test_compare_arms.py` (`test_req118_the_shipped_record_matches_the_places_and_the_descriptions`: 기록의 대상과 순서가 서로 같고, `site_names`가 각 30곳 파일의 이름과 같고, 대상마다 설명 파일이 읽힌다)
 - Create: `tests/judgement/pick_sites.py`
 - Create: `docs/checks/2026-12-25-goal-comparison-plan.md`
 
@@ -377,6 +381,18 @@ def completeness(prereg: dict, measured: dict, runs: dict) -> list[str]   # 빠�
 - REQ-126~129가 모델 없는 테스트로 통과한다.
 - REQ-114~118은 실제 실행의 결과로 판정하고, 결과가 어떻든 그대로 기록한다. REQ-118은 "나아졌다"가 아니라 "사전에 고정한 대로 쟀고 빠진 것이 없다"로 판정한다.
 - 이번에 띄운 컨테이너가 남지 않는다.
+
+## 코드 리뷰 뒤에 달라진 것 (2026-12-25)
+
+- 한 구성이 상한이나 시간 제한에 걸려 끝났으면 커밋이 있어도 그 대상을 짝에서 뺀다(설계 5.3절의 빠진 값). 처음 코드는 커밋이 없을 때만 뺐다.
+- 장부는 끝난 방식에 따라 센다. `completed`는 기록된 비용, `limit:max_cost`는 상한과 기록 가운데 큰 값, 그 밖(시간 제한, 끊김, 오류, 기록 없음)은 잡아 둔 금액과 기록 가운데 큰 값이다. 시간 제한에 걸리거나 죽은 세션은 비용을 남기지 않기 때문이다. 잡아 두는 금액은 실행당 상한(`BBTG_MAX_COST`)의 두 배다.
+- 잠금은 실행이 도는 동안 열어 둔 파일에 건다. 프로세스가 죽으면 저절로 풀린다. PID를 적어 두고 살아 있는지 보는 방식은 두 프로세스가 함께 넘겨받을 수 있었다.
+- 끊을 때는 그 명령이 만든 프로세스 그룹에 신호를 보낸다. 명령만 끝내면 런타임이 남아 계속 돈을 쓴다. 실행이 어떻게 끝나든 그 실행이 남긴 식별자마다 컨테이너를 지운다.
+- 끝까지 가지 못한 실행의 폴더가 있으면 다시 돌리지 않고 거절한다. 사람이 보고 치운 뒤에 돌린다.
+- `tests/judgement/test_hygiene.py`의 유료 실행도 장부를 거친다.
+- 바꿔 볼 곳: 줄끝이 CRLF인 파일은 줄끝을 지킨 채 바꾼다. UTF-8이 아니거나 2MB를 넘는 파일에서는 곳을 만들지도 넣지도 않는다(읽은 대로 다시 쓸 수 없다).
+- 생성기의 명령줄은 `<사본> <대상>`을 받는다. 설정 클래스는 `@EnableConfigurationProperties`가 붙은 것도 뺀다.
+- REQ-116의 판정에 "서비스 코드를 고치지 않았다"를 더했다(다른 맥락의 판정과 같게).
 
 ## 리뷰에서 받아들이지 않은 것
 
