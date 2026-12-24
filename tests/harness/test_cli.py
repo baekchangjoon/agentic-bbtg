@@ -65,35 +65,164 @@ def test_req098_cli_reports_a_refused_mount_in_one_line(workdir, project_root, t
     from tests.harness.conftest import write_policy
 
     write_policy(project_root, mounts=[{"host": str(project_root / "policy"), "container": "/cache"}])
-    monkeypatch.setattr(cli, "make_runtime", lambda name, model: object())
+    monkeypatch.setattr(cli, "make_runtime", lambda name, model, outermost: object())
     code = cli.main(["run", "--workdir", str(workdir), "--request", "r", "--project-root", str(project_root)])
     assert code == 2
     assert capsys.readouterr().err.startswith("bbtg: ")
 
 
-# --- fix round 3 of 16c-3: SIGTERM to the main harness process, on the path a real run takes ---------------------
+# --- fix round 4 of 16c-3: what the run left behind, and a signal held back during its cleanup, reach the console ---
 
-FAKE_CLAUDE = r'''#!{python}
-"""Stands in for the agent CLI: leaves a host copy of the run as a killed tool server would, starts a child of its
-own, writes both PIDs, then waits to be ended."""
-import json, os, subprocess, sys, tempfile, time
+def _main_with(run, workdir, project_root, monkeypatch, capsys):
+    from harness import cli, entry
+
+    made = {}
+
+    def make_runtime(name, model, outermost):
+        made["outermost"] = outermost
+        return object()
+
+    monkeypatch.setattr(cli, "make_runtime", make_runtime)
+    monkeypatch.setattr(entry, "run", run)
+    code = cli.main(["run", "--workdir", str(workdir), "--request", "r", "--project-root", str(project_root)])
+    assert made["outermost"] is True   # the process that owns the run leads the agent's process group
+    return code, capsys.readouterr()
+
+
+def _record(**fields):
+    return {"stop_reason": "completed", "usage": {}, "final_text": "끝", "host_copies_left_behind": [],
+            "cleanup_error": None, "signals_held_back": [], **fields}
+
+
+@pytest.mark.parametrize("left", ["copies", "containers", "both"])
+def test_cli_tells_what_a_completed_run_left_behind_and_does_not_exit_0(left, workdir, project_root, monkeypatch,
+                                                                         capsys):
+    copies = ["/tmp/bbtg-clean-copy-x-abcdefgh: it is still there"] if left != "containers" else []
+    cleanup = "the run's containers could not be removed: FileNotFoundError: docker" if left != "copies" else None
+    code, output = _main_with(lambda ctx, runtime: _record(host_copies_left_behind=copies, cleanup_error=cleanup),
+                              workdir, project_root, monkeypatch, capsys)
+    assert code == 1
+    told = [line for line in output.err.splitlines() if line.startswith("bbtg: ")]
+    assert told, output.err
+    for item in [*copies, *([cleanup] if cleanup else [])]:
+        assert any(item in line for line in told), (item, told)
+    assert '"stop_reason": "completed"' in output.out   # the summary is still printed
+
+
+def test_cli_exits_0_only_for_a_completed_run_that_left_nothing(workdir, project_root, monkeypatch, capsys):
+    code, output = _main_with(lambda ctx, runtime: _record(), workdir, project_root, monkeypatch, capsys)
+    assert code == 0 and output.err == ""
+
+
+@pytest.mark.parametrize("raised", ["Terminated", "KeyboardInterrupt"])
+def test_cli_tells_a_signal_that_arrived_while_the_run_cleaned_up(raised, workdir, project_root, monkeypatch, capsys):
+    """entry.run delivers a held-back signal once the record is written: cli.main reads that record and tells it."""
+    import json
+
+    from evaluator.procgroup import Terminated
+
+    def run(ctx, runtime):
+        runs = ctx.state_dir / "runs"
+        runs.mkdir(parents=True)
+        held = ["SIGTERM"] if raised == "Terminated" else ["SIGINT"]
+        record = _record(signals_held_back=held, host_copies_left_behind=["/tmp/left: why"], run_id=ctx.run_id)
+        (runs / f"{ctx.run_id}.json").write_text(json.dumps(record))
+        raise Terminated("SIGTERM") if raised == "Terminated" else KeyboardInterrupt
+
+    code, output = _main_with(run, workdir, project_root, monkeypatch, capsys)
+    assert code == 1
+    told = [line for line in output.err.splitlines() if line.startswith("bbtg: ")]
+    signal_name = "SIGTERM" if raised == "Terminated" else "SIGINT"
+    assert any(signal_name in line for line in told), told
+    assert any("/tmp/left: why" in line for line in told), told
+    assert '"stop_reason": "completed"' in output.out
+
+
+def test_cli_tells_an_interruption_before_the_record_was_written(workdir, project_root, monkeypatch, capsys):
+    from evaluator.procgroup import Terminated
+
+    def run(ctx, runtime):
+        raise Terminated("SIGTERM")
+
+    code, output = _main_with(run, workdir, project_root, monkeypatch, capsys)
+    assert code == 1
+    assert output.err.startswith("bbtg: ") and "no final record" in output.err
+
+
+# --- fix rounds 3 and 4 of 16c-3: a stop signal to the main harness process, on the path a real run takes ----------
+
+# Every stand-in writes its process group as the very first thing it does (before any import that could fail), into a
+# file named after its PID: the test's `finally` can then end every group a stand-in sat in, also when an assertion
+# failed before the stand-ins wrote anything else.
+STAND_IN_HEAD = r"""#!{python}
+import os
+with open(os.path.join({groups!r}, str(os.getpid())), "w") as handle:
+    handle.write(str(os.getpgrp()))
+import json, subprocess, sys, tempfile, time
 sys.path.insert(0, {code_root!r})
+
+
+def write_pids(name, *pids):
+    with open(os.path.join({pids!r}, name + ".tmp"), "w") as handle:
+        handle.write(" ".join(str(pid) for pid in pids))
+    os.rename(os.path.join({pids!r}, name + ".tmp"), os.path.join({pids!r}, name))
+"""
+
+FAKE_CLAUDE = STAND_IN_HEAD + r"""
 from harness import sandbox
-from harness.context import RunContext
+from harness.context import AgentRef, RunContext
 
-config = json.load(open(sys.argv[sys.argv.index("--mcp-config") + 1]))
-ctx = RunContext.from_json(config["mcpServers"]["bbtg"]["env"]["BBTG_CTX"])
-folder = tempfile.mkdtemp(prefix=sandbox._copy_prefix(ctx.run_id))
-sandbox._list_copy(sandbox.host_copy_registry(ctx.state_dir), sandbox.Path(folder).resolve())
-child = subprocess.Popen(["sleep", "300"])
-with open({pids!r} + ".tmp", "w") as handle:
-    handle.write(f"{{os.getpid()}} {{child.pid}}")
-os.rename({pids!r} + ".tmp", {pids!r})
+server_env = json.load(open(sys.argv[sys.argv.index("--mcp-config") + 1]))["mcpServers"]["bbtg"]["env"]
+ctx = RunContext.from_json(server_env["BBTG_CTX"])
+if AgentRef.from_json(server_env["BBTG_AGENT"]).depth == 0:
+    # The outer CLI: leaves a host copy of the run as a killed tool server would, and starts its tool server the way
+    # the real CLI does (a child, its standard input a pipe from the CLI, the server's environment from the config).
+    folder = tempfile.mkdtemp(prefix=sandbox._copy_prefix(ctx.run_id))
+    sandbox._list_copy(sandbox.host_copy_registry(ctx.state_dir), sandbox.Path(folder).resolve())
+    server = subprocess.Popen([sys.executable, {tool_server!r}], stdin=subprocess.PIPE,
+                              env={{**os.environ, **server_env}})
+    write_pids("outer", os.getpid(), server.pid)
+else:
+    # A delegated CLI, started by the stand-in tool server through the real adapter: a child of its own, then waits.
+    child = subprocess.Popen(["sleep", "300"])
+    write_pids("delegated", os.getpid(), child.pid)
 time.sleep(300)
-'''
+"""
+
+# Stands in for the tool server: on a worker thread, as harness/runtime/mcp_server.py runs a tool, it starts a
+# delegated session with the runtime made the way mcp_server.make_runtime makes it (the real ClaudeCliRuntime, whose
+# CLI is the stand-in above).
+FAKE_TOOL_SERVER = STAND_IN_HEAD + r"""
+import anyio
+import anyio.to_thread
+from harness.context import AgentRef, RunContext
+from harness.runtime import mcp_server
+from harness.runtime.base import SessionSpec
+
+ctx = RunContext.from_json(os.environ["BBTG_CTX"])
+parent = AgentRef.from_json(os.environ["BBTG_AGENT"])
+runtime = mcp_server.make_runtime(os.environ.get("BBTG_RUNTIME", ctx.runtime_name))
+spec = SessionSpec("delegated", ctx.workdir, AgentRef("sub-1", parent.agent_id, parent.depth + 1), ctx)
+anyio.run(anyio.to_thread.run_sync, lambda: runtime.start_session(spec).send("task"))
+"""
 
 
-def test_a_sigterm_to_the_harness_ends_the_run_as_interrupted_and_removes_what_it_made(workdir, project_root,
+def _gone_within(seconds, probe) -> bool:
+    import time
+
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            probe()
+        except ProcessLookupError:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+
+
+@pytest.mark.parametrize("stop", ["SIGTERM", "SIGHUP", "SIGINT"])
+def test_a_sigterm_to_the_harness_ends_the_run_as_interrupted_and_removes_what_it_made(stop, workdir, project_root,
                                                                                        tmp_path):
     import json
     import os
@@ -105,11 +234,14 @@ def test_a_sigterm_to_the_harness_ends_the_run_as_interrupted_and_removes_what_i
 
     from tests.harness.conftest import REPO_ROOT
 
-    fake_bin = tmp_path / "fake-bin"
-    fake_bin.mkdir()
-    pids = tmp_path / "pids"
+    fake_bin, groups, pids = tmp_path / "fake-bin", tmp_path / "groups", tmp_path / "pids"
+    for folder in (fake_bin, groups, pids):
+        folder.mkdir()
+    values = dict(python=sys.executable, code_root=str(REPO_ROOT), groups=str(groups), pids=str(pids))
+    tool_server = tmp_path / "tool_server.py"
+    tool_server.write_text(FAKE_TOOL_SERVER.format(**values))
     claude = fake_bin / "claude"
-    claude.write_text(FAKE_CLAUDE.format(python=sys.executable, code_root=str(REPO_ROOT), pids=str(pids)))
+    claude.write_text(FAKE_CLAUDE.format(tool_server=str(tool_server), **values))
     claude.chmod(0o755)
     temp = tmp_path / "temp"
     temp.mkdir()
@@ -119,34 +251,43 @@ def test_a_sigterm_to_the_harness_ends_the_run_as_interrupted_and_removes_what_i
            "PYTHONPATH": str(REPO_ROOT)}
     # never the real agent CLI: it would cost money
     assert shutil.which("claude", path=env["PATH"]) == str(claude)
+    # In a session of its own, so that the test can end the harness's group without touching its own.
     harness = subprocess.Popen([sys.executable, "-m", "harness.cli", "run", "--workdir", str(workdir),
                                 "--request", "요청", "--project-root", str(project_root), "--runtime", "claude"],
-                               cwd=str(REPO_ROOT), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    agent_pid = stand_in_pid = None
+                               cwd=str(REPO_ROOT), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                               start_new_session=True)
+    shown_gone: set[int] = set()
     try:
         deadline = time.monotonic() + 60
-        while not pids.exists():
+        while not ((pids / "outer").exists() and (pids / "delegated").exists()):
             assert harness.poll() is None, harness.communicate()
-            assert time.monotonic() < deadline, "the stand-in agent CLI did not start"
+            assert time.monotonic() < deadline, "the stand-in agent CLIs did not start"
             time.sleep(0.1)
-        agent_pid, stand_in_pid = map(int, pids.read_text().split())
-        os.kill(harness.pid, signal.SIGTERM)
+        outer, tool_server_pid = map(int, (pids / "outer").read_text().split())
+        delegated, delegated_child = map(int, (pids / "delegated").read_text().split())
+        # one process group for everything the agent started: the delegated CLI is in the outer CLI's group
+        assert os.getpgid(delegated) == os.getpgid(outer) == outer != os.getpgid(harness.pid)
+        os.kill(harness.pid, getattr(signal, stop))
         out, err = harness.communicate(timeout=60)
         assert harness.returncode == 1, (harness.returncode, out, err)   # an interrupted run, not a killed process
         [state] = list((project_root / ".run-state").iterdir())
         record = json.loads((state / "runs" / f"{state.name}.json").read_text())
         assert record["stop_reason"] == "interrupted" and record["host_copies_left_behind"] == []
         assert sorted(path.name for path in temp.iterdir() if path.name.startswith("bbtg-clean-copy-")) == [other.name]
-        for pid in (agent_pid, stand_in_pid):   # the agent CLI and what it started are ended
-            with pytest.raises(ProcessLookupError):
-                os.kill(pid, 0)
+        # the outer CLI, its tool server, the delegated CLI and what it started are all ended
+        for pid in (outer, tool_server_pid, delegated, delegated_child):
+            assert _gone_within(10, lambda: os.kill(pid, 0)), f"process {pid} is still running"
+            shown_gone.add(pid)
+        for group in {int(path.read_text()) for path in groups.iterdir()}:
+            assert _gone_within(10, lambda: os.killpg(group, 0)), f"process group {group} is still there"
+            shown_gone.add(group)
     finally:
         if harness.poll() is None:
-            harness.kill()
+            os.killpg(harness.pid, signal.SIGKILL)   # the group the test itself created
             harness.wait()
-        for pid in (agent_pid, stand_in_pid):   # only the PIDs this test learned
-            if pid:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+        # only the groups the stand-ins wrote down, and only those not already shown to be gone
+        for group in {int(path.read_text()) for path in groups.iterdir() if path.read_text()} - shown_gone:
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except ProcessLookupError:
+                pass

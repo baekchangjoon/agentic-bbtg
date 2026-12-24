@@ -3,25 +3,56 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 import sys
+import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
 
-from evaluator.procgroup import sigterm_raises
+from evaluator.procgroup import Terminated, sigterm_raises
 from harness.context import RunContext
 
 DEFAULT_PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_RUNTIME = "claude"
 
 
-def make_runtime(name: str, model: str | None):
-    """The one place that maps a runtime name to its adapter."""
+def make_runtime(name: str, model: str | None, *, outermost: bool):
+    """The one place that maps a runtime name to its adapter.
+
+    outermost: the runtime starts the run's outermost agent session (the process that owns the run, main below);
+    a delegated session's runtime (harness/runtime/mcp_server.py) is made with False. No default, so that every
+    caller says which it is.
+    """
     if name == "claude":
         from harness.runtime.claude_cli import ClaudeCliRuntime
 
-        return ClaudeCliRuntime(model=model)
+        return ClaudeCliRuntime(model=model, outermost=outermost)
     raise SystemExit(f"unknown runtime: {name}")
+
+
+class stop_signals_raise:
+    """While active (main thread only), SIGTERM and SIGHUP raise Terminated instead of ending the process outright.
+
+    SIGTERM through procgroup.sigterm_raises; SIGHUP (a terminal that hangs up) the same way, here, since the
+    evaluator's module stays as it is. SIGINT raises KeyboardInterrupt already (Python's own handler).
+    """
+
+    def __enter__(self):
+        self.terminate = sigterm_raises().__enter__()
+        self.hang_up = threading.current_thread() is threading.main_thread()
+        if self.hang_up:
+            self.previous = signal.signal(signal.SIGHUP, self._raise)
+        return self
+
+    def __exit__(self, *details) -> None:
+        if self.hang_up:
+            signal.signal(signal.SIGHUP, self.previous if self.previous is not None else signal.SIG_DFL)
+        self.terminate.__exit__(*details)
+
+    @staticmethod
+    def _raise(_signal_number, _frame) -> None:
+        raise Terminated("SIGHUP")
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -75,6 +106,16 @@ def build_context(args: argparse.Namespace) -> RunContext:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Runs one request and prints its summary. Exit 0 only for a completed run that left nothing behind; 1 for any
+    other run, also a completed one whose containers or host copies could not all be removed, or during whose
+    cleanup a stop signal arrived (each told on stderr in a `bbtg:` line); 2 for a request refused before any session.
+
+    SIGTERM, SIGHUP and SIGINT to this process while the run lasts end it as interrupted: the agent's process group
+    (the outer agent CLI, its tool servers, the CLIs of delegated sessions) is ended, the run's containers and host
+    copies are removed and its record is written (harness/runtime/claude_cli.py, harness/entry.py). Not covered: this
+    process killed with no chance to run (SIGKILL, power loss); a signal sent to the process group of this process
+    only (the agent's group, a session of its own, does not get it); a signal before the run exists or after it ended.
+    """
     from harness.entry import run
 
     args = parse_args(sys.argv[1:] if argv is None else argv)
@@ -83,19 +124,57 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as problem:
         print(f"bbtg: {problem}", file=sys.stderr)
         return 2
-    runtime = make_runtime(args.runtime, args.model)
+    runtime = make_runtime(args.runtime, args.model, outermost=True)
+    stopped_by = None
     try:
-        # SIGTERM becomes Terminated here, on the main thread of the process that owns the run: the run ends as
-        # interrupted, writes its record, and removes its containers and host copies (harness/entry.py).
-        with sigterm_raises():
+        # On the main thread of the process that owns the run: SIGTERM and SIGHUP become Terminated, SIGINT is
+        # KeyboardInterrupt; the run ends as interrupted, writes its record, and removes its containers and host
+        # copies (harness/entry.py).
+        with stop_signals_raise():
             record = run(ctx, runtime)
     except ValueError as problem:   # a policy the run refuses before any session starts
         print(f"bbtg: {problem}", file=sys.stderr)
         return 2
+    except (Terminated, KeyboardInterrupt) as stop:
+        # entry.run delivers a signal held back during its cleanup once the record is written: read it from there.
+        stopped_by = stop
+        record = _written_record(ctx)
+        if record is None:
+            print(f"bbtg: the run was stopped ({type(stop).__name__}) and left no final record in {ctx.state_dir}",
+                  file=sys.stderr)
+            return 1
     print(json.dumps({"run_id": ctx.run_id, "stop_reason": record["stop_reason"],
                       "usage": record["usage"]}, ensure_ascii=False))
     print(record["final_text"])
-    return 0 if record["stop_reason"] == "completed" else 1
+    problems = _problems_of(record)
+    if stopped_by is not None and not record.get("signals_held_back"):
+        problems.append(f"the run was stopped after its record was written ({type(stopped_by).__name__})")
+    for problem in problems:
+        print(f"bbtg: {problem}", file=sys.stderr)
+    return 0 if record["stop_reason"] == "completed" and not problems and stopped_by is None else 1
+
+
+def _written_record(ctx: RunContext) -> dict | None:
+    """The run's final record as written, or None when there is none (the run was stopped before it got there)."""
+    from harness.records import RecordStore
+
+    try:
+        record = json.loads(RecordStore(ctx.state_dir, ctx.run_id, []).run_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return record if record.get("stop_reason") not in (None, "in_progress") else None
+
+
+def _problems_of(record: dict) -> list[str]:
+    problems = []
+    if record.get("cleanup_error"):
+        problems.append(record["cleanup_error"])
+    for left in record.get("host_copies_left_behind") or []:
+        problems.append(f"a clean copy on the host was left behind: {left}")
+    if record.get("signals_held_back"):
+        problems.append(f"{', '.join(record['signals_held_back'])} arrived while the run cleaned up; the cleanup was "
+                        "finished and the record written first")
+    return problems
 
 
 if __name__ == "__main__":

@@ -167,3 +167,116 @@ def test_mcp_server_is_told_which_secret_names_it_must_see(make_ctx, project_roo
     assert missing_secret_names("BBTG_TEST_TOKEN", {"BBTG_TEST_TOKEN": "x"}) == []
     assert missing_secret_names("BBTG_TEST_TOKEN,OTHER", {"OTHER": "y"}) == ["BBTG_TEST_TOKEN"]
     assert missing_secret_names("", {}) == []
+
+
+# --- fix round 4 of 16c-3: a delegated CLI shares the agent's process group; its own time limit ends only itself ---
+
+DELEGATED_CLI = r'''
+import os, subprocess, sys, time
+with open(os.path.join(sys.argv[1], str(os.getpid())), "w") as handle:   # its group, before anything else
+    handle.write(str(os.getpgrp()))
+# its tool server: a child reading a pipe from the CLI, as the real tool server reads the CLI's requests
+server = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read(); open(sys.argv[1], 'w').write('eof')",
+                           os.path.join(sys.argv[2], "eof")], stdin=subprocess.PIPE)
+with open(os.path.join(sys.argv[2], "delegated.tmp"), "w") as handle:
+    handle.write(f"{os.getpid()} {server.pid}")
+os.rename(os.path.join(sys.argv[2], "delegated.tmp"), os.path.join(sys.argv[2], "delegated"))
+time.sleep(300)
+'''
+
+# Stands in for the tool server that starts a delegated session: in the agent's group (the test makes that group),
+# beside a stand-in for the outer CLI; runs the delegated CLI with the runner a delegated runtime gets, past its time
+# limit, then reports whether it and the outer stand-in are still there.
+TOOL_SERVER = r'''
+import json, os, subprocess, sys
+with open(os.path.join(sys.argv[1], str(os.getpid())), "w") as handle:
+    handle.write(str(os.getpgrp()))
+sys.path.insert(0, sys.argv[3])
+from harness.runtime import mcp_server
+outer = subprocess.Popen(["sleep", "300"])   # stands in for the outer CLI, in the same group
+runtime = mcp_server.make_runtime("claude")
+try:
+    runtime.runner([sys.executable, sys.argv[4], sys.argv[1], sys.argv[2]], dict(os.environ), sys.argv[2], "",
+                   timeout=3.0)
+    outcome = "returned"
+except subprocess.TimeoutExpired:
+    outcome = "timed out"
+os.kill(outer.pid, 0)   # raises if the outer stand-in was ended
+with open(os.path.join(sys.argv[2], "report.tmp"), "w") as handle:
+    json.dump({"outcome": outcome, "outer": outer.pid, "pgid": os.getpgrp()}, handle)
+os.rename(os.path.join(sys.argv[2], "report.tmp"), os.path.join(sys.argv[2], "report"))
+outer.wait()
+'''
+
+
+def test_a_delegated_cli_shares_the_agent_group_and_its_time_limit_ends_only_its_own_child(tmp_path):
+    import signal
+    import subprocess
+    import time
+
+    groups, out = tmp_path / "groups", tmp_path / "out"
+    groups.mkdir()
+    out.mkdir()
+    delegated_cli = tmp_path / "delegated_cli.py"
+    delegated_cli.write_text(DELEGATED_CLI)
+    tool_server = tmp_path / "tool_server.py"
+    tool_server.write_text(TOOL_SERVER)
+    # a session of its own: the test made this group and ends it at the end, whatever happened
+    server = subprocess.Popen([sys.executable, str(tool_server), str(groups), str(out), str(REPO_ROOT),
+                               str(delegated_cli)], start_new_session=True)
+    try:
+        deadline = time.monotonic() + 60
+        while not (out / "report").exists():
+            assert server.poll() is None, f"the stand-in tool server ended: {server.returncode}"
+            assert time.monotonic() < deadline, "no report from the stand-in tool server"
+            time.sleep(0.1)
+        report = json.loads((out / "report").read_text())
+        delegated, delegated_server = map(int, (out / "delegated").read_text().split())
+        groups_seen = {int(path.read_text()) for path in groups.iterdir()}
+        assert report["outcome"] == "timed out"
+        # the delegated CLI was not given a session of its own: one group, the one the test made
+        assert groups_seen == {server.pid} == {report["pgid"]}
+        # the delegated CLI is gone; its tool server read the end of its input and ended
+        for pid in (delegated, delegated_server):
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                assert time.monotonic() < deadline, f"process {pid} is still running"
+                time.sleep(0.1)
+        assert (out / "eof").read_text() == "eof"
+        assert server.poll() is None   # the waiting tool server and the outer stand-in were not ended
+    finally:
+        try:
+            os.killpg(server.pid, signal.SIGKILL)   # the group this test created: the stand-ins never left it
+        except ProcessLookupError:
+            pass
+        server.wait()
+
+
+def test_only_the_owner_of_the_run_gives_the_agent_cli_a_session_of_its_own():
+    from harness import cli
+    from harness.runtime import claude_cli, mcp_server
+
+    assert cli.make_runtime("claude", None, outermost=True).outermost is True
+    assert cli.make_runtime("claude", None, outermost=False).outermost is False
+    assert mcp_server.make_runtime("claude").outermost is False
+    assert claude_cli.ClaudeCliRuntime().outermost is False   # a runtime made without saying so never leads a session
+
+
+def test_the_judgement_runners_that_own_a_run_start_its_outermost_agent_cli():
+    """tests/judgement/*.py call harness.entry.run in their own process: they own the run, as harness.cli.main does,
+    and must give its agent CLI the session of its own that ending the agent's group relies on (read, not run)."""
+    import ast
+
+    calls = []
+    for path in sorted((REPO_ROOT / "tests/judgement").glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "ClaudeCliRuntime":
+                said = [keyword.value for keyword in node.keywords if keyword.arg == "outermost"]
+                calls.append((path.name, node.lineno,
+                              bool(said) and isinstance(said[0], ast.Constant) and said[0].value is True))
+    assert {name for name, _line, _ok in calls} >= {"event_runner.py", "runner.py"}
+    assert all(ok for _name, _line, ok in calls), calls

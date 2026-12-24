@@ -9,20 +9,19 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import stat
 import subprocess
 import sys
 import sysconfig
 import tarfile
 import tempfile
-import threading
 import uuid
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from evaluator import procgroup
 from harness import safe_fs
+from harness.signals import signals_held_back
 
 OUTPUT_LIMIT = 20000
 ARCHIVE_LIMIT = 1 << 30   # bytes of what would be committed that the clean run takes
@@ -356,10 +355,11 @@ def run_on_a_host_copy(archive, files: int, command: str, timeout_s: int, keep_o
     harness's environment.
 
     Who removes the folder: this function, on every path it gets to the end of, an exception included; on
-    the main thread also after a SIGTERM (raised as procgroup.Terminated). A process that is killed before
-    that (a tool server, whose tools run on a worker thread where SIGTERM keeps its default action) removes
-    nothing: then the main harness process removes it at the end of the run. setup_failed in the result
-    means the copy could not be laid out and the command did not run.
+    the main thread also after a SIGTERM (raised as procgroup.Terminated) or another signal its caller turns
+    into an exception (harness.cli.stop_signals_raise: SIGHUP; SIGINT). A process that is killed before that (a
+    tool server, whose tools run on a worker thread where signals keep their default action) removes nothing:
+    then the main harness process removes it at the end of the run (remove_host_copies_for_run). setup_failed
+    in the result means the copy could not be laid out and the command did not run.
     """
     folder, left, listed = None, None, None
     with procgroup.sigterm_raises():
@@ -434,12 +434,14 @@ def _copy_key(path: str) -> str:
 def remove_host_copies_for_run(run_id: str, registry: Path) -> list[str]:
     """Removes every copy of this run that is still there; returns what it could not remove, and why.
 
-    Called by the main harness process when the run ends. A copy is found in the run's registry (the tool
-    server may have had another temporary folder) and, as a second source, by its name in this process's
-    temporary folder; both are brought to one key, so each copy is tried once. Only a real folder (lstat)
-    whose name is a copy name of this run is removed, with the same removal as the tool's own; nothing is
-    followed. A link or a file with such a name is left as it is and told; so is a listed path that is not a
-    copy name of this run, and an entry of the list that cannot be read. Never raises.
+    Called by the main harness process when the run ends, with SIGTERM, SIGINT and SIGHUP held back
+    (harness.entry), so that a signal does not cut it short; if that process is killed with no chance to run,
+    nobody calls it. A copy is found in the run's registry (the tool server may have had another temporary
+    folder) and, as a second source, by its name in this process's temporary folder; both are brought to one key,
+    so each copy is tried once. Only a real folder (lstat) whose name is a copy name of this run is removed, with
+    the same removal as the tool's own; nothing is followed. A link or a file with such a name is left as it is
+    and told; so is a listed path that is not a copy name of this run, and an entry of the list that cannot be
+    read. Never raises.
     """
     told: list[str] = []
     found: dict[str, list[Path]] = {}
@@ -574,16 +576,16 @@ def _copy_member(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo | None:
 def _remove_copy(folder: Path) -> str | None:
     """Removes the copy whatever the command did to it. None when it is gone, else why it is not; never raises.
 
-    On the main thread, SIGTERM and SIGINT that arrive meanwhile are held back until the removal is over, then
-    raised; on another thread (a tool server's) they keep their default action and the run's end removes it. The
-    command may have taken rights away from the copy's folders: they are given back first, to folders only
-    (removing a file needs rights on its folder, not on the file; a file can be a hard link to a file outside
-    the copy, so no file is changed). Each folder is reached through the descriptor of its parent and
-    changed through its own descriptor or without following a link, so a folder swapped for a link is never
-    followed. The second try also takes the folders' access control lists off on macOS. A link put in the
+    On the main thread, SIGTERM, SIGINT and SIGHUP that arrive meanwhile are held back until the removal is over,
+    then delivered (harness.signals); on another thread (a tool server's) they keep their default action and the
+    run's end removes it. The command may have taken rights away from the copy's folders: they are given back
+    first, to folders only (removing a file needs rights on its folder, not on the file; a file can be a hard link
+    to a file outside the copy, so no file is changed). Each folder is reached through the descriptor of its
+    parent and changed through its own descriptor or without following a link, so a folder swapped for a link is
+    never followed. The second try also takes the folders' access control lists off on macOS. A link put in the
     folder's place is removed, not what it points at.
     """
-    with _signals_held_back():
+    with signals_held_back():
         try:
             for attempt in range(2):
                 if os.path.islink(folder):
@@ -598,30 +600,6 @@ def _remove_copy(folder: Path) -> str | None:
             return None
         except Exception as error:   # whatever it was, the caller is told and does not commit
             return f"{type(error).__name__}: {error}"
-
-
-class _signals_held_back:
-    """While active, SIGTERM and SIGINT are noted, not acted on, and raised when it ends.
-
-    Only on the main thread: signal handlers can be set nowhere else, so on a worker thread (where a tool
-    server runs its tools) it does nothing and a signal keeps its default action.
-    """
-
-    _RAISED = {signal.SIGTERM: lambda: procgroup.Terminated("SIGTERM"), signal.SIGINT: KeyboardInterrupt}
-
-    def __enter__(self):
-        self.arrived: list[int] = []
-        self.previous = {}
-        if threading.current_thread() is threading.main_thread():
-            for number in self._RAISED:
-                self.previous[number] = signal.signal(number, lambda received, _frame: self.arrived.append(received))
-        return self
-
-    def __exit__(self, *_details) -> None:
-        for number, handler in self.previous.items():
-            signal.signal(number, handler if handler is not None else signal.SIG_DFL)
-        if self.arrived:
-            raise self._RAISED[self.arrived[0]]()
 
 
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW

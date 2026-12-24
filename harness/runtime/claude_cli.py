@@ -6,6 +6,7 @@ nothing into the runtime's own configuration folders.
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import shutil
@@ -32,19 +33,31 @@ PLUGIN_NAME = "bbtg"
 LONG_TIMEOUT_MS = str(6 * 60 * 60 * 1000)
 
 
-def _run(argv: list[str], env: dict, cwd: Path, stdin: str, timeout: float | None = None) -> tuple[int, str]:
-    """Runs the agent CLI in a process group of its own and waits for it.
+def _run(argv: list[str], env: dict, cwd: Path, stdin: str, timeout: float | None = None, *,
+         outermost: bool = False) -> tuple[int, str]:
+    """Runs the agent CLI and waits for it.
 
-    When the wait ends with an exception (the time limit, Terminated from SIGTERM, KeyboardInterrupt), the
-    whole group is ended (SIGTERM, then SIGKILL after procgroup.GRACE_S): the CLI and what it started, its tool
-    servers among them, not the CLI alone. Then the exception goes on.
+    The outermost CLI of a run (started by the process that owns the run) gets a session, and so a process group,
+    of its own; everything the agent starts from there (its tool servers, the CLIs of delegated sessions and their
+    tool servers) stays in that group, unless a process leaves it itself (a host command does: run_group). When the
+    wait for the outermost CLI ends with an exception (the time limit, Terminated from SIGTERM or SIGHUP,
+    KeyboardInterrupt), the whole group is ended (SIGTERM, then SIGKILL after procgroup.GRACE_S) and the exception
+    goes on.
+
+    Any other CLI (a delegated session's, started by a tool server) stays in the group it was started in. When its
+    own wait ends with an exception, only that CLI is killed and reaped, never the group: the group holds the
+    waiting tool server and the outer CLI. Its own tool server, its child, then reads the end of its input.
     """
     with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                          env=env, cwd=str(cwd), start_new_session=True) as process:
+                          env=env, cwd=str(cwd), start_new_session=outermost) as process:
         try:
             stdout, stderr = process.communicate(stdin, timeout=timeout)
         except BaseException:
-            procgroup.end_group(process)
+            if outermost:
+                procgroup.end_group(process)
+            else:
+                process.kill()
+                process.wait()
             raise
     return process.returncode, stdout if stdout.strip() else stderr
 
@@ -53,9 +66,12 @@ class ClaudeCliRuntime:
     name = "claude"
     supports_native_skills = True
 
-    def __init__(self, model: str | None = None, runner: Runner | None = None):
+    def __init__(self, model: str | None = None, runner: Runner | None = None, *, outermost: bool = False):
+        """outermost: this runtime starts the run's outermost agent CLI, in a session of its own (see _run). Only the
+        process that owns the run says so; a delegated session's runtime is made without it and so never leads one."""
         self.model = model
-        self.runner = runner or _run
+        self.outermost = outermost
+        self.runner = runner or functools.partial(_run, outermost=outermost)
 
     def start_session(self, spec: SessionSpec) -> "ClaudeCliSession":
         return ClaudeCliSession(self, spec)

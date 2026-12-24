@@ -1,6 +1,7 @@
 """Starts one run and closes it. Gathers the request and context; decides nothing."""
 from __future__ import annotations
 
+import sys
 from dataclasses import replace
 
 from evaluator.procgroup import Terminated
@@ -11,6 +12,7 @@ from harness.policy import load_policy, refuse_unsafe_mounts
 from harness.records import RecordStore, now_iso
 from harness.runtime.base import Runtime, SessionSpec
 from harness.sandbox import Sandbox, host_copy_registry, remove_host_copies_for_run
+from harness.signals import signals_held_back
 
 
 def run(ctx: RunContext, runtime: Runtime) -> dict:
@@ -21,7 +23,7 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
     check_skills(ctx.project_root)
     records = RecordStore(ctx.state_dir, ctx.run_id, policy.secret_values())
     started_at = now_iso()
-    final_text, error, usage, cleanup_error = "", None, None, None
+    final_text, error, usage, stop_reason = "", None, None, None
     # Written now so that a commit made during the run carries the request as a trace.
     records.write_run({"request": ctx.request, "trigger": ctx.trigger, "runtime": ctx.runtime_name,
                        "started_at": started_at, "ended_at": None, "stop_reason": "in_progress",
@@ -37,13 +39,34 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
     except Exception as failure:
         stop_reason, error = "error", f"{type(failure).__name__}: {failure}"
     finally:
-        # Two cleanups, each tried whatever the other does; a failure is written into the record, not raised.
-        try:
-            Sandbox.remove_for_run(ctx.run_id)
-        except Exception as failure:
-            cleanup_error = f"the run's containers could not be removed: {type(failure).__name__}: {failure}"
-        # Copies on the host that a tool did not get to remove (its server killed): this process removes them.
-        copies_left = remove_host_copies_for_run(ctx.run_id, host_copy_registry(ctx.state_dir))
+        # From here until the record is written, SIGTERM, SIGINT and SIGHUP do not cut in: they are held back, named
+        # in the record, and delivered once all is done (harness.signals); the run is ending anyway. A session that
+        # had ended on its own keeps its stop reason.
+        with signals_held_back() as held:
+            if stop_reason is None:   # cut short by something the clauses above do not take: still recorded
+                stop_reason, error = _stop_of(sys.exc_info()[1])
+            written = _close(ctx, records, exposure, started_at, stop_reason, final_text, error, usage, held.arrived)
+    return written
+
+
+def _stop_of(failure: BaseException | None) -> tuple[str, str | None]:
+    if isinstance(failure, (KeyboardInterrupt, Terminated)):
+        return "interrupted", None
+    return "error", f"{type(failure).__name__}: {failure}"
+
+
+def _close(ctx: RunContext, records: RecordStore, exposure: dict, started_at: str, stop_reason: str,
+           final_text: str, error: str | None, usage: dict | None, signals_held_back: list[str]) -> dict:
+    """Removes what the run left and writes its final record. Never raises for a cleanup that fails: that goes into
+    the record. signals_held_back is the live list of signals held back meanwhile; each write takes it as it is."""
+    cleanup_error = None
+    # Two cleanups, each tried whatever the other does; a failure is written into the record, not raised.
+    try:
+        Sandbox.remove_for_run(ctx.run_id)
+    except Exception as failure:
+        cleanup_error = f"the run's containers could not be removed: {type(failure).__name__}: {failure}"
+    # Copies on the host that a tool did not get to remove (its server killed): this process removes them.
+    copies_left = remove_host_copies_for_run(ctx.run_id, host_copy_registry(ctx.state_dir))
     records.append_session_end(MAIN_AGENT, usage, stop_reason)
     limit_reason = read_stop(ctx.state_dir)
     if limit_reason:
@@ -62,6 +85,7 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
         "error": error,
         "host_copies_left_behind": copies_left,
         "cleanup_error": cleanup_error,
+        "signals_held_back": signals_held_back,
     }
     records.write_run(record)
     # Publishing can be refused (for example when .bbtg was replaced by a link); say so.

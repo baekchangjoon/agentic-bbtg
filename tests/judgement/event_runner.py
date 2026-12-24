@@ -762,7 +762,7 @@ def _run_body(target: Target, iteration: int, fixtures: Path, runtime, prepare: 
     if runtime is None:
         from harness.runtime.claude_cli import ClaudeCliRuntime
         from tests.judgement.runner import model
-        runtime, runtime_name = ClaudeCliRuntime(model=model()), "claude"
+        runtime, runtime_name = ClaudeCliRuntime(model=model(), outermost=True), "claude"
     else:
         runtime_name = "fake"
     cache_copy = copy_dependency_cache(work, target.name)   # the run's own; gone when the run ends

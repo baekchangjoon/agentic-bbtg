@@ -111,7 +111,7 @@ def run_once(name: str, iteration: int, base: str, request: str, patch: str | No
         request=request, state_dir=folder / "state",
         trigger={"kind": "manual", "base": before, "head": head, "pr": None, "repo": None},
     )
-    record = run(ctx, ClaudeCliRuntime(model=model()))
+    record = run(ctx, ClaudeCliRuntime(model=model(), outermost=True))
     rows = RecordStore(ctx.state_dir, run_id, []).read_all()
     obs = observe(workdir, head, record, folder / "notifications.jsonl", rows)
     (folder / "observation.json").write_text(json.dumps(obs.to_dict(), ensure_ascii=False, indent=2))

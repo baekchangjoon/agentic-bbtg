@@ -1797,3 +1797,72 @@ def test_req135_an_unreadable_entry_does_not_cost_the_run_its_record(make_ctx, f
     record = run(ctx, fake_runtime([session]))
     assert list(host_temp.iterdir()) == []
     assert any("broken.path" in line for line in record["host_copies_left_behind"])
+
+
+# --- fix round 4 of 16c-3: a stop signal during the cleanup and the record of the run --------------------------------
+
+@pytest.mark.parametrize("where", ["removing containers", "removing copies", "writing the record"])
+@pytest.mark.parametrize("first", ["SIGTERM", "SIGHUP", "SIGINT"])
+def test_req135_a_stop_signal_during_the_cleanup_of_the_run_is_held_back_until_the_record_is_written(
+        first, where, make_ctx, fake_runtime, tmp_path, host_temp, monkeypatch):
+    import json
+    import os
+    import signal
+
+    from evaluator.procgroup import Terminated
+    from harness import entry as entry_module
+    from harness import sandbox
+    from harness.cli import stop_signals_raise
+
+    ctx = make_ctx()
+    sent: list[str] = []
+
+    def send(name):
+        sent.append(name)
+        os.kill(os.getpid(), getattr(signal, name))
+
+    def session(tools, message):
+        _leave_a_copy(tmp_path, ctx.run_id, sandbox.host_copy_registry(ctx.state_dir))
+        return "done"
+
+    def removing_containers(run_id):
+        if where == "removing containers":
+            send(first)
+
+    real_open_up = sandbox._open_up_folders
+    second = []
+
+    def removing_copies(folder, clear_acls):   # inside the removal's own holding back of signals
+        if not second:
+            if where == "removing copies":
+                send(first)
+            second.append("SIGTERM")
+            send("SIGTERM")   # a second signal, also held back
+        return real_open_up(folder, clear_acls)
+
+    real_write = entry_module.RecordStore.write_run
+
+    def writing(store, record):
+        if where == "writing the record" and record.get("ended_at") and len(sent) < 2:
+            send(first)
+        return real_write(store, record)
+
+    monkeypatch.setattr(entry_module.Sandbox, "remove_for_run", staticmethod(removing_containers))
+    monkeypatch.setattr(sandbox, "_open_up_folders", removing_copies)
+    monkeypatch.setattr(entry_module.RecordStore, "write_run", writing)
+    previous_interrupt = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        # as harness/cli.py runs a run: SIGTERM and SIGHUP raise Terminated, SIGINT raises KeyboardInterrupt
+        with stop_signals_raise(), pytest.raises((Terminated, KeyboardInterrupt)) as raised:
+            entry_module.run(ctx, fake_runtime([session]))
+    finally:
+        signal.signal(signal.SIGINT, previous_interrupt)
+    assert len(sent) == 2
+    # the first signal held back reaches the caller as it would have without the holding back, once all is done
+    assert raised.type is (KeyboardInterrupt if sent[0] == "SIGINT" else Terminated)
+    assert list(host_temp.iterdir()) == []   # the sweep was not cut
+    written = json.loads((ctx.state_dir / "runs" / f"{ctx.run_id}.json").read_text())
+    assert written["stop_reason"] == "completed"   # the session had ended on its own
+    assert written["host_copies_left_behind"] == [] and written["ended_at"]
+    assert written["signals_held_back"] == sent   # neither signal is lost silently
+

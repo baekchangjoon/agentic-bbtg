@@ -39,10 +39,11 @@ def build_server(executor) -> Server:
 
 
 def make_runtime(name: str):
-    """A delegated session is started with the same runtime that serves this one."""
+    """A delegated session is started with the same runtime that serves this one; its agent CLI stays in the process
+    group of the run's agent (it is not the outermost one), so that ending that group ends it too."""
     from harness.cli import make_runtime as by_name
 
-    return by_name(name, os.environ.get("BBTG_MODEL") or None)
+    return by_name(name, os.environ.get("BBTG_MODEL") or None, outermost=False)
 
 
 def missing_secret_names(expected: str, environ) -> list[str]:
