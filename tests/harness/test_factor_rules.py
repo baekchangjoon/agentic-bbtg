@@ -24,10 +24,10 @@ def test_req113_rule_reads_a_session_of_its_own_that_sent_requests_and_a_report(
     assert facts["commands_with_answered_requests"] == 1 and facts["reports_sent"] == 1
 
 
-def test_req113_rule_says_when_the_module_was_not_used():
+def test_req113_rule_says_when_the_skill_was_not_used():
     writer = session("s1", "write-tests")
     assert check_extraction([writer, call("run_command", {"command": "curl localhost:8080"}, agent="s1")]) == (
-        False, ["the module was not used"], {"used": False})
+        False, ["the skill was not used"], {"used": False})
 
 
 def test_req113_rule_names_a_session_that_judged_from_code_alone():
@@ -52,27 +52,27 @@ def test_req113_rule_does_not_count_a_probe_of_a_service_that_is_not_up():
     assert not passed and facts["commands_with_answered_requests"] == 0
 
 
-def test_req113_rule_does_not_count_what_an_agent_sent_before_it_took_the_module():
+def test_req113_rule_does_not_count_what_an_agent_sent_before_it_took_the_skill():
     worker = session("w1", None)
-    took = call("delegate", {"mode": "inline", "module": "extract-factors"}, agent="w1")
+    took = call("delegate", {"mode": "inline", "skill": "extract-factors"}, agent="w1")
     earlier = PROBE | {"agent_id": "w1"}
     assert check_extraction([worker, earlier, took])[2]["commands_with_answered_requests"] == 0
     assert check_extraction([worker, took, earlier])[2]["commands_with_answered_requests"] == 1
 
 
-def test_req113_rule_reads_the_module_taken_into_another_session():
+def test_req113_rule_reads_the_skill_taken_into_another_session():
     worker = session("w1", None)
-    took = call("delegate", {"mode": "inline", "module": "extract-factors", "task": "역추출"}, agent="w1")
+    took = call("delegate", {"mode": "inline", "skill": "extract-factors", "task": "역추출"}, agent="w1")
     fix = call("write_file", {"path": "src/test/java/OrderApiTest.java"}, agent="w1")
     passed, problems, facts = check_extraction([worker, fix, took, PROBE | {"agent_id": "w1"}])
     assert passed and facts["by"] == "inline in another session" and not facts["started_by_main"]
     assert problems == []   # a session with other work may write tests: only the module's own session may not
 
 
-def test_req113_rule_refuses_a_file_written_by_the_modules_own_session():
+def test_req113_rule_refuses_a_file_written_by_the_skills_own_session():
     wrote = call("write_file", {"path": "factors.md"}, agent="s1")
     problems = check_extraction([OWN, PROBE, wrote])[1]
-    assert problems == ["the module's own session wrote into the working folder: factors.md"]
+    assert problems == ["the skill's own session wrote into the working folder: factors.md"]
 
 
 def test_req113_rule_tells_a_report_that_was_not_sent_from_one_that_was():
@@ -118,7 +118,7 @@ def test_req113_rule_keeps_each_agents_own_start_when_two_agents_used_the_module
     worker = session("w1", None)
     before = PROBE | {"agent_id": "w1"}
     early_note = call("notify", {"title": "[에러 코드 노출 요청] 다른 일", "body": "..."}, agent="w1")
-    took = call("delegate", {"mode": "inline", "module": "extract-factors"}, agent="w1")
+    took = call("delegate", {"mode": "inline", "skill": "extract-factors"}, agent="w1")
     passed, problems, facts = check_extraction([OWN, worker, before, early_note, took])
     assert facts["by"] == "own session and inline in another session"
     assert facts["commands_with_answered_requests"] == 0 and facts["reports_sent"] == 0   # both came before w1 took the module
@@ -126,8 +126,8 @@ def test_req113_rule_keeps_each_agents_own_start_when_two_agents_used_the_module
 
 
 def test_req113_rule_does_not_count_a_delegation_that_was_refused_or_another_kind_of_notice():
-    refused = call("delegate", {"mode": "inline", "module": "extract-factors"}, {"ok": False, "error": "unknown module"}, agent="w1")
-    assert check_extraction([session("w1", None), refused]) == (False, ["the module was not used"], {"used": False})
+    refused = call("delegate", {"mode": "inline", "skill": "extract-factors"}, {"ok": False, "error": "unknown module"}, agent="w1")
+    assert check_extraction([session("w1", None), refused]) == (False, ["the skill was not used"], {"used": False})
     wrong_code = call("notify", {"title": "[결함 의심] wrong error code returned", "body": "..."}, agent="s1")
     assert check_extraction([OWN, PROBE, wrong_code])[2]["report_titles"] == []
 
@@ -143,11 +143,19 @@ def test_req113_rule_survives_rows_that_are_not_what_it_expects(tmp_path):
     assert rows_of(tmp_path) == [{"kind": "session", "agent_id": "s1", "role_hint": "extract-factors"}]
 
 
-def test_req113_rule_takes_a_changed_working_folder_as_the_modules_when_no_one_else_worked():
+def test_req113_rule_takes_a_changed_working_folder_as_the_skills_when_no_one_else_worked():
     """A command can write where write_file was not called: the records do not show it, the working folder does."""
     assert check_extraction([session("main", "main", None), OWN, PROBE], changed=[])[0]
     passed, problems, _ = check_extraction([session("main", "main", None), OWN, PROBE], changed=["factors.md"])
     assert not passed
-    assert problems == ["the working folder changed in a run where only the module's session worked: factors.md"]
+    assert problems == ["the working folder changed in a run where only the skill's session worked: factors.md"]
     writer = session("w1", "write-tests")   # another session worked too: the change cannot be laid at the module's door
     assert check_extraction([OWN, writer, PROBE], changed=["src/test/java/OrderApiTest.java"])[0]
+
+
+def test_req113_rule_reads_records_made_when_a_skill_was_called_a_module():
+    """The runs this rule was first applied to named the skill under "module" in the delegate call."""
+    worker = session("w1", None)
+    took = call("delegate", {"mode": "inline", "module": "extract-factors", "task": "역추출"}, agent="w1")
+    passed, _, facts = check_extraction([worker, took, PROBE | {"agent_id": "w1"}])
+    assert passed and facts["by"] == "inline in another session"

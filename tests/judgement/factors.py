@@ -1,8 +1,8 @@
-"""What a run did with factor extraction (REQ-113): who took the module, whether requests were sent, what was reported.
+"""What a run did with factor extraction (REQ-113): who took the skill, whether requests were sent, what was reported.
 
 Reads the run's records only. The rules are checked against hand-made records in
 tests/harness/test_factor_rules.py. A measurement, not a gate: `facts` says what happened,
-`problems` names where the run left the declaration of the module.
+`problems` names where the run left the declaration of the skill.
 
 Not read here: whether a candidate became a test. Sessions change test files with commands as well as
 with write_file, and a file changed after the extraction may come from other work (a judge's verdict).
@@ -18,7 +18,7 @@ import re
 import sys
 from pathlib import Path
 
-MODULE = "extract-factors"
+SKILL = "extract-factors"
 REPORT_WORD = "에러 코드 노출"
 STATUS = r"[1-5]\d\d"
 # A command that sends a request to a service on this machine names an HTTP client and a local address.
@@ -48,15 +48,21 @@ def got_an_answer(row: dict) -> bool:
     return bool(ANSWERED.search(output) or (ASKED_FOR_STATUS.search(command) and STATUS_AT_LINE_END.search(output)))
 
 
+def asked_for(row: dict) -> object:
+    """The skill a delegate call names. Records made before the skills were called skills name it "module"."""
+    args = part(row, "args")
+    return args.get("skill") or args.get("module")
+
+
 def started(rows: list[dict]) -> tuple[dict[str, int], dict[str, int]]:
-    """Where each agent began the module: a session of the module's own, or a session that took its declaration."""
+    """Where each agent began the skill: a session of the skill's own, or a session that took its declaration."""
     own, inline = {}, {}
     for index, row in enumerate(rows):
         agent = row.get("agent_id")
-        if row.get("kind") == "session" and row.get("role_hint") == MODULE:
+        if row.get("kind") == "session" and row.get("role_hint") == SKILL:
             own.setdefault(agent, index)
         elif (row.get("kind") == "tool_call" and row.get("tool") == "delegate"
-              and part(row, "args").get("module") == MODULE and part(row, "args").get("mode") == "inline"
+              and asked_for(row) == SKILL and part(row, "args").get("mode") == "inline"
               and part(row, "result").get("ok") is not False):
             inline.setdefault(agent, index)
     return own, {agent: index for agent, index in inline.items() if agent not in own}
@@ -67,10 +73,10 @@ def check_extraction(rows: list[dict], changed: list[str] | None = None) -> tupl
     own, inline = started(rows)
     since = own | inline
     if not since:
-        return False, ["the module was not used"], {"used": False}
+        return False, ["the skill was not used"], {"used": False}
 
     def calls(tool: str, agents: dict[str, int]) -> list[dict]:
-        # what an agent did before it took the module belongs to its other work
+        # what an agent did before it took the skill belongs to its other work
         return [row for index, row in enumerate(rows) if row.get("kind") == "tool_call" and row.get("tool") == tool
                 and row.get("agent_id") in agents and index >= agents[row.get("agent_id")]]
 
@@ -79,13 +85,13 @@ def check_extraction(rows: list[dict], changed: list[str] | None = None) -> tupl
     if not requests:
         problems.append("no request was answered by a service for the session that extracted")
     wrote = [str(part(row, "args").get("path", "")) for row in calls("write_file", own)]
-    if wrote:   # a session that took the module inline may be writing tests for its other work
-        problems.append(f"the module's own session wrote into the working folder: {', '.join(wrote[:3])}")
+    if wrote:   # a session that took the skill inline may be writing tests for its other work
+        problems.append(f"the skill's own session wrote into the working folder: {', '.join(wrote[:3])}")
     # write_file is not all there is: a command can write as well, and the records do not say what it wrote.
-    # When no session but the module's own worked in this run, what changed in the working folder is theirs.
+    # When no session but the skill's own worked in this run, what changed in the working folder is theirs.
     workers = {row.get("agent_id") for row in rows if row.get("kind") == "session"} - {"main"}
     if changed and workers and workers <= set(own):
-        problems.append(f"the working folder changed in a run where only the module's session worked: {', '.join(changed[:3])}")
+        problems.append(f"the working folder changed in a run where only the skill's session worked: {', '.join(changed[:3])}")
     reports = [row for row in calls("notify", since) if REPORT_WORD in str(part(row, "args").get("title", ""))]
     for row in reports:
         if part(row, "result").get("ok") is not True:
