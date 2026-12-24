@@ -380,6 +380,7 @@
   - Given `agent.skill_exposure`를 적지 않은 정책, When 정책을 읽으면, Then 값이 `delegate`다.
   - Given 저장소의 `policy/policy.yaml`, When 읽으면, Then 메인의 역할은 판단만 하는 것이고 스킬을 주는 방식은 `delegate`다.
   - Given 메인이 스스로 일하는 역할과 `native_skill`을 적은 정책, When 진입점을 실행하면, Then 스킬이 런타임의 기능으로 주어진다.
+  - Given 같은 정책과 별도 세션 전용 스킬(`metadata.own-session`) 하나, When 진입점을 실행하면, Then 그 스킬은 런타임에 주는 스킬 묶음에 없고, 첫 메시지에 그 스킬의 이름과 설명이 별도 세션 전용이라는 표시와 함께 있다. 런타임의 기능으로 주어지지 않는 스킬은 메인이 이름을 알아야 별도 세션에 맡길 수 있다.
   - Given `delegate`를 적은 정책, When 진입점을 실행하면, Then 첫 메시지에 모듈의 이름과 요약이 있다.
   - Given `skill_tool`을 적은 정책, When 진입점을 실행하면, Then `load_skill` 도구가 주어진다.
   - Given `preload`를 적은 정책, When 진입점을 실행하면, Then 첫 메시지에 모듈의 본문이 있다.
@@ -763,7 +764,7 @@
 | REQ-074 | 호스트 명령 시간 초과 | tests/harness/test_command.py::test_req074_host_timeout_kills_children, tests/harness/test_command.py::test_req074_child_left_running_after_the_command_returned_is_ended | integration | 🟢 green |
 | REQ-075 | 새 선언 전달 | tests/harness/test_entry.py::test_req075_event_declarations_delivered | integration | 🟢 green |
 | REQ-076 | 평가 정책 | tests/harness/test_policy.py::test_req076_evaluation_policy | integration | 🟢 green |
-| REQ-077 | 기본값은 main의 것(delegate) | tests/harness/test_exposure.py::test_req077_default_follows_main | integration | 🟢 green |
+| REQ-077 | 기본값은 main의 것(delegate) | tests/harness/test_exposure.py::test_req077_default_follows_main | integration | 🟡 red |
 | REQ-078 | 스킬 기능 없는 런타임 | tests/harness/test_exposure.py::test_req078_fallback_without_skill_support | integration | 🟢 green |
 | REQ-079 | B1 API 호출 배치 | tests/judgement/test_event_contexts.py::test_req079_api_triggered_batch | E2E | 🔴 planned |
 | REQ-080 | B2 compose 메시지 수신 | tests/judgement/test_event_contexts.py::test_req080_message_on_compose | E2E | 🔴 planned |
@@ -792,7 +793,7 @@
 | REQ-136 | 판단만 하는 메인의 호스트 확인 | tests/harness/test_commit.py::test_req136_judging_main_verifies_on_the_host_only_when_switched_on | integration | 🔴 planned |
 | REQ-137 | 평가는 다른 세션에서 | tests/harness/test_roles.py::test_req137_evaluation_runs_in_a_session_of_its_own | integration | 🔴 planned |
 
-Coverage: 44/56 green (79%) — target 100% (대상: Must 55 + 미연기 Should 1) — 측정만: 1 (REQ-085). REQ-130은 main과 합치며 고친 본문에 맞춰 다시 통과시켜야 해 🟡로 내렸다(REQ-077, REQ-078은 합친 뒤 다시 통과했다). REQ-079~REQ-086은 합친 뒤의 기본값에서 다시 잰다
+Coverage: 43/56 green (77%) — target 100% (대상: Must 55 + 미연기 Should 1) — 측정만: 1 (REQ-085). REQ-130은 main과 합치며 고친 본문에 맞춰 다시 통과시켜야 해 🟡로 내렸다(REQ-078은 합친 뒤 다시 통과했다. REQ-077은 별도 세션 전용 스킬의 기준을 더해 🟡다). REQ-079~REQ-086은 합친 뒤의 기본값에서 다시 잰다
 
 ## 설계 문서와의 대응
 
