@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import shutil
@@ -43,8 +44,8 @@ def write_policy(project_root: Path, **overrides) -> None:
             data["format_rules"] = value
         elif key == "secrets":
             data["secrets"] = value
-        elif key == "agent":
-            data["agent"] = value
+        elif key == "agent":   # tests that do not name the role keep the one the fixture set
+            data["agent"] = {"main_role": (data.get("agent") or {}).get("main_role", "judge_only"), **value}
         elif key == "notify":
             data["notify"] = value
         elif key == "evaluation":
@@ -53,6 +54,8 @@ def write_policy(project_root: Path, **overrides) -> None:
             data["notify"]["channel"] = value
         elif key == "final_check_enabled":
             data["final_check"]["enabled"] = value
+        elif key == "clean_run":
+            data["final_check"]["clean_run"] = value
         elif key == "host_commands":
             data["execution"]["host_commands"] = value
         elif key == "mounts":
@@ -62,7 +65,7 @@ def write_policy(project_root: Path, **overrides) -> None:
     path.write_text(yaml.safe_dump(data, allow_unicode=True))
 
 
-def named_modules(body: str, names: list[str]) -> list[str]:
+def named_skills(body: str, names: list[str]) -> list[str]:
     """The names that occur in `body` as a whole name. Boundaries are ASCII only, so that a Korean particle
     attached to a name (`run-tests를`) still counts, while a longer word or path (`surefire-reports`) does not."""
     return [name for name in names if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?![A-Za-z0-9_-])", body)]
@@ -75,12 +78,16 @@ def write_policy_image(project_root: Path, image: str) -> None:
     path.write_text(yaml.safe_dump(data, allow_unicode=True))
 
 
-def add_module(project_root: Path, name: str, summary: str, body: str = "## 목표\n시험용\n",
-               use_when: str = "") -> None:
-    folder = project_root / "agent/modules" / name
+def add_skill(project_root: Path, name: str, summary: str, body: str = "## 목표\n시험용\n",
+               use_when: str = "", head: str = "") -> None:
+    folder = project_root / "skills" / name
     folder.mkdir(parents=True, exist_ok=True)
-    extra = f"use_when: {use_when}\n" if use_when else ""
-    (folder / "module.md").write_text(f"---\nname: {name}\nsummary: {summary}\n{extra}---\n{body}")
+    # head keeps the earlier way of asking for a flag ("own_session: true"); it is written as metadata
+    description = f"{summary}. 쓸 때: {use_when}" if use_when else summary
+    flags = [key for key in ("own_session", "read_only") if f"{key}: true" in head]
+    metadata = "metadata:\n" + "".join(f'  {key.replace("_", "-")}: "true"\n' for key in flags) if flags else ""
+    (folder / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: {json.dumps(description, ensure_ascii=False)}\n{metadata}---\n{body}")
 
 
 @pytest.fixture
@@ -89,6 +96,13 @@ def project_root(tmp_path: Path) -> Path:
     (root / "agent/context").mkdir(parents=True)
     (root / "policy").mkdir()
     shutil.copy(REPO_ROOT / "policy/policy.yaml", root / "policy/policy.yaml")
+    # These tests exercise one tool at a time from whichever session is at hand, so every session
+    # has every tool here. The split of roles that ships as the default is tested in test_roles.py.
+    data = yaml.safe_load((root / "policy/policy.yaml").read_text())
+    data["agent"] = {**(data.get("agent") or {}), "main_role": "judge_and_work"}
+    # the second, clean run of the final check doubles every commit: on only where a test is about it
+    data["final_check"] = {**(data.get("final_check") or {}), "clean_run": False}
+    (root / "policy/policy.yaml").write_text(yaml.safe_dump(data, allow_unicode=True))
     image = os.environ.get("BBTG_SANDBOX_IMAGE")
     if image:
         write_policy_image(root, image)
@@ -97,7 +111,7 @@ def project_root(tmp_path: Path) -> Path:
         definition.read_text() if definition.exists() else "REST Assured\n"
     )
     (root / "agent/main.md").write_text("# 메인 에이전트 (시험용)\n")
-    add_module(root, "sample-module", "시험용 모듈")
+    add_skill(root, "sample-skill", "시험용 스킬")
     return root
 
 

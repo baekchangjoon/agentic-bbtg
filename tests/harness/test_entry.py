@@ -18,7 +18,7 @@ def test_req001_request_passed_verbatim(make_ctx, fake_runtime, project_root):
     assert "a1b2c3" in message and "d4e5f6" in message and "owner/repo" in message
     assert str(ctx.workdir) in message
     assert "final_check" in message
-    assert "sample-module" in message and "시험용 모듈" in message
+    assert "sample-skill" in message and "시험용 스킬" in message
     assert record["stop_reason"] == "completed" and record["request"] == request
 
 
@@ -96,7 +96,8 @@ def test_req098_mount_that_holds_the_docker_socket_is_refused(make_ctx, fake_run
     assert runtime.messages == []
 
 
-@pytest.mark.parametrize("which", ["harness code", "agent declarations", "working folder", "inside working folder"])
+@pytest.mark.parametrize("which", ["harness code", "agent declarations", "skills", "working folder",
+                                   "inside working folder"])
 def test_req098_mount_inside_what_the_agent_must_not_reach_is_refused(make_ctx, fake_runtime, project_root, which):
     from tests.harness.conftest import REPO_ROOT
 
@@ -105,6 +106,7 @@ def test_req098_mount_inside_what_the_agent_must_not_reach_is_refused(make_ctx, 
     host, word = {
         "harness code": (REPO_ROOT / "harness", "harness code"),
         "agent declarations": (project_root / "agent", "agent declarations"),
+        "skills": (project_root / "skills", "skills"),
         "working folder": (ctx.workdir, "working folder"),
         "inside working folder": (ctx.workdir / "cache", "working folder"),
     }[which]

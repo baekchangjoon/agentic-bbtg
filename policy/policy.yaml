@@ -12,14 +12,19 @@ notify:
   channel: github_comment   # 통로를 더하면 여기 값으로 고른다
   options: {}
 
-# 하위 행위 모듈의 선언을 에이전트에게 주는 방식.
-#   delegate     이름과 요약을 알려 주고, 본문은 delegate 도구로 받는다
+# 하위 행위 스킬의 선언을 에이전트에게 주는 방식.
+#   delegate     이름과 요약을 알려 주고, 본문은 delegate 도구로 받는다 (기본)
 #   skill_tool   이름과 설명을 알려 주고, 본문은 load_skill 도구로 받는다
-#   native_skill 런타임의 스킬 기능으로 준다 (기본). 스킬 기능이 없는 런타임에서는 delegate로 주고,
-#                그 사실을 실행 기록(module_exposure)에 남긴다
+#   native_skill 런타임의 스킬 기능으로 준다. 스킬 기능이 없는 런타임에서는 delegate로 주고,
+#                그 사실을 실행 기록(skill_exposure)에 남긴다
 #   preload      본문을 처음부터 모두 준다
 agent:
-  module_exposure: native_skill
+  skill_exposure: delegate
+  # 메인 에이전트의 역할.
+  #   judge_only      맥락을 보고 이번에 할 일을 정하기만 한다. 개별 작업은 별도 세션에 맡긴다 (기본)
+  #   judge_and_work  메인 세션이 작업도 직접 한다. 모든 세션이 모든 도구를 갖는다 (이전 방식, 비교용)
+  # judge_only 에서는 skill_exposure 가 delegate 여야 한다.
+  main_role: judge_only
 
 # 커밋 전 평가. 이벤트 기반 동작 테스트에만 해당한다.
 #   before_commit  full(전체 평가) 또는 format(형식만)
@@ -29,8 +34,12 @@ evaluation:
   repeats: 2
 
 # 커밋 전 최종 확인. 켜면 커밋 전에 확인용 명령을 한 번 더 돌린다.
+# clean_run 을 켜 두면 그 뒤에 새 컨테이너에서 또 한 번 돌린다. 그 컨테이너에는 커밋에 들어갈 내용만 있다.
+# 붙인 폴더(의존성 캐시)도, 떠 있는 서비스도, 무시되는 빌드 산출물도 없다. 여기서 실패하면 커밋하지 않는다.
+# 확인을 호스트에서 돌린 커밋(where: host)에서는 지금은 이 실행을 건너뛰고, 건너뛴 사실을 도구 결과와 커밋 기록에 남긴다.
 final_check:
   enabled: true
+  clean_run: true
 
 execution:
   host_commands: false      # 호스트에서의 명령 실행. 명시적으로 켜야 한다

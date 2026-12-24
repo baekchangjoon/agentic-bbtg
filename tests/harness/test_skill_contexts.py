@@ -158,8 +158,9 @@ def test_suppressions_and_declarations_digest(tmp_path):
                                         ".statusCode(200); // nosemgrep: ra-status-only -- 공통 명세가 본문을 본다",
                                         ".body(\"id\", equalTo(1));"])
     assert suppressions(obs) == 2
-    (tmp_path / "agent/modules/a").mkdir(parents=True)
+    (tmp_path / "agent").mkdir()
+    (tmp_path / "skills/a").mkdir(parents=True)
     (tmp_path / "agent/main.md").write_text("one")
     first = declarations_digest(tmp_path)
-    (tmp_path / "agent/modules/a/module.md").write_text("two")
+    (tmp_path / "skills/a/SKILL.md").write_text("two")
     assert declarations_digest(tmp_path) != first and len(first) == 16

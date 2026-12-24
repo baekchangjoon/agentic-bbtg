@@ -1,4 +1,8 @@
-"""The isolated container an agent's commands run in. One container per run."""
+"""The isolated containers an agent's commands run in.
+
+One working container per run, and one reading container when a judging or reading agent runs
+a command: the working folder read-only, nothing else attached, no network.
+"""
 from __future__ import annotations
 
 import os
@@ -13,6 +17,7 @@ from pathlib import Path
 from evaluator import procgroup
 
 OUTPUT_LIMIT = 20000
+ARCHIVE_LIMIT = 1 << 30   # bytes of what would be committed that the clean run takes
 LABEL = "bbtg-run"
 HOST_OUTPUT_CAP_BYTES = 100_000_000
 """A host command that writes more than this is ended."""
@@ -27,12 +32,17 @@ _WRAPPER = (
 )
 
 
+class ArchiveError(Exception):
+    """One state of the repository could not be written out. The message says why."""
+
+
 @dataclass
 class CommandResult:
     exit_code: int | None
     output: str
     timed_out: bool
     truncated: bool
+    setup_failed: bool = False   # the place to run it could not be laid out: the command did not run
 
 
 def _docker(*args: str, timeout: float | None = None) -> subprocess.CompletedProcess:
@@ -40,13 +50,41 @@ def _docker(*args: str, timeout: float | None = None) -> subprocess.CompletedPro
                           errors="replace")
 
 
+# git configuration a repository can carry that makes git run a program. A judging or reading
+# agent runs git on a repository other sessions wrote to; these are switched off for it.
+_QUIET_GIT = {"core.fsmonitor": "false", "core.hooksPath": "/dev/null", "diff.external": "",
+              "core.pager": "cat", "safe.directory": "/work"}
+
+
 class Sandbox:
-    def __init__(self, run_id: str, workdir: Path, image: str, mounts=()):
+    """One container of a run. kind says what it is for.
+
+    work   the working sessions' container: the working folder writable, the policy's mounts.
+           With git_read_only, the repository's .git folder is attached read-only on top, so that
+           nothing run there can commit or move a branch: the harness does that elsewhere.
+    read   a judging or reading agent's container: the working folder read-only, nothing else
+           attached, no network, a read-only root file system. One per agent, so that what one
+           session leaves in it cannot change what another one sees.
+    git    where the harness itself runs git: the working folder writable, no network. No tool an
+           agent has runs a command here.
+    """
+
+    def __init__(self, run_id: str, workdir: Path, image: str, mounts=(), kind: str = "work",
+                 owner: str = "", git_read_only: bool = False):
+        if kind not in ("work", "read", "git"):
+            raise ValueError(kind)
         self.run_id = run_id
         self.workdir = Path(workdir).resolve()
         self.image = image
-        self.mounts = list(mounts)   # policy.Mount: host folder, place in the container, read_only
-        self.name = f"bbtg-{run_id}"
+        self.kind = kind
+        self.mounts = list(mounts) if kind == "work" else []   # policy.Mount
+        self.git_read_only = git_read_only and kind == "work"
+        suffix = {"work": "", "read": f"-ro-{owner}" if owner else "-ro", "git": "-git"}[kind]
+        self.name = f"bbtg-{run_id}{suffix}"
+
+    @property
+    def read_only(self) -> bool:
+        return self.kind == "read"
 
     def _running(self) -> bool:
         out = _docker("inspect", "-f", "{{.State.Running}}", self.name)
@@ -56,17 +94,67 @@ class Sandbox:
         if self._running():
             return
         extra = []
+        if self.kind in ("read", "git"):
+            extra += ["--network", "none"]   # reaches nothing the working sessions started
+        if self.kind == "read":
+            extra += ["--read-only", "--tmpfs", "/tmp", "--tmpfs", "/run", "--cap-drop", "ALL",
+                      "--security-opt", "no-new-privileges",
+                      "-e", f"GIT_CONFIG_COUNT={len(_QUIET_GIT)}"]
+            for index, (key, value) in enumerate(_QUIET_GIT.items()):
+                extra += ["-e", f"GIT_CONFIG_KEY_{index}={key}", "-e", f"GIT_CONFIG_VALUE_{index}={value}"]
         for mount in self.mounts:
             spec = f"type=bind,source={mount.host},target={mount.container}"
             extra += ["--mount", spec + (",readonly" if mount.read_only else "")]
+        volumes = ["-v", f"{self.workdir}:/work{':ro' if self.kind == 'read' else ''}"]
+        git_folder = self.workdir / ".git"
+        if self.git_read_only:
+            # Without a real .git folder there is nothing to attach read-only, and a repository made
+            # during the run would be writable. Refuse instead of running unprotected.
+            if git_folder.is_symlink() or not git_folder.is_dir():
+                raise RuntimeError("the working folder's .git is not a folder: with agent.main_role judge_only "
+                                   "the working folder must be an ordinary clone")
+            volumes += ["-v", f"{git_folder}:/work/.git:ro"]
         started = _docker(
             "run", "-d", "--name", self.name, "--label", f"{LABEL}={self.run_id}",
-            "--cap-drop", "MKNOD", *extra,
-            "-v", f"{self.workdir}:/work", "-w", "/work", self.image, "sleep", "infinity",
+            "--cap-drop", "MKNOD", *extra, *volumes, "-w", "/work",
+            self.image, "sleep", "infinity",
         )
         # Another session of the same run may have started it between the check and here.
         if started.returncode != 0 and not self._running():
             raise RuntimeError(f"could not start container: {started.stderr.strip()}")
+
+    def archive(self, tree: str, into, timeout_s: int = 300) -> int:
+        """Writes one state of the repository into the open binary file as a tar stream.
+
+        Laid out as a checkout would lay it out. Not git archive: that leaves out what the
+        attributes mark export-ignore, so the copy would differ from the commit. Goes to a file
+        and stops at ARCHIVE_LIMIT, so that a large repository cannot use up the memory of the
+        harness. Returns the number of files in it. Raises ArchiveError when it cannot be made.
+        """
+        if not (len(tree) in (40, 64) and all(char in "0123456789abcdef" for char in tree)):
+            raise ArchiveError("no state to write out")
+        self.ensure()
+        out = f"/run/.bbtg-export-{uuid.uuid4().hex[:8]}"
+        git = "git -C /work -c safe.directory=/work -c core.hooksPath=/dev/null -c core.fsmonitor=false"
+        script = (f"exec 3>&2 2>/dev/null; set -eo pipefail; mkdir -p {out}; export GIT_INDEX_FILE={out}.index; "
+                  f"{git} read-tree {tree}; {git} checkout-index -a -f --prefix={out}/; "
+                  f"files=$(find {out} -mindepth 1 ! -type d -printf x | wc -c); "
+                  f"tar -c -C {out} . | head -c {ARCHIVE_LIMIT + 1}; echo \"__BBTG_FILES__ $files\" >&3")
+        try:
+            done = subprocess.run(["docker", "exec", "-w", "/work", self.name, "bash", "-c", script],
+                                  stdout=into, stderr=subprocess.PIPE, timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            raise ArchiveError("writing it out took too long") from None
+        finally:
+            _docker("exec", self.name, "rm", "-rf", out, f"{out}.index")
+        into.flush()
+        size = into.seek(0, 2)
+        if size > ARCHIVE_LIMIT:
+            raise ArchiveError(f"it is larger than {ARCHIVE_LIMIT} bytes")
+        _, _, count = done.stderr.decode("utf-8", errors="replace").rpartition("__BBTG_FILES__ ")
+        if done.returncode != 0 or size == 0 or not count.strip().isdigit():
+            raise ArchiveError("it could not be written out")
+        return int(count.strip())
 
     def exec(self, command: str, timeout_s: int = 600) -> CommandResult:
         self.ensure()
@@ -163,3 +251,52 @@ def _tail_of(descriptor: int) -> tuple[str, bool]:
         remaining -= len(chunk)
     text = b"".join(chunks).decode("utf-8", errors="replace")
     return text[-OUTPUT_LIMIT:], start > 0 or len(text) > OUTPUT_LIMIT
+
+
+SETUP_MARK = "__BBTG_SETUP_FAILED__"   # printed only when the clean copy could not be laid out
+
+
+def run_on_a_copy(run_id: str, image: str, archive, files: int, command: str, timeout_s: int = 1800) -> CommandResult:
+    """Runs a command in a new container that holds one state of the repository and nothing else.
+
+    archive is that state as a tar stream in an open binary file, and files the number of files
+    in it. It is handed in over standard input: nothing of the host is attached, so the command
+    cannot reach the working folder, its ignored files or its .git. It sees the state unpacked at
+    /work as a repository with one commit. No folder of the policy is attached, no process of the
+    run is there, and what it writes is gone with the container. setup_failed in the result means
+    the copy could not be laid out: any step of that failing, or a different number of files than
+    was sent, ends there and the command is not run. It is told by a mark and not by an exit code,
+    so a command that ends with any code is still reported as the command.
+    """
+    name = f"bbtg-{run_id}-clean-{uuid.uuid4().hex[:8]}"
+    identity = "git -c user.name=bbtg -c user.email=bbtg@localhost"
+    # Chained with &&: set -e does nothing in a list that is followed by ||.
+    script = (
+        "exec 2>&1; "
+        "( mkdir -p /work && tar -x -C /work && cd /work "
+        '&& [ "$(find . -mindepth 1 ! -type d -printf x | wc -c)" = "$5" ] '
+        f"&& git init -q . && {identity} add -A -f && {identity} commit -q --allow-empty -m state ) >/dev/null 2>&1 "
+        f"|| {{ echo '{SETUP_MARK} could not lay out the clean copy'; exit 1; }}; "
+        "cd /work; " + _WRAPPER
+    )
+    archive.seek(0)
+    try:
+        done = subprocess.run(
+            ["docker", "run", "--rm", "-i", "--name", name, "--label", f"{LABEL}={run_id}", "--cap-drop", "MKNOD",
+             "-w", "/", image, "bash", "-c", script, "_", str(timeout_s), command,
+             f"/run/.bbtg-out-{uuid.uuid4().hex[:8]}", str(OUTPUT_LIMIT), str(files)],
+            stdin=archive, capture_output=True, timeout=timeout_s + 120)
+    except subprocess.TimeoutExpired:
+        _docker("rm", "-f", name)
+        return CommandResult(None, "", True, False)
+    # The output was bounded in the container: what comes back is at most OUTPUT_LIMIT and a trailer.
+    text = done.stdout.decode("utf-8", errors="replace")
+    body, _, trailer = text.rpartition("\n__BBTG_TRAILER__ ")
+    fields = trailer.split()
+    if not fields or not fields[0].lstrip("-").isdigit():
+        # No result of the command came back: the copy was not laid out, or the container ended early.
+        failed = (text + done.stderr.decode("utf-8", errors="replace"))[-OUTPUT_LIMIT:]
+        return CommandResult(done.returncode or 1, failed, False, False, setup_failed=SETUP_MARK in text)
+    code = int(fields[0])
+    size = int(fields[1]) if len(fields) > 1 and fields[1].isdigit() else 0
+    return CommandResult(code, body, code in (124, 137), size > OUTPUT_LIMIT)

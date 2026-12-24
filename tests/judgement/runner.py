@@ -126,7 +126,8 @@ def repeat(name: str, check: Callable[[Observation], tuple[bool, list[str]]], **
     rows = []
     for iteration in range(1, repeat_count() + 1):
         obs, workdir = run_once(name, iteration, **run_args)
-        passed, problems = check(obs)
+        # a rule that reads the run's records as well asks for the working folder
+        passed, problems = check(obs, workdir) if getattr(check, "wants_workdir", False) else check(obs)
         row = {"context": name, "iteration": iteration, "passed": passed, "problems": problems,
                "kinds": obs.outcome_kinds(), "stop_reason": obs.stop_reason, "cost_usd": obs.cost_usd,
                "sessions": obs.sessions, "model": model(), "workdir": str(workdir)}

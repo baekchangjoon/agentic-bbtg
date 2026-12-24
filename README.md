@@ -8,7 +8,7 @@ Java/Spring REST 서비스의 블랙박스 API 테스트를 에이전트가 맡�
 - 대상이 없어진 테스트는 지운다.
 - 할 일이 없으면 하지 않는다.
 
-무엇을 할지와 어떻게 할지는 코드가 정하지 않는다. `agent/` 아래의 선언 문서를 읽은 에이전트가 정한다. 코드(`harness/`)는 에이전트를 띄우고, 에이전트가 부른 도구를 실행하고, 정책을 집행하고, 판단 기록을 저장한다.
+무엇을 할지와 어떻게 할지는 코드가 정하지 않는다. `agent/`와 `skills/` 아래의 선언 문서를 읽은 에이전트가 정한다. 코드(`harness/`)는 에이전트를 띄우고, 에이전트가 부른 도구를 실행하고, 정책을 집행하고, 판단 기록을 저장한다.
 
 다루는 테스트는 서비스 프로세스 밖에서 REST Assured로 서비스를 부르는 테스트다. 병렬로 실행되고, DB와 WireMock stub의 전처리와 후처리를 포함한다.
 
@@ -39,6 +39,7 @@ docker build -f sandbox/Dockerfile -t bbtg-sandbox:local .
 
 - JDK 11, 17, 21, Maven, MySQL, PostgreSQL, Redis
 - 테스트 코드의 정적 검사 도구: Semgrep 1.189.0, `quality-skills`의 `restassured-unslop`과 `restassured-semgrep`
+- 테스트가 결함을 잡는지 판정하는 방법과 결과 검증 스크립트(`quality-skills`의 `judge-tests`)
 - 평가 도구 `bbtg-eval`(`/usr/local/bin/bbtg-eval`). 저장소의 `evaluator/`를 담고 있고, 이 이미지 안에서는 git을 직접 부른다(`BBTG_SANDBOX=1`)
 - 대역과 커버리지 도구: WireMock 3.13.2(`/opt/wiremock/wiremock-standalone.jar`), Mountebank 2.10.0(`mb`)과 Node 22.24.0, JaCoCo 0.8.12의 명령줄 도구와 agent(`/opt/jacoco/`)
 
@@ -54,7 +55,7 @@ docker build -f sandbox/Dockerfile -t bbtg-sandbox:local --build-arg MAVEN_REPO=
 
 캐시는 `tests/judgement/work/cache/deps/<용도>/`에 생기고 git에 올라가지 않는다. 테스트에서 컨테이너에 같은 캐시를 붙일 때는 `dep_cache.mount_args("<용도>")`가 주는 `-v` 인자를 쓴다. 이미지 빌드용 캐시(`image`)는 컨테이너에 붙이지 않으므로 이 함수가 오류를 낸다.
 
-에이전트는 테스트를 만들거나 고치면 커밋 전에 이 도구로 그 코드를 검사한다. 검사를 시키는 것은 `agent/main.md`의 제약과 `agent/modules/check-tests/module.md`의 선언이고, 코드는 강제하지 않는다.
+에이전트는 테스트를 만들거나 고치면 커밋 전에 이 도구로 그 코드를 검사한다. 검사를 시키는 것은 `agent/main.md`의 제약과 `skills/check-tests/SKILL.md`의 선언이고, 코드는 강제하지 않는다.
 
 ## 첫 실행
 
@@ -107,7 +108,7 @@ uv run bbtg run --workdir /path/to/copy --request-file request.txt \
 | `--policy` | 정책 파일. 기본은 `policy/policy.yaml` |
 | `--model` | 런타임에 넘길 모델 이름 |
 | `--runtime` | 런타임 이름. 지금은 `claude`뿐이다 |
-| `--project-root` | `agent/`와 `policy/`가 있는 폴더. 기본은 이 저장소 |
+| `--project-root` | `agent/`, `skills/`, `policy/`가 있는 폴더. 기본은 이 저장소 |
 
 ## 정책 파일
 
@@ -124,10 +125,14 @@ notify:
   options: {}
 final_check:
   enabled: true        # 커밋 전에 확인용 명령을 한 번 더 돌린다
+  clean_run: true      # 그 뒤 깨끗한 컨테이너에서 또 한 번 돌린다
 execution:
   host_commands: false # 호스트에서의 명령 실행
   image: bbtg-sandbox:local
   mounts: []           # 컨테이너에 더 붙일 호스트 폴더 (의존성 캐시 등)
+agent:
+  skill_exposure: delegate # 스킬의 선언을 주는 방식 (이전 이름 module_exposure도 읽는다)
+  main_role: judge_only # 메인은 판단만 하고 작업은 별도 세션이 한다
 limits:                # 비우면 제한 없음
   max_cost: null
   max_sessions: null
@@ -143,10 +148,13 @@ secrets:
 | `actions` | 에이전트는 테스트 삭제, 격리, 결함 보고 같은 행위 전에 허가를 구한다. `notify_only`면 허가하지 않고 알림을 보낸다. |
 | `notify.channel` | `github_comment`(PR 댓글) 또는 `jsonl_file`(파일에 한 줄씩 기록). `jsonl_file`은 `options.path`에 파일 경로를 준다. |
 | `final_check.enabled` | 켜면 에이전트가 통과했다고 해도, 에이전트가 알려 준 확인용 명령을 다시 돌려 종료 코드가 0일 때만 커밋한다. |
+| `final_check.clean_run` | 기본은 켬이다. 위 확인이 통과하면 새 컨테이너에서 같은 명령을 한 번 더 돌린다. 그 컨테이너에는 커밋에 들어갈 내용만 있고, 붙인 폴더(의존성 캐시)도, 떠 있는 서비스도, 무시되는 빌드 산출물도 없다. 실패하면 커밋하지 않는다. 커밋마다 확인이 두 번 돌고 두 번째는 의존성을 새로 받으므로 시간이 는다. 그 컨테이너의 저장소는 커밋 하나뿐이고 정책이 붙이는 폴더는 설정 파일을 포함해 하나도 없다. 확인이 이력, 서브모듈, LFS 파일, 붙인 설정에 기대는 대상은 이 값을 꺼야 한다. 확인을 호스트에서 돌린 커밋(`request_commit`의 `where: host`)에서는 지금은 이 두 번째 실행을 하지 않고, 하지 않은 사실과 이유를 도구 결과(`clean_run_skipped`)에 남긴다. |
 | 커밋에 들어가는 것 | 커밋하는 시점의 작업 폴더다. 추적되지 않는 파일은 git의 무시 규칙(`.gitignore`, `.git/info/exclude` 등)에 걸리지 않을 때만 들어가고, 이미 커밋된 파일은 무시 규칙에 걸려도 바뀐 대로 들어간다. 에이전트가 `git add`로 색인에 올려 둔 상태는 쓰지 않는다. 다만 색인에서 뺀(`git rm --cached`) 파일이 무시 규칙에 걸리면 커밋에서도 빠진다. |
-| `execution.host_commands` | 기본은 꺼짐이다. 명령은 컨테이너 안에서만 실행된다. |
+| 테스트의 판정 | 테스트를 만들거나 고치면 메인 에이전트가 커밋 전에 `skills/judge-tests` 스킬을 별도 세션으로 돌려, 테스트가 실제로 결함을 잡는지의 판정을 받는다. 판정은 권고이고 커밋을 막지 않는다. |
+| `agent.main_role` | 기본은 `judge_only`다. 메인 에이전트는 맥락을 보고 이번에 할 일을 정하기만 하고, 개별 작업은 별도 세션에 맡긴다. 메인에게는 작업 폴더를 바꾸는 도구가 없고 명령은 읽기 전용 컨테이너에서 돈다. 커밋 요청과 되돌리기 어려운 행위의 허가 요청은 메인만 한다. `judge_and_work`로 두면 이전처럼 메인이 직접 수행할 수 있다. |
+| `execution.host_commands` | 기본은 꺼짐이다. 명령은 컨테이너 안에서만 실행된다. 켜면 `run_command`와 `request_commit`에 `where: host`를 주어 호스트에서 돌릴 수 있다. 메인이 판단만 하는 기본 역할에서는 맡긴 세션의 명령만 호스트에서 돌고, 메인의 `request_commit`에 `where: host`를 주면 아직은 아무것도 돌리지 않고 거부된다. |
 | `execution.mounts` | 기본은 비어 있다. 항목은 `{host: 호스트의 폴더, container: 컨테이너 안의 위치, read_only: true 또는 false}`이고 다른 키는 받지 않는다. 예: `{host: /var/cache/bbtg/m2, container: /root/.m2}`. 쓰기 가능으로 붙인 폴더에는 에이전트가 돌린 명령이 쓰므로, 다른 일에 쓰는 폴더(개인의 `~/.m2` 등)는 붙이지 않는다. 동시에 도는 실행끼리 쓰기 가능한 폴더 하나를 함께 쓰지 않는다. 거부되는 것: 정책 파일, 이 저장소, harness 코드, 작업 폴더, Docker 소켓과 겹치는 호스트 폴더. 컨테이너 안의 `/work`, `/run`, `/opt/quality-skills`, `/proc`, `/sys`, `/dev`와 겹치는 위치. 서로 겹치는 항목. |
-| `limits` | 비용(런타임이 보고하는 달러), 세션 수, 위임 깊이, 시간(분)의 상한이다. 닿으면 실행이 멈추고 종료 사유에 기록된다. 비용 상한은 세션마다 걸리므로, 위임된 세션이 도는 동안에는 합계가 상한을 넘을 수 있다. 최악의 경우 상한의 (위임 깊이 + 1)배다. 합계를 묶으려면 `max_delegate_depth`나 `max_sessions`를 함께 건다. |
+| `limits` | 비용(런타임이 보고하는 달러), 세션 수, 위임 깊이, 시간(분)의 상한이다. 닿으면 실행이 멈추고 종료 사유에 기록된다. 비용 상한은 세션마다 걸리므로, 위임된 세션이 도는 동안에는 합계가 상한을 넘을 수 있다. 최악의 경우 상한의 (위임 깊이 + 1)배다. 합계를 묶으려면 `max_delegate_depth`나 `max_sessions`를 함께 건다. 세션 수 상한은 엄격하지 않다. 에이전트가 동시에 여러 세션을 띄우면 상한을 한두 개 넘을 수 있다. |
 | `format_rules` | 에이전트에게 맥락으로 전달된다. 코드는 검사하지 않는다. |
 
 "알림만"은 에이전트가 허가를 구할 때 집행된다. 에이전트가 허가를 구하지 않고 파일을 직접 지우는 것은 코드가 막지 않는다.
@@ -185,14 +193,14 @@ jq -c 'select(.kind == "decision" and .level == "upper") | {subject, chosen, rat
 
 ## 구성 바꾸기
 
-### 하위 행위 모듈 더하기
+### 하위 행위 스킬 더하기
 
-하위 행위 모듈은 한 가지 일의 목표와 제약을 적은 문서다. `agent/modules/<이름>/module.md` 파일 하나를 더하면 다음 실행부터 에이전트의 모듈 목록에 나타난다. 코드는 고치지 않는다.
+하위 행위 스킬은 한 가지 일의 목표와 제약을 적은 문서다. `skills/<이름>/SKILL.md` 파일 하나를 더하면 다음 실행부터 에이전트의 스킬 목록에 나타난다. 코드는 고치지 않는다. 형식은 [Agent Skills 명세](https://agentskills.io/specification)를 따른다.
 
 ```markdown
 ---
 name: check-coverage
-summary: 테스트가 어떤 엔드포인트를 다루지 않는지 찾는다
+description: "테스트가 어떤 엔드포인트를 다루지 않는지 찾는다. 쓸 때: 테스트를 더 쓸지 정하기 전에"
 ---
 ## 목표
 ## 받는 것
@@ -201,7 +209,12 @@ summary: 테스트가 어떤 엔드포인트를 다루지 않는지 찾는다
 ## 조건과 규칙
 ```
 
-모듈에는 절차(순서가 있는 단계)를 적지 않는다. 다른 모듈의 이름도 적지 않는다. 그래야 모듈 하나를 고쳐도 다른 모듈을 건드리지 않는다. 메인 에이전트의 선언은 `agent/main.md`, 위임받은 세션의 공통 선언은 `agent/context/subagent.md`다.
+- `name`은 폴더 이름과 같아야 한다. 영문 소문자, 숫자, 하이픈으로 64자까지 쓴다.
+- `description`은 "무엇을 한다. 쓸 때: 언제 쓴다"로 1,024자까지 적는다.
+- 이 도구만 읽는 표시는 `metadata` 아래에 문자열로 적는다. `own-session: "true"`는 그 스킬을 항상 별도 세션에서 돌리고, `read-only: "true"`는 그 세션이 읽기만 하게 한다. 값은 `"true"`나 `"false"`만 받는다.
+- 명세에 없는 필드가 있거나 위 규칙에 어긋난 폴더가 `skills/`에 있으면 실행은 세션을 띄우기 전에 거절되고, 어느 폴더가 왜 어긋났는지 알린다. 이전 위치(`agent/modules/<이름>/module.md`)에 남은 파일이 있어도 거절된다.
+
+스킬에는 절차(순서가 있는 단계)를 적지 않는다. 다른 스킬의 이름도 적지 않는다. 그래야 스킬 하나를 고쳐도 다른 스킬을 건드리지 않는다. 메인 에이전트의 선언은 `agent/main.md`, 위임받은 세션의 공통 선언은 `agent/context/subagent.md`다.
 
 ### 알림 통로 더하기
 
@@ -255,11 +268,28 @@ BBTG_JUDGEMENT=1 BBTG_MODEL=claude-sonnet-5-5 BBTG_REPEAT=1 BBTG_MAX_COST=20 \
 
 각 실행의 작업 폴더와 관측 결과는 `tests/judgement/work/`에 남는다.
 
+### 두 묶음의 실행을 비교하기
+
+같은 맥락을 여러 번 돌린 묶음 둘(예: 선언을 고치기 전과 후)을 모델 없이 비교한다. 묶음은 `tests/judgement/work/<맥락 이름>` 폴더이고 그 안에 `01`, `02`처럼 실행별 폴더가 있다.
+
+```bash
+# 실행 기록을 읽어 묶음별 합격 수, 평균(비용, 시간, 세션, 토큰, 테스트 수), 불러온 스킬을 출력한다
+uv run python -m tests.judgement.read_runs before=<이전 묶음의 폴더> after=<이후 묶음의 폴더>
+
+# 각 실행이 커밋한 테스트를 새 컨테이너에서 돌려 커버리지를 재고, 서비스에 결함 17개를 하나씩 넣어 잡는지 본다
+uv run python -m tests.judgement.compare_tests before=<이전 묶음의 폴더> after=<이후 묶음의 폴더>
+uv run python -m tests.judgement.compare_tests --report
+```
+
+- `compare_tests`는 `tainted-spring-auth-user`에서 돌린 묶음에만 쓴다. 넣는 결함이 그 서비스의 코드에 맞춰져 있다.
+- 묶음 하나(5회)에 약 30분이 걸린다. 결과는 `tests/judgement/work/compare/results.jsonl`에 묶음의 이름으로 쌓이고, 이미 있는 항목은 다시 돌리지 않는다. 그래서 이름 하나는 묶음 하나에만 쓴다.
+- 컨테이너에는 `bbtg-compare` label이 붙는다. 끝날 때 남은 것을 지우고 남은 수를 출력한다.
+
 ## 안전에 관해 알아 둘 것
 
 - 에이전트의 명령은 실행마다 새로 뜨는 컨테이너 안에서 돈다. 기본 정책에서는 작업 폴더만 컨테이너에 붙고 Docker 소켓은 붙지 않는다. `execution.mounts`에 적은 폴더가 있으면 함께 붙는다. 실행이 끝나면 컨테이너는 지워진다.
 - 파일 도구는 작업 폴더 밖을 거부하고 심볼릭 링크를 따라가지 않는다.
-- 작업 폴더는 이 저장소(`agent/`, `policy/`, `harness/`가 있는 폴더)와 정책 파일을 품을 수 없다. 에이전트가 정책과 코드를 고칠 수 있게 되기 때문이다. 그런 `--workdir`는 거부된다.
+- 작업 폴더는 이 저장소(`agent/`, `skills/`, `policy/`, `harness/`가 있는 폴더)와 정책 파일을 품을 수 없다. 에이전트가 정책과 코드를 고칠 수 있게 되기 때문이다. 그런 `--workdir`는 거부된다.
 - 커밋은 컨테이너 안에서 하고 git 훅은 돌리지 않는다. 대상 저장소에 설정해 둔 훅과 호스트의 git 서명 설정은 적용되지 않는다.
 - 실행이 끝난 작업 폴더는 에이전트가 쓴 파일을 담고 있다. 그 안에서 빌드나 스크립트를 호스트에서 직접 돌릴 때는 내용을 먼저 확인한다.
 - 실행 중의 기록은 `.run-state/`에 쌓이고, 커밋할 때와 실행이 끝날 때 작업 폴더의 `.bbtg/`로 복사된다.

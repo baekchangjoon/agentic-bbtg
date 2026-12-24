@@ -27,7 +27,7 @@ def test_exposure_variant(variant, context):
             continue   # already measured: a re-run after an interruption does not pay twice
         obs, _ = run_once(f"exp-{variant}-{context}", iteration, base=base, patch=patch,
                           request=request_text(request),
-                          policy_overrides={"agent": {"module_exposure": variant}})
+                          policy_overrides={"agent": {"skill_exposure": variant, "main_role": "judge_and_work"}})
         print(f"{variant} {context} #{iteration}: {obs.stop_reason} ${obs.cost_usd:.2f} {obs.outcome_kinds()}")
 
 

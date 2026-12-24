@@ -4,28 +4,32 @@ Nothing here chooses an action or an order of actions.
 """
 from __future__ import annotations
 
+import base64
 import os
 import shlex
 import stat
+import tempfile
 import uuid
 from pathlib import Path
 
 from harness import safe_fs
 from harness.context import AgentRef, RunContext, build_sub_prompt
 from harness.limits import check_limits, read_stop, write_stop, remaining_wall_seconds
-from harness.modules import get_module, list_modules
+from harness.skills import get_skill, list_skills
 from harness.notify.base import get_notifier
 from harness.policy import Policy, load_policy, refuse_unsafe_mounts
 from harness.records import RecordStore
 from harness.runtime.base import SessionSpec
-from harness.sandbox import Sandbox, run_on_host
-from harness.tools.specs import SPEC_BY_NAME, validate_args
+from harness.sandbox import ArchiveError, Sandbox, run_on_a_copy, run_on_host
+from harness.tools.specs import SPEC_BY_NAME, role_of, tool_specs, validate_args
 
 GIT_BASE = (
     "git", "-C", "/work",
     "-c", "safe.directory=/work",
     "-c", "core.hooksPath=/dev/null",
     "-c", "core.fsmonitor=false",
+    "-c", "diff.ignoreSubmodules=all",   # never step into a repository nested in the working folder
+    "-c", "submodule.recurse=false",
     "-c", "user.name=bbtg",
     "-c", "user.email=bbtg@localhost",
 )
@@ -43,7 +47,14 @@ class ToolExecutor:
         self.notifier = notifier
         self.records = records
         self.policy = policy
-        self.sandbox = Sandbox(ctx.run_id, ctx.workdir, policy.image, policy.mounts)
+        self.role = role_of(policy, agent)
+        split = policy.main_role == "judge_only"
+        # Where working sessions' commands run. With the roles split, nothing run there can commit.
+        self.sandbox = Sandbox(ctx.run_id, ctx.workdir, policy.image, policy.mounts, git_read_only=split)
+        # Where a judging or reading agent's commands run: it can look, it cannot change. Its own.
+        self.reading_sandbox = Sandbox(ctx.run_id, ctx.workdir, policy.image, kind="read", owner=agent.agent_id)
+        # Where the harness runs git. With the roles split it is apart from every agent's commands.
+        self.git_sandbox = Sandbox(ctx.run_id, ctx.workdir, policy.image, kind="git") if split else self.sandbox
 
     def call(self, name: str, args: dict) -> dict:
         """Runs one tool. Always returns a dict with "ok"; never raises."""
@@ -67,6 +78,8 @@ class ToolExecutor:
         handler = getattr(self, f"_tool_{name}", None)
         if handler is None:
             return {"ok": False, "error": f"tool {name} is not available"}
+        if name not in {spec.name for spec in tool_specs(self.policy, self.agent)}:
+            return {"ok": False, "error": f"tool {name} is not available to this agent: {_WHY_NOT[self.role]}"}
         return handler(args)
 
     def _stopped(self, reason: str) -> dict:
@@ -76,24 +89,40 @@ class ToolExecutor:
     # --- delegation --------------------------------------------------------------
 
     def _tool_delegate(self, args: dict) -> dict:
-        module = None
-        if args.get("module"):
-            module = get_module(self.ctx.project_root, args["module"])
-            if module is None:
-                names = ", ".join(m.name for m in list_modules(self.ctx.project_root))
-                return {"ok": False, "error": f"no such module: {args['module']}. available: {names}"}
+        if "module" in args:
+            # the name this argument had before; ignored, it would start a session without the skill
+            return {"ok": False, "error": "the argument module is named skill now: pass skill"}
+        skill = None
+        if args.get("skill"):
+            skill = get_skill(self.ctx.project_root, args["skill"])
+            if skill is None:
+                names = ", ".join(m.name for m in list_skills(self.ctx.project_root))
+                return {"ok": False, "error": f"no such skill: {args['skill']}. available: {names}"}
         if args["mode"] == "inline":
-            if module is None:
-                return {"ok": False, "error": "inline delegation needs a module"}
-            return {"ok": True, "mode": "inline", "module": module.name, "body": module.body}
+            if skill is not None and skill.own_session:
+                return {"ok": False, "error": f"skill {skill.name} runs only in its own session: "
+                                              "it cannot be taken into this one"}
+            if self.role == "judge":
+                return {"ok": False, "error": "the main agent does not carry out a skill itself: "
+                                              "hand it over with mode session"}
+            if skill is None:
+                return {"ok": False, "error": "inline delegation needs a skill"}
+            return {"ok": True, "mode": "inline", "skill": skill.name, "body": skill.body}
         if not args.get("task"):
             return {"ok": False, "error": "session delegation needs a task"}
-        child = AgentRef(uuid.uuid4().hex[:8], self.agent.agent_id, self.agent.depth + 1)
+        if skill is not None and skill.own_session and self.role == "work":
+            # what such a skill returns goes to the main agent, not through the session it judges
+            return {"ok": False, "error": f"skill {skill.name} is handed out by the main agent only: "
+                                          "return that it is needed"}
+        child = AgentRef(uuid.uuid4().hex[:8], self.agent.agent_id, self.agent.depth + 1,
+                         read_only=bool(skill and skill.read_only))
         reason = check_limits(self.policy, self.records, new_session_depth=child.depth)
         if reason:
             return self._stopped(reason)
-        self.records.append_session(child, module.name if module else None, None)
-        prompt = build_sub_prompt(self.ctx, self.policy, module.body if module else None)
+        self.records.append_session(child, skill.name if skill else None, None)
+        prompt = build_sub_prompt(self.ctx, self.policy, skill.body if skill else None,
+                                  skills=[] if child.read_only else list_skills(self.ctx.project_root),
+                                  read_only=child.read_only)
         spec = SessionSpec(prompt, self.ctx.workdir, child, self.ctx)
         try:
             result = self.runtime.start_session(spec).send(args["task"])
@@ -106,13 +135,16 @@ class ToolExecutor:
                 "final_text": result.final_text, "stop_reason": result.stop_reason}
 
     def _tool_load_skill(self, args: dict) -> dict:
-        if self.policy.module_exposure != "skill_tool":
+        if self.policy.skill_exposure != "skill_tool":
             return {"ok": False, "error": "tool load_skill is not available"}
-        module = get_module(self.ctx.project_root, args["name"])
-        if module is None:
-            names = ", ".join(m.name for m in list_modules(self.ctx.project_root))
+        skill = get_skill(self.ctx.project_root, args["name"])
+        if skill is None:
+            names = ", ".join(m.name for m in list_skills(self.ctx.project_root))
             return {"ok": False, "error": f"no such skill: {args['name']}. available: {names}"}
-        return {"ok": True, "name": module.name, "body": module.body}
+        if skill.own_session:
+            return {"ok": False, "error": f"skill {skill.name} runs only in its own session: "
+                                          "hand it over with delegate, mode session"}
+        return {"ok": True, "name": skill.name, "body": skill.body}
 
     # --- commit -------------------------------------------------------------------
 
@@ -123,8 +155,120 @@ class ToolExecutor:
         those would run outside the sandbox. Hooks are switched off as well.
         """
         command = " ".join(shlex.quote(part) for part in (*GIT_BASE, *args))
-        done = self.sandbox.exec(command, 120)
+        done = self.git_sandbox.exec(command, 120)
         return done.exit_code, done.output
+
+    # Every .git below the top one, whatever its case: the host's file system may fold case, and
+    # git inside the container would then open ".GIT" as ".git".
+    _FIND_NESTED = "cd /work && find . -ipath ./.git -prune -o -iname .git -prune"
+
+    def _nested_repositories(self) -> list[str] | None:
+        """Folders inside the working folder that hold a .git of their own, submodules included.
+
+        git reads such a repository's own settings when it looks at the working folder, and those
+        can name programs to run. A submodule that HEAD records is no exception: where working
+        sessions run, its .git can be replaced. None when it cannot be told.
+        """
+        # NUL-separated and wrapped in base64, so that no file name can pass for a separator
+        done = self.git_sandbox.exec(f"set -o pipefail; {self._FIND_NESTED} -print0 2>/dev/null | base64 -w0", 120)
+        if done.exit_code != 0 or done.truncated or done.timed_out:
+            return None
+        try:
+            listed = base64.b64decode(done.output.strip(), validate=True).decode("utf-8", errors="strict")
+        except (ValueError, UnicodeDecodeError):
+            return None
+        nested = []
+        for entry in listed.split("\0"):
+            if not entry:
+                continue
+            if not entry.startswith("./") or "/" not in entry[2:]:
+                return None   # not a shape find gives for these: do not guess
+            nested.append(entry[2:].rsplit("/", 1)[0])
+        return sorted(nested)
+
+    def _working_folder_state(self) -> str | None:
+        """A name for what a commit made now would hold: the working folder less what is ignored.
+
+        Built in an index of its own, so the index the agent left is not touched. None when it
+        cannot be told; a caller that needs it refuses to go on. It is not told while the working
+        folder holds a repository of its own.
+        """
+        if self._nested_repositories() != []:
+            return None
+        git = " ".join(shlex.quote(part) for part in GIT_BASE)
+        index = f"/run/.bbtg-state-{uuid.uuid4().hex[:8]}"
+        done = self.git_sandbox.exec(
+            f"export GIT_INDEX_FILE={index}; ({git} rev-parse -q --verify HEAD >/dev/null && {git} read-tree HEAD"
+            f" || {git} read-tree --empty) && {git} add -A && {git} write-tree; code=$?; rm -f {index}; exit $code",
+            300)
+        last = done.output.strip().splitlines()[-1].strip() if done.output.strip() else ""
+        return last if done.exit_code == 0 and len(last) >= 40 and all(c in "0123456789abcdef" for c in last) else None
+
+    def _paths_between(self, before: str, after: str) -> list[str]:
+        """Every path that differs between two states. Renames are not folded into one name."""
+        code, output = self._git("diff-tree", "-r", "--no-renames", "--name-only", "-z", before, after)
+        return [path for path in output.split("\0") if path.strip()] if code == 0 else ["(unknown paths)"]
+
+    def _put_back(self, state: str) -> bool:
+        """Makes what would be committed equal to that state again. Ignored files are left alone.
+
+        True only when the working folder was looked at again afterwards and is that state.
+        """
+        git = " ".join(shlex.quote(part) for part in GIT_BASE)
+        for _ in range(3):   # something still running may write once more
+            index = f"/run/.bbtg-back-{uuid.uuid4().hex[:8]}"
+            # Repositories made inside the working folder first: git would not remove them, and
+            # would not look past them. The state being put back was taken with none there (it is
+            # not told otherwise), so every one found now appeared since.
+            self.git_sandbox.exec(
+                f"{self._FIND_NESTED} -exec rm -rf {{}} + ;"
+                f" export GIT_INDEX_FILE={index}; {git} read-tree {shlex.quote(state)} && {git} checkout-index -a -f"
+                f" && {git} clean -ffdq; rm -f {index}", 300)
+            if self._working_folder_state() == state:
+                return True
+        return False
+
+    def _commit_block(self) -> Path:
+        return Path(self.ctx.state_dir) / "commit-blocked"
+
+    def _verify_without_changing(self, command: str) -> tuple[dict | None, str | None]:
+        """Runs the main agent's verify command where the work was done, and lets it change nothing.
+
+        The command runs in the working container, where it can write. Whatever it changes of what
+        would be committed is put back, on every outcome, and the commit is refused: otherwise the
+        main agent could write files through this command, in this call or a later one.
+        Returns (what to hand back when there is no commit, the verified state).
+        """
+        before = self._working_folder_state()
+        if before is None:
+            nested = self._nested_repositories()
+            why = ("the working folder holds a repository of its own (" + ", ".join(nested[:10])
+                   + "). With the roles split such a working folder cannot be committed. If a session made "
+                     "it during this run, have a session remove its .git. If it is a submodule of the "
+                     "target, leave it alone: this target needs agent.main_role judge_and_work") if nested else \
+                  "could not tell the state of the working folder before the check"
+            return ({"ok": True, "committed": False, "error": why + ". Nothing was committed."}, None)
+        done = self.sandbox.exec(command, self._within_wall_limit(1800))
+        after = self._working_folder_state()
+        if after != before:
+            changed = self._paths_between(before, after) if after else ["(unknown paths)"]
+            restored = self._put_back(before)
+            if not restored:   # what the command left could ride on a later commit: no more commits
+                self._commit_block().parent.mkdir(parents=True, exist_ok=True)
+                self._commit_block().write_text("a verify command changed the working folder and it could "
+                                                "not be put back\n", encoding="utf-8")
+            return ({"ok": True, "committed": False, "exit_code": done.exit_code, "timed_out": done.timed_out,
+                     "output": done.output,
+                     "error": "the verify command changed what would be committed: " + ", ".join(changed[:20])
+                              + (". The change was undone." if restored else
+                                 ". The change could NOT be undone: this run commits nothing more.")
+                              + " The main agent does not change the working folder: have a session make the "
+                                "change, or name what the command leaves behind in an ignore rule, then ask again."},
+                    None)
+        if done.exit_code != 0:
+            return ({"ok": True, "committed": False, "exit_code": done.exit_code,
+                     "timed_out": done.timed_out, "output": done.output}, None)
+        return None, before
 
     def _stage_working_folder(self) -> tuple[int | None, str]:
         """Builds the commit from the working folder as it is now, not from the index the agent left.
@@ -139,7 +283,7 @@ class ToolExecutor:
         """
         git = " ".join(shlex.quote(part) for part in GIT_BASE)
         taken_out = f"/run/.bbtg-taken-out-{uuid.uuid4().hex[:8]}"
-        noted = self.sandbox.exec(
+        noted = self.git_sandbox.exec(
             f"{git} diff --cached --name-only --diff-filter=D -z -- . ':(exclude).bbtg' > {taken_out}", 120)
         if noted.exit_code != 0:
             return noted.exit_code, noted.output
@@ -150,7 +294,7 @@ class ToolExecutor:
         if code == 0 and self._has_traces_folder():   # the traces go in even when .bbtg is ignored
             code, output = self._git("add", "-f", "--", ".bbtg")
         if code == 0:
-            again = self.sandbox.exec(
+            again = self.git_sandbox.exec(
                 # check-ignore ends with 1 when nothing is ignored; only its own failure (128) counts
                 f"{git} check-ignore --no-index -z --stdin < {taken_out} > {taken_out}.ignored; code=$?; "
                 f"if [ $code -le 1 ]; then xargs -0 -r {git} rm --cached -q --ignore-unmatch -- "
@@ -158,6 +302,40 @@ class ToolExecutor:
                 120)
             code, output = again.exit_code, again.output
         return code, output
+
+    def _unstage(self) -> None:
+        """Leaves nothing staged after a refusal. There may be no commit yet."""
+        code, _ = self._git("rev-parse", "-q", "--verify", "HEAD")
+        self._git("read-tree", "HEAD") if code == 0 else self._git("read-tree", "--empty")
+
+    def _clean_run(self, command: str) -> dict | None:
+        """The verify command once more, on what is staged and nothing else. None when it passed."""
+        nothing = {"ok": True, "committed": False, "verified": False}
+        left = remaining_wall_seconds(self.policy, self.records)
+        if left is not None and left < 60:
+            return {**nothing, "error": "the time limit of the run left too little time for the second, clean "
+                                        "run of the verify command. Nothing was committed."}
+        code, staged = self._git("write-tree")
+        tree = staged.strip().splitlines()[-1].strip() if code == 0 and staged.strip() else ""
+        with tempfile.TemporaryFile() as archive:
+            try:
+                files = self.git_sandbox.archive(tree, archive)
+            except ArchiveError as error:
+                return {**nothing, "error": f"what would be committed could not be laid out for the clean run: "
+                                            f"{error}. Nothing was committed."}
+            clean = run_on_a_copy(self.ctx.run_id, self.policy.image, archive, files, command,
+                                  self._within_wall_limit(1800))
+        if clean.exit_code == 0 and not clean.setup_failed:
+            return None
+        if clean.setup_failed:
+            return {**nothing, "output": clean.output,
+                    "error": "the clean copy of what would be committed could not be set up (this is not a "
+                             "failure of the verify command). Nothing was committed."}
+        return {**nothing, "exit_code": clean.exit_code, "timed_out": clean.timed_out, "output": clean.output,
+                "error": "the verify command passed where the work was done but failed in a clean container "
+                         "that holds only what would be committed: no attached cache or other folder of the "
+                         "policy, no running service, no ignored build output, and a history of one commit. "
+                         "Nothing was committed."}
 
     def _has_traces_folder(self) -> bool:
         try:
@@ -171,11 +349,24 @@ class ToolExecutor:
             refusal = self._host_refusal()
             if refusal:
                 return refusal
+            if self.role == "judge":
+                # Its check runs in the working container only; run there, it would be recorded as host.
+                return {"ok": False, "error": "a verify command of the main agent that only judges cannot run "
+                                              "on the host yet: ask without where, or with where container"}
         code, output = self._git("rev-parse", "--is-inside-work-tree")
         if code != 0:
             return {"ok": False, "error": f"the working folder is not a git repository: {output.strip()[:300]}"}
-        verified = False
-        if self.policy.final_check_enabled:
+        if self._commit_block().exists():
+            return {"ok": True, "committed": False,
+                    "error": "this run commits nothing more: " + self._commit_block().read_text(encoding="utf-8").strip()}
+        verified, expected = False, None
+        if self.role == "judge":
+            if self.policy.final_check_enabled:
+                refusal, expected = self._verify_without_changing(args["verify_command"])
+                if refusal is not None:
+                    return refusal
+                verified = True
+        elif self.policy.final_check_enabled:
             check = self._run(args["verify_command"], 1800, where)
             if check["exit_code"] != 0:
                 return {"ok": True, "committed": False, "exit_code": check["exit_code"],
@@ -188,6 +379,33 @@ class ToolExecutor:
         if code != 0:
             return {"ok": True, "committed": False, "verified": verified,
                     "error": f"git add failed: {output.strip()[-500:]}"}
+        if expected is not None:
+            # What is about to be committed must be what was verified, plus the run's own traces.
+            # A process the check left running could have written in between.
+            code, staged = self._git("write-tree")
+            # the only paths the harness itself put there: this run's two record files
+            own = {f".bbtg/{path.parent.name}/{path.name}" for path in (self.records.decisions_path,
+                                                                        self.records.run_path)}
+            moved = [path for path in self._paths_between(expected, staged.strip())
+                     if path not in own] if code == 0 else ["(unknown paths)"]
+            if moved:
+                self._unstage()
+                return {"ok": True, "committed": False, "verified": True,
+                        "error": "the working folder changed after the check: " + ", ".join(moved[:20])
+                                 + ". Nothing was committed. Stop what is still writing there and ask again."}
+        clean_run_skipped = None
+        if verified and self.policy.final_check_clean_run:
+            if where == "host":
+                # The clean container has no Docker and none of the host's tools: a host check cannot run there.
+                clean_run_skipped = ("the second, clean run was skipped: the verify command ran on the host, and "
+                                     "the clean container cannot run a command meant for the host")
+            else:
+                # Once more where nothing is left over from the work: only what is about to be committed,
+                # no attached cache, no running service. A check that passes only with those is refused.
+                refusal = self._clean_run(args["verify_command"])
+                if refusal is not None:
+                    self._unstage()
+                    return refusal
         code, output = self._git("commit", "-m", args["message"])
         if code != 0:
             return {"ok": True, "committed": False, "verified": verified,
@@ -211,6 +429,8 @@ class ToolExecutor:
         result = {"ok": True, "committed": True, "commit": sha.strip(), "verified": verified,
                   "files": files[:COMMIT_FILES_SHOWN], "file_count": len(files),
                   "files_outside_traces": sum(1 for path in files if not path.startswith(".bbtg/"))}
+        if clean_run_skipped:
+            result["clean_run_skipped"] = clean_run_skipped
         if warning:
             result["warning"] = warning
         return result
@@ -257,6 +477,9 @@ class ToolExecutor:
         return {"ok": True, "content": text[:READ_LIMIT], "truncated": len(text) > READ_LIMIT}
 
     def _tool_write_file(self, args: dict) -> dict:
+        if _names_git_folder(args["path"]):
+            # the repository's own data is changed by request_commit only, whatever the tool
+            return {"ok": False, "error": "write_file does not write inside a .git folder"}
         safe_fs.write_text(self.ctx.workdir, args["path"], args["content"])
         return {"ok": True, "path": args["path"], "bytes": len(args["content"].encode("utf-8"))}
 
@@ -281,6 +504,12 @@ class ToolExecutor:
     # --- commands ----------------------------------------------------------------
 
     def _run(self, command: str, timeout_s: int, where: str) -> dict:
+        if self.role in ("judge", "read"):
+            if where == "host":
+                return {"ok": False, "error": "this agent does not run commands on the host: it only reads"}
+            done = self.reading_sandbox.exec(command, self._within_wall_limit(timeout_s))
+            return {"ok": True, "exit_code": done.exit_code, "output": done.output,
+                    "timed_out": done.timed_out, "truncated": done.truncated}
         if where == "host":
             refusal = self._host_refusal()
             if refusal:
@@ -316,6 +545,29 @@ def _brief(result: dict, limit: int = 2000) -> dict:
         else:
             brief[key] = value
     return brief
+
+
+def _names_git_folder(path: str) -> bool:
+    """Whether a path goes through a folder git treats as .git.
+
+    The host may fold case (macOS) and ignore some characters: compared the way git's own
+    protection does, without case, trailing dots and spaces, and zero-width characters.
+    """
+    ignorable = dict.fromkeys(map(ord, "\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e"
+                                       "\u206a\u206b\u206c\u206d\u206e\u206f\ufeff"))
+    for part in Path(str(path).replace("\\", "/")).parts:
+        name = part.translate(ignorable).rstrip(" .").casefold()
+        if name == ".git" or name.startswith("git~"):
+            return True
+    return False
+
+
+_WHY_NOT = {
+    "judge": "the main agent decides what to do and hands the work to a session (delegate, mode session)",
+    "work": "only the main agent asks for a commit or for an irreversible action: return what you found",
+    "read": "this session only reads: return what you found",
+    "all": "",
+}
 
 
 def build_executor(ctx: RunContext, agent: AgentRef, runtime, notifier=None) -> ToolExecutor:

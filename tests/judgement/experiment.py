@@ -1,6 +1,6 @@
 """Measures what changes when lower-action declarations reach the agent in a different way.
 
-Variants (policy agent.module_exposure): delegate (baseline), skill_tool, native_skill, preload.
+Variants (policy agent.skill_exposure): delegate (baseline), skill_tool, native_skill, preload.
 For each run it records: whether the acceptance check passed, how many declarations the agent
 loaded and which, a few signs of test quality, cost and time.
 """
@@ -38,7 +38,7 @@ def loaded(variant: str, rows: list[dict]) -> list[str]:
         if row.get("kind") != "tool_call" or row.get("tool") != tool:
             continue
         args = row.get("args") or {}
-        name = args.get("module") or args.get("name") or args.get("skill") or "(이름 없음)"
+        name = args.get("skill") or args.get("name") or args.get("module") or "(이름 없음)"
         names.append(str(name).split(":")[-1])
     return names
 

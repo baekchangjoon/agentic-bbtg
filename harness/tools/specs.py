@@ -52,14 +52,14 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "delegate",
-        "하위 행위를 맡긴다. mode가 inline이면 모듈의 선언을 돌려받아 지금 세션에서 직접 수행한다. "
+        "하위 행위를 맡긴다. mode가 inline이면 스킬의 선언을 돌려받아 지금 세션에서 직접 수행한다. "
         "mode가 session이면 별도 세션을 띄워 맡기고 그 결과를 돌려받는다. "
-        "module은 모듈 이름이고, task는 맡길 과제의 설명이다. session에서는 module 없이 task만 줄 수도 있다. "
+        "skill은 스킬 이름이고, task는 맡길 과제의 설명이다. session에서는 skill 없이 task만 줄 수도 있다. "
         "별도 세션은 지금 세션의 맥락을 모르므로 필요한 것은 task에 적는다.",
         _schema(
             {
                 "mode": {"type": "string", "enum": ["inline", "session"]},
-                "module": STRING,
+                "skill": STRING,
                 "task": STRING,
             },
             ["mode"],
@@ -69,7 +69,7 @@ TOOL_SPECS: list[ToolSpec] = [
         "record_decision",
         "판단을 기록한다. subject는 사안, background는 배경, rationale은 판단 근거, chosen은 고른 것, "
         "rejected는 고르지 않은 대안과 그 이유의 목록이다. level은 upper(이번 요청에 무엇을 할지) 또는 "
-        "lower(그것을 어떻게 할지)다. agent_role은 main 또는 맡은 모듈의 이름이다. "
+        "lower(그것을 어떻게 할지)다. agent_role은 main 또는 맡은 스킬의 이름이다. "
         "parent_decision_id는 이 판단이 어느 판단의 하위 작업인지다.",
         _schema(
             {
@@ -104,12 +104,17 @@ TOOL_SPECS: list[ToolSpec] = [
         "request_commit",
         "작업 폴더의 변경을 커밋해 달라고 요청한다. verify_command는 변경이 올바른지 확인하는 셸 명령이다. "
         "정책이 커밋 전 최종 확인을 켜 두었으면 이 명령을 한 번 더 실행해 종료 코드가 0일 때만 커밋한다. "
+        "정책이 깨끗한 컨테이너 확인도 켜 두었으면(기본), 커밋에 들어갈 내용만 놓인 새 컨테이너에서도 실행한다. "
+        "거기에는 의존성 캐시도, 떠 있는 서비스도, 무시되는 빌드 산출물도 없고, 저장소 이력은 커밋 하나뿐이다. "
+        "두 번 모두 0이어야 커밋한다. "
         "커밋에는 확인용 명령이 끝난 직후의 작업 폴더에서 바뀐 것 중 git의 무시 규칙(.gitignore 등)에 걸리지 않는 것이 모두 들어간다. "
         "git add로 색인에 올려 둔 상태는 쓰지 않는다. 무시 규칙에 걸리는 파일을 커밋에 넣으려면 무시 규칙을 고친다. "
         "이미 커밋된 파일은 무시 규칙에 걸려도 바뀐 대로 들어간다. 그런 파일을 저장소에서 빼려면 지우거나, "
         "git rm --cached로 색인에서 빼고 무시 규칙에 적는다. "
         "확인용 명령은 기본으로 컨테이너에서 돈다. where를 host로 주면 확인용 명령을 호스트에서 돌리며, "
-        "정책이 호스트 명령을 허용할 때만 된다. git은 어느 쪽이든 컨테이너 안에서 돈다.",
+        "정책이 호스트 명령을 허용할 때만 된다. 판단만 하는 메인 에이전트가 host를 주면 아직은 아무것도 돌리지 않고 거부된다. "
+        "호스트에서 돈 확인에는 깨끗한 컨테이너에서의 실행을 하지 않고, 하지 않은 사실과 이유를 결과에 적는다. "
+        "git은 어느 쪽이든 컨테이너 안에서 돈다.",
         _schema(
             {
                 "verify_command": STRING,
@@ -129,9 +134,53 @@ LOAD_SKILL = ToolSpec(
 )
 
 
-def tool_specs(policy) -> list[ToolSpec]:
-    """The tools offered to the agent under this policy."""
-    return [*TOOL_SPECS, LOAD_SKILL] if policy.module_exposure == "skill_tool" else list(TOOL_SPECS)
+# Who is offered what. The main agent judges: it reads, hands work over, asks for permission and
+# asks for the commit. A working session does the work. A reading session only reads.
+JUDGE_TOOLS = ("read_file", "list_files", "run_command", "delegate", "record_decision", "request_action",
+               "notify", "request_commit")
+WORK_TOOLS = ("read_file", "write_file", "list_files", "run_command", "delegate", "record_decision", "notify")
+READ_TOOLS = ("read_file", "list_files", "run_command", "record_decision")
+
+
+# What a judging or reading agent is told about the tools it keeps: their general descriptions
+# speak of a writable working folder, of the host and of carrying a skill out in this session.
+_READING_COMMAND = ToolSpec(
+    "run_command",
+    "셸 명령을 실행한다. 작업 폴더가 /work에 읽기 전용으로 붙은 컨테이너 안에서 돈다. 파일과 git 이력을 읽는 데 쓴다. "
+    "작업 폴더를 바꿀 수 없고, 네트워크가 없으며, 다른 세션이 띄운 서비스에 닿지 않는다.",
+    _schema({"command": STRING, "timeout_s": {"type": "integer"}}, ["command"]),
+)
+_JUDGE_DELEGATE = ToolSpec(
+    "delegate",
+    "일을 별도 세션에 맡기고 그 결과를 돌려받는다. mode는 session이다. skill은 스킬 이름이고, task는 맡길 과제의 설명이다. "
+    "skill 없이 task만 줄 수도 있다. 별도 세션은 지금 세션의 맥락을 모르므로 필요한 것은 task에 적는다.",
+    _schema({"mode": {"type": "string", "enum": ["session"]}, "skill": STRING, "task": STRING}, ["mode", "task"]),
+)
+_FOR_ROLE = {"judge": {"run_command": _READING_COMMAND, "delegate": _JUDGE_DELEGATE},
+             "read": {"run_command": _READING_COMMAND}}
+
+
+def role_of(policy, agent) -> str:
+    """judge, work or read; "all" where the policy lets every session do everything.
+
+    The agent must be given: a caller that forgot it would otherwise be handed every tool.
+    """
+    if agent is None:
+        raise ValueError("the role of a session cannot be told without the session")
+    if getattr(agent, "read_only", False):
+        return "read"
+    if getattr(policy, "main_role", "judge_only") == "judge_and_work":
+        return "all"
+    return "judge" if agent.depth == 0 else "work"
+
+
+def tool_specs(policy, agent) -> list[ToolSpec]:
+    """The tools offered to this session under this policy."""
+    role = role_of(policy, agent)
+    if role == "all":
+        return [*TOOL_SPECS, LOAD_SKILL] if policy.skill_exposure == "skill_tool" else list(TOOL_SPECS)
+    allowed = {"judge": JUDGE_TOOLS, "work": WORK_TOOLS, "read": READ_TOOLS}[role]
+    return [_FOR_ROLE.get(role, {}).get(spec.name, spec) for spec in TOOL_SPECS if spec.name in allowed]
 
 
 SPEC_BY_NAME = {spec.name: spec for spec in [*TOOL_SPECS, LOAD_SKILL]}

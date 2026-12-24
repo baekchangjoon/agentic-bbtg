@@ -156,7 +156,8 @@ def suppressions(obs: Observation) -> int:
 def declarations_digest(project_root: Path) -> str:
     """Changes when anything the agent is told changes, so that older runs are measured again."""
     digest = hashlib.sha256()
-    for path in sorted((Path(project_root) / "agent").rglob("*.md")):
+    told = [*(Path(project_root) / "agent").rglob("*.md"), *(Path(project_root) / "skills").rglob("*.md")]
+    for path in sorted(told):
         digest.update(path.relative_to(project_root).as_posix().encode() + b"\0" + path.read_bytes())
     return digest.hexdigest()[:16]
 

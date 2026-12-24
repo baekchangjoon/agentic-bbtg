@@ -10,7 +10,9 @@ import yaml
 
 ACTION_MODES = ("execute", "notify_only")
 EVALUATION_SCOPES = ("full", "format")
-MODULE_EXPOSURES = ("delegate", "skill_tool", "native_skill", "preload")
+SKILL_EXPOSURES = ("delegate", "skill_tool", "native_skill", "preload")
+OLD_EXPOSURE_KEY = "module_exposure"   # still read, so that a policy written before the rename keeps working
+MAIN_ROLES = ("judge_only", "judge_and_work")
 
 
 @dataclass(frozen=True)
@@ -40,10 +42,12 @@ class Policy:
     limits: Limits
     format_rules: list[str] = field(default_factory=list)
     secret_env_names: list[str] = field(default_factory=list)
-    module_exposure: str = "native_skill"
+    skill_exposure: str = "delegate"
     evaluation_before_commit: str = "full"
     evaluation_repeats: int = 2
     mounts: list[Mount] = field(default_factory=list)
+    main_role: str = "judge_only"
+    final_check_clean_run: bool = True
 
     def action_mode(self, kind: str) -> str:
         return self.actions.get(kind, self.actions.get("default", "execute"))
@@ -58,6 +62,8 @@ class Policy:
             *[f"  - {kind}: {mode}" for kind, mode in self.actions.items()],
             f"알림 통로 (notify.channel): {self.notify_channel}",
             f"커밋 전 최종 확인 (final_check.enabled): {self.final_check_enabled}",
+            f"깨끗한 컨테이너에서 한 번 더 확인 (final_check.clean_run): {self.final_check_clean_run}",
+            f"메인 에이전트의 역할 (agent.main_role): {self.main_role}",
             f"호스트 명령 실행 (execution.host_commands): {self.host_commands}",
             "커밋 전 평가 (evaluation, 이벤트 기반 동작 테스트에만 해당한다): "
             f"before_commit={self.evaluation_before_commit}, repeats={self.evaluation_repeats}",
@@ -162,6 +168,7 @@ def refuse_unsafe_mounts(policy: "Policy", ctx) -> None:
         holds={"project root": ctx.project_root, "policy file": ctx.policy_path, "harness repository": code_root},
         overlaps={"working folder": ctx.workdir, "run state": ctx.state_dir,
                   "harness code": code_root / "harness", "agent declarations": ctx.project_root / "agent",
+                  "skills": ctx.project_root / "skills",
                   "policy folder": ctx.policy_path.parent, "harness repository data": code_root / ".git",
                   "harness environment": code_root / ".venv"})
 
@@ -198,9 +205,27 @@ def load_policy(path: Path) -> Policy:
         if mode not in ACTION_MODES:
             raise ValueError(f"actions.{kind} must be one of {ACTION_MODES}, got {mode!r}")
     notify = data.get("notify") or {}
-    exposure = (data.get("agent") or {}).get("module_exposure", "native_skill")
-    if exposure not in MODULE_EXPOSURES:
-        raise ValueError(f"agent.module_exposure must be one of {MODULE_EXPOSURES}, got {exposure!r}")
+    agent = data.get("agent") or {}
+    if "skill_exposure" in agent and OLD_EXPOSURE_KEY in agent:
+        raise ValueError(f"agent.{OLD_EXPOSURE_KEY} is the earlier name of agent.skill_exposure: give only one of them")
+    key = OLD_EXPOSURE_KEY if OLD_EXPOSURE_KEY in agent else "skill_exposure"   # named as the policy wrote it
+    exposure = agent.get(key, "delegate")
+    if exposure not in SKILL_EXPOSURES:
+        raise ValueError(f"agent.{key} must be one of {SKILL_EXPOSURES}, got {exposure!r}")
+    main_role = agent.get("main_role", "judge_only")
+    if main_role not in MAIN_ROLES:
+        raise ValueError(f"agent.main_role must be one of {MAIN_ROLES}, got {main_role!r}")
+    if main_role == "judge_only" and exposure != "delegate":
+        # the other ways hand a skill's body to the main session, which then carries it out itself
+        raise ValueError(f"agent.{key} must be 'delegate' while agent.main_role is 'judge_only', "
+                         f"got {exposure!r}")
+    limits = Limits(**(data.get("limits") or {}))
+    if main_role == "judge_only":
+        # the main agent does no work itself: with no second session nothing could be done at all
+        if limits.max_sessions is not None and limits.max_sessions < 2:
+            raise ValueError("limits.max_sessions must be at least 2 while agent.main_role is 'judge_only'")
+        if limits.max_delegate_depth is not None and limits.max_delegate_depth < 1:
+            raise ValueError("limits.max_delegate_depth must be at least 1 while agent.main_role is 'judge_only'")
     evaluation = data.get("evaluation") or {}
     before_commit = evaluation.get("before_commit", "full")
     if before_commit not in EVALUATION_SCOPES:
@@ -214,13 +239,15 @@ def load_policy(path: Path) -> Policy:
         notify_channel=notify.get("channel", "github_comment"),
         notify_options=dict(notify.get("options") or {}),
         final_check_enabled=bool((data.get("final_check") or {}).get("enabled", True)),
+        final_check_clean_run=bool((data.get("final_check") or {}).get("clean_run", True)),
         host_commands=bool(execution.get("host_commands", False)),
         image=execution.get("image", "bbtg-sandbox:local"),
-        limits=Limits(**(data.get("limits") or {})),
+        limits=limits,
         format_rules=list(data.get("format_rules") or []),
-        module_exposure=exposure,
+        skill_exposure=exposure,
         evaluation_before_commit=before_commit,
         evaluation_repeats=repeats,
         secret_env_names=list((data.get("secrets") or {}).get("env_names") or []),
         mounts=_read_mounts(execution.get("mounts")),
+        main_role=main_role,
     )

@@ -85,12 +85,12 @@ def test_claude_failure_is_reported_as_error(make_ctx):
     assert result.stop_reason == "limit:max_cost" and result.usage.cost_usd == 3.0
 
 
-def _with_server(ctx, body):
+def _with_server(ctx, body, agent=MAIN_AGENT):
     params = StdioServerParameters(
         command=sys.executable,
         args=["-m", "harness.runtime.mcp_server"],
         env={**os.environ, "PYTHONPATH": str(REPO_ROOT), "BBTG_CTX": ctx.to_json(),
-             "BBTG_AGENT": MAIN_AGENT.to_json(), "BBTG_RUNTIME": "claude"},
+             "BBTG_AGENT": agent.to_json(), "BBTG_RUNTIME": "claude"},
     )
 
     async def main():

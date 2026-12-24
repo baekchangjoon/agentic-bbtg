@@ -1,30 +1,38 @@
 from harness.entry import run
 from harness.records import RecordStore
-from tests.harness.conftest import add_module
+from tests.harness.conftest import add_skill
 
 
-def test_req005_inline_returns_module_body(executor_with_policy, fake_runtime, project_root):
-    add_module(project_root, "m1", "요약", body="## 목표\n값을 구한다\n")
+def test_req005_inline_returns_skill_body(executor_with_policy, fake_runtime, project_root):
+    add_skill(project_root, "m1", "요약", body="## 목표\n값을 구한다\n")
     runtime = fake_runtime([])
     executor = executor_with_policy(runtime=runtime)
-    out = executor.call("delegate", {"mode": "inline", "module": "m1"})
+    out = executor.call("delegate", {"mode": "inline", "skill": "m1"})
     assert out["ok"] and out["mode"] == "inline" and "값을 구한다" in out["body"]
     assert runtime.specs == []
     assert executor.call("delegate", {"mode": "inline"})["ok"] is False
-    missing = executor.call("delegate", {"mode": "inline", "module": "nope"})
-    assert missing["ok"] is False and "sample-module" in missing["error"]
+    missing = executor.call("delegate", {"mode": "inline", "skill": "nope"})
+    assert missing["ok"] is False and "sample-skill" in missing["error"]
+
+
+def test_delegate_called_with_the_earlier_argument_name_is_refused(executor_with_policy, fake_runtime, project_root):
+    """Ignored, the earlier name would start a session that was never given the skill."""
+    add_skill(project_root, "m1", "요약")
+    runtime = fake_runtime([])
+    out = executor_with_policy(runtime=runtime).call("delegate", {"mode": "session", "module": "m1", "task": "해라"})
+    assert out["ok"] is False and "skill" in out["error"] and runtime.specs == []
 
 
 def test_req006_session_starts_new_session(make_ctx, fake_runtime, project_root):
-    add_module(project_root, "m1", "요약", body="## 목표\n값을 구한다\n")
+    add_skill(project_root, "m1", "요약", body="## 목표\n값을 구한다\n")
     seen = {}
 
     def main(tools, message):
-        seen["with_module"] = tools.call(
-            "delegate", {"mode": "session", "module": "m1", "task": "주문 API의 값을 구해라"}
+        seen["with_skill"] = tools.call(
+            "delegate", {"mode": "session", "skill": "m1", "task": "주문 API의 값을 구해라"}
         )
         seen["task_only"] = tools.call("delegate", {"mode": "session", "task": "README를 요약해라"})
-        seen["no_task"] = tools.call("delegate", {"mode": "session", "module": "m1"})
+        seen["no_task"] = tools.call("delegate", {"mode": "session", "skill": "m1"})
         return "done"
 
     runtime = fake_runtime([main, lambda t, m: "sub-result-1", lambda t, m: "sub-result-2"])
@@ -33,7 +41,7 @@ def test_req006_session_starts_new_session(make_ctx, fake_runtime, project_root)
     assert "값을 구한다" in runtime.specs[1].system_prompt
     assert "REST Assured" in runtime.specs[1].system_prompt
     assert runtime.messages[1] == "주문 API의 값을 구해라"
-    assert seen["with_module"]["final_text"] == "sub-result-1" and seen["with_module"]["agent_id"]
+    assert seen["with_skill"]["final_text"] == "sub-result-1" and seen["with_skill"]["agent_id"]
     assert runtime.messages[2] == "README를 요약해라"
     assert "값을 구한다" not in runtime.specs[2].system_prompt
     assert seen["task_only"]["final_text"] == "sub-result-2"
