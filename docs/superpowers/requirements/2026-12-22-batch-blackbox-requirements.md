@@ -784,7 +784,7 @@
 | REQ-094 | 규칙 목록 명령 | tests/evaluator/test_rules_config.py::test_req094_rules_command | integration | 🟢 green |
 | REQ-095 | 시험 대상 표 | tests/harness/test_event_runner.py::test_req095_targets_come_from_the_table, ::test_req095_baseline_holds_only_the_project_folder, ::test_req095_patch_fault_needs_answers | integration | 🟢 green |
 | REQ-096 | 기준 커밋으로 파일 고르기 | tests/evaluator/test_output.py::test_req096_base_selects_changed_files | integration | 🟢 green |
-| REQ-130 | 알려진 결함의 표시가 선언으로 전달된다 | tests/harness/test_entry.py::test_req130_known_defect_rule_reaches_the_agent | integration | 🟡 red |
+| REQ-130 | 알려진 결함의 표시가 선언으로 전달된다 | tests/harness/test_entry.py::test_req130_known_defect_rule_reaches_the_agent | integration | 🟢 green |
 | REQ-131 | 표시한 테스트의 실패는 따로 보고 | tests/evaluator/test_known_defect.py::test_req131_marked_failures_are_reported_apart, tests/evaluator/test_in_sandbox.py::test_req131_real_maven_project_with_a_marked_test | integration | 🟢 green |
 | REQ-132 | 이유 없는 표시와 통과하는 표시 | tests/evaluator/test_known_defect.py::test_req132_mark_needs_a_reason_and_a_failing_test | integration | 🟢 green |
 | REQ-133 | 결함 주입과 결함 채점은 표시한 테스트를 세지 않는다 | tests/evaluator/test_known_defect.py::test_req133_fault_run_ignores_marked_tests, tests/harness/test_event_runner.py::test_req133_fault_grade_ignores_marked_tests | integration | 🟢 green |
@@ -793,7 +793,7 @@
 | REQ-136 | 판단만 하는 메인의 호스트 확인 | tests/harness/test_commit.py::test_req136_judging_main_verifies_on_the_host_only_when_switched_on | integration | 🔴 planned |
 | REQ-137 | 평가는 다른 세션에서 | tests/harness/test_roles.py::test_req137_evaluation_runs_in_a_session_of_its_own | integration | 🔴 planned |
 
-Coverage: 44/56 green (79%) — target 100% (대상: Must 55 + 미연기 Should 1) — 측정만: 1 (REQ-085). REQ-130은 main과 합치며 고친 본문에 맞춰 다시 통과시켜야 해 🟡로 내렸다(REQ-077, REQ-078은 합친 뒤 다시 통과했다. REQ-077은 별도 세션 전용 스킬의 기준을 더한 뒤에도 통과했다). REQ-079~REQ-086은 합친 뒤의 기본값에서 다시 잰다
+Coverage: 45/56 green (80%) — target 100% (대상: Must 55 + 미연기 Should 1) — 측정만: 1 (REQ-085). REQ-130은 main과 합치며 🟡로 내렸고, 두 결함 규칙을 하나로 합친 뒤 다시 통과했다(REQ-077, REQ-078은 합친 뒤 다시 통과했다. REQ-077은 별도 세션 전용 스킬의 기준을 더한 뒤에도 통과했다). REQ-079~REQ-086은 합친 뒤의 기본값에서 다시 잰다
 
 ## 설계 문서와의 대응
 

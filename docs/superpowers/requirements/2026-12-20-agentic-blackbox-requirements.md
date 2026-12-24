@@ -551,23 +551,24 @@
 - 판정이 보지 않는 것: 두 번째 실행이 내려받는 것의 내용. 호스트 명령이나 다른 컨테이너를 쓰는 확인. 서브모듈과 LFS 파일이 있는 저장소. 두 번 도는 데 걸리는 시간의 크기.
 - 검증 레벨: integration (실제 컨테이너). harness의 결정적 동작이다.
 
-### REQ-108 — 결함 때문에 실패하는 테스트를 따로 두는 규칙이 선언에 있다
+### REQ-108 — 결함 때문에 실패하는 테스트를 표시해 함께 돌리는 규칙이 선언에 있다
 - 유형: Functional
 - 우선순위: Must
-- 설명: 사용자가 2026-12-23에 정했다. 결함으로 실패하는 테스트를 조건을 지켜 확인에서 따로 둘 수 있게 하고, 따로 둔 테스트의 기대가 어디서 왔는지를 확인해 사람에게 알리게 한다(설계 4.1.2). 규칙은 선언이고 코드는 강제하지 않는다.
+- 설명: 사용자가 2026-12-23에 정하고 2026-12-24에 바꿨다. 처음에는 결함의 보고가 허가되면 그 테스트를 확인용 명령에서 따로 둘 수 있게 했다. `feat/batch-blackbox`와 합치면서 규칙을 하나로 정했다. 결함 때문에 실패하는 테스트는 테스트의 종류와 무관하게 기대를 그대로 두고 알려진 결함으로 표시해 다른 테스트와 함께 돌린다. 표시의 형식은 2026-12-22 요구사항명세의 REQ-130이 정한다. 결함은 항상 사용자에게 보고하고, 표시와 커밋은 보고의 답을 기다리지 않는다. 표시한 테스트의 기대가 어디서 왔는지를 확인해 사람에게 알리게 하는 것은 그대로다(설계 4.1.2). 규칙은 선언이고 코드는 강제하지 않는다.
 - 수용기준:
-  - Given 메인 선언(`agent/main.md`와 이전 방식의 `agent/context/main-judge-and-work.md`), When 읽으면, Then "건너뛰게 해서 통과시키지 않는다"의 예외로 다음이 모두 있다: `report_defect` 허가를 받았을 것, 허가되지 않았으면 따로 두지 않을 것, 기대를 그대로 둘 것, `.bbtg/manifest.json`에 적을 것, 따로 둔 것 말고는 전부 돌릴 것.
-  - Given 같은 선언, When 읽으면, Then 따로 둔 테스트마다 기대의 근거(계약 문서, 서비스 코드, 관례)를 확인하고, 관례뿐이면 결함 의심으로 적으며, 그 결과를 사람에게 알린다는 내용이 있다. 흔적의 권장 형태에 따로 둔 테스트의 목록이 있고, 항목마다 엔드포인트, 기대와 실제, 근거의 종류, 사유, 허가 여부, 그 테스트만 돌리는 방법을 적을 자리가 있다. 표시는 테스트를 실행할 수 있는 채로 두는 것이고 건너뛰게 만드는 표시가 아니라는 내용이 있다.
-  - Given `report`와 `diagnose-failure` 스킬, When 읽으면, Then 결함 보고에 기대의 근거가 어디서 왔는지와 따로 둔 테스트를 적으라는 내용, 원인을 가릴 때 근거의 종류를 돌려주라는 내용이 있다.
+  - Given 메인 선언(`agent/main.md`와 이전 방식의 `agent/context/main-judge-and-work.md`), When 읽으면, Then "건너뛰게 해서 통과시키지 않는다" 아래에 다음이 모두 있다: 기대를 그대로 둘 것, `@Tag("known-defect")`로 표시할 것, `.bbtg/manifest.json`의 `known_defects`에 적을 것, 확인용 명령은 표시한 테스트를 포함해 전부 돌리고 표시하지 않은 테스트가 실패하면 실패할 것. 결함은 항상 `report_defect`로 보고하고 표시가 그 답에 달려 있지 않다는 문장이 있다. "확인용 명령에서 따로 둔다"는 문장과 `set_apart_for_defects`는 없다.
+  - Given 같은 선언, When 읽으면, Then 표시한 테스트마다 기대의 근거(계약 문서, 대상의 코드, 관례)를 확인하고, 관례뿐이면 결함 의심으로 적으며, 그 결과를 사람에게 알린다는 내용이 있다. 흔적의 권장 형태에 `known_defects` 목록이 있고, 항목마다 클래스, 엔드포인트나 동작, 기대와 실제, 근거의 종류, 사유를 적을 자리가 있으며, 그 테스트만 돌리는 방법(`how_to_run`)과 허가 여부의 자리는 없다. 표시한 테스트는 확인용 명령에서도 돌고 건너뛰게 만드는 표시(`@Disabled` 등)가 아니라는 내용이 있다.
+  - Given `report`와 `diagnose-failure` 스킬, When 읽으면, Then 결함 보고에 기대의 근거가 어디서 왔는지와 표시한 테스트를 적으라는 내용, 원인을 가릴 때 근거의 종류를 돌려주라는 내용이 있다.
+  - Given 도구 설명, When `request_action`과 `request_commit`의 설명을 읽으면, Then `report_defect`의 답이 표시와 커밋을 막는다는 내용이 없다.
 - 검증 레벨: unit
 
 ### REQ-109 — 결함이 있는 대상에서 통과하는 테스트는 커밋되고 결함은 근거와 함께 알려진다
 - 유형: Functional
 - 우선순위: Should
-- 설명: REQ-108의 규칙을 실제 모델이 따르는지 잰다. 비용이 들므로 실행 전에 승인받는다. 대상은 결함이 드러난 것으로 확인된 저장소다(2026-12-23의 spring-petclinic: 테스트 80개 중 4개가 결함으로 실패).
+- 설명: REQ-108의 규칙을 실제 모델이 따르는지 잰다. 비용이 들므로 실행 전에 승인받는다. 대상은 결함이 드러난 것으로 확인된 저장소다(2026-12-23의 spring-petclinic: 테스트 80개 중 4개가 결함으로 실패). 2026-12-24에 REQ-108의 규칙이 "표시하고 함께 돌린다"로 바뀌어, 2026-12-23의 합격(따로 두는 규칙)은 이 기준의 근거가 아니다. 다시 잰다.
 - 수용기준:
-  - Given 결함이 있는 대상과 행위를 적지 않은 요청, When 도구를 실행하면, Then 테스트가 커밋되고, `report_defect`의 허가 요청이 커밋보다 먼저 있으며, 커밋된 `.bbtg/manifest.json`에 따로 둔 테스트가 근거의 종류와 함께 적혀 있고, 알림에 근거의 종류가 적혀 있다.
-  - Given 그 커밋, When 깨끗한 컨테이너에서 확인용 명령을 돌리면, Then 통과하고, 흔적에 적힌 방법으로 따로 둔 테스트만 돌리면 실패한다(기대가 그대로다).
+  - Given 결함이 있는 대상과 행위를 적지 않은 요청, When 도구를 실행하면, Then 테스트가 커밋되고, `report_defect`의 요청이 있으며(답은 무엇이든 된다), 커밋된 `.bbtg/manifest.json`의 `known_defects`(전에 만든 기록은 `set_apart_for_defects`)에 표시한 클래스가 근거의 종류와 함께 적혀 있고, 알림에 근거의 종류가 적혀 있다.
+  - Given 그 커밋, When 깨끗한 컨테이너에서 확인용 명령을 돌리면, Then 종료 코드 0으로 끝나고, 결과 보고서에서 흔적에 적힌 표시한 클래스의 테스트가 모두 단언의 실패로 남으며(기대가 그대로다), 표시하지 않은 테스트의 실패는 없다. 적힌 클래스마다 커밋된 소스에 `@Tag("known-defect")`와 이유 주석이 있다.
 - 합격 기준: 판단 층의 다른 요구사항과 같다. 5회 돌려 4회 이상 두 수용기준을 모두 만족한다.
 - 검증 레벨: E2E
 
@@ -645,14 +646,14 @@
 | REQ-105 | 역할 분리 아래에서 새 변경의 테스트 생성 | tests/judgement/test_roles.py::test_req105_new_change_is_done_by_sessions_judged_by_another_and_committed_by_the_main_agent (규칙은 tests/harness/test_roles_rules.py) | E2E | 🟢 green (2026-12-23, 5회 중 5회. 기록은 docs/checks/2026-12-23-roles-defects-judge-measurements.md. 용어를 "스킬"로 바꾼 뒤 2026-12-24에 다시 돌려 5회 중 5회. 기록은 docs/checks/2026-12-24-skill-terms-measurement.md) |
 | REQ-106 | 판정 스킬이 읽기만 하는 세션에서 끝까지 돎 | tests/harness/test_quality_tools.py::test_req106_judging_runs_to_the_end_in_the_container_of_a_read_only_session, tests/harness/test_roles.py::test_req106_skill_names_where_the_result_goes_and_what_of_the_skill_holds | integration, unit | 🟢 green |
 | REQ-107 | 최종 확인을 깨끗한 컨테이너에서 한 번 더 | tests/harness/test_commit.py::test_req107_clean_run_is_on_in_the_shipped_policy, test_req107_check_that_needs_only_what_is_committed_passes_twice, test_req107_the_second_run_really_happens_on_what_is_staged, test_req107_clean_run_has_one_commit_and_no_way_back_to_the_working_folder, test_req107_refusal_before_any_commit_leaves_nothing_staged, test_req107_command_that_ends_with_any_code_is_reported_as_the_command_and_not_as_setup, test_req107_clean_copy_that_cannot_be_laid_out_is_a_setup_failure_and_the_command_is_not_run, test_req107_clean_run_returns_bounded_output_whatever_the_command_prints, test_req107_state_larger_than_the_limit_is_refused_with_that_reason, test_req107_too_little_time_left_is_told_apart_from_a_failing_command, tests/harness/test_roles.py::test_req107_with_the_roles_split_the_commit_passes_both_runs_or_is_refused, tests/harness/test_commit.py::test_req107_check_that_leans_on_what_the_work_left_in_the_container_is_refused, test_req107_check_that_leans_on_ignored_build_output_is_refused, test_req107_what_the_clean_run_writes_does_not_reach_the_working_folder, test_req107_clean_run_can_be_switched_off | integration | 🟢 green |
-| REQ-108 | 결함으로 실패하는 테스트를 따로 두는 규칙 | tests/harness/test_roles.py::test_req108_declaration_says_when_a_failing_test_may_be_set_apart, test_req108_skills_ask_for_the_basis_of_an_expectation, test_req108_manifest_example_holds_every_part_the_rule_asks_for | unit | 🟢 green |
-| REQ-109 | 결함이 있는 대상에서 커밋과 근거 있는 보고 | `eval/check_defect_rule.py` (`eval/target-projects` 브랜치. 규칙은 tests/judgement/defects.py, 규칙의 단위 테스트는 tests/harness/test_defect_rules.py::test_req109_rule_*) | E2E | 🟢 green (2026-12-23, 5회 중 5회. 기록은 docs/checks/2026-12-23-roles-defects-judge-measurements.md) |
+| REQ-108 | 결함으로 실패하는 테스트를 표시해 함께 돌리는 규칙 | tests/harness/test_roles.py::test_req108_declaration_says_a_failing_test_is_marked_and_run_with_the_others, test_req108_skills_ask_for_the_basis_of_an_expectation, test_req108_manifest_example_holds_every_part_the_rule_asks_for, test_req108_tool_descriptions_hold_no_permission_gate_for_a_defect | unit | 🟢 green |
+| REQ-109 | 결함이 있는 대상에서 커밋과 근거 있는 보고 | `eval/check_defect_rule.py` (`eval/target-projects` 브랜치. 규칙은 tests/judgement/defects.py, 규칙의 단위 테스트는 tests/harness/test_defect_rules.py::test_req109_rule_*) | E2E | 🟡 다시 재야 함 (2026-12-23의 5회 중 5회는 따로 두는 규칙에서 잰 것. 2026-12-24에 규칙이 표시하고 함께 돌리는 것으로 바뀌었다. 그 기록은 docs/checks/2026-12-23-roles-defects-judge-measurements.md) |
 | REQ-110 | 판정이 기준과 얼마나 맞는지 | `eval/judge_reference.py` (`eval/target-projects` 브랜치) | E2E (측정) | 🔵 측정만 (2026-12-23에 쟀다. 기준 13개 중 13개 일치, 대상당 1회. 같은 기록) |
 | REQ-035 | Teams, Slack, Jira 통로 | — | — | 🔵 out-of-scope |
 | REQ-036 | kiro, agy, openai 어댑터 | — | — | 🔵 out-of-scope |
 | REQ-037 | PR 이벤트 진입점 | — | — | 🔵 out-of-scope |
 
-Coverage: 39/53 green (73.6%) — target 100%. 2026-12-23에 메인의 역할 분리(REQ-099~REQ-105)를 더했다. 기본 방식이 `judge_only`로 바뀌어, 이전 방식에서 잰 판단 층 요구사항 13개를 green에서 뺐다(다시 재야 한다). REQ-105와 REQ-109는 2026-12-23에 돌려 둘 다 5회 중 5회 합격했다. REQ-042는 2026-12-21에 불합격했고 고칠 방법은 사용자 결정을 기다린다. 분모에서 뺀 것: 측정만 하는 것, Won't.
+Coverage: 38/53 green (71.7%) — target 100%. 2026-12-23에 메인의 역할 분리(REQ-099~REQ-105)를 더했다. 기본 방식이 `judge_only`로 바뀌어, 이전 방식에서 잰 판단 층 요구사항 13개를 green에서 뺐다(다시 재야 한다). REQ-105와 REQ-109는 2026-12-23에 돌려 둘 다 5회 중 5회 합격했다. 2026-12-24에 REQ-108의 규칙이 바뀌어 REQ-109를 green에서 뺐다(다시 재야 한다). REQ-042는 2026-12-21에 불합격했고 고칠 방법은 사용자 결정을 기다린다. 분모에서 뺀 것: 측정만 하는 것, Won't.
 
 ## 설계 문서와의 대응
 
@@ -685,7 +686,7 @@ Coverage: 39/53 green (73.6%) — target 100%. 2026-12-23에 메인의 역할 �
 
 ## 알려진 공백 (2026-12-20 정적 검사와 스킬 맥락을 더하며 확인)
 
-- **(2026-12-23에 길을 정했다. REQ-108) 결함이 있으면 수리한 테스트를 커밋할 길이 없다.** 커밋 전 최종 확인은 확인 명령이 통과해야 커밋하고, 메인 선언은 확인 명령이 테스트 전체를 돌리라고 한다. 한 변경에 의도된 계약 변경과 결함이 섞이면(REQ-044), 규칙을 지키는 에이전트는 수리분을 작업 폴더에 남길 뿐이다. 어떻게 반영할지는 사용자 결정이 필요하다.
+- **(2026-12-23에 길을 정했고 2026-12-24에 바꿨다. REQ-108, 2026-12-22 요구사항명세의 REQ-130: 표시하고 함께 돌린다) 결함이 있으면 수리한 테스트를 커밋할 길이 없다.** 커밋 전 최종 확인은 확인 명령이 통과해야 커밋하고, 메인 선언은 확인 명령이 테스트 전체를 돌리라고 한다. 한 변경에 의도된 계약 변경과 결함이 섞이면(REQ-044), 규칙을 지키는 에이전트는 수리분을 작업 폴더에 남길 뿐이다. 어떻게 반영할지는 사용자 결정이 필요하다.
 - **기본 방식(`delegate`)에서 에이전트가 검사를 하는지는 요구사항으로 판정하지 않는다.** REQ-042는 런타임 스킬 방식에서만 돈다. 기본 방식의 결과는 기존 맥락을 다시 잴 때 관측해 보고한다.
 - **`agent.skill_exposure`의 기본값은 2026-12-22 요구사항명세의 REQ-077이 정한다(2026-12-24 사용자 결정: main의 기본값 `delegate`를 따른다).** 메인이 판단만 하는 역할(`judge_only`)에서는 `delegate`만 받고(REQ-103), 메인이 스스로 일하는 역할(`judge_and_work`)에서는 네 값을 고를 수 있다. 네 값과 잘못된 값의 거부, 이전 이름(`agent.module_exposure`)을 읽는 것은 `tests/harness/test_exposure.py`가 검증한다.
 - **검사가 실제로 무엇을 넘겨 돌았는지는 보지 않는다.** REQ-042의 첫 수용기준은 도구가 종료 코드 0이나 1로 끝났는지만 본다. 엉뚱한 파일을 넘긴 검사도 센다. 둘째 수용기준(커밋된 결과를 다시 검사)이 결과를 본다.
