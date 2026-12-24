@@ -643,6 +643,26 @@ git commit -m "test: event contexts judged on a real runtime; results and measur
 
 ---
 
+### Task 16b: 대상의 결함 때문에 실패하는 테스트의 표시
+
+**REQ-IDs:** REQ-130, REQ-131, REQ-132, REQ-133, REQ-134 (그리고 REQ-083을 다시 잰다)
+
+사용자 결정(2026-12-24)으로 더한 작업이다. 설계 4.6과 요구사항명세의 "알려진 결함의 표시"가 기준이다.
+
+**Files:**
+- Create: `evaluator/structure/known_defect.py`(규칙 `known-defect-reason`과 표시한 테스트를 알아내는 함수), `tests/evaluator/test_known_defect.py`
+- Modify: `evaluator/rules/config.yaml`, `evaluator/structure/__init__.py`, `evaluator/runs.py`, `evaluator/output.py`, `evaluator/cli.py`(요약과 `rules`), `agent/context/test-definition.md`, `agent/modules/write-event-tests/module.md`, `agent/modules/evaluate-tests/module.md`, `tests/harness/test_entry.py`, `tests/judgement/event_targets.py`, `tests/judgement/event_runner.py`, `tests/judgement/fixtures/event-targets.yaml`(b5만 `known_defects: allowed`), `tests/harness/test_event_runner.py`, `tests/judgement/test_event_contexts.py`와 그 배선 테스트(판정의 다섯째 부분), 요구사항명세의 매트릭스
+
+**Interfaces:**
+- Produces: 결과 JSON의 `known_defects: [{"test": "<클래스>#<메서드>", "reason": "...", "runs": [{"index": 1, "failed": true}, ...]}]`. 실행별 `failed`와 `flaky`는 표시한 테스트를 담지 않는다. `Target.known_defects: "none" | "allowed"`. `grade`의 판정에 `no_unexpected_known_defects`.
+
+- [ ] **Step 1: 수용 테스트를 먼저 쓴다(실패 확인).** 매트릭스에 적힌 이름 그대로다. 평가 도구의 테스트는 `tests/evaluator/fake_runner.py`의 방식으로 결과 보고서를 꾸민다.
+- [ ] **Step 2: 평가 도구.** 표시한 테스트를 Java 소스에서 알아낸다(메서드와 클래스의 `@Tag`, 이유 주석). 규칙 `known-defect-reason`. 유효성에서 표시한 테스트의 실패를 떼어 `known_defects`로 보고하고, 통과하거나 건너뛴 표시는 미충족으로 한다. 결함 주입은 표시하지 않은 테스트만 센다. 요약과 `rules`에 나온다.
+- [ ] **Step 3: 선언.** 정의, `write-event-tests`, `evaluate-tests`에 REQ-130의 문장을 제약과 규칙으로 넣는다. 방법은 적지 않는다.
+- [ ] **Step 4: 판단 층.** 표의 `known_defects`, 판정의 다섯째 부분, 결함 채점이 표시한 테스트를 세지 않는 것.
+- [ ] **Step 5: 확인한다.** `uv run pytest tests/evaluator -q`, `BBTG_SANDBOX_IMAGE=bbtg-sandbox:batch uv run pytest tests/harness -q`가 모두 통과한다. 평가 도구가 바뀌었으므로 이미지 `bbtg-sandbox:batch`를 다시 빌드한다. 매트릭스를 고친다.
+- [ ] **Step 6: B5를 다시 잰다(비용 듦, 승인됨).** `BBTG_EVENT_FRESH=1`로 3회. B1~B4는 선언에 문장이 더해졌지만 다시 재지 않는다(대상에 결함이 없어 그 문장이 쓰이지 않는다. main과 합친 뒤 다시 잴지와 함께 정한다).
+
 ### Task 17: 기존 맥락의 회귀 (비용 듦)
 
 **REQ-IDs:** REQ-087
