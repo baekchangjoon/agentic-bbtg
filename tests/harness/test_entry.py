@@ -264,10 +264,11 @@ def test_req092_named_tools_declared(make_ctx, fake_runtime, project_root):
 # Phrases of the earlier rule of main (REQ-108 before 2026-12-24): a failing test set apart from the verification
 # command, and a mark or a report that waits for a permission. None of them may come back into a declaration.
 SET_APART = ("확인용 명령에서 따로", "확인용 명령에서만 빠지", "따로 둔 테스트", "따로 둘 수 있다", "따로 두지 않는다",
-             "따로 둔 것", "기대를 둔 채 따로", "따로 돌리는 방법", "set_apart_for_defects")
+             "따로 둔 것", "기대를 둔 채 따로", "따로 돌리는 방법", "set_apart_for_defects",
+             "확인용 명령에서 빼", "확인용 명령에서 제외")
 MARK_WAITS_FOR_PERMISSION = ("허가되지 않았으면 표시하지", "허가되지 않았으면 따로", "알려 허가를 받았다",
                              "결함의 보고는 되돌리기 어려운 행위", "결함 보고는 되돌리기 어려운 행위",
-                             "결함 보고 등)", "허가가 있을 때만 보낸다")
+                             "결함 보고 등)", "허가가 있을 때만 보낸다", "허가되면 표시", "허가를 받은 뒤")
 
 
 def test_req130_known_defect_rule_reaches_the_agent(make_ctx, fake_runtime, project_root):

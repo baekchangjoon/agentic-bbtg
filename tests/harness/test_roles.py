@@ -663,6 +663,10 @@ def test_req108_declaration_says_a_failing_test_is_marked_and_run_with_the_other
         assert needed in rule, (path, needed)
     report = next(line for line in text.splitlines() if "결함은 항상 사용자에게 보고한다" in line)
     assert "`report_defect`" in report and "그 답에 달려 있지 않다" in report
+    # the notice that tells what is wrong and the ground of the expectation goes out whatever the answer was: the
+    # policy's short notice holds only kind, target and reason, and may have failed
+    assert "무엇이 어긋나는지와 기대의 근거" in report and "무엇으로 답하든" in report and "`notified: false`" in report
+    assert "대신 보냈다는 뜻" not in report
     for gone in ("예외는 하나다", "따로 두지 않는다", "따로 둔 것 말고는", '"set_apart_for_defects"'):
         assert gone not in text, (path, gone)
     assert '"known_defects"' in text and '"basis"' in text
@@ -694,6 +698,10 @@ def test_req108_tool_descriptions_hold_no_permission_gate_for_a_defect():
 
     action = SPEC_BY_NAME["request_action"].description
     assert "report_defect" in action and "답과 무관하게" in action and "기다리지 않는다" in action
+    # "false: do not do it" holds for the kinds of action that are hard to undo; reporting a defect is not one,
+    # and the policy's short notice (kind, target, reason; it may have failed) does not replace the report
+    assert "되돌리기 어려운 행위라면" in action and "결함의 보고는 되돌리기 어려운 행위가 아니다" in action
+    assert "notified" in action and "기대의 근거" in action and "true든 false든 따로 보낸다" in action
     commit = SPEC_BY_NAME["request_commit"].description
     assert "report_defect" not in commit and "허가" not in commit and "따로" not in commit
 

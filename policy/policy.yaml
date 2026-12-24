@@ -2,6 +2,8 @@
 
 # 되돌리기 어려운 행위별 설정. execute(실행) 또는 notify_only(알림만).
 # 목록에 없는 행위는 default를 따른다.
+# report_defect는 되돌리기 어려운 행위가 아니다. 결함은 이 값과 무관하게 사용자에게 알린다.
+# 이 값은 notify_only일 때 harness가 짧은 알림(종류, 대상, 이유)을 스스로 보내는지만 정한다.
 actions:
   default: execute
   delete: execute
