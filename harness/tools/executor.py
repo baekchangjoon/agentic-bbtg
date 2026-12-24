@@ -20,7 +20,7 @@ from harness.notify.base import get_notifier
 from harness.policy import Policy, load_policy, refuse_unsafe_mounts
 from harness.records import RecordStore
 from harness.runtime.base import SessionSpec
-from harness.sandbox import ArchiveError, Sandbox, run_on_a_copy, run_on_a_host_copy, run_on_host
+from harness.sandbox import ArchiveError, CommandResult, Sandbox, run_on_a_copy, run_on_a_host_copy, run_on_host
 from harness.tools.specs import SPEC_BY_NAME, role_of, tool_specs, validate_args
 
 GIT_BASE = (
@@ -249,10 +249,19 @@ class ToolExecutor:
                      "target, leave it alone: this target needs agent.main_role judge_and_work") if nested else \
                   "could not tell the state of the working folder before the check"
             return ({"ok": True, "committed": False, "error": why + ". Nothing was committed."}, None)
-        if where == "host":
-            done = run_on_host(command, self.ctx.workdir, self._within_wall_limit(1800))
-        else:
-            done = self.sandbox.exec(command, self._within_wall_limit(1800))
+        try:
+            if where == "host":
+                done = run_on_host(command, self.ctx.workdir, self._within_wall_limit(1800))
+            else:
+                done = self.sandbox.exec(command, self._within_wall_limit(1800))
+        except BaseException as failure:   # what the command changed before it broke is put back all the same
+            changed = self._changed_since(before, CommandResult(None, "", False, False))
+            if not isinstance(failure, Exception):
+                raise
+            return ({"ok": True, "committed": False,
+                     "error": f"the verify command could not be run to its end: {type(failure).__name__}: "
+                              f"{failure}. Nothing was committed."
+                              + (" " + changed["error"] if changed else "")}, None)
         changed = self._changed_since(before, done)
         if changed is not None:
             return changed, None
@@ -366,8 +375,17 @@ class ToolExecutor:
         if self.role == "judge" and before is None:
             return {**nothing, "error": "could not tell the state of the working folder before the clean run. "
                                         "Nothing was committed."}
-        clean = run_on_a_host_copy(archive, files, command, self._within_wall_limit(1800),
-                                   keep_out=(self.ctx.workdir, self.ctx.project_root, self.ctx.state_dir))
+        try:
+            clean = run_on_a_host_copy(archive, files, command, self._within_wall_limit(1800),
+                                       keep_out=(self.ctx.workdir, self.ctx.project_root, self.ctx.state_dir))
+        except BaseException as failure:   # the copy run broke: a change it made is put back all the same
+            changed = self._changed_since(before, CommandResult(None, "", False, False)) if before else None
+            self._unstage()
+            if not isinstance(failure, Exception):
+                raise
+            return {**nothing, "error": f"the clean run on the host could not be run to its end: "
+                                        f"{type(failure).__name__}: {failure}. Nothing was committed."
+                                        + (" " + changed["error"] if changed else "")}
         if before is not None:
             changed = self._changed_since(before, clean)
             if changed is not None:

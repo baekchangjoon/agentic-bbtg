@@ -1216,3 +1216,89 @@ def test_req135_request_commit_tells_where_a_host_check_runs_its_second_time():
     assert "git은 어느 쪽이든 컨테이너 안에서 돈다" in description
     for provisional in ("아직", "하지 않고", "건너뛴", "하지 않은 사실"):
         assert provisional not in description, provisional
+
+
+# What the automated security review of 18c3ae6 pointed at: the removal of the copy and a copy run that raises.
+
+def test_req135_removing_the_copy_never_changes_rights_outside_it(tmp_path, host_temp):
+    import os
+    import stat
+
+    from harness.sandbox import run_on_a_host_copy
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    os.chmod(outside, 0o500)
+    temp_mode = stat.S_IMODE(os.stat(host_temp).st_mode)
+    members = [*HISTORY, ("./sub", "dir", None), ("./sub/deep", "dir", None), ("./sub/deep/b.txt", "file", b"b"),
+               ("./out", "link", str(outside))]
+    try:
+        with _archive_of(tmp_path, members).open("rb") as archive:
+            done = run_on_a_host_copy(archive, 2, "chmod 000 sub/deep && chmod 000 sub && chmod 000 .", 10,
+                                      keep_out=(tmp_path / "workdir",))
+        assert done.exit_code == 0 and done.left_behind == "", done
+        assert list(host_temp.iterdir()) == []
+        assert stat.S_IMODE(os.stat(outside).st_mode) == 0o500          # the link was never followed
+        assert stat.S_IMODE(os.stat(host_temp).st_mode) == temp_mode    # nor the folder the copy was made in
+    finally:
+        os.chmod(outside, 0o700)
+
+
+def test_req135_a_copy_that_cannot_be_removed_is_told_and_not_raised(tmp_path, host_temp, monkeypatch):
+    import shutil
+
+    from harness import sandbox
+
+    def failing(*_args, **_kwargs):
+        raise RuntimeError("not an OSError")
+
+    monkeypatch.setattr(sandbox.shutil, "rmtree", failing)
+    try:
+        with _archive_of(tmp_path, [*HISTORY, ("./a.txt", "file", b"a")]).open("rb") as archive:
+            done = sandbox.run_on_a_host_copy(archive, 1, "true", 10, keep_out=(tmp_path / "workdir",))
+        assert done.exit_code == 0 and "not an OSError" in done.left_behind, done
+    finally:
+        monkeypatch.undo()
+        for left in host_temp.iterdir():
+            shutil.rmtree(left)
+
+
+@pytest.mark.docker
+def test_req135_a_copy_run_that_raises_puts_a_judging_mains_change_back_and_commits_nothing(make_ctx, project_root,
+                                                                                         fake_runtime, monkeypatch):
+    from harness import sandbox
+
+    main = executor_as(make_ctx, project_root, fake_runtime, "judge_only", host_commands=True, clean_run=True)
+    workdir = main.ctx.workdir
+    (workdir / "a.txt").write_text("x")
+    before = head(workdir)
+
+    def changing_then_raising(command, cwd, timeout_s=600, **kwargs):
+        (workdir / "README.md").write_text("changed by the copy run\n")
+        raise RuntimeError("the copy run broke")
+
+    monkeypatch.setattr(sandbox, "run_on_host", changing_then_raising)
+    out = main.call("request_commit", {"verify_command": "true", "message": "m", "where": "host"})
+    assert out.get("committed") is not True and "the copy run broke" in out["error"], out
+    assert (workdir / "README.md").read_text() == "# target\n"
+    assert head(workdir) == before and staged(workdir) == ""
+
+
+@pytest.mark.skipif(__import__("sys").platform != "darwin", reason="access control lists set with chmod +a: macOS")
+def test_req135_a_copy_whose_folder_the_command_locked_with_an_acl_is_removed_or_told(tmp_path, host_temp):
+    import subprocess
+
+    from harness.sandbox import run_on_a_host_copy
+
+    members = [*HISTORY, ("./sub", "dir", None), ("./sub/b.txt", "file", b"b")]
+    try:
+        with _archive_of(tmp_path, members).open("rb") as archive:
+            done = run_on_a_host_copy(archive, 1, 'chmod +a "everyone deny list,search,delete_child" sub', 10,
+                                      keep_out=(tmp_path / "workdir",))
+        assert done.exit_code == 0, done
+        assert list(host_temp.iterdir()) == [] or done.left_behind, done   # gone, or said that it is not
+        assert list(host_temp.iterdir()) == []
+    finally:
+        for left in host_temp.iterdir():   # what a failed removal left, for this test's own folder only
+            subprocess.run(["chmod", "-RN", str(left)], check=False)
+            subprocess.run(["rm", "-rf", str(left)], check=False)
