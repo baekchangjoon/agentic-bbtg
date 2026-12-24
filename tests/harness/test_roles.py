@@ -704,3 +704,46 @@ def test_req106_skill_names_where_the_result_goes_and_what_of_the_skill_holds():
     assert "판정 모드를 따른다" in skill.body and "한 번" in skill.body
     read_only = (REPO_ROOT / "agent/context/subagent-read-only.md").read_text(encoding="utf-8")
     assert "`/tmp`" in read_only
+
+
+# --- REQ-137 of the batch spec: evaluation runs in a session other than the one that wrote the tests ------------
+
+def test_req137_evaluation_runs_in_a_session_of_its_own(judge_only, make_ctx, fake_runtime):
+    import shutil
+
+    # Given the repository's skills: evaluate-tests runs only in a session of its own, and it is not read-only
+    skill = get_skill(REPO_ROOT, "evaluate-tests")
+    assert skill is not None and skill.own_session is True and skill.read_only is False
+    for name in ("evaluate-tests", "write-event-tests"):
+        shutil.copytree(REPO_ROOT / "skills" / name, judge_only / "skills" / name)
+    # Given a main agent that only judges: it cannot take the evaluation into its own session, nor have a working
+    # session (one that writes tests, with another skill) take it in or hand it to a session of its own
+    runtime = fake_runtime([])
+    ctx = make_ctx()
+    main, worker = build_executor(ctx, MAIN, runtime, None), build_executor(ctx, WORKER, runtime, None)
+    taken_in = main.call("delegate", {"mode": "inline", "skill": "evaluate-tests"})
+    assert taken_in["ok"] is False and "own session" in taken_in["error"]
+    bundled = worker.call("delegate", {"mode": "inline", "skill": "evaluate-tests"})
+    assert bundled["ok"] is False and "own session" in bundled["error"]
+    passed_on = worker.call("delegate", {"mode": "session", "skill": "evaluate-tests", "task": "평가해라"})
+    assert passed_on["ok"] is False and "main agent only" in passed_on["error"] and runtime.specs == []
+    # the main agent hands it to a session of its own, which gets the skill's body and is not a reading session
+    seen = {}
+
+    def judging(tools, message):
+        seen["out"] = tools.call("delegate", {"mode": "session", "skill": "evaluate-tests", "task": "평가해라"})
+        return "done"
+
+    runtime = fake_runtime([judging, lambda tools, message: "평가 결과"])
+    run(make_ctx(), runtime)
+    assert seen["out"]["final_text"] == "평가 결과"
+    assert runtime.specs[1].agent.depth == 1 and runtime.specs[1].agent.read_only is False
+    goal = next(line for line in skill.body.splitlines() if line.startswith("이번에 만들거나 고친 이벤트 기반 동작 테스트"))
+    assert goal in runtime.specs[1].system_prompt
+    # Given the main declarations: event tests that were written or changed are evaluated, before a commit is
+    # asked for, in a session other than the one that wrote them
+    for path in ("agent/main.md", "agent/context/main-judge-and-work.md"):
+        text = (REPO_ROOT / path).read_text(encoding="utf-8")
+        line = next(line for line in text.splitlines()
+                    if "이벤트 기반 동작 테스트를 만들거나 고쳤으면, 커밋을 요청하기 전에 평가" in line)
+        assert "그 테스트를 쓴 세션이 아닌 세션" in line, path
