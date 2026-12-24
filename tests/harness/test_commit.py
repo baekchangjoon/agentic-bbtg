@@ -1298,8 +1298,10 @@ def test_req135_a_copy_whose_folder_the_command_locked_with_an_acl_is_removed_or
             done = run_on_a_host_copy(archive, 1, 'chmod +a "everyone deny list,search,delete_child" sub', 10,
                                       keep_out=(tmp_path / "workdir",))
         assert done.exit_code == 0, done
-        assert list(host_temp.iterdir()) == [] or done.left_behind, done   # gone, or said that it is not
-        assert list(host_temp.iterdir()) == []
+        # The folder cannot be opened, so its ACL cannot be taken off through a descriptor, and the harness does
+        # not act on its name again (a link could be swapped in): the copy stays, and it is said where it is.
+        left = list(host_temp.iterdir())
+        assert left == [] or (len(left) == 1 and str(left[0]) in done.left_behind), done
     finally:
         for left in host_temp.iterdir():   # what a failed removal left, for this test's own folder only
             subprocess.run(["chmod", "-RN", str(left)], check=False)
@@ -1354,3 +1356,160 @@ def test_req135_an_unchangeable_file_hard_linked_into_the_copy_keeps_its_flag_an
                 for name in names:
                     os.chflags(os.path.join(root, name), 0, follow_symlinks=False)
             shutil.rmtree(left)
+
+
+# --- fix round 1 of 16c-3: removal under SIGTERM, a copy left behind, the guard of links, the check-then-change race
+
+def test_req135_a_sigterm_during_the_removal_finishes_the_removal_and_then_reaches_the_caller(tmp_path, host_temp,
+                                                                                            monkeypatch):
+    import os
+    import signal
+
+    from evaluator.procgroup import Terminated
+    from harness import sandbox
+
+    class NotCaught(Exception):
+        pass
+
+    def not_caught(_number, _frame):   # only seen if nobody took SIGTERM over
+        raise NotCaught()
+
+    real_rmtree = sandbox.shutil.rmtree
+    calls = []
+
+    def terminated_while_removing(path, *args, **kwargs):
+        calls.append(path)
+        if len(calls) == 1:
+            os.kill(os.getpid(), signal.SIGTERM)   # arrives while the removal runs
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(sandbox.shutil, "rmtree", terminated_while_removing)
+    previous = signal.signal(signal.SIGTERM, not_caught)
+    try:
+        with _archive_of(tmp_path, [*HISTORY, ("./a.txt", "file", b"a")]).open("rb") as archive:
+            with pytest.raises(Terminated):
+                sandbox.run_on_a_host_copy(archive, 1, "true", 10, keep_out=(tmp_path / "workdir",))
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert calls and list(host_temp.iterdir()) == []
+
+
+def test_req135_a_copy_left_behind_is_told_also_when_the_run_raises(tmp_path, host_temp, monkeypatch):
+    import shutil
+
+    from harness import sandbox
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("the run broke")
+
+    def not_removing(*_args, **_kwargs):
+        raise RuntimeError("cannot remove")
+
+    monkeypatch.setattr(sandbox, "run_on_host", broken)
+    monkeypatch.setattr(sandbox.shutil, "rmtree", not_removing)
+    try:
+        with _archive_of(tmp_path, [*HISTORY, ("./a.txt", "file", b"a")]).open("rb") as archive:
+            with pytest.raises(RuntimeError, match="the run broke") as raised:
+                sandbox.run_on_a_host_copy(archive, 1, "true", 10, keep_out=(tmp_path / "workdir",))
+        [left] = list(host_temp.iterdir())
+        assert str(left) in raised.value.bbtg_left_behind and "cannot remove" in raised.value.bbtg_left_behind
+        assert any(str(left) in note for note in raised.value.__notes__)
+    finally:
+        monkeypatch.undo()
+        for left in host_temp.iterdir():
+            shutil.rmtree(left)
+
+
+@pytest.mark.docker
+def test_req135_a_copy_that_could_not_be_removed_blocks_the_commit(make_ctx, project_root, fake_runtime, monkeypatch):
+    from harness.sandbox import CommandResult
+    from harness.tools import executor as module
+
+    left = "/tmp/bbtg-clean-copy-planted: it is still there"
+    monkeypatch.setattr(module, "run_on_a_host_copy",
+                        lambda *args, **kwargs: CommandResult(0, "", False, False, left_behind=left))
+    main = executor_as(make_ctx, project_root, fake_runtime, "judge_and_work", host_commands=True, clean_run=True)
+    workdir = main.ctx.workdir
+    (workdir / "a.txt").write_text("x")
+    before = head(workdir)
+    out = main.call("request_commit", {"verify_command": "true", "message": "m", "where": "host"})
+    assert out["committed"] is False and left in out["error"], out
+    assert head(workdir) == before and staged(workdir) == ""
+
+
+def _pass_through(member, _path):
+    return member
+
+
+@pytest.mark.parametrize("case", ["through a link", "through a chain of links", "over a link"])
+def test_req135_the_copy_refuses_a_path_through_a_link_without_the_stdlib_filter(case, tmp_path, host_temp,
+                                                                                 monkeypatch):
+    """The guard holds on its own: tarfile.tar_filter (realpath) had bypasses before Python 3.12.11."""
+    import tarfile
+
+    from harness.sandbox import run_on_a_host_copy
+
+    monkeypatch.setattr(tarfile, "tar_filter", _pass_through)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "victim.txt").write_text("keep")
+    members = {
+        "through a link": [("./out", "link", str(outside)), ("./out/planted.txt", "file", b"x")],
+        "through a chain of links": [("./a", "link", "b"), ("./b", "link", str(outside)),
+                                     ("./a/planted.txt", "file", b"x")],
+        "over a link": [("./victim.txt", "link", str(outside / "victim.txt")), ("./victim.txt", "file", b"x")],
+    }[case]
+    marker = tmp_path / "command-ran"
+    with _archive_of(tmp_path, [*HISTORY, *members]).open("rb") as archive:
+        done = run_on_a_host_copy(archive, 2, f"touch {marker}", 10, keep_out=(tmp_path / "workdir",))
+    assert done.setup_failed is True and not marker.exists(), done
+    assert sorted(path.name for path in outside.iterdir()) == ["victim.txt"]
+    assert (outside / "victim.txt").read_text() == "keep"
+    assert list(host_temp.iterdir()) == []
+
+
+@pytest.mark.skipif(__import__("sys").platform != "darwin", reason="flags and access control lists: macOS")
+def test_req135_a_folder_swapped_for_a_link_between_check_and_change_changes_nothing_outside(tmp_path, host_temp,
+                                                                                           monkeypatch):
+    import os
+    import stat
+    import subprocess
+
+    from harness import sandbox
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    subprocess.run(["chmod", "+a", "everyone deny delete", str(outside)], check=True)
+    os.chflags(outside, stat.UF_NODUMP)
+    os.chmod(outside, 0o500)
+    acl_before = subprocess.run(["ls", "-led", str(outside)], capture_output=True, text=True).stdout.split("\n", 1)[1]
+    real_check = sandbox._lstat_at
+    swapped = []
+
+    def swapping(parent_fd, name):
+        checked = real_check(parent_fd, name)
+        if name == "sub" and not swapped:   # between the check and the change, sub becomes a link to outside
+            os.rename(name, "sub-moved", src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            os.symlink(outside, name, dir_fd=parent_fd)
+            swapped.append(name)
+        return checked
+
+    monkeypatch.setattr(sandbox, "_lstat_at", swapping)
+    try:
+        members = [*HISTORY, ("./sub", "dir", None), ("./sub/b.txt", "file", b"b")]
+        with _archive_of(tmp_path, members).open("rb") as archive:
+            done = sandbox.run_on_a_host_copy(archive, 1, "chmod 000 sub", 10, keep_out=(tmp_path / "workdir",))
+        assert swapped == ["sub"] and done.exit_code == 0, done
+        info = os.lstat(outside)
+        assert stat.S_IMODE(info.st_mode) == 0o500 and info.st_flags == stat.UF_NODUMP
+        assert subprocess.run(["ls", "-led", str(outside)], capture_output=True, text=True).stdout.split("\n", 1)[1] \
+            == acl_before and "deny delete" in acl_before
+        assert list(host_temp.iterdir()) == [] or done.left_behind
+    finally:
+        os.chflags(outside, 0)
+        os.chmod(outside, 0o700)
+        subprocess.run(["chmod", "-N", str(outside)], check=False)
+        for left in host_temp.iterdir():
+            subprocess.run(["chmod", "-RN", str(left)], check=False)
+            subprocess.run(["chmod", "-R", "u+rwx", str(left)], check=False)
+            subprocess.run(["rm", "-rf", str(left)], check=False)

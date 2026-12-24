@@ -385,6 +385,9 @@ class ToolExecutor:
                 raise
             return {**nothing, "error": f"the clean run on the host could not be run to its end: "
                                         f"{type(failure).__name__}: {failure}. Nothing was committed."
+                                        + (f" The clean copy on the host could not be removed "
+                                           f"({failure.bbtg_left_behind})." if hasattr(failure, "bbtg_left_behind")
+                                           else "")
                                         + (" " + changed["error"] if changed else "")}
         if before is not None:
             changed = self._changed_since(before, clean)

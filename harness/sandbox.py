@@ -8,12 +8,14 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import sysconfig
 import tarfile
 import tempfile
+import threading
 import uuid
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -331,7 +333,7 @@ def run_on_a_host_copy(archive, files: int, command: str, timeout_s: int,
     the harness is told to stop (SIGTERM, raised as procgroup.Terminated). setup_failed in the result means
     the copy could not be laid out and the command did not run.
     """
-    folder = None
+    folder, left = None, None
     with procgroup.sigterm_raises():
         try:
             folder = Path(tempfile.mkdtemp(prefix="bbtg-clean-copy-")).resolve()
@@ -341,8 +343,13 @@ def run_on_a_host_copy(archive, files: int, command: str, timeout_s: int,
             else:
                 environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
                 result = run_on_host(command, folder, timeout_s, env=environment)
-        finally:
+        except BaseException as failure:   # also Terminated and KeyboardInterrupt: the folder still goes, or is told
             left = _remove_copy(folder) if folder is not None else None
+            if left:
+                failure.bbtg_left_behind = f"{folder}: {left}"
+                failure.add_note(f"the clean copy on the host could not be removed: {folder}: {left}")
+            raise
+        left = _remove_copy(folder)
     if left:
         result.left_behind = f"{folder}: {left}"
     return result
@@ -380,6 +387,29 @@ class _GitFolderInCopy(tarfile.FilterError):
         super().__init__(f"{tarinfo.name!r} goes through a git folder that is not the copy's own history")
 
 
+def _refuse_a_way_through_a_link(member: tarfile.TarInfo, path: str, parts: list[str]) -> None:
+    """Refuses a member whose place in the copy goes through a link, or already holds anything but a folder.
+
+    Looked at in the copy with lstat, one component after another: a link may only be the last component
+    of its own member. Does not lean on realpath (tarfile.tar_filter had bypasses before Python 3.12.11).
+    """
+    place = path
+    for part in parts[:-1]:
+        place = os.path.join(place, part)
+        try:
+            info = os.lstat(place)
+        except FileNotFoundError:
+            return   # nothing further down exists yet: the folders are made fresh
+        if not stat.S_ISDIR(info.st_mode):
+            raise tarfile.OutsideDestinationError(member, place)
+    try:
+        info = os.lstat(os.path.join(place, parts[-1]))
+    except FileNotFoundError:
+        return
+    if not (member.isdir() and stat.S_ISDIR(info.st_mode)):
+        raise tarfile.OutsideDestinationError(member, os.path.join(place, parts[-1]))
+
+
 def _copy_member(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo | None:
     """What of the archive goes into the copy: plain files, folders and links, nowhere outside the copy."""
     parts = [part for part in PurePosixPath(member.name).parts if part != "."]
@@ -387,7 +417,8 @@ def _copy_member(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo | None:
         return None   # the copy's own folder: its mode stays 0700
     if ".." in parts:
         raise tarfile.OutsideDestinationError(member, member.name)
-    member = tarfile.tar_filter(member, path)   # no absolute path, nothing that resolves outside the copy
+    _refuse_a_way_through_a_link(member, path, parts)
+    member = tarfile.tar_filter(member, path)   # second layer: no absolute path, nothing that resolves outside
     if not (member.isreg() or member.isdir() or member.issym()):
         raise tarfile.SpecialFileError(member)
     ours = parts[0] == ".git"   # the history made in the container
@@ -403,64 +434,121 @@ def _copy_member(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo | None:
 def _remove_copy(folder: Path) -> str | None:
     """Removes the copy whatever the command did to it. None when it is gone, else why it is not; never raises.
 
-    The command may have taken rights away from the copy's folders: they are given back first, to folders
-    only (removing a file needs rights on its folder, not on the file), inside the copy and never through a
-    link. A file is never changed: it can be a hard link the command made to a file outside the copy. Only
-    a file that could not be removed and has no other link gets its flags cleared (macOS: marked
-    unchangeable) before a second try; the second try also takes the folders' access control lists off on
-    macOS. A link put in the folder's place is removed, not what it points at.
+    SIGTERM and SIGINT that arrive meanwhile are held back until the removal is over, then raised. The
+    command may have taken rights away from the copy's folders: they are given back first, to folders only
+    (removing a file needs rights on its folder, not on the file; a file can be a hard link to a file outside
+    the copy, so no file is changed). Each folder is reached through the descriptor of its parent and
+    changed through its own descriptor or without following a link, so a folder swapped for a link is never
+    followed. The second try also takes the folders' access control lists off on macOS. A link put in the
+    folder's place is removed, not what it points at.
     """
-    try:
-        for attempt in range(2):
-            if os.path.islink(folder):
-                os.unlink(folder)
-                return None
-            if not os.path.lexists(folder):
-                return None
-            stuck = _open_up_folders(folder, clear_acls=attempt == 1)
-            if attempt == 1:
-                for path in stuck:
-                    _clear_flags_of_a_lone_file(path)
-            shutil.rmtree(folder, ignore_errors=True)
-        if os.path.lexists(folder):
-            return "it is still there: something in it keeps the harness from removing it"
-        return None
-    except Exception as error:   # whatever it was, the caller is told and does not commit
-        return f"{type(error).__name__}: {error}"
-
-
-def _open_up_folders(folder: Path, clear_acls: bool) -> list[str]:
-    """Gives the owner back the rights to every folder of the copy; returns the files found in it.
-
-    A folder is opened up before it is read. Only real folders are changed (lstat): folders cannot be
-    hard links, and a link is never followed.
-    """
-    def open_up(path: str) -> None:
+    with _signals_held_back():
         try:
-            if not stat.S_ISDIR(os.lstat(path).st_mode):
-                return
-            if hasattr(os, "chflags"):
-                os.chflags(path, 0, follow_symlinks=False)
-            os.chmod(path, 0o700, **({"follow_symlinks": False} if os.chmod in os.supports_follow_symlinks else {}))
-            if clear_acls and sys.platform == "darwin":
-                subprocess.run(["/bin/chmod", "-N", path], capture_output=True, timeout=60)
-        except (OSError, subprocess.SubprocessError):
-            pass
-
-    files = []
-    open_up(str(folder))
-    for root, folders, names in os.walk(folder):
-        for name in folders:
-            open_up(os.path.join(root, name))
-        files += [os.path.join(root, name) for name in names]
-    return files
+            for attempt in range(2):
+                if os.path.islink(folder):
+                    os.unlink(folder)
+                    return None
+                if not os.path.lexists(folder):
+                    return None
+                _open_up_folders(folder, clear_acls=attempt == 1)
+                shutil.rmtree(folder, ignore_errors=True)
+            if os.path.lexists(folder):
+                return "it is still there: something in it keeps the harness from removing it"
+            return None
+        except Exception as error:   # whatever it was, the caller is told and does not commit
+            return f"{type(error).__name__}: {error}"
 
 
-def _clear_flags_of_a_lone_file(path: str) -> None:
-    """Clears the flags of a file that has no other link, so that it can be removed (macOS)."""
+class _signals_held_back:
+    """While active (main thread only), SIGTERM and SIGINT are noted, not acted on; raised when it ends."""
+
+    _RAISED = {signal.SIGTERM: lambda: procgroup.Terminated("SIGTERM"), signal.SIGINT: KeyboardInterrupt}
+
+    def __enter__(self):
+        self.arrived: list[int] = []
+        self.previous = {}
+        if threading.current_thread() is threading.main_thread():
+            for number in self._RAISED:
+                self.previous[number] = signal.signal(number, lambda received, _frame: self.arrived.append(received))
+        return self
+
+    def __exit__(self, *_details) -> None:
+        for number, handler in self.previous.items():
+            signal.signal(number, handler if handler is not None else signal.SIG_DFL)
+        if self.arrived:
+            raise self._RAISED[self.arrived[0]]()
+
+
+_DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def _lstat_at(parent_fd: int, name: str) -> os.stat_result:
+    return os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+
+
+def _open_up_folders(folder: Path, clear_acls: bool) -> None:
+    """Gives the owner back the rights to every folder of the copy, the copy's own folder first."""
+    parent = os.open(folder.parent, os.O_RDONLY | os.O_DIRECTORY)   # the system's temporary folder: not the copy's
     try:
-        info = os.lstat(path)
-        if hasattr(os, "chflags") and stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_flags:
-            os.chflags(path, 0, follow_symlinks=False)
+        _open_up_folder(parent, folder.name, clear_acls)
+    finally:
+        os.close(parent)
+
+
+def _open_up_folder(parent_fd: int, name: str, clear_acls: bool) -> None:
+    """Opens up one folder, then the folders in it. Nothing reached by following a link is changed.
+
+    Before it can be read, the folder's mode is set without following a link (macOS: fchmodat with
+    AT_SYMLINK_NOFOLLOW; Linux: through an O_PATH descriptor and /proc/self/fd, where it exists). Then it
+    is opened with O_NOFOLLOW, checked to be the folder that was looked at, and changed through that
+    descriptor: flags and ACL (macOS) by a child process that starts in it (fchdir) and acts on ".".
+    """
+    try:
+        checked = _lstat_at(parent_fd, name)
     except OSError:
+        return
+    if not stat.S_ISDIR(checked.st_mode):
+        return
+    _set_mode_without_following(parent_fd, name)
+    try:
+        fd = os.open(name, _DIRECTORY, dir_fd=parent_fd)
+    except OSError:
+        return
+    try:
+        opened = os.fstat(fd)
+        if (opened.st_dev, opened.st_ino) != (checked.st_dev, checked.st_ino):
+            return   # not the folder that was looked at
+        macos = sys.platform == "darwin"
+        if macos and (getattr(opened, "st_flags", 0) or clear_acls):
+            commands = ([["/usr/bin/chflags", "0", "."]] if getattr(opened, "st_flags", 0) else []) \
+                + ([["/bin/chmod", "-N", "."]] if clear_acls else [])
+            for argv in commands:
+                subprocess.run(argv, preexec_fn=lambda: os.fchdir(fd), pass_fds=(fd,), capture_output=True,
+                               timeout=60)
+        try:
+            os.fchmod(fd, 0o700)
+        except OSError:
+            pass
+        try:
+            names = [entry.name for entry in os.scandir(fd) if entry.is_dir(follow_symlinks=False)]
+        except OSError:
+            return
+        for child in names:
+            _open_up_folder(fd, child, clear_acls)
+    finally:
+        os.close(fd)
+
+
+def _set_mode_without_following(parent_fd: int, name: str) -> None:
+    """Gives the owner rights to a folder it may not read yet, never through a link."""
+    try:
+        if os.chmod in os.supports_follow_symlinks and os.chmod in os.supports_dir_fd:
+            os.chmod(name, 0o700, dir_fd=parent_fd, follow_symlinks=False)
+        elif hasattr(os, "O_PATH") and os.path.isdir("/proc/self/fd"):
+            pinned = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=parent_fd)
+            try:
+                os.chmod(f"/proc/self/fd/{pinned}", 0o700)   # the folder the descriptor holds, not a name
+            finally:
+                os.close(pinned)
+    except (OSError, NotImplementedError):
         pass
