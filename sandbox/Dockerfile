@@ -36,5 +36,20 @@ RUN git clone -q https://github.com/baekchangjoon/quality-skills.git /tmp/qualit
 # 검사 도구가 밖으로 사용 통계를 보내거나 새 버전을 확인하지 않게 한다.
 ENV SEMGREP_SEND_METRICS=off SEMGREP_ENABLE_VERSION_CHECK=0
 
+# Kafka. 브로커 하나를 ZooKeeper 없이 이 컨테이너 안의 프로세스로 띄울 수 있다. 내려받은 파일은 체크섬으로 확인한다.
+# 저장 폴더(/var/lib/kafka)는 여기서 한 번 초기화해 둔다. 명령은 PATH에 있다(kafka-server-start.sh, kafka-topics.sh 등).
+#   kafka-server-start.sh -daemon /opt/kafka/config/kraft/server.properties   -> localhost:9092
+ARG KAFKA_VERSION=3.9.1
+ARG KAFKA_SHA512=1ea204ba73411737a275429ca976d440f007ff0957b90b19be41dc5a4bae52617267769be9f0b5791714d0b3c4c760605bd426faea39edd90763585523fa2cfe
+RUN curl -fsSL "https://archive.apache.org/dist/kafka/${KAFKA_VERSION}/kafka_2.13-${KAFKA_VERSION}.tgz" -o /tmp/kafka.tgz \
+    && echo "${KAFKA_SHA512}  /tmp/kafka.tgz" | sha512sum -c - \
+    && mkdir -p /opt/kafka && tar -xzf /tmp/kafka.tgz -C /opt/kafka --strip-components=1 \
+    && rm -rf /tmp/kafka.tgz /opt/kafka/site-docs \
+    && sed -i 's#^log.dirs=.*#log.dirs=/var/lib/kafka#' /opt/kafka/config/kraft/server.properties \
+    && /opt/kafka/bin/kafka-storage.sh format -t "$(/opt/kafka/bin/kafka-storage.sh random-uuid)" \
+         -c /opt/kafka/config/kraft/server.properties \
+    && printf 'export PATH="/opt/kafka/bin:$PATH"\n' > /etc/profile.d/kafka.sh
+ENV PATH="/opt/kafka/bin:${PATH}"
+
 WORKDIR /work
 CMD ["sleep", "infinity"]

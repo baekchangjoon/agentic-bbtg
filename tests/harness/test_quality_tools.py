@@ -1,6 +1,7 @@
 """The static checkers for generated test code: declared to the agent, and present in the sandbox image."""
 import json
 import subprocess
+import uuid
 from pathlib import Path
 
 import pytest
@@ -170,3 +171,32 @@ def test_req106_judging_runs_to_the_end_in_the_container_of_a_read_only_session(
     assert verdicts.get("FooIT.reads") != "does-not-guard"   # the made-up quote was caught
     assert nothing.exit_code == 2                             # no verdicts is not a pass
     assert in_the_folder.exit_code != 0                       # and the working folder cannot be written
+
+
+KAFKA_ROUND_TRIP = """
+kafka-server-start.sh -daemon /opt/kafka/config/kraft/server.properties
+for i in $(seq 1 40); do nc -z localhost 9092 2>/dev/null && break; sleep 1; done
+nc -z localhost 9092 2>/dev/null || { echo NOT_LISTENING; exit 1; }
+kafka-topics.sh --bootstrap-server localhost:9092 --create --topic checks >/dev/null 2>&1 || { echo NO_TOPIC; exit 1; }
+echo one-message | kafka-console-producer.sh --bootstrap-server localhost:9092 --topic checks 2>/dev/null
+timeout 30 kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic checks --from-beginning \
+  --max-messages 1 2>/dev/null
+"""
+
+
+@pytest.mark.docker
+def test_req129_a_kafka_broker_starts_inside_the_container():
+    image = load_policy(REPO_ROOT / "policy/policy.yaml").image
+    label = f"bbtg-test-kafka={uuid.uuid4().hex[:8]}"
+    try:
+        # bash -lc: as the harness runs an agent's commands, so the commands must be found that way too
+        done = subprocess.run(["docker", "run", "--rm", "--network", "none", "--label", label, image,
+                               "bash", "-lc", KAFKA_ROUND_TRIP], capture_output=True, text=True, timeout=180)
+    finally:
+        left = subprocess.run(["docker", "ps", "-aq", "--filter", f"label={label}"],
+                              capture_output=True, text=True).stdout.split()
+        if left:
+            subprocess.run(["docker", "rm", "-f", *left], capture_output=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "one-message" in done.stdout
+    assert not left, "the container of this test was still there"
