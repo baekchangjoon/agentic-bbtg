@@ -270,3 +270,29 @@ def test_a_cut_ends_the_whole_group_the_command_started(tmp_path):
             break
         time.sleep(0.1)
     assert subprocess.run(["ps", "-p", str(child), "-o", "stat="], capture_output=True, text=True).stdout.strip() in ("", "Z")
+
+
+def test_an_interrupted_run_ends_the_group_too(tmp_path, monkeypatch):
+    import subprocess, sys, time
+    marker = tmp_path / "child.pid"
+    script = (f"import subprocess, sys, time; child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)']); "
+              f"open({str(marker)!r}, 'w').write(str(child.pid)); time.sleep(600)")
+    waited = subprocess.Popen.wait
+
+    def interrupted(self, timeout=None):
+        if timeout == 3600:   # the wait for the run itself, not the waits while ending it
+            while not marker.exists():
+                time.sleep(0.05)
+            raise KeyboardInterrupt
+        return waited(self, timeout=timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        compare_arms._run([sys.executable, "-c", script], tmp_path, tmp_path / "log", 3600)
+    monkeypatch.undo()
+    child = int(marker.read_text())
+    for _ in range(50):
+        if subprocess.run(["ps", "-p", str(child)], capture_output=True).returncode != 0:
+            break
+        time.sleep(0.1)
+    assert subprocess.run(["ps", "-p", str(child), "-o", "stat="], capture_output=True, text=True).stdout.strip() in ("", "Z")

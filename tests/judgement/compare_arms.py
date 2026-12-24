@@ -122,17 +122,26 @@ def _run(argv: list[str], cwd: Path, log: Path, timeout: float) -> int | None:
         try:
             return process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            for signal_number, patience in ((signal.SIGTERM, 30), (signal.SIGKILL, 10)):
-                try:
-                    os.killpg(process.pid, signal_number)   # the group this call made: its id is the command's pid
-                except ProcessLookupError:
-                    break
-                try:
-                    process.wait(timeout=patience)
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
+            _end_group(process)
             return None
+        except BaseException:   # interrupted, or anything else: the run must not go on spending behind our back
+            _end_group(process)
+            raise
+
+
+def _end_group(process: subprocess.Popen) -> None:
+    """Ends the process group the command was given: asked first, then killed. Nothing outside that group is signalled."""
+    for signal_number, patience in ((signal.SIGTERM, 30), (signal.SIGKILL, 10)):
+        try:
+            os.killpg(process.pid, signal_number)   # the group's id is the command's pid (start_new_session)
+        except (ProcessLookupError, PermissionError):
+            return
+        try:
+            process.wait(timeout=patience)
+        except subprocess.TimeoutExpired:
+            continue
+        if signal_number == signal.SIGTERM:
+            time.sleep(1)   # the leader is gone: give the rest of the group a moment, then make sure with a kill
 
 
 def _docker(*args: str) -> str:
