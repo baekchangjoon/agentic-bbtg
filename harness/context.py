@@ -147,6 +147,8 @@ def build_first_message(ctx: RunContext, policy, skills: list) -> str:
     elif exposure == "native_skill":
         heading = "# 스킬"
         skill_lines = ["- 스킬은 런타임의 스킬 기능으로 주어져 있다."] if skills else []
+        # a skill that must have its own session is left out of the runtime's bundle: named here, or it is unknown
+        skill_lines += [f"- {skill.name}: {describe(skill)}{_marks(skill)}" for skill in skills if skill.own_session]
     elif exposure == "preload":
         heading = "# 하위 행위 선언"
         # a skill that must have its own session is named here; its body goes to that session only

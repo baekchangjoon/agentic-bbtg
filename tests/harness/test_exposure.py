@@ -56,6 +56,50 @@ def test_req077_default_follows_main(make_ctx, project_root, fake_runtime):
     assert record["skill_exposure"] == {"policy": "native_skill", "used": "native_skill"}
 
 
+def test_req077_own_session_skills_are_named_under_native_skill(make_ctx, project_root, fake_runtime, tmp_path):
+    from pathlib import Path
+
+    from harness.entry import run
+
+    working = {"main_role": "judge_and_work", "skill_exposure": "native_skill"}
+    write_policy(project_root, agent=working)
+    add_skill(project_root, "apart", "따로 판정한다", use_when="커밋 전에", head="own_session: true\n")
+    add_skill(project_root, "write-tests", "테스트를 쓴다", use_when="새 테스트가 필요할 때")
+
+    # The runtime's skill bundle leaves the own-session skill out and carries the other one.
+    bundled = {}
+
+    def runner(argv, env, cwd, stdin):
+        plugin = Path(argv[argv.index("--plugin-dir") + 1])
+        bundled["names"] = sorted(path.name for path in (plugin / "skills").iterdir())
+        return 0, json.dumps({"result": "ok", "is_error": False, "total_cost_usd": 0, "usage": {}})
+
+    ctx = make_ctx()
+    ClaudeCliRuntime(runner=runner).start_session(SessionSpec("S", ctx.workdir, MAIN_AGENT, ctx)).send("m")
+    assert "apart" not in bundled["names"] and "write-tests" in bundled["names"]
+
+    # The first message names the own-session skill with its description and the mark; the bundled one is not
+    # listed (the runtime gives it).
+    runtime = fake_runtime([lambda tools, message: "done"], supports_native_skills=True)
+    run(make_ctx(), runtime)
+    message = runtime.messages[0]
+    assert "스킬은 런타임의 스킬 기능으로 주어져 있다" in message
+    assert "- apart: 따로 판정한다. 쓸 때: 커밋 전에 (별도 세션 전용)" in message
+    assert "write-tests" not in message and "sample-skill" not in message
+
+    # With the repository's own skills, the two own-session skills are named.
+    real = REPO_ROOT / "policy/policy.yaml"
+    policy_path = tmp_path / "real-policy.yaml"
+    data = yaml.safe_load(real.read_text())
+    data["agent"] = working
+    policy_path.write_text(yaml.safe_dump(data, allow_unicode=True))
+    runtime = fake_runtime([lambda tools, message: "done"], supports_native_skills=True)
+    run(make_ctx(project_root=REPO_ROOT, policy_path=policy_path), runtime)
+    named = [line for line in runtime.messages[0].splitlines() if "(별도 세션 전용" in line]
+    assert sorted(line.split(":", 1)[0] for line in named) == ["- evaluate-tests", "- judge-tests"]
+    assert not any(line.startswith("- write-event-tests:") for line in runtime.messages[0].splitlines())
+
+
 def test_req078_fallback_without_skill_support(make_ctx, project_root, fake_runtime):
     from harness.entry import run
 

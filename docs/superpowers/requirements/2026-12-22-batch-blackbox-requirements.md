@@ -764,7 +764,7 @@
 | REQ-074 | 호스트 명령 시간 초과 | tests/harness/test_command.py::test_req074_host_timeout_kills_children, tests/harness/test_command.py::test_req074_child_left_running_after_the_command_returned_is_ended | integration | 🟢 green |
 | REQ-075 | 새 선언 전달 | tests/harness/test_entry.py::test_req075_event_declarations_delivered | integration | 🟢 green |
 | REQ-076 | 평가 정책 | tests/harness/test_policy.py::test_req076_evaluation_policy | integration | 🟢 green |
-| REQ-077 | 기본값은 main의 것(delegate) | tests/harness/test_exposure.py::test_req077_default_follows_main | integration | 🟡 red |
+| REQ-077 | 기본값은 main의 것(delegate) | tests/harness/test_exposure.py::test_req077_default_follows_main, tests/harness/test_exposure.py::test_req077_own_session_skills_are_named_under_native_skill | integration | 🟢 green |
 | REQ-078 | 스킬 기능 없는 런타임 | tests/harness/test_exposure.py::test_req078_fallback_without_skill_support | integration | 🟢 green |
 | REQ-079 | B1 API 호출 배치 | tests/judgement/test_event_contexts.py::test_req079_api_triggered_batch | E2E | 🔴 planned |
 | REQ-080 | B2 compose 메시지 수신 | tests/judgement/test_event_contexts.py::test_req080_message_on_compose | E2E | 🔴 planned |
@@ -793,7 +793,7 @@
 | REQ-136 | 판단만 하는 메인의 호스트 확인 | tests/harness/test_commit.py::test_req136_judging_main_verifies_on_the_host_only_when_switched_on | integration | 🔴 planned |
 | REQ-137 | 평가는 다른 세션에서 | tests/harness/test_roles.py::test_req137_evaluation_runs_in_a_session_of_its_own | integration | 🔴 planned |
 
-Coverage: 43/56 green (77%) — target 100% (대상: Must 55 + 미연기 Should 1) — 측정만: 1 (REQ-085). REQ-130은 main과 합치며 고친 본문에 맞춰 다시 통과시켜야 해 🟡로 내렸다(REQ-078은 합친 뒤 다시 통과했다. REQ-077은 별도 세션 전용 스킬의 기준을 더해 🟡다). REQ-079~REQ-086은 합친 뒤의 기본값에서 다시 잰다
+Coverage: 44/56 green (79%) — target 100% (대상: Must 55 + 미연기 Should 1) — 측정만: 1 (REQ-085). REQ-130은 main과 합치며 고친 본문에 맞춰 다시 통과시켜야 해 🟡로 내렸다(REQ-077, REQ-078은 합친 뒤 다시 통과했다. REQ-077은 별도 세션 전용 스킬의 기준을 더한 뒤에도 통과했다). REQ-079~REQ-086은 합친 뒤의 기본값에서 다시 잰다
 
 ## 설계 문서와의 대응
 
