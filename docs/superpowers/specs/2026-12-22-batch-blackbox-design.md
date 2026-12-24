@@ -110,25 +110,27 @@
 agent/
   context/test-definition.md        두 번째 정의를 더한다 (2.1)
   main.md                           역할과 실행 환경의 서술을 넓히고, 평가에 관한 제약을 더한다
-  modules/write-event-tests/        새 모듈: 이벤트 기반 동작 테스트를 쓴다
-  modules/evaluate-tests/           새 모듈: 평가 도구로 테스트를 평가하고 미충족을 처리한다
-  modules/analyze-target/           받는 이벤트와 띄우는 방법까지 밝히도록 넓힌다
+skills/write-event-tests/SKILL.md   새 스킬: 이벤트 기반 동작 테스트를 쓴다
+skills/evaluate-tests/SKILL.md      새 스킬: 평가 도구로 테스트를 평가하고 미충족을 처리한다 (자기 세션에서만 돈다)
+skills/analyze-target/SKILL.md      받는 이벤트와 띄우는 방법까지 밝히도록 넓힌다
 evaluator/                          평가 도구 (코드)
   rules/                            형식 규칙 (데이터)
 harness/tools/{specs,executor}.py   최종 확인을 돌릴 곳을 에이전트가 고른다. 확인용 명령과 돌린 곳을 자르지 않고 기록한다
 harness/{entry,context}.py         런타임의 스킬 기능에 따라 실제로 쓸 방식을 정하고 기록한다 (4.4)
-harness/policy.py                   새 정책 항목을 읽고 에이전트에게 전한다. 모듈을 주는 방식의 기본값을 바꾼다
+harness/policy.py                   새 정책 항목을 읽고 에이전트에게 전한다
 harness/sandbox.py                  호스트 명령에서 평가 도구를 찾게 하고, 시간 초과 때 자식 프로세스까지 끝낸다
 harness/runtime/                    런타임이 스킬 기능을 갖는지 밝힌다 (4.4)
 pyproject.toml                      evaluator 패키지와 명령, Semgrep 의존성을 더한다
-agent/modules/check-tests/          쓸 때의 설명을 REST Assured 테스트로 좁힌다
-agent/modules/run-tests/            호스트 실행과 한 번 돌고 끝나는 프로세스를 담도록 넓힌다
+skills/check-tests/SKILL.md         쓸 때의 설명을 REST Assured 테스트로 좁힌다
+skills/run-tests/SKILL.md           호스트 실행과 한 번 돌고 끝나는 프로세스를 담도록 넓힌다
 README.md, 기존 설계, 기존 요구사항명세   바뀐 정책과 기본값에 맞춘다. 이미지 빌드 명령이 바뀌면 그것도 고친다
 tests/judgement/                   시험 대상 표(파일)와 그것을 읽는 실행기
 tests/harness/                      기본값이 바뀌어 깨지는 테스트를 고친다 (4.4)
-policy/policy.yaml                  evaluation 항목을 더하고, agent.module_exposure의 기본값을 바꾼다
+policy/policy.yaml                  evaluation 항목을 더한다
 sandbox/Dockerfile                  평가 도구를 이미지에 넣는다. JaCoCo의 명령줄 도구, WireMock, Mountebank(Node 포함)를 판을 고정해 넣는다 (4.2)
 ```
+
+2026-12-24에 main과 합치면서 선언은 `agent/modules/<이름>/module.md`에서 Agent Skills 형식의 `skills/<이름>/SKILL.md`로 옮겼고, "모듈"은 "스킬", `agent.module_exposure`는 `agent.skill_exposure`가 됐다(이전 이름도 읽는다). 아래에서 그 전의 이름이 남은 곳은 그때의 기록이다.
 
 ### 4.1 선언 문서
 
@@ -290,7 +292,7 @@ evaluation:
   repeats: 2            # full일 때 실행 명령을 돌리는 횟수
 
 agent:
-  module_exposure: native_skill   # 기본값을 delegate에서 바꾼다
+  skill_exposure: delegate   # 2026-12-22에는 native_skill로 바꿨고, 2026-12-24에 main의 기본값으로 돌아왔다
 ```
 
 - `evaluation`은 사용자가 2026-12-22에 "설정값으로 고르게 하고 기본값은 작성자가 정하라"고 한 것이다. 기본값은 작성자의 판단이다.
@@ -298,7 +300,7 @@ agent:
   - `repeats`의 기본은 2다. 커밋 전 최종 확인이 한 번 더 돌므로 커밋 한 번에 환경이 3번 뜬다. 사람의 채점은 평가 도구의 기본값인 3회로 한다.
   - 정책 요약은 REST API만 다루는 실행에도 전달된다. 그래서 요약의 그 줄에 "이벤트 기반 동작 테스트에만 해당한다"를 함께 적는다.
   - 이 값은 에이전트에게 전하는 맥락이다. harness는 값을 읽어 검증하고(모르는 값은 거부) 정책 요약에 넣어 전달한다. 평가를 실제로 그 범위로 돌렸는지를 코드가 강제하지 않는다(2.3). 평가 도구는 이 정책 파일을 읽지 않는다. 범위와 횟수는 명령의 인자로 받는다.
-- `agent.module_exposure`의 기본값을 `native_skill`(런타임의 스킬 기능, 실험 기록의 S1)로 바꾼다. 사용자가 2026-12-22에 정했다. 앞선 세션의 결정 대기 4번이 이것으로 닫힌다. 네 방식은 그대로 남고 정책으로 고를 수 있다. 기존 설계 4.5와 기존 요구사항명세의 해당 줄을 맞춰 고치고, 기본값을 요구사항으로 올린다.
+- (2026-12-24에 바뀜: main이 "메인은 판단만 한다"를 기본으로 하면서 그 역할에서는 `delegate`만 받게 됐고, 사용자가 main의 기본값을 따르기로 했다. `native_skill`은 메인이 스스로 일하는 역할(`judge_and_work`)에서 고를 수 있다. 요구사항명세의 REQ-077.) `agent.module_exposure`의 기본값을 `native_skill`(런타임의 스킬 기능, 실험 기록의 S1)로 바꾼다. 사용자가 2026-12-22에 정했다. 앞선 세션의 결정 대기 4번이 이것으로 닫힌다. 네 방식은 그대로 남고 정책으로 고를 수 있다. 기존 설계 4.5와 기존 요구사항명세의 해당 줄을 맞춰 고치고, 기본값을 요구사항으로 올린다.
   - **스킬 기능이 없는 런타임 (작성자의 판단).** 지금 런타임 스킬을 구현한 것은 Claude 런타임뿐이다. 가짜 런타임과 앞으로 더할 런타임은 스킬도 모듈 목록도 받지 못하게 된다. 그래서 런타임이 스킬 기능을 갖는지 스스로 밝히게 하고, 갖지 않으면 harness가 `delegate` 방식으로 주고 그 사실을 기록에 남긴다. 실행을 거부하는 방법도 있으나, 기본값만으로 실행이 안 되는 런타임이 생기므로 택하지 않았다.
   - **깨지는 것.** 기본 정책 파일을 그대로 쓰는 기존 harness 테스트 가운데 `delegate`의 행위를 전제한 것이 있다(기본값이 `delegate`임을 확인하는 테스트, Claude 런타임의 명령 인자를 확인하는 테스트 등). `delegate`의 행위를 보는 테스트는 `delegate`를 명시하게 고치고, 기본값을 보는 테스트는 새 기본값으로 고친다. 기존 요구사항 REQ-001과 REQ-003은 첫 메시지에 모듈의 이름과 요약이 있다고 적는데, 런타임 스킬 방식에서는 그것이 스킬 기능으로 간다. 두 요구사항의 문장을 방식에 따라 나눠 고친다.
 - 규칙의 수준은 정책 파일이 아니라 평가 도구의 규칙 설정 파일에 둔다(4.2). 사람의 채점과 에이전트의 평가가 같은 규칙 파일을 읽어야 같은 판정이 나오기 때문이다.
@@ -377,7 +379,7 @@ agent:
 | H11 | `request_commit`이 호스트에서 확인을 돌린다. 정책이 끔이면 거부하고 커밋하지 않는다(최종 확인이 꺼져 있어도). 인자를 주지 않으면 컨테이너에서 돈다. 호스트에서 확인해도 git은 컨테이너 안에서 돈다. 호스트 명령이 임의의 작업 폴더에서 `bbtg-eval`을 찾는다. 시간 상한을 넘은 호스트 명령의 자식 프로세스가 남지 않는다 |
 | H12 | 새 선언(두 번째 정의, 두 모듈, 메인 선언의 제약)이 에이전트에게 전달되고, 샌드박스 이미지 안에서 평가 도구가 돈다 |
 | H13 | `evaluation.before_commit`과 `evaluation.repeats`의 값이 에이전트에게 전달된다. 항목이 없으면 기본값(`full`, 2)이다. 모르는 값과 1보다 작은 횟수는 거부한다 |
-| H14 | `agent.module_exposure`를 적지 않으면 `native_skill`이다. 나머지 세 값은 지금처럼 고를 수 있다. 스킬 기능이 없는 런타임에서는 `delegate` 방식으로 전달되고 그 사실이 기록된다 |
+| H14 | `agent.skill_exposure`(이전 이름 `agent.module_exposure`)를 적지 않으면 `delegate`다(2026-12-24, main의 기본값). 메인이 스스로 일하는 역할에서는 나머지 세 값을 지금처럼 고를 수 있다. 스킬 기능이 없는 런타임에서는 `delegate` 방식으로 전달되고 그 사실이 기록된다 |
 | H15 | 정책 요약의 평가 항목에 "이벤트 기반 동작 테스트에만 해당한다"가 있다. 조립된 메인 선언에 확인용 명령의 곳별 규칙이 있다 |
 | E10 | 형식만 평가하는 방식은 실행 명령을 돌리지 않는다. 반복 횟수를 주면 그 횟수만큼 돈다 |
 | E11 | 실행된 테스트 케이스의 커버리지 결과가 없거나 비어 있으면 미충족이다. 이유를 붙인 예외는 받아들인다. `record`에서는 수치만 보고하고, `threshold`에서는 기준값에 못 미치면 미충족이다 |
@@ -440,7 +442,7 @@ E6, E9, E11, E13, H11, H12, H17, H19는 Docker가 필요하다. E6은 이 테스
 |---|---|---|
 | 에이전트가 커밋 전에 돌리는 평가의 범위 | 설정값으로 고른다. 기본값은 작성자가 정한다 | 4.4 (`evaluation`, 기본 `full`과 2회) |
 | 이벤트 태그 규칙의 수준 | 설정값으로 고른다. 기본값은 작성자가 정한다 | 4.2 (규칙 설정 파일, 기본 차단) |
-| `agent.module_exposure`의 기본값 | S1(`native_skill`) | 4.4 |
+| `agent.skill_exposure`의 기본값 | S1(`native_skill`)에서 2026-12-24에 main의 `delegate`로 | 4.4 |
 | 이 문서의 리뷰 | agy(Gemini Neon)와 kiro(GPT Terra) 두 벤더로 한다 | 리뷰 기록 |
 | "사전 데이터를 넣는다"의 뜻 | 테스트 환경 구축 전체다(대역과 stub, Redis 같은 중간 장치 포함) | 2.1, 4.1 |
 | 설정값에 따라 동작하는 대상 | 기다리지 않고 설정을 넣어 지금 기동하게 한다 | 2.1, 4.1 |

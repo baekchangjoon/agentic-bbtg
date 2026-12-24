@@ -350,14 +350,14 @@
 ### REQ-075 — 새 선언이 에이전트에게 전달된다
 - 유형: Functional
 - 우선순위: Must
-- 설명: 두 번째 정의, 새 모듈 둘, 메인 선언의 평가 제약과 확인용 명령의 곳별 규칙이 전달된다.
+- 설명: 두 번째 정의, 새 스킬 둘(`skills/write-event-tests/SKILL.md`, `skills/evaluate-tests/SKILL.md`), 메인 선언의 평가 제약과 확인용 명령의 곳별 규칙이 전달된다.
 - 수용기준:
   - Given 기본 정책, When 진입점을 실행하면, Then 에이전트가 받은 맥락에 이벤트 기반 동작 테스트의 정의가 있다.
-  - Given `agent.module_exposure: delegate`, When 진입점을 실행하면, Then 모듈 목록에 이벤트 기반 동작 테스트를 쓰는 모듈과 평가 도구로 평가하는 모듈이 있다.
+  - Given `agent.skill_exposure: delegate`, When 진입점을 실행하면, Then 스킬 목록에 이벤트 기반 동작 테스트를 쓰는 스킬과 평가 도구로 평가하는 스킬이 있다.
   - Given 기본 정책, When 조립된 메인 선언을 읽으면, Then 이벤트 기반 동작 테스트를 커밋 전에 평가한다는 제약과, 확인용 명령을 컨테이너에서 돌릴 때와 호스트에서 돌릴 때의 규칙이 따로 있다.
-  - Given 저장소의 모듈 선언들, When 읽으면, Then 어느 모듈도 다른 모듈의 이름을 적지 않는다.
+  - Given 저장소의 스킬 선언들, When 읽으면, Then 어느 스킬도 다른 스킬의 이름을 적지 않는다.
   - Given 조립된 메인 선언, When 읽으면, Then 확인용 명령은 테스트를 돌리는 명령이고 평가 도구를 부르는 명령을 쓰지 않는다는 말이 있다.
-  - Given 기존 모듈의 선언, When 읽으면, Then 정적 검사 모듈의 쓸 때 설명이 REST Assured를 쓰는 테스트로 좁혀져 있고, 테스트를 돌리는 모듈에 호스트 실행과 한 번 돌고 끝나는 프로세스가 있으며, 대상을 분석하는 모듈에 받는 이벤트와 띄우는 방법이 있다.
+  - Given 기존 스킬의 선언, When 읽으면, Then 정적 검사 스킬의 쓸 때 설명이 REST Assured를 쓰는 테스트로 좁혀져 있고, 테스트를 돌리는 스킬에 호스트 실행과 한 번 돌고 끝나는 프로세스가 있으며, 대상을 분석하는 스킬에 받는 이벤트와 띄우는 방법이 있다.
 - 검증 레벨: integration (가짜 런타임)
 
 ### REQ-076 — 커밋 전 평가의 범위와 반복 횟수를 정책으로 고른다
@@ -538,11 +538,11 @@
 ### REQ-092 — 지정한 도구가 선언으로 전달된다
 - 유형: Functional
 - 우선순위: Must
-- 설명: 사용자가 정한 도구다. HTTP로 부르는 외부 서비스의 대역은 WireMock, HTTP가 아닌 TCP 상대의 대역은 Mountebank, 병렬 실행에서 케이스별 커버리지는 pjacoco 3.0. Mountebank는 원작자가 손을 떼고 조직으로 넘어갔으므로 받는 곳을 적는다(Docker 이미지 `bbyars/mountebank`, npm의 `@mbtest/mountebank`. npm의 옛 이름 `mountebank`는 2023년에 멈췄다). 이벤트 기반 동작 테스트를 쓰는 모듈에 적는다. 쓰는 법은 적지 않는다.
+- 설명: 사용자가 정한 도구다. HTTP로 부르는 외부 서비스의 대역은 WireMock, HTTP가 아닌 TCP 상대의 대역은 Mountebank, 병렬 실행에서 케이스별 커버리지는 pjacoco 3.0. Mountebank는 원작자가 손을 떼고 조직으로 넘어갔으므로 받는 곳을 적는다(Docker 이미지 `bbyars/mountebank`, npm의 `@mbtest/mountebank`. npm의 옛 이름 `mountebank`는 2023년에 멈췄다). 이벤트 기반 동작 테스트를 쓰는 스킬에 적는다. 쓰는 법은 적지 않는다.
 - 수용기준:
-  - Given 저장소의 모듈 선언, When 이벤트 기반 동작 테스트를 쓰는 모듈의 본문을 읽으면, Then WireMock, Mountebank와 그것을 받는 곳(`bbyars/mountebank`, `@mbtest/mountebank`), pjacoco 3.0과 그것을 찾을 곳(`dev.testseam.pjacoco`)이 있다.
+  - Given 저장소의 스킬 선언, When 이벤트 기반 동작 테스트를 쓰는 스킬의 본문을 읽으면, Then WireMock, Mountebank와 그것을 받는 곳(`bbyars/mountebank`, `@mbtest/mountebank`), pjacoco 3.0과 그것을 찾을 곳(`dev.testseam.pjacoco`)이 있다.
   - Given 같은 본문, When 읽으면, Then 테스트 환경을 갖추는 것(저장소와 중간 장치, 대역과 stub), 설정값에 따라 동작하는 대상은 기다리지 않고 설정을 넣어 곧 동작하게 한다는 것, 커버리지를 테스트 케이스마다 잰다는 것과 결과 파일의 이름, 결과를 둘 곳(`BBTG_EVAL_COVERAGE_DIR`)이 있다.
-  - Given `agent.module_exposure: preload`인 정책, When 진입점을 실행하면, Then 에이전트가 받은 첫 메시지에 그 본문이 있다.
+  - Given `agent.skill_exposure: preload`인 정책, When 진입점을 실행하면, Then 에이전트가 받은 첫 메시지에 그 본문이 있다.
 - 검증 레벨: integration
 
 ### REQ-093 — 샌드박스 이미지에 지정한 도구가 들어 있고 뜬다
@@ -724,10 +724,10 @@
 
 | 번호 | 바뀌는 것 |
 |---|---|
-| REQ-001 | 수용기준: Given 요청 본문, 트리거 인자, `agent.module_exposure: delegate`인 정책, When 진입점을 실행하면, Then 첫 입력에 요청 본문이 글자 그대로 있고 트리거 정보, 작업 폴더 경로, 정책 요약, 모듈 목록이 있다. 런타임 스킬 방식에서는 모듈 목록 대신 스킬이 런타임의 기능으로 주어졌다는 줄이 있다(REQ-078의 둘째 수용기준이 본다) |
-| REQ-003 | 수용기준: Given `agent.module_exposure: delegate`인 정책과 새 모듈 폴더 하나, When 진입점을 실행하면, Then 코드 수정 없이 첫 입력의 모듈 목록에 그 모듈이 있다. 런타임 스킬 방식에서는 새 모듈이 스킬 묶음에 나타난다(`tests/harness/test_exposure.py`의 기존 테스트가 본다) |
+| REQ-001 | 수용기준: Given 요청 본문, 트리거 인자, `agent.skill_exposure: delegate`인 정책, When 진입점을 실행하면, Then 첫 입력에 요청 본문이 글자 그대로 있고 트리거 정보, 작업 폴더 경로, 정책 요약, 스킬 목록이 있다. 런타임 스킬 방식에서는 스킬 목록 대신 스킬이 런타임의 기능으로 주어졌다는 줄이 있다(REQ-078의 둘째 수용기준이 본다). main과 합친 뒤에는 main의 REQ-001 문장이 이것을 대신한다 |
+| REQ-003 | 수용기준: Given `agent.skill_exposure: delegate`인 정책과 새 스킬 폴더 하나(`skills/<이름>/SKILL.md`), When 진입점을 실행하면, Then 코드 수정 없이 첫 입력의 스킬 목록에 그 스킬이 있다. 런타임 스킬 방식에서는 새 스킬이 스킬 묶음에 나타난다(`tests/harness/test_exposure.py`의 기존 테스트가 본다). main과 합친 뒤에는 main의 REQ-003 문장이 이것을 대신한다 |
 | REQ-013, REQ-014, REQ-015 | 인자 `where`가 더해진다. 주지 않으면 행위가 같다 |
-| "알려진 공백"의 `agent.module_exposure` 줄 | 기본값이 REQ-077로 요구사항이 됐다고 고친다 |
+| "알려진 공백"의 `agent.skill_exposure` 줄(이전 이름 `agent.module_exposure`) | 기본값이 REQ-077로 요구사항이 됐다고 고친다(main의 기본값 `delegate`) |
 | 기본값이 `delegate`임을 전제한 기존 테스트 | 기본 정책을 그대로 쓰면서 스킬이 주어지지 않는 것을 보는 테스트는 `delegate`를 명시하게 고친다. 리뷰어가 든 것은 `tests/harness/test_claude_adapter.py::test_claude_command_isolated_from_global_config`와 `tests/harness/test_exposure.py::test_other_modes_keep_the_runtime_closed`다. 계획의 그 작업에서 전체 스위트를 돌려 나머지를 찾는다 |
 
 ## 추적 매트릭스
@@ -763,8 +763,8 @@
 | REQ-074 | 호스트 명령 시간 초과 | tests/harness/test_command.py::test_req074_host_timeout_kills_children, tests/harness/test_command.py::test_req074_child_left_running_after_the_command_returned_is_ended | integration | 🟢 green |
 | REQ-075 | 새 선언 전달 | tests/harness/test_entry.py::test_req075_event_declarations_delivered | integration | 🟢 green |
 | REQ-076 | 평가 정책 | tests/harness/test_policy.py::test_req076_evaluation_policy | integration | 🟢 green |
-| REQ-077 | 기본값은 main의 것(delegate) | tests/harness/test_exposure.py::test_req077_default_follows_main | integration | 🟡 red |
-| REQ-078 | 스킬 기능 없는 런타임 | tests/harness/test_exposure.py::test_req078_fallback_without_skill_support | integration | 🟡 red |
+| REQ-077 | 기본값은 main의 것(delegate) | tests/harness/test_exposure.py::test_req077_default_follows_main | integration | 🟢 green |
+| REQ-078 | 스킬 기능 없는 런타임 | tests/harness/test_exposure.py::test_req078_fallback_without_skill_support | integration | 🟢 green |
 | REQ-079 | B1 API 호출 배치 | tests/judgement/test_event_contexts.py::test_req079_api_triggered_batch | E2E | 🔴 planned |
 | REQ-080 | B2 compose 메시지 수신 | tests/judgement/test_event_contexts.py::test_req080_message_on_compose | E2E | 🔴 planned |
 | REQ-081 | B3 프로세스 실행 | tests/judgement/test_event_contexts.py::test_req081_process_run | E2E | 🔴 planned |
@@ -792,7 +792,7 @@
 | REQ-136 | 판단만 하는 메인의 호스트 확인 | tests/harness/test_commit.py::test_req136_judging_main_verifies_on_the_host_only_when_switched_on | integration | 🔴 planned |
 | REQ-137 | 평가는 다른 세션에서 | tests/harness/test_roles.py::test_req137_evaluation_runs_in_a_session_of_its_own | integration | 🔴 planned |
 
-Coverage: 42/56 green (75%) — target 100% (대상: Must 55 + 미연기 Should 1) — 측정만: 1 (REQ-085). REQ-077, REQ-078, REQ-130은 main과 합치며 고친 본문에 맞춰 다시 통과시켜야 해 🟡로 내렸다. REQ-079~REQ-086은 합친 뒤의 기본값에서 다시 잰다
+Coverage: 44/56 green (79%) — target 100% (대상: Must 55 + 미연기 Should 1) — 측정만: 1 (REQ-085). REQ-130은 main과 합치며 고친 본문에 맞춰 다시 통과시켜야 해 🟡로 내렸다(REQ-077, REQ-078은 합친 뒤 다시 통과했다). REQ-079~REQ-086은 합친 뒤의 기본값에서 다시 잰다
 
 ## 설계 문서와의 대응
 
