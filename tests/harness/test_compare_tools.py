@@ -373,3 +373,13 @@ def test_the_places_of_a_file_are_named_site_01_onwards(tmp_path):
     sites.write_text(json.dumps({"target": "tainted-spring-community", "sites": [place, {**place, "name": "m"}]}), encoding="utf-8")
     named = compare_tests.changes(compare_tests.parse(["a=" + str(tmp_path), "--target", "tainted-spring-community", "--sites", str(sites)]))
     assert [name for name, _ in named] == ["site-01", "site-02"] and named[1][1]["name"] == "m"
+
+
+def test_a_commit_that_fails_once_with_nothing_changed_is_left_out():
+    rows = [_row("one", "01", "coverage", 0, False, coverage=COVERAGE), _row("one", "01", "plain-1", 0, False),
+            _row("one", "01", "plain-2", 1, True), _row("one", "01", "site-01", 1, True),
+            _row("one", "02", "coverage", 0, False, coverage=COVERAGE), _row("one", "02", "plain-1", 0, False),
+            _row("one", "02", "plain-2", 0, False), _row("one", "02", "site-01", 1, True)]
+    told = compare_tests.report(rows)["one"]
+    assert told["runs"] == ["02"] and told["left_out_runs"] == ["01"]
+    assert told["defect_jobs"] == 1 and told["caught"] == 1   # the runs with nothing changed are no places

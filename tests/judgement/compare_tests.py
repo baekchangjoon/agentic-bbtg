@@ -381,9 +381,12 @@ def report(rows: list[dict]) -> dict:
     for arm in sorted({row["arm"] for row in last.values()}):
         mine = [row for row in usable if row["arm"] == arm]
         baseline = {row["run"]: row for row in mine if row["job"] == "coverage"}
-        sound = sorted(run for run, row in baseline.items() if row["exit"] == 0)
+        again = [row for row in mine if row["job"].startswith("plain-")]   # the commit run again with nothing changed
+        flaky = {row["run"] for row in again if row["exit"] != 0}
+        sound = sorted(run for run, row in baseline.items() if row["exit"] == 0 and run not in flaky)
         covered = [baseline[run]["coverage"] for run in sound if baseline[run].get("coverage")]
-        defects = [row for row in mine if row["job"] != "coverage" and row["run"] in sound]
+        defects = [row for row in mine if row["job"] != "coverage" and not row["job"].startswith("plain-")
+                   and row["run"] in sound]
         broke = [row for row in defects if not row["caught"] and row["exit"] != 0]   # ended non-zero with no failing test
         out[arm] = {
             "runs": sound,
@@ -397,7 +400,7 @@ def report(rows: list[dict]) -> dict:
             "broke": sorted((row["run"], row["defect"]) for row in broke),
             # changes that could not be put in or whose job did not end: in no count above
             "errors": sorted((row["run"], row["job"]) for row in last.values()
-                             if row["arm"] == arm and row["job"] != "coverage" and row not in usable),
+                             if row["arm"] == arm and row["job"].startswith(("site-", "defect-")) and row not in usable),
             "coverage_missing": [run for run in sound if not baseline[run].get("coverage")],
         }
     return out
@@ -488,8 +491,11 @@ def main() -> None:
                  if (arm, number, "coverage") not in done]
         with ThreadPoolExecutor(max_workers=workers) as pool:
             list(pool.map(run_and_keep, first))
+        # with places made by rule, the commit is run twice more with nothing changed: a verify command that
+        # fails now and then would make places look caught
+        unchanged = [(name, None) for name in ("plain-1", "plain-2")] if args.sites else []
         rest = [(arm, number, folder, name, change, False, target, keep)
-                for name, change in put for arm, number, folder in runs
+                for name, change in unchanged + put for arm, number, folder in runs
                 if (arm, number, name) not in done]
         with ThreadPoolExecutor(max_workers=workers) as pool:
             list(pool.map(run_and_keep, rest))

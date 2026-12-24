@@ -16,7 +16,7 @@
 ## 전체에 걸친 제약
 
 - 유료 실행의 합계는 100달러를 넘지 않는다(사용자가 2026-12-25에 정함). 실행당 상한은 5달러와 60분이다.
-- 합계는 장부 하나로 센다(Task 7의 `budget.py`). 유료 실행은 모두 이 장부를 거치고, `BBTG_BUDGET`이 없으면 시작하지 않는다. 실행을 시작하기 전에 10달러를 잡아 두고(실행당 상한의 두 배: 메인 세션과 맡은 세션이 각자 상한까지 쓸 수 있다), 끝나면 기록된 비용으로 바꾼다. 기록이 없거나 상한에 걸려 끝난 실행은 5달러와 기록된 비용 가운데 큰 값으로 센다. 잡아 둔 뒤의 합계가 100달러를 넘으면 시작하지 않는다.
+- 합계는 장부 하나로 센다(Task 7의 `budget.py`, `tests/judgement/work/ledger.jsonl`). 유료 실행은 모두 이 장부를 거치고, `BBTG_BUDGET`이 없으면 시작하지 않는다. 실행을 시작하기 전에 10달러를 잡아 두고(실행당 상한의 두 배: 메인 세션과 맡은 세션이 각자 상한까지 쓸 수 있다), 끝나면 기록된 비용으로 바꾼다. 기록이 없거나 상한에 걸려 끝난 실행은 5달러와 기록된 비용 가운데 큰 값으로 센다. 끝을 적지 못한 실행은 잡아 둔 10달러로 남는다. 잡아 둔 뒤의 합계가 100달러를 넘으면 시작하지 않는다.
 - 같은 계정의 유료 실행은 하나씩 한다. 잠금 파일 하나로 겹치는 시작을 막는다. 다른 세션(batch)의 유료 실행과도 겹치지 않게 시작 전에 알린다.
 - 첫 유료 실행부터 마지막 측정까지 `harness/`, `agent/`, `skills/`, `policy/`, `sandbox/`를 고치지 않고 이미지를 다시 빌드하지 않는다. 두 구성은 각자 따로 꺼낸 체크아웃에서 돈다(기준 `8c6c974`, 새 구성은 Task 8의 커밋). 실행마다 이미지의 식별자를 남기고 사전 기록의 값과 대조한다.
 - Docker로 띄운 것은 이번 것의 표시로만 찾아 지운다(`bbtg-precheck=<식별자>`, `bbtg-compare=<측정 식별자>`, 실행 식별자가 붙은 `bbtg-run`). 이름이나 무늬로 프로세스를 끝내지 않는다.
@@ -263,6 +263,7 @@ def with_manifest(check) -> Callable    # repeat 에 넘길 꼴. committed_manif
 - Create: `tests/judgement/compare_arms.py` (두 구성을 대상마다 한 번씩 돌린다)
 - Create: `tests/judgement/compare_report.py` (짝, 검정, 빠진 것의 검사, 표)
 - Create: `tests/judgement/budget.py`
+- Test: `tests/harness/test_budget.py`
 - Modify: `tests/judgement/runner.py` (`repeat`가 실행마다 남은 금액을 본다)
 - Test: `tests/harness/test_compare_arms.py`
 
@@ -275,16 +276,17 @@ def with_manifest(check) -> Callable    # repeat 에 넘길 꼴. committed_manif
 **Interfaces (만드는 것):**
 
 ```python
-# budget.py
-RESERVE = 10.0                           # 시작 전에 잡아 두는 금액: 실행당 상한의 두 배
-def spent(work: Path, per_run_cap: float = 5.0) -> float
-    # work 아래의 run.json 과 observation.json 을 실행 폴더마다 한 번씩 센다. 비용이 없거나 stop_reason 이 limit: 로
-    # 시작하면 max(기록된 비용, per_run_cap). started.json 만 있는 폴더(끝나지 않았거나 죽은 실행)는 RESERVE
-def start(work: Path, folder: Path, budget: float | None) -> None
-    # budget 이 None 이면 BudgetError. spent + RESERVE > budget 이면 BudgetError. 아니면 folder/started.json 을 쓴다
-    # work/.paid.lock 을 배타적으로 만들지 못하면(다른 유료 실행이 돌고 있다) BudgetError
-def finish(work: Path) -> None            # 잠금을 푼다
+# budget.py — 장부는 work/ledger.jsonl 하나다. 실행 폴더를 지우고 다시 돌려도 앞의 비용이 남는다
+RESERVE, PER_RUN_CAP = 10.0, 5.0         # 시작 전에 잡아 두는 금액(실행당 상한의 두 배), 실행당 상한
 class BudgetError(RuntimeError): ...
+def from_env() -> float | None            # BBTG_BUDGET
+def counted(cost_usd, stop_reason, cap=PER_RUN_CAP) -> float
+    # 비용이 없거나 stop_reason 이 limit: 이나 cut 으로 시작하면 max(기록된 비용, cap)
+def spent(work: Path) -> float            # 시작한 실행마다: 끝났으면 counted 값, 끝나지 않았으면 잡아 둔 금액
+def start(work: Path, label: str, budget: float | None) -> str
+    # budget 이 None 이면, 다른 유료 실행이 잠금(work/.paid.lock)을 쥐고 있으면, spent + RESERVE > budget 이면 BudgetError
+def finish(work: Path, entry: str, cost_usd, stop_reason) -> float   # 끝을 적고 잠금을 푼다
+def release(work: Path) -> None           # 끝을 적지 않고 잠금만 푼다. 그 실행은 잡아 둔 금액으로 남는다
 
 # compare_arms.py
 ARMS = ("base", "goal")
@@ -313,7 +315,9 @@ def completeness(prereg: dict, measured: dict, runs: dict) -> list[str]   # 빠�
   - `test_req118_completeness_names_what_is_missing`: 사전 기록의 30곳과 다른 곳을 쓴 구성, 결과도 이유도 없는 대상, 비용이 빠진 실행이 각각 목록에 나온다. 다 있으면 빈 목록이다.
   - `test_req118_places_that_failed_in_either_configuration_leave_both_counts`: 한 구성에서만 오류가 난 곳이 두 구성의 분모에서 함께 빠지고, 쓸 수 있는 곳이 19개면 그 대상이 이유와 함께 빠진다.
   - `test_the_budget_stops_the_next_run`: 합계 91달러와 상한 100에서 `start`가 `BudgetError`. `budget`이 `None`이면 `BudgetError`. 잠금이 잡혀 있으면 `BudgetError`.
-  - `test_a_run_without_a_cost_counts_as_its_cap`: 비용 0에 `stop_reason`이 `limit:max_wall_minutes`인 실행은 5달러로, `started.json`만 있는 폴더는 10달러로, 비용 1.4인 끝난 실행은 1.4로 센다. 같은 폴더에 `run.json`과 `observation.json`이 함께 있어도 한 번만 센다.
+  - `test_a_run_without_a_cost_counts_as_its_cap`: 비용 0에 `stop_reason`이 `limit:max_wall_minutes`인 실행은 5달러로, 끝을 적지 못한 실행은 10달러로, 비용 1.4인 끝난 실행은 1.4로 센다.
+  - `test_paid_runs_go_one_at_a_time`: 살아 있는 다른 프로세스가 잠금을 쥐고 있으면 거절하고, 사라진 프로세스의 잠금은 넘겨받는다.
+  - `test_no_judgement_run_starts_without_a_budget`, `test_a_run_refused_for_the_budget_touches_nothing`, `test_a_run_that_is_there_is_not_made_again`.
   - `test_repeat_stops_for_the_budget_without_judging`: 금액이 모자라 멈춘 `repeat`는 합격률을 단언하지 않고 `BudgetError`로 끝나며, 그때까지의 행은 결과 파일에 남는다.
   - `test_the_run_is_found_by_the_folder_it_left`: `new_run_id`가 새 폴더 하나면 그 이름, 없거나 둘이면 `None`.
   - `test_a_run_that_does_not_end_is_cut_and_its_containers_removed`: 가짜 실행기가 시간 초과를 내면 `run.json`의 `stop_reason`이 `cut`이고, 정리가 그 실행 식별자의 표시로만 불린다.

@@ -7,12 +7,16 @@
 # (patches/baseline-external-urls.patch). 원본은 주소가 코드에 박혀 있어 서비스 밖의
 # 테스트가 외부 호출을 대역으로 돌릴 수 없기 때문이다. 사용자가 2026-12-20에 정했다.
 #
-# 사용법: build_baseline.sh <dest> [repo-name] [commit]
+# 저장소의 폴더 하나가 대상 하나인 저장소(backend-samples)는 넷째 인자로 그 폴더를 준다. 그 폴더가
+# 사본의 뿌리가 된다. 저장소 루트의 .gitignore 는 사본에 .gitignore 가 없을 때만 옮긴다.
+#
+# 사용법: build_baseline.sh <dest> [repo-name] [commit] [folder]
 set -euo pipefail
 
-dest="${1:?usage: build_baseline.sh <dest> [repo-name] [commit]}"
+dest="${1:?usage: build_baseline.sh <dest> [repo-name] [commit] [folder]}"
 repo="${2:-tainted-spring-auth-user}"
 commit="${3:-c269e2a}"
+folder="${4:-}"
 
 if [ -e "$dest" ]; then
   echo "destination already exists: $dest" >&2
@@ -21,7 +25,17 @@ fi
 
 git clone -q "https://github.com/baekchangjoon/${repo}.git" "$dest"
 git -C "$dest" checkout -q "$commit"
-rm -rf "$dest/graphrag-blackbox" "$dest/.git"
+if [ -n "$folder" ]; then
+  case "$folder" in */*|.*) echo "not a folder of the repository: $folder" >&2; exit 1 ;; esac
+  [ -d "$dest/$folder" ] || { echo "no such folder in ${repo}@${commit}: $folder" >&2; rm -rf "$dest"; exit 1; }
+  whole="$dest.whole"
+  mv "$dest" "$whole"
+  mv "$whole/$folder" "$dest"
+  [ -e "$dest/.gitignore" ] || [ ! -f "$whole/.gitignore" ] || cp "$whole/.gitignore" "$dest/.gitignore"
+  rm -rf "$whole"
+fi
+find "$dest" -type d -name graphrag-blackbox -prune -exec rm -rf {} +
+rm -rf "$dest/.git"
 
 here="$(cd "$(dirname "$0")" && pwd)"
 if [ "$repo" = "tainted-spring-auth-user" ]; then
@@ -33,5 +47,5 @@ git -C "$dest" init -q
 rm -rf "$dest/.codegraph"
 echo ".codegraph/" >> "$dest/.git/info/exclude"
 git -C "$dest" add -A
-git -C "$dest" -c user.name=bbtg -c user.email=bbtg@localhost commit -q -m "baseline: ${repo}@${commit} without graphrag-blackbox"
+git -C "$dest" -c user.name=bbtg -c user.email=bbtg@localhost commit -q -m "baseline: ${repo}@${commit}${folder:+ $folder} without graphrag-blackbox"
 echo "baseline ready: $dest ($(git -C "$dest" rev-parse --short HEAD))"

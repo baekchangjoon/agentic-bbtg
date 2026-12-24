@@ -216,22 +216,25 @@ uv run pytest tests/harness -q
 
 Docker 없이 돌릴 수 있는 것만 돌리려면 `-m "not docker"`를 더한다.
 
-**판단 층 테스트.** 실제 런타임으로 시험 대상 서비스의 사본에서 돌린다. 맥락이 다른 요청에 에이전트가 서로 다른 일을 하는지를 본다. 실행마다 비용이 들기 때문에 `BBTG_JUDGEMENT=1`을 줘야 실행된다.
+**판단 층 테스트.** 실제 런타임으로 시험 대상 서비스의 사본에서 돌린다. 맥락이 다른 요청에 에이전트가 서로 다른 일을 하는지를 본다. 실행마다 비용이 들기 때문에 `BBTG_JUDGEMENT=1`과 쓸 수 있는 합계 `BBTG_BUDGET`을 줘야 실행된다.
 
 ```bash
-BBTG_JUDGEMENT=1 BBTG_MODEL=claude-sonnet-5-5 BBTG_REPEAT=1 BBTG_MAX_COST=20 \
+BBTG_JUDGEMENT=1 BBTG_BUDGET=30 BBTG_MODEL=claude-sonnet-5-5 BBTG_REPEAT=1 BBTG_MAX_COST=20 \
   uv run pytest tests/judgement/test_contexts.py::test_req022_j1_new_change_generates -q -s
 ```
 
 | 환경 변수 | 뜻 | 기본값 |
 |---|---|---|
 | `BBTG_JUDGEMENT` | `1`이면 판단 층 테스트를 실행한다 | 실행 안 함 |
+| `BBTG_BUDGET` | 이 작업 폴더에서 돌리는 유료 실행의 합계 상한(달러). 없으면 실행을 시작하지 않는다 | 없음 |
 | `BBTG_MODEL` | 런타임에 넘길 모델 이름 | 런타임의 기본값 |
 | `BBTG_REPEAT` | 맥락마다 반복하는 횟수 | 5 |
 | `BBTG_MAX_COST` | 실행 한 번의 비용 상한(달러) | 5 |
 | `BBTG_MAX_MINUTES` | 실행 한 번의 시간 상한(분) | 60 |
 
 각 실행의 작업 폴더와 관측 결과는 `tests/judgement/work/`에 남는다.
+
+유료 실행은 모두 장부 하나(`tests/judgement/work/ledger.jsonl`)에 적힌다. 실행을 시작하기 전에 10달러를 잡아 두고 끝나면 기록된 비용으로 바꾼다. 비용이 기록되지 않았거나 상한에 걸려 끝난 실행은 5달러와 기록된 비용 가운데 큰 값으로 센다. 잡아 둔 뒤의 합계가 `BBTG_BUDGET`을 넘으면 다음 실행을 시작하지 않는다. 유료 실행은 한 번에 하나만 돈다.
 
 ### 두 묶음의 실행을 비교하기
 
@@ -246,9 +249,45 @@ uv run python -m tests.judgement.compare_tests before=<이전 묶음의 폴더> 
 uv run python -m tests.judgement.compare_tests --report
 ```
 
-- `compare_tests`는 `tainted-spring-auth-user`에서 돌린 묶음에만 쓴다. 넣는 결함이 그 서비스의 코드에 맞춰져 있다.
+- 대상을 주지 않으면 `tainted-spring-auth-user`에서 돌린 묶음으로 보고, 그 서비스의 코드에 맞춰 손으로 쓴 결함 17개를 넣는다.
 - 묶음 하나(5회)에 약 30분이 걸린다. 결과는 `tests/judgement/work/compare/results.jsonl`에 묶음의 이름으로 쌓이고, 이미 있는 항목은 다시 돌리지 않는다. 그래서 이름 하나는 묶음 하나에만 쓴다.
-- 컨테이너에는 `bbtg-compare` label이 붙는다. 끝날 때 남은 것을 지우고 남은 수를 출력한다.
+- 컨테이너에는 `bbtg-compare=<이번 측정의 식별자>` label이 붙는다. 끝날 때 이번 측정의 것만 지우고 남은 수를 출력한다.
+
+### 다른 대상을 재기
+
+대상마다 다른 것은 설명 파일 하나(`tests/judgement/targets/<대상>.json`)에 적는다. 소스의 위치, 바꿔 볼 곳을 뽑지 않을 파일, 빌드가 클래스 파일을 두는 곳, 커버리지에 넣을 패키지, 의존성을 받아 두는 컨테이너 안의 폴더, 그리고 사전 확인이 쓰는 빌드 명령과 띄우는 방법이다.
+
+```bash
+# 대상을 잴 수 있는지 모델 없이 확인한다: 빌드되고 뜨는가, 엔드포인트가 있는가, 바꿔 볼 곳이 40개 이상인가, 커버리지 도구가 붙는가
+uv run python -m tests.judgement.precheck_targets [대상 ...]
+
+# 대상의 서비스에 넣을 30곳을 고정한다. 섞은 순서의 앞에서부터, 넣어도 빌드가 통과하는 것만 채운다
+uv run python -m tests.judgement.pick_sites [대상 ...]
+
+# 그 30곳을 하나씩 넣어, 각 묶음이 커밋한 테스트가 잡는지 본다
+uv run python -m tests.judgement.compare_tests base=<묶음의 폴더> goal=<묶음의 폴더> \
+  --target <대상> --sites tests/judgement/fixtures/sites/<대상>.json
+uv run python -m tests.judgement.compare_tests --report --target <대상>
+```
+
+- 바꿔 볼 곳은 규칙 여덟 개로 서비스의 소스에서만 만든다(조건 뒤집기, `&&`와 `||` 바꾸기, `==`와 `!=` 바꾸기, 참과 거짓 바꾸기, 호출 빼기, null 돌려주기, 글자 바꾸기, 숫자 바꾸기). 테스트는 읽지 않는다. 시작 클래스와 설정 클래스는 뺀다.
+- "잡았다"는 확인용 명령이 0이 아닌 값으로 끝나고 실패한 테스트가 있는 것이다(Maven과 Gradle의 출력을 모두 읽는다). 빌드나 서비스가 깨져 끝난 것은 따로 센다.
+- `--sites`를 주면 아무것도 바꾸지 않은 커밋도 두 번 더 돌린다. 한 번이라도 실패하면 그 실행은 세지 않는다.
+- 커버리지는 `java -jar`로 띄운 서비스에만 잰다. 다른 방법으로 띄운 실행의 커버리지는 "없음"으로 남는다.
+- `--target`을 준 결과는 `tests/judgement/work/compare/<대상>/` 아래에 따로 쌓인다.
+
+### 두 구성을 대상 여러 개에서 비교하기
+
+같은 저장소의 두 커밋(선언과 harness를 함께)을 대상마다 한 번씩 돌려 견준다. 대상과 순서, 대상별 30곳은 실행 전에 `tests/judgement/fixtures/goal-comparison.json`에 고정한다.
+
+```bash
+BBTG_JUDGEMENT=1 BBTG_BUDGET=100 uv run python -m tests.judgement.compare_arms \
+  --base <기준 커밋을 꺼낸 폴더> --goal <고정한 기록이 든 커밋을 꺼낸 폴더>
+uv run python -m tests.judgement.compare_report
+```
+
+- 두 폴더는 커밋되지 않은 변경이 없어야 한다. 두 구성은 같은 명령줄로 돌고, 다른 것은 꺼낸 폴더뿐이다.
+- `compare_report`는 대상마다 두 구성의 잡은 비율과 차이를 내고, 차이가 0이 아닌 대상이 6개 이상이면 대상을 짝으로 한 부호 바꿈 정확 검정의 p를 낸다. 한 구성이 커밋하지 않았거나 확인용 명령이 아무것도 바꾸지 않은 채로 실패하는 대상은 이유와 함께 빠진다.
 
 ## 안전에 관해 알아 둘 것
 
