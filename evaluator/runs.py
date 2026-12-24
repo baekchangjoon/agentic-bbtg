@@ -70,8 +70,6 @@ class RunsResult:
     fault run) whether it failed."""
     known_defects_more: int = 0
     """How many more marked tests there were than are listed."""
-    notices: list[str] = field(default_factory=list)
-    """Marked classes that were not taken as marked, and why: reported with the problems, never a verdict."""
 
 
 @dataclass
@@ -130,7 +128,6 @@ def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, t
     unmarked = {name for run in repeated for name in run.collided}
     for run in repeated:
         _settle(run, targets.marks, unmarked)
-    result.notices = _mark_notices(unmarked, targets.marks)
     result.known_defects, result.known_defects_more = _known_defects(repeated, targets.marks)
     result.runs = [run.record for run in repeated]
     result.skipped_checks = sorted({check for run in repeated for check in run.skipped_checks})
@@ -139,6 +136,8 @@ def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, t
     result.executed_events = _executed_events(selection, repeated)
     result.coverage_target = _coverage_target(repeated)
     result.unmet += [problem for run in repeated for problem in run.unmet]
+    # A collision of a class name that carries a mark is unmet in itself (and so the fault run does not run).
+    result.unmet += _mark_collisions(unmarked, targets.marks)
     result.not_evaluated += [problem for run in repeated for problem in run.not_evaluated]
     if result.set_mismatch:
         result.unmet.append(f"반복 사이에 실행된 평가 대상 테스트의 집합이 다르다: {_names(result.set_mismatch)}")
@@ -321,14 +320,15 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
                 collided={name for name, reports in reports_by_class.items() if len(reports) > 1})
 
 
-def _mark_notices(collided: set[str], marks: Marks) -> list[str]:
-    """One line per marked class the evaluation did not take as marked: a twin among the evaluated files, or a class
-    name whose cases came from two report files in a repeat."""
-    notices = [f"표시한 클래스 {name}: 평가 대상 파일 둘 이상에 같은 이름의 클래스가 있어 표시로 보지 않았다"
-               for name in marks.marked_twins]
-    notices += [f"표시한 클래스 {name}의 테스트가 한 실행의 결과 보고서 파일 둘 이상에 있어 표시로 보지 않았다"
-                for name in sorted(collided) if marks.reason(f"{name}#") is not None]
-    return notices
+def _mark_collisions(collided: set[str], marks: Marks) -> list[str]:
+    """One unmet problem per marked class the evaluation did not take as marked: a twin among the evaluated files, or
+    a class name whose cases came from two report files in a repeat. Unmet whether its tests fail, pass or are
+    absent: a mark is not left hidden behind a collision."""
+    problems = [f"표시한 클래스 {name}: 평가 대상 파일 둘 이상에 같은 이름의 클래스가 있어 표시로 보지 않았다"
+                for name in marks.marked_twins]
+    problems += [f"표시한 클래스 {name}의 테스트가 한 실행의 결과 보고서 파일 둘 이상에 있어 표시로 보지 않았다"
+                 for name in sorted(collided) if marks.reason(f"{name}#") is not None]
+    return problems
 
 
 def _settle(run: _Run, marks: Marks, unmarked: set[str]) -> None:

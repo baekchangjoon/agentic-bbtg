@@ -385,6 +385,41 @@ def test_req131_marked_failures_are_reported_apart(tmp_path):
     assert events["event-api"]["executed"] == 1
 
 
+def test_req131_a_collision_of_a_marked_class_name_is_unmet_in_itself(tmp_path):
+    """Regression of review round 3: a collision of a class name that carries a mark ended met (exit 0)."""
+    # The marked class's tests pass and a second report file of the same class name is in the run: unmet, and the
+    # collision is among the problems (not a side note).
+    repo = repo_with(tmp_path, MARKED)
+    other_module = "other-module/target/surefire-reports/TEST-com.example.DefectIT.xml"
+    passing = {"reports": {ORDER_REPORT: cases((ORDER, "places", "passed")),
+                           DEFECT_REPORT: cases((DEFECT, "completes", "passed")),
+                           other_module: cases((DEFECT, "x", "passed"))}}
+    collided = full(repo, tmp_path, {"runs": [passing]}, "--repeats", "1")
+    assert collided.code == 1, collided.stdout
+    assert collided.data["verdict"] == "unmet"
+    assert (f"표시한 클래스 {DEFECT}의 테스트가 한 실행의 결과 보고서 파일 둘 이상에 있어 표시로 보지 않았다"
+            in collided.data["problems"])
+
+
+def test_req131_a_marked_twin_failing_only_in_the_fault_run_is_unmet(tmp_path):
+    """Regression of review round 3: a marked twin among the evaluated files whose tests pass in the repeats and fail
+    only in the fault run ended met, the twin's failures taken as the fault caught."""
+    twins = repo_with(tmp_path, ORDER_SOURCE.replace("OrderIT", "DefectIT").replace("places", "completes"),
+                      name="twins")
+    java(twins, "src/test/java/com/example/OrderIT.java", ORDER_SOURCE)
+    java(twins, "other/src/test/java/com/example/DefectIT.java", CLASS_MARKED)
+    in_repeats = run(defect={"completes": "passed", "totals": "passed"})
+    in_fault = {**run(defect={"completes": "failed", "totals": "failed"}), "exit_code": 1}
+    twin_fault = full(twins, tmp_path, {"runs": [in_repeats], "when_env": {"PAYMENT_DOWN": in_fault}},
+                      "--repeats", "1", "--fault", "PAYMENT_DOWN=true",
+                      files=(TEST_GLOB, "other/src/test/java/**/*.java"))
+    assert twin_fault.code == 1, twin_fault.stdout
+    assert twin_fault.data["verdict"] == "unmet"
+    assert twin_fault.data["fault"]["failed"] == []
+    assert (f"표시한 클래스 {DEFECT}: 평가 대상 파일 둘 이상에 같은 이름의 클래스가 있어 표시로 보지 않았다"
+            in twin_fault.data["problems"])
+
+
 def test_known_defect_break_experiments_1g_and_1h_end_unmet(tmp_path):
     """Regression of the re-review's experiments: neither a method mark nor a mark found through a superclass's
     simple name covers a failing test."""
