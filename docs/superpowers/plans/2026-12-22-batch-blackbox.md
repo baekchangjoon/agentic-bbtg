@@ -663,6 +663,18 @@ git commit -m "test: event contexts judged on a real runtime; results and measur
 - [ ] **Step 5: 확인한다.** `uv run pytest tests/evaluator -q`, `BBTG_SANDBOX_IMAGE=bbtg-sandbox:batch uv run pytest tests/harness -q`가 모두 통과한다. 평가 도구가 바뀌었으므로 이미지 `bbtg-sandbox:batch`를 다시 빌드한다. 매트릭스를 고친다.
 - [ ] **Step 6: B5를 다시 잰다(비용 듦, 승인됨).** `BBTG_EVENT_FRESH=1`로 3회. 표시한 테스트의 수와 이름, 이유를 `docs/checks/event-contexts.md`에 적는다(측정). B1~B4는 선언에 문장이 더해졌지만 다시 재지 않는다(대상에 결함이 없어 그 문장이 쓰이지 않는다. main과 합친 뒤 다시 잴지와 함께 정한다).
 
+### Task 16c: 원격 main과 합친다 (세 부분)
+
+**REQ-IDs:** REQ-077, REQ-078, REQ-130, REQ-135, REQ-136, REQ-137 (그리고 main의 REQ-003, REQ-103, REQ-107, REQ-108, REQ-109와 맞춘다)
+
+사용자 결정(2026-12-24)과 합치기 전 분석(`.superpowers/sdd/2026-12-22-batch-blackbox/merge-main-analysis.md`)이 기준이다. 요구사항명세의 "main과 합치면서 정한 것"을 따른다. 세 부분으로 나눠 부분마다 리뷰한다.
+
+- [ ] **16c-1 합치기와 이름 맞추기.** `origin/main`(8c6c974)을 합친다. 충돌 17개를 분석의 2.1대로 푼다. 이 브랜치의 파일을 main의 이름에 맞춘다(스킬, `skill_exposure`, `harness/skills.py`). 두 선언을 `skills/write-event-tests/SKILL.md`, `skills/evaluate-tests/SKILL.md`로 옮긴다. 기본값은 main의 것이다(REQ-077). main의 문맥 파일(판단만 하는 메인, 작업 세션)에 이벤트 기반 동작 테스트의 내용을 넣는다. 무료 테스트 전체가 통과한다.
+- [ ] **16c-2 결함의 규칙을 하나로.** main의 "따로 둔다"를 "표시하고 함께 돌린다"로 바꾼다(REQ-130). 허가의 조건을 지우고 결함은 항상 보고한다. manifest의 목록은 `known_defects`다. main의 REQ-108, REQ-109의 본문과 그 테스트, 판단 층의 결함 규칙을 맞춘다.
+- [ ] **16c-3 호스트 확인과 평가의 세션.** 판단만 하는 메인의 호스트 확인(REQ-136), 호스트의 깨끗한 사본(REQ-135), 커밋 기록에 확인이 돈 곳과 깨끗한 실행의 결과, `evaluate-tests`의 `own-session`(REQ-137), 이벤트 맥락의 실행기가 합친 뒤의 기본값으로 도는 것.
+- [ ] **확인.** 합친 Dockerfile로 이미지 `bbtg-sandbox:batch`를 다시 빌드한다. `tests/evaluator`와 `tests/harness` 전체가 통과하고 남은 컨테이너가 없다. 매트릭스를 고친다.
+- [ ] **다시 잰다(비용 듦, 승인됨).** B1~B5를 3회씩 새로, 결함 채점, 그다음 Task 17.
+
 ### Task 17: 기존 맥락의 회귀 (비용 듦)
 
 **REQ-IDs:** REQ-087
