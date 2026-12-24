@@ -21,7 +21,7 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
     check_skills(ctx.project_root)
     records = RecordStore(ctx.state_dir, ctx.run_id, policy.secret_values())
     started_at = now_iso()
-    final_text, error, usage = "", None, None
+    final_text, error, usage, cleanup_error = "", None, None, None
     # Written now so that a commit made during the run carries the request as a trace.
     records.write_run({"request": ctx.request, "trigger": ctx.trigger, "runtime": ctx.runtime_name,
                        "started_at": started_at, "ended_at": None, "stop_reason": "in_progress",
@@ -37,7 +37,11 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
     except Exception as failure:
         stop_reason, error = "error", f"{type(failure).__name__}: {failure}"
     finally:
-        Sandbox.remove_for_run(ctx.run_id)
+        # Two cleanups, each tried whatever the other does; a failure is written into the record, not raised.
+        try:
+            Sandbox.remove_for_run(ctx.run_id)
+        except Exception as failure:
+            cleanup_error = f"the run's containers could not be removed: {type(failure).__name__}: {failure}"
         # Copies on the host that a tool did not get to remove (its server killed): this process removes them.
         copies_left = remove_host_copies_for_run(ctx.run_id, host_copy_registry(ctx.state_dir))
     records.append_session_end(MAIN_AGENT, usage, stop_reason)
@@ -57,6 +61,7 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
         "final_text": final_text,
         "error": error,
         "host_copies_left_behind": copies_left,
+        "cleanup_error": cleanup_error,
     }
     records.write_run(record)
     # Publishing can be refused (for example when .bbtg was replaced by a link); say so.

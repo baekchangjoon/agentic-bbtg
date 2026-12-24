@@ -406,57 +406,93 @@ def _unlist_copy(entry: Path | None) -> None:
             pass
 
 
+ENTRY_LIMIT = 4096   # bytes of one entry of the list of copies that are read
+
+
+def _read_entry(entry: Path) -> str:
+    """The path one entry of the list holds. Opened without following a link and without waiting (a FIFO put
+    in its place does not hang the caller), read only when it is a regular file, at most ENTRY_LIMIT bytes."""
+    descriptor = os.open(entry, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise ValueError("not a regular file")
+        data = os.read(descriptor, ENTRY_LIMIT + 1)
+    finally:
+        os.close(descriptor)
+    if len(data) > ENTRY_LIMIT:
+        raise ValueError(f"longer than {ENTRY_LIMIT} bytes")
+    return data.decode("utf-8").strip()
+
+
+def _copy_key(path: str) -> str:
+    """One name for one copy, whichever way its folder was reached: the real path of the folder it is in, and
+    its own name (never followed)."""
+    return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path)) if os.path.isabs(path) \
+        else path
+
+
 def remove_host_copies_for_run(run_id: str, registry: Path) -> list[str]:
     """Removes every copy of this run that is still there; returns what it could not remove, and why.
 
     Called by the main harness process when the run ends. A copy is found in the run's registry (the tool
     server may have had another temporary folder) and, as a second source, by its name in this process's
-    temporary folder. Only a real folder (lstat) whose name is a copy name of this run is removed, with the
-    same removal as the tool's own; nothing is followed. A link or a file with such a name is left as it is
-    and told; so is a listed path that is not a copy name of this run. Never raises; each copy is tried once.
+    temporary folder; both are brought to one key, so each copy is tried once. Only a real folder (lstat)
+    whose name is a copy name of this run is removed, with the same removal as the tool's own; nothing is
+    followed. A link or a file with such a name is left as it is and told; so is a listed path that is not a
+    copy name of this run, and an entry of the list that cannot be read. Never raises.
     """
     told: list[str] = []
-    entries: dict[str, list[Path]] = {}
+    found: dict[str, list[Path]] = {}
     try:
-        if stat.S_ISDIR(os.lstat(registry).st_mode):
-            for entry in sorted(registry.iterdir()):
-                if entry.suffix == ".path" and stat.S_ISREG(os.lstat(entry).st_mode):
-                    entries.setdefault(entry.read_text(encoding="utf-8").strip(), []).append(entry)
+        names = sorted(os.listdir(registry)) if stat.S_ISDIR(os.lstat(registry).st_mode) else []
     except FileNotFoundError:
-        pass
+        names = []
     except OSError as error:
+        names = []
         told.append(f"{registry}: the list of copies could not be read: {type(error).__name__}: {error}")
+    for name in names:
+        if not name.endswith(".path"):
+            continue
+        entry = registry / name
+        try:
+            found.setdefault(_copy_key(_read_entry(entry)), []).append(entry)
+        except FileNotFoundError:
+            continue   # taken off the list meanwhile (the tool's own end removed its copy)
+        except Exception as error:
+            told.append(f"{entry}: this entry of the list of copies could not be read: {type(error).__name__}: {error}")
     try:
-        temporary = Path(tempfile.gettempdir())
+        temporary = tempfile.gettempdir()
         for name in sorted(os.listdir(temporary)):
             if _is_copy_of(name, run_id):
-                entries.setdefault(str(temporary / name), [])
+                found.setdefault(_copy_key(os.path.join(temporary, name)), [])
     except OSError:
         pass
-    for path, listed in entries.items():
-        place = Path(path)
-        if not place.is_absolute() or not _is_copy_of(place.name, run_id):
-            told.append(f"{path}: not a copy of this run: left as it is")
-            continue
+    for path, listed in found.items():
         try:
-            info = os.lstat(place)
-        except FileNotFoundError:
-            for entry in listed:
-                _unlist_copy(entry)
-            continue
-        except OSError as error:
+            told.extend(_remove_found_copy(path, listed, run_id))
+        except Exception as error:   # whatever it was: told, and the other copies are still tried
             told.append(f"{path}: {type(error).__name__}: {error}")
-            continue
-        if not stat.S_ISDIR(info.st_mode):
-            told.append(f"{path}: not a folder: left as it is")
-            continue
-        left = _remove_copy(place)
-        if os.path.lexists(place):
-            told.append(f"{path}: {left or 'it is still there'}")
-        else:
-            for entry in listed:
-                _unlist_copy(entry)
     return told
+
+
+def _remove_found_copy(path: str, listed: list[Path], run_id: str) -> list[str]:
+    place = Path(path)
+    if not place.is_absolute() or not _is_copy_of(place.name, run_id):
+        return [f"{path}: not a copy of this run: left as it is"]
+    try:
+        info = os.lstat(place)
+    except FileNotFoundError:
+        for entry in listed:
+            _unlist_copy(entry)
+        return []
+    if not stat.S_ISDIR(info.st_mode):
+        return [f"{path}: not a folder: left as it is"]
+    left = _remove_copy(place)
+    if os.path.lexists(place):
+        return [f"{path}: {left or 'it is still there'}"]
+    for entry in listed:
+        _unlist_copy(entry)
+    return []
 
 
 def _lay_out_copy(archive, folder: Path, files: int, keep_out: tuple[Path, ...]) -> str | None:

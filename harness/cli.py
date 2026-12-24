@@ -8,6 +8,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+from evaluator.procgroup import sigterm_raises
 from harness.context import RunContext
 
 DEFAULT_PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -84,7 +85,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     runtime = make_runtime(args.runtime, args.model)
     try:
-        record = run(ctx, runtime)
+        # SIGTERM becomes Terminated here, on the main thread of the process that owns the run: the run ends as
+        # interrupted, writes its record, and removes its containers and host copies (harness/entry.py).
+        with sigterm_raises():
+            record = run(ctx, runtime)
     except ValueError as problem:   # a policy the run refuses before any session starts
         print(f"bbtg: {problem}", file=sys.stderr)
         return 2

@@ -1664,3 +1664,136 @@ def test_req135_a_flag_child_that_fails_does_not_keep_the_rest_of_the_removal_fr
         done = sandbox.run_on_a_host_copy(archive, 1, "chflags nodump sub", 10, keep_out=(tmp_path / "workdir",))
     assert done.exit_code == 0 and done.left_behind == "", done
     assert list(host_temp.iterdir()) == []
+
+
+# --- fix round 3 of 16c-3: a sweep that never raises, tries every copy once, and runs whatever the containers do --
+
+def test_req135_the_sweep_tells_entries_it_cannot_read_and_still_removes_the_others(tmp_path, host_temp):
+    import os
+    import threading
+
+    from harness import sandbox
+
+    run_id = "run-abc12345"
+    registry = sandbox.host_copy_registry(tmp_path / "state")
+    _leave_a_copy(tmp_path, run_id, registry)
+    (registry / "a-undecodable.path").write_bytes(b"\xff\xfe")
+    (registry / "b-oversized.path").write_text("/" + "x" * 5000)
+    fifo = registry / "c-fifo.path"
+    os.mkfifo(fifo)
+    told = []
+    sweep = threading.Thread(target=lambda: told.extend(sandbox.remove_host_copies_for_run(run_id, registry)),
+                             daemon=True)
+    sweep.start()
+    sweep.join(20)
+    try:
+        assert not sweep.is_alive(), "the sweep hangs on the FIFO"
+        assert list(host_temp.iterdir()) == []                          # the good entry's copy is gone
+        for name in ("a-undecodable", "b-oversized", "c-fifo"):
+            assert any(name in line for line in told), (name, told)
+    finally:
+        try:   # lets a sweep that blocked on opening the FIFO go
+            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        except OSError:
+            pass
+
+
+def test_req135_an_entry_that_vanishes_during_the_sweep_does_not_hide_the_others(tmp_path, host_temp, monkeypatch):
+    from harness import sandbox
+
+    run_id = "run-abc12345"
+    registry = sandbox.host_copy_registry(tmp_path / "state")
+    vanishing = registry / "0-first.path"
+    registry.mkdir(parents=True)
+    vanishing.write_text(str(host_temp / f"bbtg-clean-copy-{run_id}-zzzzzzzz"))
+    _leave_a_copy(tmp_path, run_id, registry)   # listed under a later name
+    real_read = sandbox._read_entry
+
+    def read(entry):
+        if entry.name == vanishing.name:
+            entry.unlink()   # the tool's own end takes it off the list just now
+        return real_read(entry)
+
+    monkeypatch.setattr(sandbox, "_read_entry", read)
+    # the copy is not in this process's temporary folder under its name: only the list can find it
+    monkeypatch.setattr(sandbox, "_is_copy_of", lambda name, rid: name.startswith(f"bbtg-clean-copy-{rid}-"))
+    monkeypatch.setattr(sandbox.os, "listdir", _listdir_without_the_temporary_folder(host_temp))
+    assert sandbox.remove_host_copies_for_run(run_id, registry) == []
+    assert list(host_temp.iterdir()) == []
+
+
+def _listdir_without_the_temporary_folder(folder):
+    import os
+
+    real = os.listdir
+
+    def listdir(path="."):
+        return [] if os.path.realpath(path) == os.path.realpath(folder) else real(path)
+    return listdir
+
+
+def test_req135_a_copy_found_by_both_sources_through_a_linked_temporary_folder_is_tried_once(tmp_path, host_temp,
+                                                                                            monkeypatch):
+    import os
+    import tempfile
+
+    from harness import sandbox
+
+    run_id = "run-abc12345"
+    linked = tmp_path / "temp-through-a-link"
+    os.symlink(host_temp, linked)   # as /var is a link to /private/var on macOS
+    monkeypatch.setattr(tempfile, "tempdir", str(linked))
+    registry = sandbox.host_copy_registry(tmp_path / "state")
+    _leave_a_copy(tmp_path, run_id, registry)
+    tries = []
+
+    def holding(folder):
+        tries.append(folder)
+        return "a process still writes into it"
+
+    monkeypatch.setattr(sandbox, "_remove_copy", holding)
+    told = sandbox.remove_host_copies_for_run(run_id, registry)
+    monkeypatch.undo()
+    for left in host_temp.iterdir():
+        __import__("shutil").rmtree(left)
+    assert len(tries) == 1 and len(told) == 1, (tries, told)
+
+
+def test_req135_a_failure_to_remove_the_containers_does_not_keep_the_copies_or_the_record(make_ctx, fake_runtime,
+                                                                                         tmp_path, host_temp,
+                                                                                         monkeypatch):
+    from harness import entry as entry_module
+    from harness import sandbox
+
+    ctx = make_ctx()
+
+    def session(tools, message):
+        _leave_a_copy(tmp_path, ctx.run_id, sandbox.host_copy_registry(ctx.state_dir))
+        return "done"
+
+    def no_docker(run_id):
+        raise FileNotFoundError("docker")
+
+    monkeypatch.setattr(entry_module.Sandbox, "remove_for_run", staticmethod(no_docker))
+    record = entry_module.run(ctx, fake_runtime([session]))
+    assert list(host_temp.iterdir()) == []
+    assert record["stop_reason"] == "completed" and "FileNotFoundError" in record["cleanup_error"]
+    written = __import__("json").loads((ctx.state_dir / "runs" / f"{ctx.run_id}.json").read_text())
+    assert "FileNotFoundError" in written["cleanup_error"]
+
+
+def test_req135_an_unreadable_entry_does_not_cost_the_run_its_record(make_ctx, fake_runtime, tmp_path, host_temp):
+    from harness import sandbox
+    from harness.entry import run
+
+    ctx = make_ctx()
+
+    def session(tools, message):
+        registry = sandbox.host_copy_registry(ctx.state_dir)
+        _leave_a_copy(tmp_path, ctx.run_id, registry)
+        (registry / "broken.path").write_bytes(b"\xff\xfe")
+        return "done"
+
+    record = run(ctx, fake_runtime([session]))
+    assert list(host_temp.iterdir()) == []
+    assert any("broken.path" in line for line in record["host_copies_left_behind"])

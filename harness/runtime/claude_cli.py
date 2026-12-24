@@ -15,6 +15,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
+from evaluator import procgroup
 from harness.limits import total_usage, remaining_wall_seconds
 from harness.policy import load_policy
 from harness.records import RecordStore
@@ -32,9 +33,20 @@ LONG_TIMEOUT_MS = str(6 * 60 * 60 * 1000)
 
 
 def _run(argv: list[str], env: dict, cwd: Path, stdin: str, timeout: float | None = None) -> tuple[int, str]:
-    done = subprocess.run(argv, input=stdin, capture_output=True, text=True, env=env, cwd=str(cwd),
-                          timeout=timeout)
-    return done.returncode, done.stdout if done.stdout.strip() else done.stderr
+    """Runs the agent CLI in a process group of its own and waits for it.
+
+    When the wait ends with an exception (the time limit, Terminated from SIGTERM, KeyboardInterrupt), the
+    whole group is ended (SIGTERM, then SIGKILL after procgroup.GRACE_S): the CLI and what it started, its tool
+    servers among them, not the CLI alone. Then the exception goes on.
+    """
+    with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          env=env, cwd=str(cwd), start_new_session=True) as process:
+        try:
+            stdout, stderr = process.communicate(stdin, timeout=timeout)
+        except BaseException:
+            procgroup.end_group(process)
+            raise
+    return process.returncode, stdout if stdout.strip() else stderr
 
 
 class ClaudeCliRuntime:
