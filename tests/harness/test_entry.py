@@ -290,8 +290,12 @@ def test_req130_known_defect_rule_reaches_the_agent(make_ctx, fake_runtime, proj
     for text in ("`known_defects`에 따로 보고된다", "그것만으로는 미충족이 아니다",
                  "이유 없는 표시", "예외 주석으로 없앨 수 없다", "통과하면", "미충족이고, 표시를 떼야 한다고 보고된다",
                  "건너뛴 표시한 테스트도 미충족이다", "표시하지 않은 테스트가 하나도 실행되지 않은 실행도 미충족이다",
-                 "평가 대상으로 넘기지 않은 파일의 표시는 알아보지 않는다"):
+                 "평가 대상으로 넘기지 않은 파일의 표시는 알아보지 않는다",
+                 "반복 실행 가운데 어느 실행에서든 통과하면", "`@Nested` 클래스의 테스트에도", "오버로드",
+                 "이유는 500자까지이고 제어 문자나 줄을 나누는 문자를 담지 못한다"):
         assert text in evaluation, text
+    for text in ("이유는 500자까지", "오버로드"):   # what the agent cannot guess
+        assert text in writing, text
 
     # Given the main declaration: next to keeping the expectation when the target is wrong, an event-driven test is
     # marked and keeps running, and keeping a marked test is neither deleting nor skipping it.

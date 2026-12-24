@@ -768,7 +768,8 @@ def _read_lines(path: Path) -> list[dict]:
     if not path.exists():
         return []
     lines = []
-    for number, text in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    # Line feeds only: `str.splitlines` would also split at characters (U+2028, U+0085, ...) a line can hold.
+    for number, text in enumerate(path.read_text(encoding="utf-8").split("\n"), start=1):
         if not text.strip():
             continue
         try:
@@ -787,7 +788,7 @@ def _read_lines(path: Path) -> list[dict]:
 def _append_line(path: Path, line: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(line, ensure_ascii=False) + "\n")
+        handle.write(json.dumps(line, ensure_ascii=True) + "\n")   # every unusual character as an escape
 
 
 def _judged(result: EventRun, target: Target, judge: Judge) -> tuple[bool, list[str], dict | None, bool, list | None]:
@@ -1325,27 +1326,39 @@ def _evaluate_checkout(run: EventRun, target: Target, fault: bool, work: Path, h
                 "evaluation_met": met, "event_executed": executed}
     marked = _marked_tests(evaluation)
     if not fault:
-        criteria["no_unexpected_known_defects"] = target.known_defects == "allowed" or marked == []
+        criteria["no_unexpected_known_defects"] = target.known_defects == "allowed" or marked == ([], 0)
     reasons = [f"{name}: false" for name, value in criteria.items() if not value]
     if criteria.get("no_unexpected_known_defects") is False:
-        count = len(marked) if marked is not None else "an unreadable list of"
+        count = len(marked[0]) + marked[1] if marked is not None else "an unreadable list of"
         reasons = [f"{reason} ({count} marked test(s) in a context whose table says known_defects: none)"
                    if reason.startswith("no_unexpected_known_defects") else reason for reason in reasons]
     result = {"passed": all(criteria.values()), "reasons": [*reasons, *container_warnings], "criteria": criteria,
               "json_path": str(saved), "exit_code": code, "evaluation": evaluation,
               "warnings": container_warnings}
     if not fault:
-        result["known_defects"] = marked if marked is not None else []
+        result["known_defects"], result["known_defects_more"] = marked if marked is not None else ([], 0)
     return result
 
 
-def _marked_tests(evaluation: dict) -> list[dict] | None:
-    """The marked tests of an evaluation's document as names and reasons; a missing field is none, a field that is
-    not a list of entries is None (it cannot be read, so it is not taken for none)."""
+MAX_REASON_CHARS = 500
+
+
+def _marked_tests(evaluation: dict) -> tuple[list[dict], int] | None:
+    """The marked tests of an evaluation's document as plain names (`_plain_name`) and reasons, at most
+    MAX_SHOWN_NAMES of them, and how many more there were (the document's own `known_defects_more` included). A
+    missing field is none; a field that is not a list of entries is None (it cannot be read, so it is not taken
+    for none). A reason that is not a string of at most MAX_REASON_CHARS characters is dropped."""
     entries = evaluation.get("known_defects", [])
+    more = evaluation.get("known_defects_more", 0)
     if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
         return None
-    return [{"test": entry.get("test"), "reason": entry.get("reason")} for entry in entries]
+    if isinstance(more, bool) or not isinstance(more, int) or more < 0:
+        return None
+    named = [{"test": _plain_name(entry.get("test") if isinstance(entry.get("test"), str) else ""),
+              "reason": reason if isinstance(reason := entry.get("reason"), str) and len(reason) <= MAX_REASON_CHARS
+              else None}
+             for entry in entries[:MAX_SHOWN_NAMES]]
+    return named, max(0, len(entries) - MAX_SHOWN_NAMES) + more
 
 
 # --- faults as patches from the answers repository (REQ-084, REQ-086) -----------------------------------------

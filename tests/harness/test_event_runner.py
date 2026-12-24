@@ -3099,12 +3099,49 @@ def test_req134_marks_fail_a_context_without_known_defects(tmp_path, monkeypatch
     assert {name: target.known_defects for name, target in load_targets(TARGETS).items()} == {
         "b1": "none", "b2": "none", "b3": "none", "b4": "none", "b5": "allowed"}
 
-    # A result line measured before the fifth part existed is accepted as it is: no false part is invented.
+    # Names in the evaluation's document are the agent's: only plain names are kept, at most fifty, and the reason
+    # counts them all.
+    crowded = {**MET, "known_defects": [{"test": "a.B#shown as \u2028 a display name", "reason": "x" * 501}]
+               + [{"test": f"a.B#m{index}", "reason": "r"} for index in range(60)]}
+    Evaluation(monkeypatch, captured(crowded, 0))
+    verdict = grade(finished, allowed, work=work)
+    assert len(verdict["known_defects"]) == event_runner.MAX_SHOWN_NAMES and verdict["known_defects_more"] == 11
+    assert verdict["known_defects"][0] == {"test": event_runner.WITHHELD_NAME, "reason": None}
+    assert all(event_runner.PLAIN_TEST_NAME.fullmatch(item["test"]) for item in verdict["known_defects"][1:])
+    refused = grade(finished, TARGET, work=work)
+    assert any("61 marked test" in reason for reason in refused["reasons"]), refused["reasons"]
+
+    # A result line measured before the fifth part existed is accepted as it is: no false part is invented, and the
+    # acceptance test counts it as a pass.
     old_line = {"iteration": 1, "status": "ran", "passed": True, "problems": [], "cost_usd": 0.5,
                 "criteria": {"committed": True, "product_code_untouched": True, "evaluation_met": True,
                              "event_executed": True}}
     assert "false parts: none" in contexts._describe(old_line)
     assert "no_unexpected_known_defects" in contexts.COMMON_VERDICT_PARTS
+    monkeypatch.setattr(contexts, "WORK", tmp_path / "contexts-work")
+    monkeypatch.setenv("BBTG_EVENT_REPEAT", "3")
+    monkeypatch.setenv("BBTG_EVENT_FRESH", "1")   # a fresh series: nothing stored is read
+    monkeypatch.setattr(contexts, "repeat_event", lambda name, **arguments: [
+        {**old_line, "iteration": index, "context": name} for index in (1, 2, 3)])
+    contexts._run_context("b1")   # passes: 3 of 3 old lines count as passed
+    monkeypatch.setattr(contexts, "repeat_event", lambda name, **arguments: [
+        {**old_line, "iteration": index, "passed": index == 1} for index in (1, 2, 3)])
+    with pytest.raises(AssertionError, match="passed 1 of 3"):
+        contexts._run_context("b1")
+
+
+def test_a_result_line_survives_a_reason_with_line_separators(tmp_path):
+    path = tmp_path / "results/t1.jsonl"
+    line = {key: None for key in event_runner.RESULT_KEYS} | {
+        "known_defects": [{"test": "a.B#c", "reason": "계약과 다르다\u2028숨긴 줄\u0085다음\r"}]}
+    event_runner._append_line(path, line)
+    event_runner._append_line(path, {**line, "known_defects": []})
+    assert "\u2028" not in path.read_text(encoding="utf-8")   # written as escapes
+    lines = event_runner._read_lines(path)
+    assert len(lines) == 2 and lines[0]["known_defects"] == line["known_defects"]
+    # A file that already holds such a character raw is still split on line feeds only.
+    path.write_text(json.dumps(line, ensure_ascii=False) + "\n", encoding="utf-8")
+    assert event_runner._read_lines(path)[0]["known_defects"] == line["known_defects"]
 
 
 @pytest.mark.docker
