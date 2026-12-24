@@ -70,6 +70,8 @@ class RunsResult:
     fault run) whether it failed."""
     known_defects_more: int = 0
     """How many more marked tests there were than are listed."""
+    notices: list[str] = field(default_factory=list)
+    """Marked classes that were not taken as marked, and why: reported with the problems, never a verdict."""
 
 
 @dataclass
@@ -128,6 +130,7 @@ def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, t
     unmarked = {name for run in repeated for name in run.collided}
     for run in repeated:
         _settle(run, targets.marks, unmarked)
+    result.notices = _mark_notices(unmarked, targets.marks)
     result.known_defects, result.known_defects_more = _known_defects(repeated, targets.marks)
     result.runs = [run.record for run in repeated]
     result.skipped_checks = sorted({check for run in repeated for check in run.skipped_checks})
@@ -149,7 +152,7 @@ def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, t
             except UnsafeFolder as error:
                 result.not_evaluated.append(str(error))
                 return result
-            _settle(fault_run, targets.marks, unmarked | fault_run.collided)
+            _settle(fault_run, targets.marks, set())   # a marked class never counts for the fault decision
             result.runs.append(fault_run.record)
             result.known_defects, result.known_defects_more = _known_defects([*repeated, fault_run], targets.marks)
             result.skipped_checks = sorted({*result.skipped_checks, *fault_run.skipped_checks})
@@ -318,9 +321,20 @@ def _run(index: int, kind: str, root: Path, command: str, timeout_s: float, faul
                 collided={name for name, reports in reports_by_class.items() if len(reports) > 1})
 
 
+def _mark_notices(collided: set[str], marks: Marks) -> list[str]:
+    """One line per marked class the evaluation did not take as marked: a twin among the evaluated files, or a class
+    name whose cases came from two report files in a repeat."""
+    notices = [f"표시한 클래스 {name}: 평가 대상 파일 둘 이상에 같은 이름의 클래스가 있어 표시로 보지 않았다"
+               for name in marks.marked_twins]
+    notices += [f"표시한 클래스 {name}의 테스트가 한 실행의 결과 보고서 파일 둘 이상에 있어 표시로 보지 않았다"
+                for name in sorted(collided) if marks.reason(f"{name}#") is not None]
+    return notices
+
+
 def _settle(run: _Run, marks: Marks, unmarked: set[str]) -> None:
-    """Judges the run's failed tests and marked tests, a class name in `unmarked` counting as not marked; adds the
-    run's failed tests to its record and its validity problems to `run.unmet`. A run without cases is left as is."""
+    """Judges the run's failed tests and marked tests, a class name in `unmarked` counting as not marked (the fault
+    run is given none: there unmarking would count a marked class's failures); adds the run's failed tests to its
+    record and its validity problems to `run.unmet`. A run without cases is left as is."""
     pending = run.pending
     if pending is None:
         return

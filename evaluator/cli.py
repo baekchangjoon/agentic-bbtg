@@ -176,7 +176,7 @@ def evaluate(args: argparse.Namespace) -> int:
         selection=selection,
         config=config,
         findings=findings,
-        problems=[*setup_problems, *not_sure, *(runs.unmet if runs else [])],
+        problems=[*setup_problems, *not_sure, *(runs.unmet if runs else []), *(runs.notices if runs else [])],
         ignored=ignored,
         runs=runs,
         coverage=coverage_block,

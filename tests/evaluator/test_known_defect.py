@@ -166,6 +166,20 @@ OTHER_PACKAGE_MARKED_BASE = f"""
 """Break experiment 1h: `p.C extends Base` (p.Base not given) and a marked `q.Base` of the same simple name."""
 
 
+DOLLAR_TOP_LEVEL = """
+    package com.example;
+
+    import org.junit.jupiter.api.Nested;
+    import org.junit.jupiter.api.Test;
+
+    @Nested
+    class DefectIT$Inner {
+        @Test
+        void t() {}
+    }
+"""
+
+
 def cases(*entries: tuple[str, str, str]) -> list[list[str]]:
     return [list(entry) for entry in entries]
 
@@ -309,6 +323,8 @@ def test_req131_marked_failures_are_reported_apart(tmp_path):
                 files=(TEST_GLOB, "other/src/test/java/**/*.java"))
     assert twin.code == 1, twin.stdout
     assert twin.data["known_defects"] == [] and COMPLETES in twin.data["runs"][0]["failed"]
+    assert (f"표시한 클래스 {DEFECT}: 평가 대상 파일 둘 이상에 같은 이름의 클래스가 있어 표시로 보지 않았다"
+            in twin.data["problems"])
 
     # Two report files of one run hold cases of the marked class's name (another module's class of the same name,
     # not handed over): not marked. A collision in one repeat unmarks the class in every run.
@@ -320,6 +336,31 @@ def test_req131_marked_failures_are_reported_apart(tmp_path):
     assert collided.code == 1, collided.stdout
     assert [entry["failed"] for entry in collided.data["runs"]] == [[COMPLETES], [COMPLETES]]
     assert collided.data["known_defects"] == []
+    assert (f"표시한 클래스 {DEFECT}의 테스트가 한 실행의 결과 보고서 파일 둘 이상에 있어 표시로 보지 않았다"
+            in collided.data["problems"])
+
+    # The marked class's tests always fail and only the fault run writes a second report file of its name: the
+    # marked class still counts for nothing in the fault decision.
+    marked_fails = run(defect={"completes": "failed"})
+    fault_collision = {"exit_code": 1, "reports": {**collision["reports"]}}
+    fault_only = full(repo, tmp_path, {"runs": [marked_fails], "when_env": {"PAYMENT_DOWN": fault_collision}},
+                      "--repeats", "1", "--fault", "PAYMENT_DOWN=true")
+    assert fault_only.code == 1, fault_only.stdout
+    assert fault_only.data["fault"]["failed"] == []
+    assert any("결함을 켠 실행에서 실패한 평가 대상 테스트가 없다" in problem for problem in fault_only.data["problems"])
+
+    # A top-level class literally named `DefectIT$Inner` in another file, carrying `@Nested`: the class `DefectIT`'s
+    # mark does not reach it (it is not declared inside that class).
+    dollar = repo_with(tmp_path, CLASS_MARKED, name="dollar")
+    java(dollar, "src/test/java/com/example/DefectIT$Inner.java", DOLLAR_TOP_LEVEL)
+    dollar_name = f"{DEFECT}$Inner"
+    impostor = full(dollar, tmp_path, {"runs": [{"reports": {
+        ORDER_REPORT: cases((ORDER, "places", "passed")),
+        DEFECT_REPORT: cases((DEFECT, "completes", "failed"), (DEFECT, "totals", "failed")),
+        "target/surefire-reports/TEST-com.example.DefectIT$Inner.xml": cases((dollar_name, "t", "failed"))}}]},
+        "--repeats", "1")
+    assert impostor.code == 1, impostor.stdout
+    assert impostor.data["runs"][0]["failed"] == [f"{dollar_name}#t"]
 
     # A marked class in a file not handed to the tool: its failure is a failure outside the evaluated tests.
     outside = full(repo, tmp_path, {"runs": [run(defect={"completes": "failed"})]}, "--repeats", "1",

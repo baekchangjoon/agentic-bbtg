@@ -113,6 +113,9 @@ class Marks:
         """Binary names declared more than once among the evaluated files: no test of theirs is marked."""
         self._by_binary_name = {item.declaration.binary_name: item for item in found}
         self._reasons: dict[str, str | None] = {}
+        self.marked_twins = sorted({item.declaration.binary_name for item in found
+                                    if item.declaration.binary_name in self._twins and item.mark() is not None})
+        """Twin binary names one of whose declarations carries a mark: reported, as the mark is not taken."""
 
     def reason(self, test_name: str) -> str | None:
         """The reason of the reported class's own mark, else of the nearest class around it (`@Nested`) that carries
@@ -129,8 +132,17 @@ class Marks:
             reason = current.mark()
             if reason is not None:
                 return reason
-            if not current.declaration.nested or "$" not in name:
-                return None
-            name = name.rsplit("$", 1)[0]
-            current = self._by_binary_name.get(name)
+            current, name = self._enclosing(current, name)
         return None
+
+    def _enclosing(self, inner: _Type, name: str) -> tuple[_Type | None, str]:
+        """The class `inner` is declared in, when `inner` is a `@Nested` class: a type of the same file whose binary
+        name is `name` without `$<inner's simple name>`. A top-level class whose name holds a `$` has none."""
+        suffix = "$" + inner.declaration.name
+        if not inner.declaration.nested or not name.endswith(suffix):
+            return None, name
+        outer_name = name[:-len(suffix)]
+        outer = self._by_binary_name.get(outer_name)
+        if outer is None or outer.java is not inner.java:
+            return None, outer_name
+        return outer, outer_name
