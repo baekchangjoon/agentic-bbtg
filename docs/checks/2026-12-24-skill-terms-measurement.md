@@ -96,7 +96,7 @@
 
 ## 4. 커밋된 테스트의 비교
 
-모델 없이 쟀다. 각 실행의 커밋을 새 컨테이너에서 JaCoCo 0.8.12와 함께 한 번 돌려 커버리지를 재고, 서비스에 결함 17개를 하나씩 넣어 커밋된 확인용 명령이 실패하는지 봤다(묶음당 85회). 이전 묶음의 값은 2026-12-23에 같은 도구로 잰 것이다.
+모델 없이 쟀다. 각 실행의 커밋을 새 컨테이너에서 JaCoCo 0.8.12와 함께 한 번 돌려 커버리지를 재고, 서비스에 결함 17개를 하나씩 넣어 커밋된 확인용 명령이 실패하는지 봤다(묶음당 85회). 이전 묶음의 값은 2026-12-23에 같은 방법으로 잰 것이다(6절).
 
 ### 커버리지
 
@@ -130,4 +130,6 @@
 ## 6. 잰 방법
 
 - 유료 측정: `BBTG_JUDGEMENT=1 BBTG_MODEL=claude-sonnet-5-5 BBTG_REPEAT=5 uv run pytest tests/judgement/test_roles.py -m judgement -s -q`. 판정 규칙은 `tests/judgement/roles.py`의 `check_req105`다.
-- 실행 기록의 요약과 커밋된 테스트의 비교: 브랜치 `exp/agentskills`의 `tests/judgement/work_skills.py`와 `tests/judgement/compare_tests.py`. 이전 기록은 `delegate`의 인자가 `module`이고 이후 기록은 `skill`이므로 둘 다 읽게 했다.
+- 실행 기록의 요약: `uv run python -m tests.judgement.read_runs before=<이전 묶음의 폴더> after=<이후 묶음의 폴더>`. 이전 기록은 `delegate`의 인자가 `module`이고 이후 기록은 `skill`이므로 둘 다 읽는다.
+- 커밋된 테스트의 비교: `uv run python -m tests.judgement.compare_tests terms=<이후 묶음의 폴더>`로 돌리고 `--report`로 읽는다. 결과는 `tests/judgement/work/compare/results.jsonl`에 묶음의 이름으로 쌓인다. 이 문서의 이후 묶음은 `terms`라는 이름으로 쟀다. 이전 묶음(`base`)은 2026-12-23에 이 도구의 이전 판(묶음 둘이 코드에 고정돼 있던 판)으로 쟀다. 컨테이너에서 돌리는 부분과 결함 17개는 두 판이 같다.
+- 묶음의 폴더는 `repeat`가 남기는 `tests/judgement/work/req105-roles`다(그 안에 `01`~`05`). 실행 폴더는 git에 넣지 않는다.

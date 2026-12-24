@@ -231,6 +231,23 @@ BBTG_JUDGEMENT=1 BBTG_MODEL=claude-sonnet-5-5 BBTG_REPEAT=1 BBTG_MAX_COST=20 \
 
 각 실행의 작업 폴더와 관측 결과는 `tests/judgement/work/`에 남는다.
 
+### 두 묶음의 실행을 비교하기
+
+같은 맥락을 여러 번 돌린 묶음 둘(예: 선언을 고치기 전과 후)을 모델 없이 비교한다. 묶음은 `tests/judgement/work/<맥락 이름>` 폴더이고 그 안에 `01`, `02`처럼 실행별 폴더가 있다.
+
+```bash
+# 실행 기록을 읽어 묶음별 합격 수, 평균(비용, 시간, 세션, 토큰, 테스트 수), 불러온 스킬을 출력한다
+uv run python -m tests.judgement.read_runs before=<이전 묶음의 폴더> after=<이후 묶음의 폴더>
+
+# 각 실행이 커밋한 테스트를 새 컨테이너에서 돌려 커버리지를 재고, 서비스에 결함 17개를 하나씩 넣어 잡는지 본다
+uv run python -m tests.judgement.compare_tests before=<이전 묶음의 폴더> after=<이후 묶음의 폴더>
+uv run python -m tests.judgement.compare_tests --report
+```
+
+- `compare_tests`는 `tainted-spring-auth-user`에서 돌린 묶음에만 쓴다. 넣는 결함이 그 서비스의 코드에 맞춰져 있다.
+- 묶음 하나(5회)에 약 30분이 걸린다. 결과는 `tests/judgement/work/compare/results.jsonl`에 묶음의 이름으로 쌓이고, 이미 있는 항목은 다시 돌리지 않는다. 그래서 이름 하나는 묶음 하나에만 쓴다.
+- 컨테이너에는 `bbtg-compare` label이 붙는다. 끝날 때 남은 것을 지우고 남은 수를 출력한다.
+
 ## 안전에 관해 알아 둘 것
 
 - 에이전트의 명령은 실행마다 새로 뜨는 컨테이너 안에서 돈다. 기본 정책에서는 작업 폴더만 컨테이너에 붙고 Docker 소켓은 붙지 않는다. `execution.mounts`에 적은 폴더가 있으면 함께 붙는다. 실행이 끝나면 컨테이너는 지워진다.
