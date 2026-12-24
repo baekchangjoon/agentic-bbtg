@@ -22,8 +22,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -45,6 +47,12 @@ VERSION = "0.8.12"
 CENTRAL = "https://repo.maven.apache.org/maven2/org/jacoco"
 JARS = {"agent.jar": f"{CENTRAL}/org.jacoco.agent/{VERSION}/org.jacoco.agent-{VERSION}-runtime.jar",
         "cli.jar": f"{CENTRAL}/org.jacoco.cli/{VERSION}/org.jacoco.cli-{VERSION}-nodeps.jar"}
+# As the harness runs its own containers: no device files can be made in what is mounted from the host.
+RESTRICT = ("--cap-drop", "MKNOD")
+# The command's output stays in a file inside the container; only its tail reaches the host, so that
+# output without end cannot use up the host's memory. The exit code is the command's own.
+OUTPUT_FILE, OUTPUT_LIMIT = "/tmp/.bbtg-compare-output", 400_000
+_BOUNDED = 'bash -lc "$1" >"$2" 2>&1 </dev/null; code=$?; tail -c "$3" "$2" 2>/dev/null; rm -f "$2"; exit $code'
 COUNTS = re.compile(r"Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)")
 
 # (name, file under the service's package, text as it is, text it becomes). The first occurrence is changed.
@@ -93,7 +101,20 @@ DEFECTS = [
 
 
 def docker(*args: str, timeout: int | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout, errors="replace")
+
+
+def bounded(script: str) -> list[str]:
+    """What to run in a container so that only the tail of the script's output comes back."""
+    return ["bash", "-c", _BOUNDED, "_", script, OUTPUT_FILE, str(OUTPUT_LIMIT)]
+
+
+def _not_plain(folder: str, names: list[str]) -> list[str]:
+    """For copytree: the entries that are no file, folder or link (a pipe, a socket, a device)."""
+    def plain(name: str) -> bool:
+        mode = os.lstat(os.path.join(folder, name)).st_mode
+        return stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)
+    return [name for name in names if not plain(name)]
 
 
 def tools() -> Path:
@@ -110,7 +131,8 @@ def clone(source: Path, dest: Path) -> None:
     if source.exists():   # a copy-on-write clone where the file system has one
         if subprocess.run(["cp", "-Rc", str(source), str(dest)], capture_output=True).returncode != 0:
             shutil.rmtree(dest, ignore_errors=True)       # a partial copy
-            shutil.copytree(source, dest, symlinks=True)   # links stay links, as with cp -R
+            # links stay links, as with cp -R; a pipe a build left behind would be read without end
+            shutil.copytree(source, dest, symlinks=True, ignore=_not_plain)
     else:
         dest.mkdir(parents=True)
 
@@ -130,10 +152,11 @@ def verify_command(run_folder: Path) -> str:
 def export(run_folder: Path, dest: Path) -> str | None:
     shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True)
-    done = docker("run", "--rm", "--network", "none", "--label", f"{LABEL}=1", "-e", "GIT_NO_LAZY_FETCH=1",
-                  "-v", f"{(run_folder / 'repo').resolve()}:/src:ro", "-v", f"{dest}:/out", IMAGE, "bash", "-c", EXPORT,
+    done = docker("run", "--rm", "--network", "none", "--label", f"{LABEL}=1", *RESTRICT,
+                  "--security-opt", "no-new-privileges", "-e", "GIT_NO_LAZY_FETCH=1",
+                  "-v", f"{(run_folder / 'repo').resolve()}:/src:ro", "-v", f"{dest}:/out", IMAGE, *bounded(EXPORT),
                   timeout=300)
-    return None if done.returncode == 0 else done.stderr.strip()[-300:]
+    return None if done.returncode == 0 else (done.stdout + done.stderr).strip()[-300:]
 
 
 COUNTER = re.compile(r'<counter type="([A-Z]+)" missed="(\d+)" covered="(\d+)"/>')
@@ -210,9 +233,9 @@ def job(arm: str, number: str, run_folder: Path, name: str, change: tuple | None
     container = f"bbtg-compare-{key}-{name}-{int(time.time())}"
     started = time.time()
     try:
-        done = docker("run", "--rm", "--name", container, "--label", f"{LABEL}=1",
+        done = docker("run", "--rm", "--name", container, "--label", f"{LABEL}=1", *RESTRICT,
                       "-v", f"{tools()}:/jacoco:ro", "-v", f"{cache}:/root/.m2", "-v", f"{folder}:/work", "-w", "/work",
-                      IMAGE, "bash", "-lc", script, timeout=1500)
+                      IMAGE, *bounded(script), timeout=1500)
         code, text = done.returncode, done.stdout + done.stderr
     except subprocess.TimeoutExpired:
         docker("rm", "-f", container)

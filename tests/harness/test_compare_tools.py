@@ -1,5 +1,7 @@
 """The tools that read judgement runs back and compare what they committed. No model, no container."""
 import json
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -235,3 +237,27 @@ def test_every_defect_names_one_file_of_the_service_and_changes_it():
     assert len({name for name, _, _, _ in compare_tests.DEFECTS}) == 17
     for name, path, before, after in compare_tests.DEFECTS:
         assert path.endswith(".java") and ".." not in path and before != after, name
+
+
+def test_only_the_tail_of_a_command_s_output_comes_back_with_its_exit_code(tmp_path, monkeypatch):
+    monkeypatch.setattr(compare_tests, "OUTPUT_FILE", str(tmp_path / "out"))
+    monkeypatch.setattr(compare_tests, "OUTPUT_LIMIT", 10)
+    done = subprocess.run(compare_tests.bounded("printf '%s' 0123456789abcdefghij; echo err >&2; exit 3"),
+                          capture_output=True, text=True)
+    assert (done.returncode, done.stdout, done.stderr) == (3, "efghijerr\n", "")
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_copy_of_a_dependency_cache_leaves_out_what_is_no_file_folder_or_link(tmp_path):
+    source = tmp_path / "m2"
+    (source / "repository").mkdir(parents=True)
+    (source / "repository/a.jar").write_text("jar")
+    (source / "link").symlink_to("repository/a.jar")
+    os.mkfifo(source / "pipe")
+    assert compare_tests._not_plain(str(source), sorted(os.listdir(source))) == ["pipe"]
+
+
+def test_containers_are_started_without_the_right_to_make_device_files():
+    assert compare_tests.RESTRICT == ("--cap-drop", "MKNOD")
+    source = Path(compare_tests.__file__).read_text()
+    assert source.count("*RESTRICT") == source.count('docker("run"') == 2
