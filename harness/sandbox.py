@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import sysconfig
@@ -402,10 +403,12 @@ def _copy_member(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo | None:
 def _remove_copy(folder: Path) -> str | None:
     """Removes the copy whatever the command did to it. None when it is gone, else why it is not; never raises.
 
-    The command may have taken rights away from the copy's folders and files: they are given back first,
-    inside the copy only and never through a link. A link put in the folder's place is removed, not what it
-    points at. What is still there after a first try gets a second one, with the access control lists of
-    the copy taken off on macOS (chmod -RN does not follow links).
+    The command may have taken rights away from the copy's folders: they are given back first, to folders
+    only (removing a file needs rights on its folder, not on the file), inside the copy and never through a
+    link. A file is never changed: it can be a hard link the command made to a file outside the copy. Only
+    a file that could not be removed and has no other link gets its flags cleared (macOS: marked
+    unchangeable) before a second try; the second try also takes the folders' access control lists off on
+    macOS. A link put in the folder's place is removed, not what it points at.
     """
     try:
         for attempt in range(2):
@@ -414,9 +417,10 @@ def _remove_copy(folder: Path) -> str | None:
                 return None
             if not os.path.lexists(folder):
                 return None
-            if attempt == 1 and sys.platform == "darwin":
-                subprocess.run(["/bin/chmod", "-RN", str(folder)], capture_output=True, timeout=60)
-            _give_rights_back(folder)
+            stuck = _open_up_folders(folder, clear_acls=attempt == 1)
+            if attempt == 1:
+                for path in stuck:
+                    _clear_flags_of_a_lone_file(path)
             shutil.rmtree(folder, ignore_errors=True)
         if os.path.lexists(folder):
             return "it is still there: something in it keeps the harness from removing it"
@@ -425,22 +429,38 @@ def _remove_copy(folder: Path) -> str | None:
         return f"{type(error).__name__}: {error}"
 
 
-def _give_rights_back(folder: Path) -> None:
-    """Gives the owner back the rights to everything in the copy. Links are never followed or changed."""
-    def open_up(path: str, is_folder: bool) -> None:
+def _open_up_folders(folder: Path, clear_acls: bool) -> list[str]:
+    """Gives the owner back the rights to every folder of the copy; returns the files found in it.
+
+    A folder is opened up before it is read. Only real folders are changed (lstat): folders cannot be
+    hard links, and a link is never followed.
+    """
+    def open_up(path: str) -> None:
         try:
-            if os.path.islink(path):
+            if not stat.S_ISDIR(os.lstat(path).st_mode):
                 return
             if hasattr(os, "chflags"):
-                os.chflags(path, 0, follow_symlinks=False)   # macOS: a file marked unchangeable cannot be removed
-            os.chmod(path, 0o700 if is_folder else 0o600,
-                     **({"follow_symlinks": False} if os.chmod in os.supports_follow_symlinks else {}))
-        except OSError:
+                os.chflags(path, 0, follow_symlinks=False)
+            os.chmod(path, 0o700, **({"follow_symlinks": False} if os.chmod in os.supports_follow_symlinks else {}))
+            if clear_acls and sys.platform == "darwin":
+                subprocess.run(["/bin/chmod", "-N", path], capture_output=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
             pass
 
-    open_up(str(folder), True)
-    for root, folders, names in os.walk(folder):   # top down: a folder is opened up before it is read
+    files = []
+    open_up(str(folder))
+    for root, folders, names in os.walk(folder):
         for name in folders:
-            open_up(os.path.join(root, name), True)
-        for name in names:
-            open_up(os.path.join(root, name), False)
+            open_up(os.path.join(root, name))
+        files += [os.path.join(root, name) for name in names]
+    return files
+
+
+def _clear_flags_of_a_lone_file(path: str) -> None:
+    """Clears the flags of a file that has no other link, so that it can be removed (macOS)."""
+    try:
+        info = os.lstat(path)
+        if hasattr(os, "chflags") and stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_flags:
+            os.chflags(path, 0, follow_symlinks=False)
+    except OSError:
+        pass

@@ -602,7 +602,8 @@ def test_req135_host_verification_runs_again_on_a_clean_copy(role, make_ctx, pro
     # the copy holds the staged files, not the ignored one, as a history of exactly one commit
     sent.clear()
     probe = in_the_copy(f'[ "$(git rev-list --count HEAD)" = 1 ] && [ "$(git log -1 --format=%s)" = state ] '
-                        f'&& test -f a.txt && test -f .gitignore && test ! -e {ONLY_HERE} && test -z "$(git status --porcelain)"')
+                        f'&& test -f a.txt && test -f .gitignore && test ! -e {ONLY_HERE} '
+                        '&& test -z "$(git status --porcelain)"')
     out = main.call("request_commit", {"verify_command": probe, "message": "m", "where": "host"})
     assert out["committed"] is True and out["verified"] is True and "a.txt" in out["files"], out
     assert [call.command for call in sent] == [probe, probe]
@@ -748,7 +749,8 @@ def test_req135_git_settings_of_the_harness_environment_do_not_reach_the_copy(ma
     main = executor_as(make_ctx, project_root, fake_runtime, "judge_and_work", host_commands=True, clean_run=True)
     workdir = main.ctx.workdir
     keep_a_file_out_of_the_copy(workdir)
-    probe = in_the_copy('[ -z "${GIT_DIR+x}" ] && [ -z "${GIT_BBTG_PROBE+x}" ] && [ "$(git log -1 --format=%s)" = state ]')
+    probe = in_the_copy('[ -z "${GIT_DIR+x}" ] && [ -z "${GIT_BBTG_PROBE+x}" ] '
+                        '&& [ "$(git log -1 --format=%s)" = state ]')
     with monkeypatch.context() as patch:
         patch.setenv("GIT_DIR", str(workdir / ".git"))   # git in the copy would read the working folder's history
         patch.setenv("GIT_BBTG_PROBE", "1")
@@ -1302,3 +1304,53 @@ def test_req135_a_copy_whose_folder_the_command_locked_with_an_acl_is_removed_or
         for left in host_temp.iterdir():   # what a failed removal left, for this test's own folder only
             subprocess.run(["chmod", "-RN", str(left)], check=False)
             subprocess.run(["rm", "-rf", str(left)], check=False)
+
+
+def test_req135_removing_the_copy_never_changes_a_file_the_command_hard_linked_into_it(tmp_path, host_temp):
+    import os
+    import shlex
+    import stat
+
+    from harness.sandbox import run_on_a_host_copy
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep me")
+    os.chmod(outside, 0o444)
+    command = f"ln {shlex.quote(str(outside))} planted && mkdir locked && ln planted locked/again && chmod 000 locked"
+    try:
+        with _archive_of(tmp_path, [*HISTORY, ("./a.txt", "file", b"a")]).open("rb") as archive:
+            done = run_on_a_host_copy(archive, 1, command, 10, keep_out=(tmp_path / "workdir",))
+        assert done.exit_code == 0, done
+        assert stat.S_IMODE(os.lstat(outside).st_mode) == 0o444 and outside.read_text() == "keep me"
+        assert list(host_temp.iterdir()) == [] and done.left_behind == ""
+    finally:
+        os.chmod(outside, 0o644)
+
+
+@pytest.mark.skipif(__import__("sys").platform != "darwin", reason="file flags set with chflags: macOS")
+def test_req135_an_unchangeable_file_hard_linked_into_the_copy_keeps_its_flag_and_the_copy_is_told(tmp_path,
+                                                                                                  host_temp):
+    import os
+    import shlex
+    import shutil
+    import stat
+
+    from harness.sandbox import run_on_a_host_copy
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep me")
+    # macOS does not hard-link a file already marked unchangeable: the command links it first, then marks it
+    command = f"ln {shlex.quote(str(outside))} planted && chflags uchg planted"
+    try:
+        with _archive_of(tmp_path, [*HISTORY, ("./a.txt", "file", b"a")]).open("rb") as archive:
+            done = run_on_a_host_copy(archive, 1, command, 10, keep_out=(tmp_path / "workdir",))
+        assert done.exit_code == 0, done
+        assert os.lstat(outside).st_flags & stat.UF_IMMUTABLE and outside.read_text() == "keep me"
+        assert done.left_behind != ""                       # the copy could not go: it is said, so nothing is committed
+    finally:
+        os.chflags(outside, 0)
+        for left in host_temp.iterdir():   # this test's own leftover only
+            for root, _folders, names in os.walk(left):
+                for name in names:
+                    os.chflags(os.path.join(root, name), 0, follow_symlinks=False)
+            shutil.rmtree(left)
