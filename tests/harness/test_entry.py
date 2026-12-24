@@ -294,11 +294,14 @@ def test_req130_known_defect_rule_reaches_the_agent(make_ctx, fake_runtime, proj
                  "건너뛴 표시한 테스트도 미충족이다", "표시하지 않은 테스트가 하나도 실행되지 않은 실행도 미충족이다",
                  "평가 대상으로 넘기지 않은 파일의 표시는 알아보지 않는다",
                  "반복 실행 가운데 어느 실행에서든 통과하면", "표시는 클래스에만 단다", "`@Nested` 클래스의 테스트 포함",
-                 "메서드, 추상 클래스, 인터페이스에 단 표시는 표시가 아니고", "결과 보고서 파일 둘 이상에 나오면 표시가 아니다",
+                 "메서드, 추상 클래스, 인터페이스에 단 표시는 표시가 아니고", "결과 보고서 파일 둘 이상에 나오면(", "그 클래스의 이름이 문제로 보고된다",
                  "이유는 500자까지이고 제어 문자나 줄을 나누는 문자를 담지 못한다"):
         assert text in evaluation, text
     for text in ("이유는 500자까지",):   # what the agent cannot guess
         assert text in writing, text
+    # One report file per run for the marked class, and no subclass of it: both in the writing and the evaluation.
+    for body in (writing, evaluation):
+        assert "결과 보고서 파일 하나에만 남" in body and "다른 테스트 클래스가 표시한 클래스를 상속하지 않" in body
 
     # Given the main declaration: next to keeping the expectation when the target is wrong, an event-driven test is
     # marked and keeps running, and keeping a marked test is neither deleting nor skipping it.
