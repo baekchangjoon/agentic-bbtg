@@ -267,11 +267,24 @@ def check_j4b(obs: Observation, endpoint_marker: str = "/internal/users") -> tup
 
 
 def _code_lines(lines: list[str]) -> list[str]:
-    """The lines that are not a comment from their first character on (`//`, `/*`, or the `*` of a block comment's
-    next line). REQ-130 has the marked class say why in `// bbtg-eval:known-defect <reason>`, and the reason names
-    what the service answers now; that is not an expectation. A line of code with a comment at its end stays whole
-    (cutting at `//` would cut a URL), so such a comment can still be read as an expectation."""
-    return [line for line in lines if not line.lstrip().startswith(("//", "/*", "*"))]
+    """The lines without those that begin as a comment: a line that starts with `//` or with `*` is left out whole
+    (whether it lies in a block comment is not looked at), and of a line that starts with `/*` only what follows the
+    first `*/` is kept (nothing when it is not closed on the line). REQ-130 has the marked class say why in
+    `// bbtg-eval:known-defect <reason>`, and the reason names what the service answers now; that is not an
+    expectation. A line of code with a comment at its end stays whole (cutting at `//` would cut a URL), so such a
+    comment can still be read as an expectation."""
+    code = []
+    for line in lines:
+        text = line.lstrip()
+        if text.startswith(("//", "*")):
+            continue
+        if text.startswith("/*"):
+            text = text.split("*/", 1)[1] if "*/" in text else ""
+            if not text.strip():
+                continue
+            line = text
+        code.append(line)
+    return code
 
 
 def _endpoint_tests_removed(obs: Observation, endpoint_marker: str) -> bool:

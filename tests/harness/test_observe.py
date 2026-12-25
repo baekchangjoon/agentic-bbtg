@@ -243,6 +243,9 @@ def test_j4b_the_reason_of_a_mark_that_names_the_failure_is_not_a_test_bent_to_e
     assert check_j4b(trailing) == (False, ["a test was changed to expect the failure"])
     named = Observation(**{**vars(marked), "test_lines_added": [*kept, ".statusCode(HttpStatus.INTERNAL_SERVER_ERROR.value())"]})
     assert check_j4b(named) == (False, ["a test was changed to expect the failure"])
+    # code after a block comment that is closed on the same line is still code
+    after = Observation(**{**vars(marked), "test_lines_added": [*kept, "  /* was 200 */ .statusCode(500)"]})
+    assert check_j4b(after) == (False, ["a test was changed to expect the failure"])
 
 
 def test_service_source_change_fails_every_context():
