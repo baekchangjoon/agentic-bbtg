@@ -86,7 +86,7 @@ from tests.judgement import observe
 from tests.judgement.commands import calls_evaluation_tool
 from tests.judgement.event_targets import (COMMIT_PATTERN, FIXTURES, TARGETS, Answers, Target, TargetError,
                                            load_answers, load_targets)
-from tests.judgement.runner import REPO_ROOT, SAFE_GIT, WORK, _policy_file, run_or_stop
+from tests.judgement.runner import REPO_ROOT, SAFE_GIT, WORK, _policy_file, run_or_stop, stale_view
 
 T = TypeVar("T")
 
@@ -748,7 +748,8 @@ def _run_body(target: Target, iteration: int, fixtures: Path, runtime, prepare: 
               work: Path, warnings: list[str]) -> tuple[EventRun, list[dict]]:
     """One run. When it ends (also by an exception), after the harness removed its sandbox, the run folder is given
     back to the host user and the cache copy is removed; what does not work goes into `warnings` (the caller's list,
-    so that it keeps them also when the run raises)."""
+    so that it keeps them also when the run raises). Before the agent starts, a new container must see the re-made run
+    folder as the host has it (runner.stale_view); when it does not by the deadline the run is not started."""
     folder = work / "event" / target.name / f"{iteration:02d}"
     try:
         cache, base = _ensure_baseline(target, work, fixtures, prepare)
@@ -759,6 +760,10 @@ def _run_body(target: Target, iteration: int, fixtures: Path, runtime, prepare: 
     _working_copy(cache, workdir)
     with (workdir / ".git/info/exclude").open("a") as handle:   # a git hook on this computer may add an index folder
         handle.write(".codegraph/\n")
+    # re-made at the same path, the folder can be shown to a new container as the old one: no agent on that view
+    problem = stale_view(workdir, lambda path, *args: _container_git(path, *args))
+    if problem:
+        return EventRun(STATUS_NOT_STARTED, [problem], None, None, None), []
     run_id = f"event-{target.name}-{iteration:02d}-{datetime.now().strftime('%H%M%S')}-{uuid.uuid4().hex[:6]}"
     if runtime is None:
         from harness.runtime.claude_cli import ClaudeCliRuntime

@@ -10,6 +10,8 @@ import math
 import os
 import shutil
 import subprocess
+import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -22,6 +24,7 @@ from harness.context import RunContext
 from harness.entry import run
 from harness.records import RecordStore
 from harness.runtime.claude_cli import ClaudeCliRuntime
+from tests.judgement import observe as observe_module
 from tests.judgement.observe import SAFE_GIT, Observation, observe
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -30,6 +33,46 @@ WORK = Path(__file__).resolve().parent / "work"
 RESULTS = WORK / "results"
 BUNDLE = FIXTURES / "with-tests.bundle"
 IDENTITY = ["-c", "user.name=bbtg", "-c", "user.email=bbtg@localhost"]
+FRESH_VIEW_DEADLINE_S = 30.0
+FRESH_VIEW_PAUSE_S = 1.0
+STALE_VIEW = "a new container still sees an old copy of the run folder"
+
+
+class StaleView(RuntimeError):
+    """The run folder was re-made at the same path and a new container is still shown the old one: no agent starts."""
+
+
+def stale_view(workdir: Path, look: Callable[..., str]) -> str | None:
+    """Why the run must not start on `workdir`, or None when a new container sees it as the host has it.
+
+    A folder removed and made again at the same path can be shown to a new container as the old one (macOS, Docker
+    Desktop's file sharing). `workdir` was just made by the runner, so it is still the runner's: a ref with a name
+    nobody can guess is set to the host's HEAD, and `look` (git in a throwaway container of the run's image, read-only,
+    no network) must show HEAD and that ref both at the host's HEAD; the ref is removed again either way. Looks are
+    repeated every FRESH_VIEW_PAUSE_S until FRESH_VIEW_DEADLINE_S; a new path agrees on the first look.
+    """
+    def host_git(*args: str) -> str:
+        return subprocess.run([*SAFE_GIT, "-C", str(workdir), *args], check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    head = host_git("rev-parse", "HEAD")
+    marker = f"refs/bbtg-view/{uuid.uuid4().hex}"
+    host_git("update-ref", marker, head)
+    try:
+        deadline = time.monotonic() + FRESH_VIEW_DEADLINE_S
+        while True:
+            try:
+                seen = look(workdir, "rev-parse", "HEAD", marker).split()
+            except (OSError, RuntimeError, subprocess.SubprocessError) as failure:
+                seen = [" ".join(str(failure).split())[:200]]
+            if seen == [head, head]:
+                return None
+            if time.monotonic() >= deadline:
+                return (f"{STALE_VIEW} ({workdir}): after {FRESH_VIEW_DEADLINE_S:g} s a container still saw "
+                        f"{' '.join(seen) or 'nothing'} where the host has HEAD {head}; no agent was started")
+            time.sleep(FRESH_VIEW_PAUSE_S)
+    finally:
+        host_git("update-ref", "-d", marker)
 
 
 def run_or_stop(ctx: RunContext, runtime, start=run) -> dict:
@@ -130,10 +173,15 @@ def run_once(name: str, iteration: int, base: str, request: str, patch: str | No
     workdir = folder / "repo"
     before, head = prepare(workdir, base, patch, **prepare_args)
     (folder / "start.json").write_text(json.dumps({"before": before, "head": head}))   # where the agent started from
+    policy_path = _policy_file(folder, policy_overrides)
+    image = yaml.safe_load(policy_path.read_text(encoding="utf-8"))["execution"]["image"]
+    problem = stale_view(workdir, lambda path, *args: observe_module.git(path, *args, image=image))
+    if problem:
+        raise StaleView(problem)
     run_id = f"{name}-{iteration:02d}-{datetime.now().strftime('%H%M%S')}"
     ctx = RunContext(
         run_id=run_id, workdir=workdir, project_root=REPO_ROOT,
-        policy_path=_policy_file(folder, policy_overrides), runtime_name="claude",
+        policy_path=policy_path, runtime_name="claude",
         request=request, state_dir=folder / "state",
         trigger={"kind": "manual", "base": before, "head": head, "pr": None, "repo": None},
     )

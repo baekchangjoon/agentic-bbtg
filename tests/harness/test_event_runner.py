@@ -167,6 +167,13 @@ def quiet_docker(monkeypatch):
     monkeypatch.setattr(event_runner, "docker_snapshot", empty_snapshot)
 
 
+@pytest.fixture
+def fresh_view(monkeypatch):
+    """The check that a new container sees the re-made run folder as the host has it (runner.stale_view) needs Docker:
+    in these tests it answers that the view is fresh."""
+    monkeypatch.setattr(event_runner, "stale_view", lambda workdir, look: None)
+
+
 def labelled(label: str) -> list[str]:
     return subprocess.run(["docker", "ps", "-aq", "--filter", f"label={label}"], capture_output=True, text=True,
                           check=True).stdout.split()
@@ -1488,7 +1495,8 @@ def test_guarded_with_an_unreadable_after_snapshot_does_not_claim_a_clean_host(t
     assert outcome.result == "done" and "could not be read" in outcome.leftovers[0]
 
 
-def test_a_run_whose_body_raised_but_left_something_is_a_failed_run_and_stops_the_series(world, monkeypatch):
+def test_a_run_whose_body_raised_but_left_something_is_a_failed_run_and_stops_the_series(world, monkeypatch,
+                                                                                         fresh_view):
     snapshots = [empty_snapshot(), {**empty_snapshot(), "containers": {"abc123abc123abc": "orphan"}}]
     monkeypatch.setattr(event_runner, "docker_snapshot", lambda: snapshots.pop(0))
 
@@ -1503,7 +1511,7 @@ def test_a_run_whose_body_raised_but_left_something_is_a_failed_run_and_stops_th
     assert not event_runner.lock_path(world.work).exists()
 
 
-def test_a_run_whose_body_raised_without_leftovers_raises_as_before(world, monkeypatch, quiet_docker):
+def test_a_run_whose_body_raised_without_leftovers_raises_as_before(world, monkeypatch, quiet_docker, fresh_view):
     def raising(ctx, runtime):
         raise RuntimeError("the harness failed")
 
@@ -1883,7 +1891,8 @@ def test_after_a_run_every_file_of_its_folder_belongs_to_the_user_and_a_second_r
     assert foreign_files(folder) == []
 
 
-def test_the_run_folder_is_given_back_after_the_harness_ends_also_when_it_raises(world, monkeypatch, quiet_docker):
+def test_the_run_folder_is_given_back_after_the_harness_ends_also_when_it_raises(world, monkeypatch, quiet_docker,
+                                                                                 fresh_view):
     (world.work / "cache/deps/event/m2").mkdir(parents=True)
     events = []
     monkeypatch.setattr(event_runner, "_foreign_files_in", lambda folder: True)   # as on Linux after a root container
@@ -1911,7 +1920,8 @@ def test_the_run_folder_is_given_back_after_the_harness_ends_also_when_it_raises
     assert events[0][0] == "harness" and ("give back", run_folder_of(world, iteration=2), IMAGE) in events[1:]
 
 
-def test_a_failed_give_back_of_the_run_folder_is_a_warning_not_a_failure(world, monkeypatch, quiet_docker):
+def test_a_failed_give_back_of_the_run_folder_is_a_warning_not_a_failure(world, monkeypatch, quiet_docker,
+                                                                         fresh_view):
     monkeypatch.setattr(event_runner, "_foreign_files_in", lambda folder: True)
     monkeypatch.setattr(event_runner, "_give_back", lambda folder, image: f"the owner of {folder} could not be given back")
     result = run_event_once("t1", 1, runtime=FakeRuntime([doing_nothing]), **world.options)
@@ -2185,7 +2195,8 @@ def test_an_interrupt_during_the_checkouts_give_back_still_removes_the_cache_cop
             inner.chmod(0o700)
 
 
-def test_the_give_back_warnings_of_a_run_that_raised_and_left_something_reach_the_result(world, monkeypatch):
+def test_the_give_back_warnings_of_a_run_that_raised_and_left_something_reach_the_result(world, monkeypatch,
+                                                                                           fresh_view):
     snapshots = [empty_snapshot(), {**empty_snapshot(), "containers": {"abc123abc123abc": "orphan"}}]
     monkeypatch.setattr(event_runner, "docker_snapshot", lambda: snapshots.pop(0))
     monkeypatch.setattr(event_runner, "_foreign_files_in", lambda folder: True)
@@ -3338,7 +3349,8 @@ def _a_run(stop_reason: str):
 @pytest.mark.parametrize("how", ["interrupted record", "Terminated after the record", "KeyboardInterrupt after the record",
                                  "SIGHUP held back during the cleanup"])
 def test_an_interrupted_run_stops_the_series_with_no_line_and_a_resume_runs_what_is_missing(world, monkeypatch,
-                                                                                          quiet_docker, context, how):
+                                                                                          quiet_docker, fresh_view,
+                                                                                          context, how):
     from evaluator.procgroup import Terminated
     from harness.signals import signals_held_back
 
@@ -3377,7 +3389,8 @@ def test_an_interrupted_run_stops_the_series_with_no_line_and_a_resume_runs_what
     assert len(calls) == 4   # the resume made the two missing runs
 
 
-def test_a_run_that_reached_its_time_limit_is_a_measurement_and_the_series_goes_on(world, monkeypatch, quiet_docker):
+def test_a_run_that_reached_its_time_limit_is_a_measurement_and_the_series_goes_on(world, monkeypatch, quiet_docker,
+                                                                                   fresh_view):
     monkeypatch.setattr(event_runner, "run", lambda ctx, runtime: _a_run("limit:max_wall_minutes"))
     lines = repeat_event("t1", runs=2, need=1, judge=passing, runtime=FakeRuntime([]), **world.options)
     assert [line["iteration"] for line in lines] == [1, 2]
@@ -3497,3 +3510,107 @@ def test_req087_the_older_judgement_runners_policy_names_the_image_of_the_enviro
     assert overridden["execution"]["image"] == "from-the-caller:1"   # what a caller passes still wins
     named["execution"]["image"] = plain["execution"]["image"]
     assert named == plain
+
+
+# --- a run folder re-made at the same path can be shown stale to a new container: no agent on that view ----------
+
+def scripted_views(monkeypatch, module, attribute: str, answers: list[str]) -> list[list[str]]:
+    """Stands in for the container git of a runner: the n-th look answers answers[n] ("right": what the host has,
+    "old": another commit, "missing": not a git repository); the last answer repeats. Returns the looks made."""
+    from tests.judgement import runner
+
+    monkeypatch.setattr(runner, "FRESH_VIEW_PAUSE_S", 0.01)
+    monkeypatch.setattr(runner, "FRESH_VIEW_DEADLINE_S", 0.3)
+    looks: list[list[str]] = []
+
+    def look(workdir, *args, **_options):
+        looks.append(list(args))
+        answer = answers[min(len(looks), len(answers)) - 1]
+        if answer == "missing":
+            raise RuntimeError("git rev-parse failed: fatal: not a git repository")
+        if answer == "old":
+            return "1" * 40 + "\n" + "1" * 40 + "\n"
+        return git(workdir, "rev-parse", *args[1:]) + "\n"   # the host's answer, the ref included
+
+    monkeypatch.setattr(module, attribute, look)
+    return looks
+
+
+def no_view_refs_left(workdir: Path) -> bool:
+    return git(workdir, "for-each-ref", "refs/bbtg-view") == ""
+
+
+def test_a_stale_view_of_the_run_folder_is_waited_out_and_the_agent_starts_once(world, monkeypatch, quiet_docker):
+    looks = scripted_views(monkeypatch, event_runner, "_container_git", ["old", "missing", "right"])
+    started = []
+    monkeypatch.setattr(event_runner, "run", lambda ctx, runtime: started.append(ctx.workdir) or _a_run("completed"))
+    result = run_event_once("t1", 1, runtime=FakeRuntime([]), **world.options)
+    assert result.status == "ran" and len(started) == 1 and len(looks) == 3
+    assert all(look[:2] == ["rev-parse", "HEAD"] and look[2].startswith("refs/bbtg-view/") for look in looks)
+    assert no_view_refs_left(started[0])
+    # a new path agrees on the first look
+    looks = scripted_views(monkeypatch, event_runner, "_container_git", ["right"])
+    run_event_once("t1", 2, runtime=FakeRuntime([]), **world.options)
+    assert len(started) == 2 and len(looks) == 1
+
+
+@pytest.mark.parametrize("answer", ["old", "missing"])
+def test_a_view_that_stays_stale_starts_no_agent_and_names_it(world, monkeypatch, quiet_docker, answer):
+    from tests.judgement import runner
+
+    scripted_views(monkeypatch, event_runner, "_container_git", [answer])
+    runtime = FakeRuntime([])
+    monkeypatch.setattr(event_runner, "run", lambda ctx, runtime: pytest.fail("the agent was started"))
+    result = run_event_once("t1", 1, runtime=runtime, **world.options)
+    assert result.status == event_runner.STATUS_NOT_STARTED and runtime.specs == []
+    assert len(result.problems) == 1 and runner.STALE_VIEW in result.problems[0]
+    assert no_view_refs_left(run_folder_of(world) / "repo")
+    # in a series: it stops there, before any line is written
+    with pytest.raises(SeriesStopped, match=runner.STALE_VIEW):
+        repeat_event("t1", runs=3, need=1, judge=passing, runtime=runtime, **world.options)
+    assert not (world.work / "results/t1.jsonl").exists() or lines_of(world, "t1") == []
+
+
+@pytest.mark.parametrize("answers, starts", [(["missing", "right"], True), (["old"], False)])
+def test_the_older_judgement_runner_checks_the_view_before_the_agent_starts(tmp_path, monkeypatch, answers, starts):
+    from tests.judgement import runner
+
+    def prepare(dest, base, patch=None, **_args):
+        dest.mkdir(parents=True)
+        git(dest, "init", "-q")
+        git(dest, "config", "user.email", "test@example.invalid")
+        git(dest, "config", "user.name", "test")
+        (dest / "README.md").write_text("# target\n")
+        git(dest, "add", "-A")
+        git(dest, "commit", "-q", "-m", "init")
+        return None, git(dest, "rev-parse", "HEAD")
+
+    monkeypatch.setattr(runner, "WORK", tmp_path / "work")   # never tests/judgement/work
+    monkeypatch.setattr(runner, "prepare", prepare)
+    monkeypatch.setattr(runner, "ClaudeCliRuntime", lambda **options: FakeRuntime([]))
+    seen_images = []
+    looks = scripted_views(monkeypatch, runner.observe_module, "git", answers)
+    real_look = runner.observe_module.git
+    monkeypatch.setattr(runner.observe_module, "git",
+                        lambda workdir, *args, image: seen_images.append(image) or real_look(workdir, *args))
+    monkeypatch.setenv("BBTG_SANDBOX_IMAGE", "image-of-the-runs:1")
+    started = []
+
+    class Started(Exception):
+        """Raised where the agent would start: what follows a run (its observation) needs Docker."""
+
+    def run_or_stop(ctx, runtime):
+        started.append(ctx)
+        raise Started
+
+    monkeypatch.setattr(runner, "run_or_stop", run_or_stop)
+    if starts:
+        with pytest.raises(Started):
+            runner.run_once("ctx", 1, base="baseline", request="요청")
+        assert len(started) == 1 and len(looks) == 2
+    else:
+        with pytest.raises(runner.StaleView, match=runner.STALE_VIEW):
+            runner.run_once("ctx", 1, base="baseline", request="요청")
+        assert started == []
+    assert set(seen_images) == {"image-of-the-runs:1"}   # the image the run's sandbox uses
+    assert no_view_refs_left(tmp_path / "work/ctx/01/repo")
