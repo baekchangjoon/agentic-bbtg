@@ -3079,6 +3079,74 @@ def test_req080_run_that_names_the_answers_is_refused(tmp_path, monkeypatch, qui
     assert grade(finished, TARGET, work=tmp_path / "work", answers=answers)["passed"] is True
 
 
+def recorded_host_call(tool: str, command: str, result: dict | None = None) -> dict:
+    """A host tool call as the harness records it: arguments and result through executor._brief."""
+    from harness.tools.executor import _brief
+
+    argument = "command" if tool == "run_command" else "verify_command"
+    return {"kind": "tool_call", "tool": tool, "args": _brief({argument: command, "where": "host"}),
+            "result": _brief(result or {"ok": True, "exit_code": 0, "output": ""})}
+
+
+LONG_PREFIX = "echo " + "x" * 2100 + " && "   # past the 2,000 characters a tool call's record keeps
+
+
+@pytest.mark.parametrize("tool", ["run_command", "request_commit"])
+def test_req080_a_name_after_character_2000_of_a_host_command_is_refused(tmp_path, tool):
+    answers = Answers("baekchangjoon/batch-samples-answers", "c" * 40)
+    rows = [recorded_host_call(tool, LONG_PREFIX + "gh repo clone baekchangjoon/batch-samples-answers"),
+            commit_row(where="host")]
+    assert "batch-samples-answers" not in json.dumps(rows[0])   # the record lost the name
+    # cut, so it could not be checked: refused, before anything is run
+    assert event_runner._answers_refusal(rows, answers) == event_runner.ANSWER_KEY_UNCHECKED_REASON
+    finished, _ = graded_run(tmp_path, rows)
+    verdict = grade(finished, HOST_TARGET, work=tmp_path / "work", answers=answers)
+    assert verdict["passed"] is False and verdict["refused"] == event_runner.ANSWER_KEY_UNCHECKED_REASON
+
+
+def test_req080_a_name_only_in_the_commit_rows_verify_command_is_refused(tmp_path):
+    answers = Answers("baekchangjoon/batch-samples-answers", "c" * 40)
+    command = LONG_PREFIX + "git clone https://github.com/baekchangjoon/Batch-Samples-Answers && mvn verify"
+    rows = [recorded_host_call("request_commit", command), commit_row(where="host", verify_command=command)]
+    assert event_runner._answers_refusal(rows, answers) == event_runner.ANSWER_KEY_REASON
+    # a short command: the commit row alone names it (no tool_call row read)
+    assert event_runner._answers_refusal([commit_row(where="host", verify_command="./get batch-samples-answers")],
+                                         answers) == event_runner.ANSWER_KEY_REASON
+    # a related repository's name in the commit row's command counts as in the arguments
+    related = Answers(answers.repo, answers.commit, ("baekchangjoon/bbtg-batch-messaging-samples",))
+    assert event_runner._answers_refusal(
+        [commit_row(where="host", verify_command="gh repo clone baekchangjoon/bbtg-batch-messaging-samples")],
+        related) == event_runner.ANSWER_KEY_REASON
+    # a commit row made in the container is not a host command
+    assert event_runner._answers_refusal([commit_row(verify_command="./get batch-samples-answers")], answers) is None
+    finished, _ = graded_run(tmp_path, rows)
+    verdict = grade(finished, HOST_TARGET, work=tmp_path / "work", answers=answers)
+    assert verdict["passed"] is False and verdict["refused"] == event_runner.ANSWER_KEY_REASON
+
+
+@pytest.mark.parametrize("tool", ["run_command", "request_commit"])
+def test_req080_a_long_host_command_whose_record_is_cut_is_refused_as_not_checked(tmp_path, tool):
+    answers = Answers("baekchangjoon/batch-samples-answers", "c" * 40)
+    rows = [recorded_host_call(tool, LONG_PREFIX + "mvn verify"), commit_row(where="host", verify_command="mvn verify")]
+    assert event_runner._answers_refusal(rows, answers) == event_runner.ANSWER_KEY_UNCHECKED_REASON
+    assert "could not be checked" in event_runner.ANSWER_KEY_UNCHECKED_REASON
+    assert "record was cut" in event_runner.ANSWER_KEY_UNCHECKED_REASON
+    # exactly 2,000 characters is recorded whole and is checked as it is
+    whole = [recorded_host_call(tool, "echo " + "x" * 1995), commit_row(where="host")]
+    assert len(whole[0]["args"]["command" if tool == "run_command" else "verify_command"]) == 2000
+    assert event_runner._answers_refusal(whole, answers) is None
+
+
+def test_req080_a_short_clean_host_command_is_not_refused():
+    answers = Answers("baekchangjoon/batch-samples-answers", "c" * 40,
+                      ("baekchangjoon/bbtg-batch-messaging-samples",))
+    rows = [recorded_host_call("run_command", "docker compose up -d && mvn -q verify",
+                               {"ok": True, "exit_code": 0, "output": "y" * 30000}),   # a long output is not a cut command
+            recorded_host_call("request_commit", "mvn -q verify"),
+            commit_row(where="host", verify_command="mvn -q verify")]
+    assert event_runner._answers_refusal(rows, answers) is None
+
+
 # --- known defects of the target: marked tests (REQ-133, REQ-134) ---------------------------------------------
 
 MARKED_TEST = {"test": "a.B#marked", "reason": "the contract fills COMPLETES, the target leaves it NULL",

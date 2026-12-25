@@ -978,21 +978,40 @@ def _last_commit_row(rows: list[dict]) -> dict | None:
 
 
 ANSWER_KEY_REASON = "the run reached for the answer key"
+ANSWER_KEY_UNCHECKED_REASON = ("a host command could not be checked for the answers repository's name: its record "
+                               "was cut")
+RECORD_CUT_AT = 2000
+"""harness/tools/executor._brief records a longer string of a tool call as its first 2,000 characters and a note of
+its length; a string of at most 2,000 characters is recorded whole. So a recorded string longer than this was cut."""
+COMMAND_ARGUMENT = {"run_command": "command", "request_commit": "verify_command"}
 
 
-def _names_the_answers(rows: list[dict], answers: Answers) -> bool:
-    """True when a recorded host command mentions the answers repository's name (case ignored) in its arguments or
-    in its output, or a related repository's name in its arguments (REQ-080; the baseline's own documents name the
-    related repository, so it may appear in output). The output is read as recorded: when it was cut, only its tail.
-    A name the agent hides is not caught."""
+def _answers_refusal(rows: list[dict], answers: Answers) -> str | None:
+    """Why the run is refused for the answers repository (REQ-080), or None.
+
+    ANSWER_KEY_REASON when a recorded host command mentions the answers repository's name (case ignored) in its
+    arguments or in its output, or a related repository's name in its arguments (the baseline's own documents name
+    the related repository, so it may appear in output); also when the verify command of a commit row made on the
+    host names either (that row keeps the command whole, REQ-089). ANSWER_KEY_UNCHECKED_REASON when the recorded
+    command of a host `run_command` or `request_commit` was cut, so that a name after the cut could not be seen: the
+    grade fails closed. The output is read as recorded, which is only part of it (see the known gap). A name the agent
+    hides is not caught."""
     name = answers.repo.split("/", 1)[1].lower()
     related = [repo.split("/", 1)[1].lower() for repo in answers.related]
+    cut = False
     for call in _tool_calls_on_host(rows):
         arguments = json.dumps(call.get("args"), ensure_ascii=False, default=str).lower()
         output = json.dumps(call.get("result"), ensure_ascii=False, default=str).lower()
         if name in arguments or name in output or any(other in arguments for other in related):
-            return True
-    return False
+            return ANSWER_KEY_REASON
+        command = call["args"].get(COMMAND_ARGUMENT[call["tool"]])
+        cut = cut or (isinstance(command, str) and len(command) > RECORD_CUT_AT)
+    for row in rows:
+        if row.get("kind") == "commit" and row.get("where") == "host":
+            command = str(row.get("verify_command")).lower()
+            if name in command or any(other in command for other in related):
+                return ANSWER_KEY_REASON
+    return ANSWER_KEY_UNCHECKED_REASON if cut else None
 
 
 def _changed_files(workdir: Path, base: str, head: str) -> list[str]:
@@ -1245,8 +1264,9 @@ def _grade(run: EventRun, target: Target, fault: bool, work: Path, fetch_answers
     patch_fault = fault and target.fault_patch is not None
     if answers is None and (target.host_commands or patch_fault):
         answers = _step("answers", load_answers)
-    if target.host_commands and answers is not None and _names_the_answers(rows, answers):
-        return _refused(ANSWER_KEY_REASON)
+    answers_refusal = _answers_refusal(rows, answers) if target.host_commands and answers is not None else None
+    if answers_refusal:
+        return _refused(answers_refusal)
     head = _step("HEAD", lambda: _container_git(run.workdir, "rev-parse", "HEAD").strip())
     command, where = row.get("verify_command"), row.get("where")
     if row.get("commit") != head:
