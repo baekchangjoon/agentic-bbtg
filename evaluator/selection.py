@@ -273,8 +273,8 @@ def require_image(image: str, needs_docker: str) -> None:
 
 
 def remove_containers(label: str, *, client_ended: bool) -> list[str]:
-    """Removes the containers that carry `label` until none is left; returns those still listed at the deadline (or
-    a note that the label could not be listed), empty when all are gone.
+    """Removes the containers that carry `label` until none is left; returns those a look after the last removal still
+    lists at the deadline (or a note that the label could not be listed), empty when all are gone.
 
     `client_ended`: the `docker run` client was ended (time limit, interruption) rather than returning by itself.
     When it returned by itself (`--rm`), one empty look is enough. Otherwise, and whenever a look finds a container,
@@ -283,12 +283,11 @@ def remove_containers(label: str, *, client_ended: bool) -> list[str]:
     deadline = time.monotonic() + REMOVAL_DEADLINE_S
     settle = client_ended
     empty_since = None
-    last_seen: list[str] = []
     while True:
         listed = _labelled_containers(label, deadline)
         now = time.monotonic()
         if listed:
-            last_seen, empty_since, settle = listed, None, True
+            empty_since, settle = None, True
             _remove_listed(listed, deadline)
         elif listed is not None:
             if not settle:
@@ -297,9 +296,11 @@ def remove_containers(label: str, *, client_ended: bool) -> list[str]:
             if now - empty_since >= REMOVAL_SETTLE_S:
                 return []
         if now >= deadline:
+            if listed:   # one more look after the last removal: only what is still there is reported
+                listed = _labelled_containers(label, time.monotonic() + REMOVAL_CALL_TIMEOUT_S)
             if listed is None:
                 return [f"(라벨 {label}의 컨테이너 목록을 얻지 못했다)"]
-            return listed or last_seen
+            return listed
         time.sleep(REMOVAL_LOOK_INTERVAL_S)
 
 

@@ -103,11 +103,17 @@ def main(argv: list[str] | None = None) -> int:
             return show_rules(args.rules)
         return evaluate(args)
     except (KeyboardInterrupt, Terminated) as interruption:
-        return report_failure(args, f"평가가 중단되었다: {type(interruption).__name__}")
+        return report_failure(args, _with_notes(f"평가가 중단되었다: {type(interruption).__name__}", interruption))
     except Exception as error:  # noqa: BLE001 - exit code 1 must mean "unmet" and nothing else
         if os.environ.get("BBTG_EVAL_DEBUG") == "1":
             traceback.print_exc(file=sys.stderr)
-        return report_failure(args, f"평가 중 오류: {type(error).__name__}: {error}")
+        return report_failure(args, _with_notes(f"평가 중 오류: {type(error).__name__}: {error}", error))
+
+
+def _with_notes(problem: str, error: BaseException) -> str:
+    """The problem with the notes the exception carries (e.g. a container the tool could not remove), in order."""
+    notes = [str(note) for note in getattr(error, "__notes__", ())]
+    return "; ".join([problem, *notes])
 
 
 def show_rules(rules_dir: Path) -> int:

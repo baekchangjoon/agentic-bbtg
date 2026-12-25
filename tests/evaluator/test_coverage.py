@@ -1021,3 +1021,55 @@ def test_req091_the_git_container_of_base_is_removed_after_its_client_was_ended(
         selection._base_facts_in_throwaway_container(tmp_path / "work", "HEAD")
     assert "지우지 못했다" not in str(raised.value)
     assert calls_of(state).count("rm") == 1
+
+
+def short_removal(monkeypatch) -> None:
+    selection = jacoco_selection()
+    monkeypatch.setattr(selection, "REMOVAL_DEADLINE_S", 1.0)
+    monkeypatch.setattr(selection, "REMOVAL_SETTLE_S", 0.3)
+    monkeypatch.setattr(selection, "REMOVAL_LOOK_INTERVAL_S", 0.1)
+
+
+@pytest.mark.parametrize("raised", [KeyboardInterrupt, ValueError], ids=["interruption", "unexpected-exception"])
+def test_req091_a_container_that_stays_after_an_interruption_is_named_in_the_result(tmp_path, monkeypatch, raised):
+    """The name reaches the result's problem, not only a note of the exception (cli.main's two last branches)."""
+    from evaluator import cli
+
+    short_removal(monkeypatch)
+    stand_in_docker(tmp_path, monkeypatch, run="exit 0", listed="echo stuck-container")
+
+    def ended(argv, environment, timeout):   # the client is ended while the daemon has made the container
+        raise raised("ended")
+
+    monkeypatch.setattr(jacoco, "_run_process", ended)
+    monkeypatch.setattr(cli, "evaluate", lambda args: run_jacoco_container(tmp_path, timeout=30))
+    json_path = tmp_path / "result.json"
+    code = cli.main(["full", "--files", "x.java", "--rules", str(rules(tmp_path)), "--command", "true",
+                     "--json", str(json_path)])
+    result = json.loads(json_path.read_text(encoding="utf-8"))
+    assert code == 2 and result["verdict"] == "not_evaluated"
+    [problem] = result["problems"]
+    assert "stuck-container" in problem and "지우지 못했다" in problem, problem
+    assert ("중단되었다" if raised is KeyboardInterrupt else "ValueError") in problem
+
+
+def test_req091_at_the_deadline_only_what_a_look_after_the_last_removal_lists_is_reported(tmp_path, monkeypatch):
+    selection = jacoco_selection()
+    short_removal(monkeypatch)
+    # a container keeps appearing until just before the deadline; the last removal works
+    state = stand_in_docker(tmp_path, monkeypatch, run="exit 0",
+                            listed='[ ! -e "$state/stop" ] && echo appearing-container')
+
+    original = selection._remove_listed
+
+    def remove(ids, deadline):
+        original(ids, deadline)
+        if time.monotonic() >= deadline - 0.15:   # the removal at the deadline: nothing appears any more
+            (state / "stop").touch()
+
+    monkeypatch.setattr(selection, "_remove_listed", remove)
+    assert selection.remove_containers("bbtg-eval-tool=x", client_ended=True) == []
+    # and one that is still there after the last removal is reported
+    (state / "stop").unlink()
+    monkeypatch.setattr(selection, "_remove_listed", original)
+    assert selection.remove_containers("bbtg-eval-tool=x", client_ended=True) == ["appearing-container"]
