@@ -3305,3 +3305,22 @@ def test_the_older_judgement_runner_stops_at_an_interrupted_run_and_writes_no_ro
     assert len(main_sessions(fake)) == 2 and all(options["outermost"] is True for options in made)
     rows = [json.loads(text) for text in (tmp_path / "work/results/ctx.jsonl").read_text().splitlines()]
     assert [row["iteration"] for row in rows] == [1]
+
+
+def test_req087_the_older_judgement_runners_policy_names_the_image_of_the_environment(tmp_path, monkeypatch):
+    """tests/judgement/runner.py runs its contexts on the image BBTG_SANDBOX_IMAGE names and, without it, on the
+    repository's default. Nothing else of the policy changes."""
+    from tests.judgement import runner
+
+    default = yaml.safe_load((runner.REPO_ROOT / "policy/policy.yaml").read_text(encoding="utf-8"))
+    monkeypatch.delenv("BBTG_SANDBOX_IMAGE", raising=False)
+    plain = yaml.safe_load(runner._policy_file(tmp_path, None).read_text(encoding="utf-8"))
+    monkeypatch.setenv("BBTG_SANDBOX_IMAGE", "some-image:tag")
+    named = yaml.safe_load(runner._policy_file(tmp_path, None).read_text(encoding="utf-8"))
+    overridden = yaml.safe_load(
+        runner._policy_file(tmp_path, {"execution": {"image": "from-the-caller:1"}}).read_text(encoding="utf-8"))
+    assert plain["execution"]["image"] == default["execution"]["image"]
+    assert named["execution"]["image"] == "some-image:tag"
+    assert overridden["execution"]["image"] == "from-the-caller:1"   # what a caller passes still wins
+    named["execution"]["image"] = plain["execution"]["image"]
+    assert named == plain

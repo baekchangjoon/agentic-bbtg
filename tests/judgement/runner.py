@@ -107,6 +107,8 @@ def _policy_file(folder: Path, overrides: dict | None) -> Path:
     data["notify"] = {"channel": "jsonl_file", "options": {"path": str(folder / "notifications.jsonl")}}
     data["limits"]["max_cost"] = float(os.environ.get("BBTG_MAX_COST", "5"))
     data["limits"]["max_wall_minutes"] = float(os.environ.get("BBTG_MAX_MINUTES", "60"))
+    if os.environ.get("BBTG_SANDBOX_IMAGE"):   # the image the runs use; what a caller passes below still wins
+        data["execution"]["image"] = os.environ["BBTG_SANDBOX_IMAGE"]
     for key, value in (overrides or {}).items():
         data[key].update(value)
     path = folder / "policy.yaml"
