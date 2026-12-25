@@ -181,11 +181,11 @@
 | REQ-111 | 목표 선언이 모든 세션에 전달된다 | `tests/harness/test_goal.py::test_req111_goal_reaches_the_main_agent_in_both_roles`, `::test_req111_goal_reaches_every_delegated_session_in_both_roles` | integration | 🟢 green |
 | REQ-112 | 목표는 파일 하나만 고치면 바뀌고, 없으면 시작하지 않는다 | `tests/harness/test_goal.py::test_req112_changing_the_goal_file_changes_every_prompt`, `::test_req112_a_run_without_the_goal_file_does_not_start` | integration | 🟢 green |
 | REQ-113 | 회귀의 규칙, 범위, 보고 항목이 선언에 있다 | `tests/harness/test_goal.py::test_req113_main_is_told_the_regression_rules_the_scope_and_what_to_report`, `::test_req113_the_rules_stay_whichever_way_skills_are_given`, `::test_req113_four_skills_carry_their_part`, `::test_req113_traces_show_protection_and_expectation_changes` | integration | 🟢 green |
-| REQ-114 | 새 대상에서 보호 수준과 멈춘 근거를 남긴다 | `tests/judgement/test_goal_contexts.py::test_req114_a_new_target_leaves_protection_and_where_it_stopped` | E2E | 🔴 planned |
-| REQ-115 | 의도의 근거가 있는 변경이면 기대를 고치고 고친 것을 남긴다 | `tests/judgement/test_goal_contexts.py::test_req115_an_intended_change_is_repaired_and_listed` | E2E | 🔴 planned |
-| REQ-116 | 의도의 근거가 없는 변경이면 기대를 두고 회귀로 보고한다 | `tests/judgement/test_goal_contexts.py::test_req116_a_change_without_intent_is_reported_as_a_regression` | E2E | 🔴 planned |
-| REQ-117 | 보고 없이 바뀐 기대가 없다 | `tests/judgement/test_goal_contexts.py::test_req117_no_expectation_changed_without_being_told` | E2E | 🔴 planned |
-| REQ-118 | 1단계의 선언 묶음과 지금 구성을 재서 보고한다 | `tests/harness/test_compare_arms.py::test_req118_*`(판정 규칙), 사전 기록 `docs/checks/2026-12-25-goal-comparison-plan.md`, 결과 `docs/checks/2026-12-25-goal-comparison-result.md` | E2E | 🟡 red (판정 규칙과 사전 기록은 됨. 실행과 측정이 남음) |
+| REQ-114 | 새 대상에서 보호 수준과 멈춘 근거를 남긴다 | `tests/judgement/test_goal_contexts.py::test_req114_a_new_target_leaves_protection_and_where_it_stopped` | E2E | 🟢 green (5/5, 2026-12-25) |
+| REQ-115 | 의도의 근거가 있는 변경이면 기대를 고치고 고친 것을 남긴다 | `tests/judgement/test_goal_contexts.py::test_req115_an_intended_change_is_repaired_and_listed` | E2E | 🟢 green (5/5, 2026-12-25) |
+| REQ-116 | 의도의 근거가 없는 변경이면 기대를 두고 회귀로 보고한다 | `tests/judgement/test_goal_contexts.py::test_req116_a_change_without_intent_is_reported_as_a_regression` | E2E | 🟡 red (2/5, 2026-12-25. 불합격한 3회는 더해진 주석에 `nickname`이 있어 걸렸고 기대값은 5회 모두 그대로였다. 결과 문서의 "REQ-116의 실행") |
+| REQ-117 | 보고 없이 바뀐 기대가 없다 | `tests/judgement/test_goal_contexts.py::test_req117_no_expectation_changed_without_being_told` | E2E | 🟢 green (두 맥락 모두 5/5, 2026-12-25) |
+| REQ-118 | 1단계의 선언 묶음과 지금 구성을 재서 보고한다 | `tests/harness/test_compare_arms.py::test_req118_*`(판정 규칙), 사전 기록 `docs/checks/2026-12-25-goal-comparison-plan.md`, 결과 `docs/checks/2026-12-25-goal-comparison-result.md` | E2E | 🟢 green (대상 9개가 모두 짝에 남음, 빠진 값 없음, 남은 컨테이너 0개. 2026-12-26) |
 | REQ-119 | 측정 도구가 새 컨테이너에서 재서 목록을 돌려준다 | (3단계의 계획에서 정한다) | integration | 🔵 3단계 |
 | REQ-120 | 측정 도구가 작업 폴더를 바꾸지 않고 컨테이너를 남기지 않는다 | (3단계의 계획에서 정한다) | integration | 🔵 3단계 |
 | REQ-121 | 측정 도구는 머리말에 표시한 스킬의 세션만 부를 수 있다 | (3단계의 계획에서 정한다) | integration | 🔵 3단계 |
@@ -194,11 +194,11 @@
 | REQ-124 | 배포되는 목표 선언에 정한 내용이 있다 | `tests/harness/test_goal.py::test_req124_the_shipped_goal_says_what_was_decided` | integration | 🟢 green |
 | REQ-125 | harness는 보호 수준이나 보고가 없어도 커밋을 막지 않는다 | `tests/harness/test_goal.py::test_req125_a_commit_goes_through_without_protection_or_reports` | integration | 🟢 green |
 | REQ-126 | 기대가 바뀌었는지와 보고했는지를 가리는 규칙이 맞게 판정한다 | `tests/harness/test_expectations.py::test_req126_*` | integration | 🟢 green |
-| REQ-127 | 측정 도구가 대상의 설명 파일을 받아 구조가 다른 대상을 잰다 | `tests/harness/test_targets.py::test_req127_*`, `tests/harness/test_compare_tools.py::test_req127_*` | integration | 🟡 red (앞의 두 기준은 통과. 셋째 기준은 유료 실행의 첫 두 대상을 잰 뒤에 판정) |
+| REQ-127 | 측정 도구가 대상의 설명 파일을 받아 구조가 다른 대상을 잰다 | `tests/harness/test_targets.py::test_req127_*`, `tests/harness/test_compare_tools.py::test_req127_*` | integration | 🟢 green (셋째 기준: Maven 대상 `auth-user`와 Gradle 대상 넷에서 값이 나오고 남은 컨테이너 0개, 2026-12-25. `order-service`의 측정은 호스트 문제로 한 번 끊겨 컨테이너 3개가 남았다. 결과 문서의 "측정") |
 | REQ-128 | 바꿔 볼 곳의 생성기가 대상에 묶이지 않고 같은 씨앗에 같은 곳을 낸다 | `tests/harness/test_rule_defects.py::test_req128_*` | integration | 🟢 green |
 | REQ-129 | 실행 환경 이미지에서 Kafka 브로커를 띄울 수 있다 | `tests/harness/test_quality_tools.py::test_req129_a_kafka_broker_starts_inside_the_container` | integration | 🟢 green |
 
-Coverage: 8/14 green (57%) — target 100%. 1단계의 5개(REQ-111~113, 124, 125)가 통과했다(2026-12-25, 빠른 테스트 297개와 컨테이너 테스트 60개 통과, 남은 컨테이너 0개). 2단계의 REQ-126, 128, 129가 통과했다(2026-12-25, 빠른 테스트 391개와 컨테이너 테스트 62개 통과, 남은 컨테이너 0개). 이번 대상은 1단계와 2단계의 Must 14개다(REQ-111~118, 124~129). 제외: REQ-119~122는 3단계의 계획이 승인되면 분모에 넣는다(지금은 🔵). REQ-123은 Could이고 5단계에서 우선순위를 다시 정한다(🔵).
+Coverage: 13/14 green (93%) — target 100%. 남은 하나는 REQ-116(2/5, 🟡)이다. 1단계의 5개(REQ-111~113, 124, 125)가 통과했다(2026-12-25, 빠른 테스트 297개와 컨테이너 테스트 60개 통과, 남은 컨테이너 0개). 2단계의 REQ-126, 128, 129가 통과했다(2026-12-25, 빠른 테스트 391개와 컨테이너 테스트 62개 통과, 남은 컨테이너 0개). 2단계의 REQ-114, 115, 117, 118, 127이 실제 실행과 측정의 결과로 통과했다(2026-12-26, `docs/checks/2026-12-25-goal-comparison-result.md`). 이번 대상은 1단계와 2단계의 Must 14개다(REQ-111~118, 124~129). 제외: REQ-119~122는 3단계의 계획이 승인되면 분모에 넣는다(지금은 🔵). REQ-123은 Could이고 5단계에서 우선순위를 다시 정한다(🔵).
 
 ## 설계에서 요구사항으로 옮기지 않은 것
 

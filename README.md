@@ -282,10 +282,11 @@ uv run python -m tests.judgement.compare_tests --report --target <대상>
 
 ```bash
 BBTG_JUDGEMENT=1 BBTG_BUDGET=100 uv run python -m tests.judgement.compare_arms \
-  --base <기준 커밋을 꺼낸 폴더> --goal <고정한 기록이 든 커밋을 꺼낸 폴더>
+  --base <기준 커밋을 꺼낸 폴더> --goal <고정한 기록이 든 커밋을 꺼낸 폴더> [대상 ...]
 uv run python -m tests.judgement.compare_report
 ```
 
+- 대상의 이름을 주면 고정한 순서 안에서 그 대상만 돌린다. 주지 않으면 모두 돌린다. 폴더가 이미 있는 실행은 끝까지 갔든 아니든 다시 돌리지 않는다.
 - 두 폴더는 커밋되지 않은 변경이 없어야 한다. 두 구성은 같은 명령줄로 돌고, 다른 것은 꺼낸 폴더뿐이다.
 - `compare_report`는 대상마다 두 구성의 잡은 비율과 차이를 내고, 차이가 0이 아닌 대상이 6개 이상이면 대상을 짝으로 한 부호 바꿈 정확 검정의 p를 낸다. 한 구성이 커밋하지 않았거나 확인용 명령이 아무것도 바꾸지 않은 채로 실패하는 대상은 이유와 함께 빠진다.
 
