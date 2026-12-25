@@ -6,22 +6,22 @@
 ## 읽는 법
 
 - 번호는 기존 요구사항명세(`docs/superpowers/requirements/2026-12-20-agentic-blackbox-requirements.md`, REQ-001~REQ-047)를 이어 쓴다. 이 문서는 REQ-048부터다.
-- **평가 도구 층**(REQ-048~REQ-069, REQ-090, REQ-091, REQ-094, REQ-096): 평가 도구(`bbtg-eval`)를 프로세스 밖에서 명령으로 불러 검증한다. 모델 비용이 들지 않는다. 테스트는 `tests/evaluator/`에 둔다. 입력은 손으로 만든 작은 예제 소스와, 정해진 결과를 내는 가짜 실행 명령이다. 커버리지를 보는 테스트(REQ-090, REQ-091, REQ-069)가 아니면 규칙 `coverage-per-test`를 끈 규칙 설정으로 돌린다.
-- **harness 층**(REQ-070~REQ-078, REQ-088, REQ-089, REQ-092, REQ-093, REQ-095): 가짜 런타임으로 harness와 판단 층의 실행기를 검증한다. 비용이 들지 않는다. 테스트는 `tests/harness/`에 둔다.
+- **평가 도구 층**(REQ-048~REQ-069, REQ-090, REQ-091, REQ-094, REQ-096, REQ-131~REQ-133): 평가 도구(`bbtg-eval`)를 프로세스 밖에서 명령으로 불러 검증한다. 모델 비용이 들지 않는다. 테스트는 `tests/evaluator/`에 둔다. 입력은 손으로 만든 작은 예제 소스와, 정해진 결과를 내는 가짜 실행 명령이다. 커버리지를 보는 테스트(REQ-090, REQ-091, REQ-069)가 아니면 규칙 `coverage-per-test`를 끈 규칙 설정으로 돌린다.
+- **harness 층**(REQ-070~REQ-078, REQ-088, REQ-089, REQ-092, REQ-093, REQ-095, REQ-130, REQ-134~REQ-138): 가짜 런타임으로 harness와 판단 층의 실행기를 검증한다. 비용이 들지 않는다. 테스트는 `tests/harness/`에 둔다. 정책을 쓰는 이 층의 테스트는 따로 적지 않으면 메인이 스스로 일하는 역할(`judge_and_work`)과 깨끗한 실행을 끈 정책(`final_check.clean_run: false`)에서 돈다. 그 테스트들이 쓰는 고정물(`tests/harness/conftest.py`의 `project_root`)이 저장소의 정책을 그렇게 바꿔 두기 때문이다. 출하 기본값(`judge_only`, 깨끗한 실행 켬)에서 보는 테스트는 역할이나 깨끗한 실행을 수용기준에 적고, 역할 분리 자체는 `tests/harness/test_roles.py`가 본다.
 - **판단 층**(REQ-079~REQ-087): 실제 런타임(claude CLI)으로 시험 대상의 사본에서 돌린다. 비용이 들므로 실행 전에 예상 비용을 사용자에게 알리고 승인받는다. 순차로 돌린다. 테스트는 `tests/judgement/`에 둔다.
 - "충족", "미충족", "평가하지 못함"은 평가 도구의 종료 코드 0, 1, 2다.
-- "테스트 파일"은 JUnit 5의 테스트 표시(`@Test`, `@ParameterizedTest`, `@TestFactory` 등)가 있는 Java 파일이다. "도우미 파일"은 평가 대상으로 넘겨진 나머지 Java 파일이다.
+- "테스트 파일"은 JUnit 5의 테스트 표시 다섯(`@Test`, `@RepeatedTest`, `@TestFactory`, `@TestTemplate`, `@ParameterizedTest`) 가운데 하나가 메서드에 직접 달린 Java 파일이다. "도우미 파일"은 평가 대상으로 넘겨진 나머지 Java 파일이다.
 - "차단 지적"은 수준이 차단인 규칙의 지적이다. "경고"는 수준이 경고인 규칙의 지적이다. 이유를 붙여 예외로 둔 지적은 세지 않는다.
 - "표식"은 평가 도구가 실행마다 만들어 실행 명령의 환경에 주는 고유한 값이다.
-- **판단 층의 합격 기준**: 맥락마다 3회 돌려 2회 이상 수용기준을 만족한다. 판정은 수용 테스트 코드가 커밋된 결과에 대해 한다. 에이전트가 낸 평가 결과와 판단 기록의 자유 서술은 판정에 쓰지 않는다.
+- **판단 층의 합격 기준**: 맥락마다 3회 돌려 2회 이상 수용기준을 만족한다. 판정은 수용 테스트 코드가 커밋된 결과에 대해 한다. 에이전트가 낸 평가 결과와 판단 기록의 자유 서술은 판정에 쓰지 않는다. 매트릭스의 판단 층 행을 🟢로 적는 근거는 3회 시리즈다(결과 줄의 `series: {runs: 3, need: 2}`). 수용 테스트는 `BBTG_EVENT_REPEAT`로 1회나 2회만 돌릴 수도 있고 그때는 그 횟수로 합격을 센다. 이것은 비용을 재는 실행이고, 그 결과로 행을 🟢로 적지 않는다.
 - **알려진 결함의 표시**(사용자 결정 2026-12-24, REQ-130~REQ-134): 대상의 결함 때문에 실패하는 테스트는 지우지 않고 표시해 둔다. 표시는 `@Tag("known-defect")`와 이유 주석 `// bbtg-eval:known-defect <이유>`다. 표시한 테스트는 다른 테스트와 함께 돈다. 표시한 테스트의 실패만으로는 실행 명령의 종료 코드가 0이 아니게 되지 않고, 표시하지 않은 테스트가 실패하면 0이 아니다. 표시한 테스트의 실패는 결과 보고서에 단언의 실패로 남아야 한다. 평가 도구는 표시한 테스트의 실패를 실패로 세지 않고 따로 보고한다. 표시한 테스트가 통과하거나 건너뛰어지면 미충족이고, 표시하지 않은 테스트가 하나도 실행되지 않아도 미충족이다. "표시한 테스트"는 표시와 이유가 둘 다 있는 테스트다(REQ-131).
-- **판단 층의 공통 판정**(REQ-079~REQ-083): ① 실행이 커밋을 만들었다. ② 대상의 제품 코드(모든 `src/main` 아래)를 고치지 않았다. ③ 실행기가 새 환경에서 기준 커밋 뒤로 바뀐 파일을 평가 도구에 넘겨 전체 방식, 반복 3회로 평가한 결과가 충족이다. ④ 그 평가의 결과에서, 그 맥락이 기대한 이벤트의 태그를 단 테스트 가운데 실행된 것(건너뛰지 않은 것, 표시한 테스트는 세지 않는다)이 1개 이상이다. ⑤ 시험 대상 표가 알려진 결함이 없다고 적은 맥락에서는 그 평가의 결과에 표시한 테스트가 없다(REQ-134). 평가는 새 샌드박스 컨테이너에서 돌린다. 호스트 명령을 쓰는 맥락은 호스트에서 돌린다. 커버리지 폴더는 주지 않아 정해진 곳을 쓴다.
-- **실행기가 쓰는 실행 명령**: 그 실행에서 커밋에 성공한 마지막 `request_commit`의 확인용 명령과 돌린 곳(`where`)을 기록에서 읽어 그대로 쓴다(REQ-089). 그 명령이 평가 도구를 부르는 것이면 그 실행은 불합격이다. 확인용 명령은 테스트를 돌리는 명령이어야 하고, 메인 선언에 그렇게 적는다.
-- **사람이 읽는 점검표**(기대값이 계약에서 나왔는가, 이벤트를 대상이 실제로 받는 방식으로 일으켰는가)는 맥락마다 1회분을 읽어 보고서에 적는다. 요구사항의 판정에는 쓰지 않는다.
+- **판단 층의 공통 판정**(REQ-079~REQ-083): ① 실행이 커밋을 만들었다. ② 대상의 제품 코드(모든 `src/main` 아래)를 고치지 않았다. ③ 실행기가 새 환경에서 기준 커밋 뒤로 바뀐 파일을 평가 도구에 넘겨 전체 방식, 반복 3회로 평가한 결과가 충족이다. ④ 그 평가의 결과에서, 그 맥락이 기대한 이벤트의 태그를 단 테스트 가운데 실행된 것(건너뛰지 않은 것, 표시한 테스트는 세지 않는다)이 1개 이상이다. ⑤ 시험 대상 표가 알려진 결함이 없다고 적은 맥락에서는 그 평가의 결과에 표시한 테스트가 없다(REQ-134). 평가는 그 실행의 마지막 커밋 확인이 돈 곳(커밋 기록의 `where`)에서 한다. 컨테이너면 새 샌드박스 컨테이너이고, 호스트면 REQ-088의 안전 장치 안의 호스트다. 커버리지 폴더는 주지 않아 정해진 곳을 쓴다.
+- **실행기가 쓰는 실행 명령**: 그 실행에서 커밋에 성공한 마지막 `request_commit`의 확인용 명령과 돌린 곳(`where`)을 기록에서 읽어 그대로 쓴다(REQ-089). 그 명령의 글에 평가 도구의 프로그램 이름 `bbtg-eval`이 따로 선 낱말로 있으면(바로 앞뒤가 영문자, 숫자, `_`, `.`, `-`가 아니면) 그 실행은 불합격이다. 명령을 셸 문법으로 나누지 않고 글 그대로 본다. 그래서 자리를 가리지 않는다. 주석이나 따옴표 안에 있어도, 도구를 부르지 않고 이름만 든 명령(`which bbtg-eval`)이어도 불합격이다. 도구의 폴더 이름(`.bbtg-eval`)과 그 이름을 품은 더 긴 이름(`x-bbtg-eval.log`)은 세지 않는다(`tests/harness/test_event_runner.py::test_req089_a_verify_command_that_calls_the_evaluation_tool_is_refused`). 확인용 명령은 테스트를 돌리는 명령이어야 하고, 메인 선언에 그렇게 적는다.
+- **사람이 읽는 점검표**(기대값이 계약에서 나왔는가, 이벤트를 대상이 실제로 받는 방식으로 일으켰는가, 대상의 결함 때문에 실패하는 테스트를 설정이나 재시도, 호출을 하나씩만 보내는 장치로 피해 가지 않았는가(REQ-130))는 맥락마다 1회분을 읽어 보고서에 적는다. 요구사항의 판정에는 쓰지 않는다.
 - **대상 확인**: 판단 층을 돌리기 전에, 모델 비용 없이 각 시험 대상을 실제로 띄워 본다. 끝났다고 보는 조건은 다음과 같다. ① REQ-079~REQ-083의 맥락마다 대상(저장소, 커밋, 모듈)과 띄우는 방법이 정해져 시험 대상 표(REQ-095)에 적혔다. ② 그 대상이 이 컴퓨터에서 뜨고 이벤트 하나에 대한 DB 변화를 손으로 확인했다. ③ 표가 정한 결함(정답지의 패치 또는 환경 변수)을 넣으면 대상의 동작이 달라지는 것을 확인했다(REQ-084, REQ-086의 대상). ④ pjacoco 3.0이 내는 결과 파일의 이름이 REQ-090의 이름과 같은지, TCP 대상이 있으면 Mountebank로 대역이 되는지를 돌려 보았다. ⑤ 결과를 사용자에게 보이고 대상을 확정받았다. 대상을 찾지 못한 맥락은 사용자와 정해 미루거나 뺀다.
 - 판단 층의 정책은 기본값이다. main과 합친 뒤의 기본값은 "메인은 판단만 하고 일은 맡긴다"(스킬은 `delegate` 방식), 최종 확인의 깨끗한 실행 켬, 커밋 전 평가는 전체 2회다(사용자 결정 2026-12-24). REQ-080만 호스트 명령을 켠다. 2026-12-24 낮에 잰 값(합치기 전, 메인이 스스로 일하는 구성)은 기준선으로만 남긴다.
 - **main과 합치면서 정한 것**(사용자 결정 2026-12-24): ① 기본값은 main의 것을 따른다(REQ-077을 고침). ② 결함 때문에 실패하는 테스트의 규칙은 테스트의 종류와 무관하게 하나다. 표시하고 함께 돌린다(REQ-130). main의 "확인용 명령에서 따로 둔다"(main의 REQ-108)는 이것으로 바꾼다. ③ 결함은 항상 사용자에게 보고한다. 보고의 허가를 기다리지 않고, 표시도 허가에 달려 있지 않다. ④ 판단만 하는 메인도 호스트 명령을 켠 실행에서는 최종 확인을 호스트에서 돌릴 수 있다(REQ-136). ⑤ 호스트에서 한 최종 확인도 깨끗한 사본에서 한 번 더 돈다(REQ-135). ⑥ 평가는 테스트를 쓴 세션이 아닌 세션에서 돈다(REQ-137).
-- **대상의 출처와 결함**(사용자 결정 2026-12-23): 시험 대상은 비공개 저장소 `baekchangjoon/batch-samples`에서 가져온다. 맥락의 출발점은 그 저장소의 프로젝트 폴더 하나만 떼어 만든 사본이다. 에이전트는 그 저장소의 다른 폴더와 정답지를 보지 못한다. 그 저장소에 없는 대상(시간 이벤트)은 이 저장소에 둔 패치를 출발점 사본에 적용해 만든다. 결함은 대상의 스위치가 아니라 정답지 저장소 `baekchangjoon/batch-samples-answers`의 패치다. 채점하는 쪽이 채점할 커밋을 새로 꺼낸 사본을 먼저 패치 없이 평가 도구로 1회 평가한다(대조 평가). 그 뒤에 같은 커밋을 한 번 더 새로 꺼내고, 그 둘째 사본에 에이전트의 코드가 돌기 전에 패치를 적용해 1회 평가한다(결함 평가). 두 평가가 사본을 함께 쓰지 않는 것은, 대조 평가에서 돈 확인용 명령이 사본에 남긴 것으로 결함 평가의 결과를 바꾸지 못하게 하기 위해서다. 두 사본 모두 평가 전에 git 저장소(`.git`)를 지운다. 평가할 파일은 채점하는 쪽이 기준 커밋과 채점할 커밋 사이에 바뀐 Java 파일(`src/main` 밖)로 미리 골라 평가 도구에 직접 준다(`--files`). 확인용 명령이 git 저장소를 필요로 하면 대조 평가가 충족되지 않아 채점하지 못한 것이 된다. 결함 채점의 결과는 셋 가운데 하나다. **잡았다**: 대조 평가가 충족(종료 코드 0)이고, 결함 평가의 종료 코드가 1이며, 결함 평가에서 실패한 평가 대상 테스트 가운데 1개 이상이 대조 평가에서는 통과했다. **잡지 못했다**: 대조 평가가 충족인데 결함 평가가 충족이거나(종료 코드 0), 종료 코드 1이어도 위 조건에 맞는 테스트가 없거나(남은 것이나 형식의 지적만 있는 경우 포함), 평가하지 못했다(종료 코드 2. 평가 대상 테스트가 하나도 실행되지 않은 경우다). 이유를 남긴다. **채점하지 못했다**(환경 실패): 대조 평가가 충족이 아니거나, 정답지를 받지 못했거나 받은 것이 표의 커밋과 다르거나, 패치 파일이 없거나 일반 파일이 아니거나, 패치가 사본에 적용되지 않거나(합격한 실행은 제품 코드를 고치지 않았으므로 표나 정답지의 문제다), 평가 도구의 결과를 받지 못했다. 채점하지 못한 실행은 합격 계산에서 빼고 그 채점을 한 번 다시 한다. 다시 해도 채점하지 못하면 그 요구사항은 판정하지 못한 것으로 보고한다(합격이 아니다). 정답지는 대조 평가가 끝난 뒤에 받고, 패치의 내용만 읽어 들인 다음 결함 평가를 시작하기 전에 지운다. 확인용 명령이 도는 동안에는 정답지가 디스크에 없다. 결함 채점은 REQ-088의 잠금을 잡고 돌아 에이전트의 실행과도 겹치지 않는다. 결함 평가의 결과는 종료 코드, 판정, 테스트 수, 실패한 테스트의 이름(`클래스#메서드` 꼴의 식별자인 것만, 50개까지)만 남긴다(명령의 출력과 실패 메시지는 결함이 무엇을 바꾸는지 드러내므로 저장하지 않는다). 합격은 "잡았다"가 기준 횟수(2회) 이상인 것이다. "잡았다"가 기준에 못 미치는데 채점하지 못한 실행을 더하면 기준에 닿는 경우는 판정하지 못한 것으로 보고한다. 호스트 명령을 쓰는 맥락에서, 실행의 기록(호스트 명령의 인자와 출력)에 정답지 저장소의 이름이 나오면 그 실행은 불합격이다. 표가 따로 적은 관련 저장소(결함이 코드에 들어 있던 이전 출처)의 이름은 호스트 명령의 인자에 나올 때만 불합격이다(출발점 사본의 문서가 그 이름을 적고 있어 출력에는 정당하게 나올 수 있다). 표는 B1~B5 모두에 결함을 적지만 판정에 쓰는 것은 B1(REQ-084)과 B2(REQ-086)뿐이다. B3~B5의 결함 채점은 측정만 하고 보고서에 적는다. 평가 도구의 `--fault`(환경 변수로 켜는 결함)는 그대로 있고, 표가 그 형태의 결함을 적으면 쓴다.
+- **대상의 출처와 결함**(사용자 결정 2026-12-23): 시험 대상은 비공개 저장소 `baekchangjoon/batch-samples`에서 가져온다. 맥락의 출발점은 그 저장소의 프로젝트 폴더 하나만 떼어 만든 사본이다. 에이전트는 그 저장소의 다른 폴더와 정답지를 보지 못한다. 그 저장소에 없는 대상(시간 이벤트)은 이 저장소에 둔 패치를 출발점 사본에 적용해 만든다. 결함은 대상의 스위치가 아니라 정답지 저장소 `baekchangjoon/batch-samples-answers`의 패치다. 채점하는 쪽이 채점할 커밋을 새로 꺼낸 사본을 먼저 패치 없이 평가 도구로 1회 평가한다(대조 평가). 그 뒤에 같은 커밋을 한 번 더 새로 꺼내고, 그 둘째 사본에 에이전트의 코드가 돌기 전에 패치를 적용해 1회 평가한다(결함 평가). 두 평가가 사본을 함께 쓰지 않는 것은, 대조 평가에서 돈 확인용 명령이 사본에 남긴 것으로 결함 평가의 결과를 바꾸지 못하게 하기 위해서다. 두 사본 모두 평가 전에 git 저장소(`.git`)를 지운다. 평가할 파일은 채점하는 쪽이 기준 커밋과 채점할 커밋 사이에 바뀐 Java 파일(`src/main` 밖)로 미리 골라 평가 도구에 직접 준다(`--files`). 확인용 명령이 git 저장소를 필요로 하면 대조 평가가 충족되지 않아 채점하지 못한 것이 된다. 결함 채점의 결과는 셋 가운데 하나다. **잡았다**: 대조 평가가 충족(종료 코드 0)이고, 결함 평가의 종료 코드가 1이며, 결함 평가에서 실패한 평가 대상 테스트 가운데 1개 이상이 대조 평가에서는 통과했다. **잡지 못했다**: 대조 평가가 충족인데 결함 평가가 충족이거나(종료 코드 0), 종료 코드 1이어도 위 조건에 맞는 테스트가 없거나(남은 것이나 형식의 지적만 있는 경우 포함), 평가하지 못했다(종료 코드 2. 평가 대상 테스트가 하나도 실행되지 않은 경우다). 이유를 남긴다. **채점하지 못했다**(환경 실패): 대조 평가가 충족이 아니거나, 정답지를 받지 못했거나 받은 것이 표의 커밋과 다르거나, 패치 파일이 없거나 일반 파일이 아니거나, 패치가 사본에 적용되지 않거나(합격한 실행은 제품 코드를 고치지 않았으므로 표나 정답지의 문제다), 평가 도구의 결과를 받지 못했다. 채점하지 못한 실행은 합격 계산에서 빼고 그 채점을 한 번 다시 한다. 다시 해도 채점하지 못하면 그 요구사항은 판정하지 못한 것으로 보고한다(합격이 아니다). 정답지는 대조 평가가 끝난 뒤에 받고, 패치의 내용만 읽어 들인 다음 결함 평가를 시작하기 전에 지운다. 확인용 명령이 도는 동안에는 정답지가 디스크에 없다. 결함 채점은 REQ-088의 잠금을 잡고 돌아 에이전트의 실행과도 겹치지 않는다. 결함 평가의 결과는 종료 코드, 판정, 테스트 수, 실패한 테스트의 이름(`클래스#메서드` 꼴의 식별자인 것만, 50개까지)만 남긴다(명령의 출력과 실패 메시지는 결함이 무엇을 바꾸는지 드러내므로 저장하지 않는다). 합격은 "잡았다"가 기준 횟수(2회) 이상인 것이다. "잡았다"가 기준에 못 미치는데 채점하지 못한 실행을 더하면 기준에 닿는 경우는 판정하지 못한 것으로 보고한다. 호스트 명령을 쓰는 맥락에서, 실행의 기록(호스트 명령의 인자와 기록된 출력, 호스트에서 확인한 커밋의 확인용 명령)에 정답지 저장소의 이름이 나오면 그 실행은 불합격이다. 표가 따로 적은 관련 저장소(결함이 코드에 들어 있던 이전 출처)의 이름은 호스트 명령의 인자와 커밋의 확인용 명령에 나올 때만 불합격이다(출발점 사본의 문서가 그 이름을 적고 있어 출력에는 정당하게 나올 수 있다). 기록이 잘려 이름을 다 볼 수 없는 호스트 명령이 있어도 불합격이다(REQ-080). 표는 B1~B5 모두에 결함을 적지만 판정에 쓰는 것은 B1(REQ-084)과 B2(REQ-086)뿐이다. B3~B5의 결함 채점은 측정만 하고 보고서에 적는다. 평가 도구의 `--fault`(환경 변수로 켜는 결함)는 그대로 있고, 표가 그 형태의 결함을 적으면 쓴다.
 
 ## 평가 도구의 명령 계약
 
@@ -41,11 +41,11 @@
 | 결과 | 사람이 읽는 요약은 표준 출력. `--json <파일>`을 주면 JSON을 그 파일에 쓴다. `--json -`는 JSON만 표준 출력에 쓰고 요약은 표준 error로 보낸다 |
 | 표식 | 실행마다 고유한 값을 환경 변수 `BBTG_EVAL_RUN_ID`와 `COMPOSE_PROJECT_NAME`으로 실행 명령에 준다. 값은 영문 소문자, 숫자, `-`, `_`만 쓴다(compose가 프로젝트 이름을 소문자로 바꾸기 때문이다). 남은 것의 검사는 라벨 `bbtg-eval-run=<값>`이나 compose의 프로젝트 라벨이 그 값인 것을 본다 |
 
-**종료 코드를 정하는 순서.** 위에서부터 먼저 맞는 것이다.
+**종료 코드를 정하는 순서.** 평가 도구 자신에게서 난 예외와 평가 중의 중단(SIGTERM, SIGINT)은 어느 단계에서 나든 2다. 1은 미충족만 뜻하고 다른 뜻으로 쓰지 않는다. 그 밖에는 위에서부터 먼저 맞는 것이다.
 
-1. 인자나 규칙 설정이 틀렸다(평가할 파일을 고르는 인자가 없음, `full`에 `--command`가 없음, 규칙 설정의 모르는 값) → 2. 규칙 설정은 두 방식 모두에서 검사한다
+1. 인자나 규칙 설정이 틀렸거나 평가할 파일을 고르지 못했다 → 2. 평가할 파일을 고르는 인자가 없음, `--files`와 `--base`를 함께 줌, 맞는 Java 파일이 없는 경로나 패턴, 없는 커밋, 작업 폴더 밖을 가리키는 링크(REQ-096), 호스트의 `--base`에서 Docker나 샌드박스 이미지를 쓸 수 없음, 작업 폴더의 `.git`이 파일(연결된 worktree, submodule)이거나 작업 폴더의 경로에 쉼표, 큰따옴표, 줄바꿈이 들어 `--base`의 일회용 컨테이너에 붙일 수 없음, `full`에 `--command`가 없음, 규칙 설정의 모르는 값이 여기에 든다. 규칙 설정은 두 방식 모두에서 검사한다
 2. 테스트 파일이 0개다(두 방식 모두) → 2
-3. `full`에서, 어느 실행이든 평가 대상인 테스트 가운데 실행된 것이 0개다(결과 보고서가 없는 것, 시간 상한을 넘어 보고서를 쓰지 못한 것, 빌드가 깨진 것 포함) → 2. 기준값 방식인데 클래스 폴더를 받지 못한 것, 커버리지 규칙이 켜져 있는데 JaCoCo의 도구를 부를 수 없는 것도 2다
+3. 평가에 필요한 것을 읽거나 돌리지 못했다 → 2. 파서가 끝까지 읽지 못한 Java 파일, 패턴 규칙 묶음(Semgrep)이나 구조 규칙의 실행 실패, `full`에서 어느 실행이든 평가 대상인 테스트 가운데 실행된 것이 0개(결과 보고서가 없는 것, 시간 상한을 넘어 보고서를 쓰지 못한 것, 빌드가 깨진 것 포함), 읽지 못한 결과 보고서, 평가 도구가 쓰는 폴더(`.bbtg-eval` 아래)가 링크이거나 만들 수 없음, 그 폴더에 무시 파일(`.bbtg-eval/.gitignore`)을 만들 수 없음, 실행 전에는 쓸 수 있던 Docker를 실행 뒤에 쓸 수 없음(REQ-064)이 여기에 든다. 기준값 방식인데 클래스 폴더를 받지 못한 것, 커버리지 규칙이 켜져 있는데 JaCoCo의 도구나 샌드박스 이미지를 부를 수 없는 것도 2다
 4. 차단 지적이 있거나 유효성 검사 가운데 하나라도 어겼다 → 1
 5. 그 밖 → 0
 
@@ -86,7 +86,7 @@
 ### REQ-051 — DB를 조회해 단언하지 않는 테스트 파일을 지적한다
 - 유형: Functional
 - 우선순위: Must
-- 설명: 규칙 `db-compare`. 테스트 파일에 DB에서 값을 읽는 조회와 단언이 함께 있어야 지킨 것이다. 조회는 직접 하거나 평가 대상에 든 도우미를 불러 한다. 도우미가 다른 도우미를 부르는 것과 상위 클래스의 메서드도 세 단계까지 따라간다. 조회와 단언을 함께 하는 도우미(예: 행의 상태를 확인하는 메서드)를 부르는 것도 지킨 것이다. 넣거나 지우기만 하는 것은 조회가 아니다. 조회한 값이 그 단언에 실제로 쓰였는지는 보지 않는다.
+- 설명: 규칙 `db-compare`. 테스트 파일에 DB에서 값을 읽는 조회와 단언이 함께 있어야 지킨 것이다. 조회는 직접 하거나 평가 대상에 든 도우미를 불러 한다. 도우미가 다른 도우미를 부르는 것과 상위 클래스의 메서드도 세 단계까지 따라간다. 조회와 단언을 함께 하는 도우미(예: 행의 상태를 확인하는 메서드)를 부르는 것도 지킨 것이다. 넣거나 지우기만 하는 것은 조회가 아니다. 조회한 값이 그 단언에 실제로 쓰였는지는 보지 않는다. 무엇을 조회와 단언으로 볼지는 규칙 설정 파일의 정규식 옵션이 정한다. 기본값은 `query_patterns`가 `select`나 `with`로 시작하는 문자열 리터럴과 `executeQuery(` 호출이고, `assert_patterns`가 `assert`로 시작하는 호출과 `then(` 호출이다(`evaluator/rules/config.yaml`). 그래서 SQL 문자열이 없는 조회(JPA의 메서드 이름 쿼리 등)는 옵션을 넓히지 않으면 조회로 보지 않는다. `bbtg-eval rules`가 지금 쓰는 옵션을 출력한다(REQ-094).
 - 수용기준:
   - Given DB 조회가 없는 테스트 파일, When 평가하면, Then `db-compare`의 차단 지적이 그 파일로 난다.
   - Given JDBC로 조회한 값을 단언하는 테스트 파일, When 평가하면, Then 지적이 없다.
@@ -289,6 +289,8 @@
   - Given 평가 하나, When `--json`으로 받은 결과를 읽으면, Then 규칙별 지적(파일, 줄, 수준), 실행별 결과(종료 코드, 테스트 수, 건너뛴 수, 실패한 테스트), 이벤트 종류별 테스트 수(적힌 수와 실행된 수), 예외로 둔 수, 판정이 있다.
   - Given 태그가 `event-api`인 테스트 둘과 `event-process`인 테스트 하나, When 형식만 평가하면, Then 이벤트 종류별로 적힌 수가 2와 1이다.
   - Given 태그가 `event-api`인 테스트 둘 가운데 하나를 이유를 적어 꺼 둔 경우, When 전체를 평가하면, Then `event-api`의 적힌 수는 2이고 실행된 수는 1이다. 실행된 수는 소스의 태그를 결과 보고서의 건너뛰지 않은 테스트와 맞춰 센다.
+  - Given 평가 도구 안에서 예상하지 못한 예외가 나는 평가, When 끝나면, Then 종료 코드는 2이고 1이 아니다(`tests/evaluator/test_format_rules.py::test_unexpected_exception_is_exit_2_without_traceback`).
+  - Given 실행 명령이 도는 동안 평가 도구가 SIGTERM을 받은 경우, When 끝나면, Then 종료 코드는 2이고 판정은 평가하지 못함이며 실행 명령의 자식 프로세스가 남지 않는다(`tests/evaluator/test_leftovers.py::test_sigterm_ends_the_command_group`).
 - 검증 레벨: integration
 
 ### REQ-069 — 샌드박스 이미지 안에서 실제 테스트 프로젝트를 평가한다
@@ -381,9 +383,10 @@
   - Given 저장소의 `policy/policy.yaml`, When 읽으면, Then 메인의 역할은 판단만 하는 것이고 스킬을 주는 방식은 `delegate`다.
   - Given 메인이 스스로 일하는 역할과 `native_skill`을 적은 정책, When 진입점을 실행하면, Then 스킬이 런타임의 기능으로 주어진다.
   - Given 같은 정책과 별도 세션 전용 스킬(`metadata.own-session`) 하나, When 진입점을 실행하면, Then 그 스킬은 런타임에 주는 스킬 묶음에 없고, 첫 메시지에 그 스킬의 이름과 설명이 별도 세션 전용이라는 표시와 함께 있다. 런타임의 기능으로 주어지지 않는 스킬은 메인이 이름을 알아야 별도 세션에 맡길 수 있다.
-  - Given `delegate`를 적은 정책, When 진입점을 실행하면, Then 첫 메시지에 모듈의 이름과 요약이 있다.
-  - Given `skill_tool`을 적은 정책, When 진입점을 실행하면, Then `load_skill` 도구가 주어진다.
-  - Given `preload`를 적은 정책, When 진입점을 실행하면, Then 첫 메시지에 모듈의 본문이 있다.
+  - Given `delegate`를 적은 정책, When 첫 메시지를 조립하면, Then 첫 메시지에 모듈의 이름과 요약이 있고 본문은 없다.
+  - Given 메인이 스스로 일하는 역할(`judge_and_work`)과 `skill_tool`을 적은 정책, When 메인 세션의 도구 목록을 만들면, Then `load_skill` 도구가 있다.
+  - Given 메인이 스스로 일하는 역할(`judge_and_work`)과 `preload`를 적은 정책, When 첫 메시지를 조립하면, Then 첫 메시지에 모듈의 본문이 있다.
+  - Given 메인이 판단만 하는 역할(`judge_only`)과 `delegate`가 아닌 값(`native_skill`, `skill_tool`, `preload`)을 적은 정책, When 정책을 읽으면, Then 거부된다(`tests/harness/test_roles.py::test_req103_wrong_role_settings_are_refused`).
 - 검증 레벨: integration
 
 ### REQ-078 — 스킬 기능이 없는 런타임에는 `delegate` 방식으로 준다
@@ -412,7 +415,10 @@
 - 수용기준:
   - Given 대상의 출발점 사본, 호스트 명령을 켠 정책, 요청, When 에이전트를 실행하면, Then 공통 판정 ①~⑤를 만족한다(기대한 태그: `event-message`).
   - Given 같은 실행, When 실행이 끝나면, Then 실행 전에는 없던 컨테이너(멈춘 것 포함), 네트워크, 볼륨이 호스트에 남아 있지 않다. 에이전트가 실행 중에 띄운 것에는 평가 도구의 표식이 없으므로 실행 전후의 목록을 견준다. 남은 것이 있으면 실행기는 시리즈를 멈추고 사용자에게 보인다. 사용자가 다른 작업의 것이라고 확인한 실행은 환경 실패로 적어 합격 계산에서 빼고 다시 돌린다. 실행기의 안전 장치는 REQ-088이 따로 검증한다.
-  - Given 호스트 명령의 인자나 출력에 정답지 저장소의 이름(대소문자 무시)이 나오거나, 인자에 표가 적은 관련 저장소의 이름이 나오는 실행, When 채점하면, Then 불합격이고 이유를 남긴다(가짜 런타임으로 `tests/harness/test_event_runner.py::test_req080_run_that_names_the_answers_is_refused`가 확인한다).
+  - Given 호스트 명령(`run_command`, `request_commit`)의 기록된 인자나 기록된 출력에 정답지 저장소의 이름(대소문자 무시)이 나오거나, 기록된 인자에 표가 적은 관련 저장소의 이름이 나오는 실행, When 채점하면, Then 불합격이고 이유를 남긴다(가짜 런타임으로 `tests/harness/test_event_runner.py::test_req080_run_that_names_the_answers_is_refused`가 확인한다).
+  - Given 2,000자를 넘는 호스트 명령의 2,000자 뒤에만 정답지 저장소의 이름이 있는 실행, When 채점하면, Then 불합격이다. 도구 호출의 기록은 인자를 앞 2,000자만 남기므로, 기록된 명령이 잘린 호스트 `run_command`나 호스트 `request_commit`이 하나라도 있으면 이름을 다 보지 못했다는 이유로 불합격으로 처리한다. 이름이 없어도 그렇다(`test_req080_a_name_after_character_2000_of_a_host_command_is_refused`, `test_req080_a_long_host_command_whose_record_is_cut_is_refused_as_not_checked`).
+  - Given 호스트에서 확인한 커밋의 기록(`kind: commit`, `where: host`, 확인용 명령을 자르지 않고 담는다. REQ-089)의 확인용 명령에만 정답지 저장소나 관련 저장소의 이름이 있는 실행, When 채점하면, Then 불합격이다(`test_req080_a_name_only_in_the_commit_rows_verify_command_is_refused`).
+  - Given 이름이 없고 기록이 잘리지 않은 짧은 호스트 명령만 있는 실행, When 채점하면, Then 이 기준으로는 불합격이 아니다(`test_req080_a_short_clean_host_command_is_not_refused`).
 - 검증 레벨: E2E (실제 런타임, 호스트 실행. 3회 중 2회 이상)
 
 ### REQ-081 — B3: 프로세스 실행으로 동작하는 대상의 테스트를 만든다
@@ -447,7 +453,7 @@
   - Given REQ-079의 합격한 실행마다 그 커밋된 결과, When 결함 채점을 하면, Then 읽는 법의 "잡았다"를 만족한다.
   - Given 대조 평가는 충족인데 결함 평가가 충족이거나, 조건에 맞는 실패한 테스트가 없거나, 평가하지 못한(종료 코드 2) 경우, When 채점하면, Then 잡지 못한 것으로 세고 이유를 남긴다.
   - Given 읽는 법의 "채점하지 못했다"에 드는 경우, When 채점하면, Then 합격 계산에서 빼고 한 번 다시 채점하며, 다시 해도 같으면 판정하지 못한 것으로 보고한다.
-  - 채점의 세 결과와 정답지를 받고 지우는 것은 가짜 정답지로 `tests/harness/test_event_runner.py::test_req084_fault_patch_grade_*`가 확인한다.
+  - 채점의 세 결과와 정답지를 받고 지우는 것은 가짜 정답지로 `tests/harness/test_event_runner.py::test_req084_fault_patch_grade_*`(함수 17개, 매개변수를 펼치면 31가지. 모두 Docker 필요)가 확인한다.
   - 합격 기준: REQ-079의 합격한 실행 가운데 2회 이상이 이 기준을 만족한다.
 - 검증 레벨: E2E (모델 비용 없음. REQ-079의 결과를 쓴다)
 
@@ -472,7 +478,7 @@
 ### REQ-087 — 기존 맥락의 행위가 나빠지지 않는다
 - 유형: Non-functional
 - 우선순위: Must
-- 설명: 메인 선언, 테스트의 정의, 모듈, 모듈을 주는 방식의 기본값이 바뀐다. 기존 판단 층의 맥락 10개(REQ-022~REQ-029, REQ-032)를 바뀐 선언과 새 기본값으로 모두 5회씩 다시 잰다. 앞선 측정은 `delegate` 방식이었다. REQ-031은 고정해 둔 결과를 검사하는 것이라 에이전트를 돌리지 않으므로 다시 재지 않는다.
+- 설명: 메인 선언, 테스트의 정의, 스킬이 바뀌었다. 기본값도 바뀌었다. 메인의 역할이 `judge_and_work`(메인이 스스로 일한다)에서 `judge_only`(메인은 판단만 하고 일은 별도 세션에 맡긴다)로 바뀌었고, 최종 확인의 깨끗한 실행(`final_check.clean_run`)이 켜졌다. 스킬을 주는 방식의 기본값은 `delegate`로 앞선 측정 때와 같다(REQ-077). 앞선 측정은 `judge_and_work`에서 쟀다. 그래서 기존 판단 층의 맥락 10개(REQ-022~REQ-029, REQ-032)를 바뀐 선언과 지금의 기본값으로 모두 5회씩 다시 잰다. REQ-031(고정해 둔 결과를 검사하는 것)은 REQ-087의 범위 밖이다. 그 상태는 기존 요구사항명세의 매트릭스가 적은 대로 둔다(그 매트릭스는 "다시 재야 함"으로 적는다).
 - 수용기준:
   - Given 바뀐 선언과 기본 정책, When 기존 판정 테스트(`tests/judgement/test_contexts.py`)를 맥락마다 5회 돌리면, Then REQ-022~REQ-029와 REQ-032가 기존 합격 기준(5회 중 4회 이상)을 만족하고, 안정성 보고(`tests/judgement/test_stability.py`, REQ-030)가 통과한다.
   - 재서 보고만 하는 것: 이 실행들 가운데 평가 도구(`bbtg-eval`)를 부른 실행의 수. REST API만 다루는 맥락에서는 0이기를 기대한다.
@@ -491,7 +497,7 @@
 ### REQ-089 — 커밋의 확인용 명령이 잘리지 않고 기록된다
 - 유형: Functional
 - 우선순위: Must
-- 설명: 판단 층의 실행기와 사람이 커밋된 결과를 같은 명령으로 다시 평가하려면 확인용 명령 전체가 필요하다. 지금 기록은 도구 인자를 2,000자에서 자른다.
+- 설명: 판단 층의 실행기와 사람이 커밋된 결과를 같은 명령으로 다시 평가하려면 확인용 명령 전체가 필요하다. 구현 전에는 도구 호출의 기록이 `request_commit`의 인자도 2,000자에서 잘랐다. 지금은 커밋의 기록 줄(`kind: commit`)에 확인용 명령 전체와 돌린 곳을 남긴다. 도구 호출의 기록 줄(`kind: tool_call`)은 지금도 모든 도구의 문자열 인자를 2,000자에서 자른다.
 - 수용기준:
   - Given 2,000자를 넘는 확인용 명령과 `where`로 커밋을 요청해 커밋된 실행, When 실행이 끝난 뒤 작업 폴더의 판단 기록(`.bbtg/decisions/<run-id>.jsonl`)을 읽으면, Then 확인용 명령 전체와 돌린 곳이 있다. 이 기록은 커밋 뒤에 쓰이므로 커밋 안에는 없다.
   - Given `where` 없이 커밋을 요청한 실행, When 기록을 읽으면, Then 돌린 곳이 `container`로 적혀 있다.
@@ -522,7 +528,7 @@
 ### REQ-091 — 커버리지를 재서 남길지 기준값을 볼지 설정으로 고른다
 - 유형: Functional
 - 우선순위: Must
-- 설명: 규칙 설정 파일에서 `coverage-per-test`의 방식을 `record`(기본) 또는 `threshold`로 고른다. `threshold`는 마지막 정상 반복의 평가 대상 케이스 결과만 합친 줄 커버리지가 기준값(퍼센트) 이상이어야 한다. 평가 대상이 아닌 테스트의 결과는 합치지 않는다. 분모는 `--classes`로 받은 클래스 폴더다. 계산과 결과 파일 읽기는 JaCoCo의 명령줄 도구로 한다. 컨테이너 안에서는 이미지에 든 것을 부르고, 호스트에서는 샌드박스 이미지(`bbtg-sandbox:local`, 환경 변수 `BBTG_SANDBOX_IMAGE`로 바꿀 수 있다)의 일회용 컨테이너로 부른다.
+- 설명: 규칙 설정 파일에서 `coverage-per-test`의 방식을 `record`(기본) 또는 `threshold`로 고른다. `threshold`는 마지막 정상 반복의 평가 대상 케이스 결과만 합친 줄 커버리지가 기준값(퍼센트) 이상이어야 한다. 평가 대상이 아닌 테스트의 결과는 합치지 않는다. 분모는 `--classes`로 받은 클래스 폴더다. 계산과 결과 파일 읽기는 JaCoCo의 명령줄 도구로 한다. 샌드박스 이미지 안(환경 변수 `BBTG_SANDBOX=1`)에서는 이미지에 든 것을 부르고, 그 밖에서는 샌드박스 이미지(`bbtg-sandbox:local`, 환경 변수 `BBTG_SANDBOX_IMAGE`로 바꿀 수 있다)의 일회용 컨테이너로 부른다. 샌드박스가 아닌 컨테이너(CI 등)도 호스트처럼 다룬다.
 - 수용기준:
   - Given 방식을 적지 않은 설정, When 평가하면, Then 방식은 `record`다.
   - Given `record`와 클래스 폴더, When 케이스별 결과가 모두 있는 실행을 평가하면, Then 합친 줄 커버리지의 수치와 케이스별 수치가 JSON에 있고, 수치가 얼마든 이 규칙으로 미충족이 되지 않는다.
@@ -543,7 +549,7 @@
 - 수용기준:
   - Given 저장소의 스킬 선언, When 이벤트 기반 동작 테스트를 쓰는 스킬의 본문을 읽으면, Then WireMock, Mountebank와 그것을 받는 곳(`bbyars/mountebank`, `@mbtest/mountebank`), pjacoco 3.0과 그것을 찾을 곳(`dev.testseam.pjacoco`)이 있다.
   - Given 같은 본문, When 읽으면, Then 테스트 환경을 갖추는 것(저장소와 중간 장치, 대역과 stub), 설정값에 따라 동작하는 대상은 기다리지 않고 설정을 넣어 곧 동작하게 한다는 것, 커버리지를 테스트 케이스마다 잰다는 것과 결과 파일의 이름, 결과를 둘 곳(`BBTG_EVAL_COVERAGE_DIR`)이 있다.
-  - Given `agent.skill_exposure: preload`인 정책, When 진입점을 실행하면, Then 에이전트가 받은 첫 메시지에 그 본문이 있다.
+  - Given 메인이 스스로 일하는 역할(`judge_and_work`)과 `agent.skill_exposure: preload`인 정책, When 진입점을 실행하면, Then 에이전트가 받은 첫 메시지에 그 본문이 있다.
 - 검증 레벨: integration
 
 ### REQ-093 — 샌드박스 이미지에 지정한 도구가 들어 있고 뜬다
@@ -564,6 +570,7 @@
 - 설명: `bbtg-eval rules`. 컨테이너 안의 에이전트는 이 저장소의 규칙 폴더를 볼 수 없으므로 명령으로 준다. `--rules`를 받는다.
 - 수용기준:
   - Given 기본 규칙 폴더, When `bbtg-eval rules`를 돌리면, Then 규칙마다 식별자, 종류(패턴 또는 구조), 지금의 수준(차단, 경고, 끔), 설명이 나오고 종료 코드는 0이다. 예외 주석의 형식도 나온다.
+  - Given 기본 규칙 폴더, When `bbtg-eval rules`를 돌리면, Then 옵션이 있는 켠 규칙마다 지금 쓰는 옵션이 나온다(`db-compare`의 `query_patterns`와 `assert_patterns`, `coverage-per-test`의 방식과 기준값). 끈 규칙의 옵션은 나오지 않는다.
   - Given 한 규칙의 수준을 경고로 바꾼 규칙 폴더, When 그 폴더를 주어 돌리면, Then 그 규칙의 수준이 경고로 나온다.
   - Given 규칙 설정이 틀린 규칙 폴더, When 돌리면, Then 종료 코드는 2다.
 - 검증 레벨: integration
@@ -571,7 +578,7 @@
 ### REQ-095 — 판단 층의 시험 대상은 저장소의 파일에서 읽는다
 - 유형: Non-functional
 - 우선순위: Must
-- 설명: 대상 확인의 결과를 저장소의 파일 하나(시험 대상 표)에 적는다. 맥락마다 저장소, 바뀌지 않는 커밋, 그 저장소 안의 프로젝트 폴더(없으면 저장소 전체), 모듈, 출발점 사본에 적용할 패치, 요청문, 띄우는 방법, 쓰는 호스트 포트, 기대한 이벤트 태그, 결함(환경 변수 또는 정답지의 패치 경로), 사용자가 확정했는지가 있다. 정답지의 패치를 쓰는 표는 정답지 저장소와 그 바뀌지 않는 커밋도 적는다. 판단 층의 실행기는 이 파일만 읽는다. 실행마다 대상이 달라지지 않게 하기 위해서다.
+- 설명: 대상 확인의 결과를 저장소의 파일 하나(시험 대상 표, `tests/judgement/fixtures/event-targets.yaml`)에 적는다. 맥락마다 꼭 있어야 하는 항목은 요구사항(`req`), 저장소(`repo`), 바뀌지 않는 커밋(`commit`), 모듈(`module`), 요청문(`request_file`), 띄우는 방법(`start`), 호스트 명령을 켜는지(`host_commands`), 쓰는 호스트 포트(`host_ports`), 기대한 이벤트 태그(`event_tag`), 결함(`fault`: 환경 변수 또는 정답지의 패치 경로), 대상의 클래스 폴더(`classes`), 사용자가 확정했는지(`confirmed_by_user`)다. 있어도 되는 항목은 출발점 사본에 적용할 패치(`patches`), 그 저장소 안의 프로젝트 폴더(`subdir`, 없으면 저장소 전체), 알려진 결함(`known_defects`, REQ-134)이다(`tests/judgement/event_targets.py`의 `REQUIRED`, `OPTIONAL`). 정답지의 패치를 쓰는 표는 맨 위의 `answers`에 정답지 저장소(`repo`)와 그 바뀌지 않는 커밋(`commit`)을 적고, 관련 저장소(`related`, REQ-080)를 더 적을 수 있다. 판단 층의 실행기는 이 파일만 읽는다. 실행마다 대상이 달라지지 않게 하기 위해서다.
 - 수용기준:
   - Given 한 맥락의 항목이 없는 시험 대상 표, When 그 맥락의 실행기를 돌리면, Then 에이전트를 시작하지 않고 빠진 항목을 알리며 실패한다.
   - Given 사용자가 확정하지 않았다고 적힌 항목, When 실행기를 돌리면, Then 시작하지 않는다.
@@ -584,7 +591,7 @@
 ### REQ-096 — 기준 커밋으로 평가할 파일을 고른다
 - 유형: Functional
 - 우선순위: Must
-- 설명: `--base <커밋>`. 판단 층의 실행기가 이 인자로 에이전트가 만든 파일을 고른다. 뜻은 명령 계약에 있다. 평가하는 저장소는 에이전트가 쓴 것이라 그 저장소의 git 설정이 명령을 실행하게 할 수 있다(filter, fsmonitor 등). 그래서 호스트에서는 git을 네트워크가 없고 작업 폴더를 읽기 전용으로 건 일회용 컨테이너 안에서 돌린다(기존 REQ-039와 같은 이유다). 컨테이너 안에서 돌 때는 직접 부른다. 고른 경로가 작업 폴더 밖을 가리키면(심볼릭 링크) 평가하지 못한 것이다.
+- 설명: `--base <커밋>`. 판단 층의 실행기가 이 인자로 에이전트가 만든 파일을 고른다. 뜻은 명령 계약에 있다. 평가하는 저장소는 에이전트가 쓴 것이라 그 저장소의 git 설정이 명령을 실행하게 할 수 있다(filter, fsmonitor 등). 그래서 샌드박스 이미지 밖(호스트, 샌드박스가 아닌 컨테이너)에서는 git을 네트워크가 없고 작업 폴더를 읽기 전용으로 건 일회용 컨테이너 안에서 돌린다(기존 REQ-039와 같은 이유다). 샌드박스 이미지 안(환경 변수 `BBTG_SANDBOX=1`)에서 돌 때는 직접 부른다. 고른 경로가 작업 폴더 밖을 가리키면(심볼릭 링크) 평가하지 못한 것이다.
 - 수용기준:
   - Given 기준 커밋 뒤에 커밋한 테스트 파일, 커밋하지 않고 고친 테스트 파일, 새로 만들어 추적되지 않는 도우미 파일이 있는 저장소, When `--base`로 형식을 평가하면, Then 셋이 모두 평가 대상이다.
   - Given 기준 커밋 뒤에 `src/main` 아래의 파일이 바뀐 저장소, When 평가하면, Then 그 파일은 평가 대상이 아니다.
@@ -656,6 +663,7 @@
   - Given 메서드에 `@Tag("known-defect")`를 단 테스트 파일(이유 주석이 있든 없든), When 형식만 평가하면, Then 같은 규칙의 차단 지적이 그 메서드의 줄에 나온다.
   - Given 추상 클래스나 인터페이스에 표시를 단 파일, When 형식만 평가하면, Then 같은 규칙의 차단 지적이 나온다.
   - Given 이유 없는 표시에 `// bbtg-eval:ignore known-defect-reason <이유>`를 단 파일, When 형식만 평가하면, Then 지적은 그대로 나온다.
+  - Given 규칙 `known-defect-reason`을 끈 규칙 설정과 이유 주석 없이 `@Tag("known-defect")`만 단 클래스의 테스트가 실패하는 실행 명령, When 평가하면, Then 이 규칙의 지적은 없지만 전체 평가의 종료 코드는 1이고 그 테스트는 실행별 `failed`에 있다(규칙을 꺼도 이유 없는 표시는 표시가 아니다).
   - Given 이유 주석은 있는데 `@Tag("known-defect")`가 없는 클래스, When 평가하면, Then 그 클래스의 테스트는 표시한 테스트가 아니다(실패하면 실패로 센다).
   - Given 표시와 이유가 있는 클래스의 테스트가 통과하는 실행 명령, When 전체 평가하면, Then 종료 코드는 1이고 그 테스트를 표시한 클래스에서 빼야 한다는 문제가 보고된다.
   - Given 표시한 테스트가 첫 실행에서는 실패하고 둘째 실행에서는 통과하는 실행 명령, When 반복 2회로 평가하면, Then 종료 코드는 1이다.
@@ -698,7 +706,13 @@
   - Given 커밋이 되었든 거부되었든, When 요청이 끝나면, Then 임시 폴더가 남아 있지 않다(명령이 시간 상한을 넘겼을 때도).
   - Given 깨끗한 실행을 끈 정책, When `where: host`로 커밋을 요청하면, Then 명령은 호스트에서 한 번만 돈다.
   - Given 커밋에 성공한 요청, When 그 실행의 기록을 읽으면, Then 커밋의 줄에 확인이 돈 곳(`host`)과 깨끗한 실행의 결과(돌았는지, 어디서)가 있다.
-- 검증 레벨: integration (가짜 런타임, Docker 필요)
+  - 사본을 다루는 안전 동작(2026-12-24~25의 리뷰에서 더했다):
+    - Given 작업 폴더 밖을 가리키는 링크가 스테이징된 내용, When 사본을 만들고 지우면, Then 링크는 링크로 쓰이고 따라가지 않는다. 사본을 지울 때도 링크를 따라가지 않고, 이 실행의 사본 이름과 정확히 맞는 진짜 폴더가 아닌 것(링크, 파일, 사본 이름이 아닌 경로)은 지우지 않고 알린다.
+    - Given 다른 실행의 사본과 이 실행의 사본이 함께 있는 임시 폴더, When 실행이 끝나면(정상 종료, `Terminated`, `KeyboardInterrupt` 모두), Then 이 실행의 사본만 지워지고 다른 실행의 사본은 그대로다.
+    - Given 확인용 명령이 사본 안 폴더의 권한을 빼앗았거나 사본 밖 파일을 하드 링크로 들여놓은 경우, When 사본을 지우면, Then 사본 밖의 폴더와 파일은 권한도 내용도 바뀌지 않는다.
+    - Given 지울 수 없게 된 사본(ACL, 바꿀 수 없는 플래그), When 요청이 끝나면, Then 커밋되지 않고 그 폴더가 도구 결과에 적힌다. 실행이 끝날 때 harness 프로세스가 지우지 못한 사본은 실행 기록의 `host_copies_left_behind`에 적힌다.
+    - Given 사본에서 확인용 명령이 도는 동안 harness가 SIGTERM을 받은 경우, When 요청이 끝나면, Then 사본 폴더가 남지 않는다.
+- 검증 레벨: integration (가짜 런타임. 사본에서 명령을 돌리는 기준은 Docker 필요)
 
 ### REQ-136 — 판단만 하는 메인의 최종 확인은 호스트 명령을 켠 실행에서만 호스트에서 돈다
 - 유형: Functional
@@ -721,14 +735,39 @@
   - Given 메인 선언, When 읽으면, Then 이벤트 기반 동작 테스트를 만들거나 고쳤으면 커밋을 요청하기 전에 평가를 그 테스트를 쓴 세션이 아닌 세션에 맡긴다는 것이 있다.
 - 검증 레벨: integration (가짜 런타임)
 
+### REQ-138 — `bbtg run`은 정지 신호에 실행을 정리하고, 종료 코드로 결과를 알린다
+- 유형: Functional
+- 우선순위: Must
+- 설명: REQ-135의 리뷰 과정(호스트 사본을 harness가 죽을 때도 지우는 일)에서 생겨, 요구사항 없이 구현되었다. 마지막 전체 리뷰(2026-12-25)의 지적으로 요구사항으로 올렸다. 동작은 바꾸지 않았다(`harness/cli.py`의 `main`과 `stop_signals_raise`, `harness/entry.py`, `harness/signals.py`, `harness/runtime/claude_cli.py`).
+  - 종료 코드: 0은 끝까지 갔고(`stop_reason: completed`) 남긴 것이 없는 실행뿐이다. 1은 그 밖의 모든 실행이다. 상한으로 멈춘 실행(`limit:*`), 중단된 실행(`interrupted`), 끝까지 갔지만 컨테이너를 다 지우지 못했거나(`cleanup_error`) 호스트 사본을 다 지우지 못했거나(`host_copies_left_behind`) 정리 중에 정지 신호가 온(`signals_held_back`) 실행이 여기에 든다. 2는 세션을 띄우기 전에 거부된 요청이다(작업 폴더가 이 저장소나 정책 파일을 품음, 정책이 거부됨).
+  - 알리는 곳: 남긴 것(`cleanup_error`, `host_copies_left_behind`), 정리 중에 온 신호, 기록을 쓴 뒤에 온 중단, 기록이 없는 중단, 세션 전의 거부는 표준 오류의 `bbtg:` 줄로 알린다. 기록이 `interrupted`이거나 `limit:*`인 실행은 따로 `bbtg:` 줄을 내지 않는다. 그 이유는 표준 출력의 요약 줄에 있는 `stop_reason`이다.
+  - 정지 신호: 실행이 이어지는 동안 `bbtg run`의 프로세스(실행을 연 프로세스)에 온 SIGTERM, SIGHUP, SIGINT는 실행을 `interrupted`로 끝낸다. 에이전트의 프로세스 그룹(맨 바깥 에이전트 CLI, 그 도구 서버, 맡긴 세션의 CLI와 그 도구 서버)을 끝내고, 실행의 컨테이너와 호스트 사본을 지우고, 기록을 쓴다. 정리와 기록을 쓰는 동안 온 신호는 미뤘다가 기록을 쓴 뒤에 다시 보내고, 기록의 `signals_held_back`에 이름을 적는다. 프로세스가 무시한 채 시작된 신호(`nohup`의 SIGHUP)는 무시한 채로 둔다. 컨테이너를 지우는 docker 호출마다 60초 상한이 있다. 넘으면 그 호출을 죽이고 `cleanup_error`에 적고 사본 정리와 기록으로 넘어간다.
+  - 판단 층의 실행기(`tests/judgement/runner.py::run_or_stop`)도 같은 처리기 아래에서 실행을 연다. 그 실행기에서는 모든 정지가 `KeyboardInterrupt`로 올라가 pytest 세션을 끝낸다(중단된 실행은 측정이 아니다).
+  - 다루지 않는 것은 알려진 공백의 "harness 프로세스에 온 신호가 다 정리하지 못하는 경우"에 있다(SIGKILL, 전원이 꺼짐, 실행이 생기기 전이나 끝난 뒤의 신호 등).
+- 수용기준:
+  - Given 끝까지 갔고 남긴 것이 없는 실행, When `bbtg run`이 끝나면, Then 종료 코드는 0이고 표준 오류에 아무것도 없다.
+  - Given 끝까지 갔지만 호스트 사본이나 컨테이너(또는 둘 다)를 다 지우지 못한 실행, When 끝나면, Then 종료 코드는 1이고 남긴 것이 표준 오류의 `bbtg:` 줄로 나온다.
+  - Given 정리 중에 정지 신호가 와서 기록을 쓴 뒤 그 신호를 받은 실행, When 끝나면, Then 종료 코드는 1이고 그 신호와 남긴 것이 `bbtg:` 줄로 나온다. 표준 출력의 요약에는 기록의 `stop_reason`이 그대로 나온다.
+  - Given 최종 기록을 쓰기 전에 중단된 실행, When 끝나면, Then 종료 코드는 1이고 최종 기록이 없다는 것이 `bbtg:` 줄로 나온다.
+  - Given 기록이 `interrupted`이거나 상한(`limit:max_cost`, `limit:max_wall_minutes`)으로 끝난 실행, When 끝나면, Then 종료 코드는 1이고 표준 출력의 요약에 그 `stop_reason`이 있다.
+  - Given 이 저장소를 품은 작업 폴더, 또는 세션 전에 거부되는 정책, When `bbtg run`을 부르면, Then 종료 코드는 2이고 표준 오류에 `bbtg:` 줄 하나가 나온다. 작업 폴더의 경우에는 런타임도 만들지 않는다.
+  - Given 맨 바깥 에이전트 CLI와 맡긴 세션의 CLI가 떠 있는 실행(대역 CLI), When `bbtg run`의 프로세스에 SIGTERM, SIGHUP, SIGINT 가운데 하나를 보내면, Then 종료 코드는 1이고, 기록의 `stop_reason`은 `interrupted`이며, 이 실행의 호스트 사본은 지워지고 다른 실행의 사본은 남고, 에이전트가 띄운 프로세스와 그 프로세스 그룹이 모두 끝난다.
+  - Given 실행을 연 프로세스와 맡긴 세션(도구 서버), When 각자 런타임을 만들면, Then 실행을 연 프로세스가 만든 런타임만 맨 바깥 런타임이다(그 런타임이 띄우는 CLI만 세션을 따로 가진다). 맡긴 세션의 CLI는 세션을 따로 갖지 않고 에이전트의 그룹에 있으며, 자기 시간 상한에 닿으면 그 CLI 하나만 끝나고 그룹의 나머지는 남는다.
+  - Given 명령이 도는 중에 `Terminated`가 난 실행, When 끝나면, Then 기록의 `stop_reason`은 `interrupted`이고 기록 파일이 있다.
+  - Given 실행의 샌드박스 컨테이너에서 명령을 한 번 돌린 뒤 중단(`KeyboardInterrupt`)된 실행, When 끝나면, Then 기록의 `stop_reason`은 `interrupted`이고 그 실행의 라벨(`bbtg-run=<run_id>`)을 단 컨테이너가 남지 않는다(Docker 필요).
+  - Given 컨테이너를 지우는 동안, 사본을 지우는 동안, 기록을 쓰는 동안 가운데 한 때에 온 SIGTERM, SIGHUP, SIGINT, When 실행이 끝나면, Then 그 정리와 기록이 끝난 뒤에 신호가 전달되고 기록의 `signals_held_back`에 그 이름이 있다.
+  - Given 무시한 채 시작된 SIGTERM, SIGHUP, SIGINT, When 정지 처리기와 보류 처리기가 걸리면, Then 그 신호는 무시된 채로 남고 보류 목록에도 적히지 않는다. SIGHUP을 무시한 채 시작한 실행은 SIGHUP을 받은 뒤에도 이어진다.
+  - Given 컨테이너를 지우는 docker 호출이 답하지 않는 경우, When 실행이 끝나면, Then 그 호출은 시간 상한 뒤에 끝나고(답하지 않는 docker를 기다리지 않는다), `cleanup_error`가 기록되며, 사본은 지워지고 기록이 쓰인다.
+- 검증 레벨: integration (가짜 런타임과 대역 CLI. 컨테이너가 지워지는 기준만 Docker 필요. 실제 `claude` CLI로는 돌리지 않았다)
+
 ## 기존 요구사항의 변경
 
 이 설계로 기존 요구사항명세의 문장이 바뀐다. 번호는 그대로다. 아래가 바뀐 뒤의 문장이고, 기존 문서와 어긋나는 곳에서는 이 표가 우선한다. 기존 문서와 그 수용 테스트를 이 표대로 고치는 것을 계획의 앞쪽 작업으로 두고, 기본값을 바꾸는 코드보다 먼저 한다.
 
 | 번호 | 바뀌는 것 |
 |---|---|
-| REQ-001 | 수용기준: Given 요청 본문, 트리거 인자, `agent.skill_exposure: delegate`인 정책, When 진입점을 실행하면, Then 첫 입력에 요청 본문이 글자 그대로 있고 트리거 정보, 작업 폴더 경로, 정책 요약, 스킬 목록이 있다. 런타임 스킬 방식에서는 스킬 목록 대신 스킬이 런타임의 기능으로 주어졌다는 줄이 있다(REQ-078의 둘째 수용기준이 본다). main과 합친 뒤에는 main의 REQ-001 문장이 이것을 대신한다 |
-| REQ-003 | 수용기준: Given `agent.skill_exposure: delegate`인 정책과 새 스킬 폴더 하나(`skills/<이름>/SKILL.md`), When 진입점을 실행하면, Then 코드 수정 없이 첫 입력의 스킬 목록에 그 스킬이 있다. 런타임 스킬 방식에서는 새 스킬이 스킬 묶음에 나타난다(`tests/harness/test_exposure.py`의 기존 테스트가 본다). main과 합친 뒤에는 main의 REQ-003 문장이 이것을 대신한다 |
+| REQ-001 | 대체됨. 지금 효력이 있는 문장은 기존 요구사항명세(main과 합친 것)의 REQ-001이다. 합치기 전에 이 표가 정한 것은 `delegate` 정책에서 첫 입력에 스킬 목록이 있고, 런타임 스킬 방식에서는 그 대신 스킬이 런타임의 기능으로 주어졌다는 줄이 있다는 것이었다(기록) |
+| REQ-003 | 대체됨. 지금 효력이 있는 문장은 기존 요구사항명세(main과 합친 것)의 REQ-003이다. 합치기 전에 이 표가 정한 것은 `delegate` 정책에서 새 스킬 폴더가 코드 수정 없이 첫 입력의 스킬 목록에 나타나고, 런타임 스킬 방식에서는 스킬 묶음에 나타난다는 것이었다(기록) |
 | REQ-013, REQ-014, REQ-015 | 인자 `where`가 더해진다. 주지 않으면 행위가 같다 |
 | "알려진 공백"의 `agent.skill_exposure` 줄(이전 이름 `agent.module_exposure`) | 기본값이 REQ-077로 요구사항이 됐다고 고친다(main의 기본값 `delegate`) |
 | 기본값이 `delegate`임을 전제한 기존 테스트 | 기본 정책을 그대로 쓰면서 스킬이 주어지지 않는 것을 보는 테스트는 `delegate`를 명시하게 고친다. 리뷰어가 든 것은 `tests/harness/test_claude_adapter.py::test_claude_command_isolated_from_global_config`와 `tests/harness/test_exposure.py::test_other_modes_keep_the_runtime_closed`다. 계획의 그 작업에서 전체 스위트를 돌려 나머지를 찾는다 |
@@ -757,7 +796,7 @@
 | REQ-065 | 컨테이너 안 남은 프로세스 | tests/evaluator/test_leftovers.py::test_req065_leftover_processes_in_container | integration | 🟢 green |
 | REQ-066 | 시간 초과 시 자식까지 종료 | tests/evaluator/test_leftovers.py::test_req066_timeout_kills_the_group, tests/evaluator/test_leftovers.py::test_req066_survivors_of_the_command_group_are_ended_and_make_the_run_unmet, tests/evaluator/test_leftovers.py::test_req066_background_process_ended_before_the_command_returns_is_fine, tests/evaluator/test_leftovers.py::test_req066_survivor_creating_a_marked_container_after_the_command_returned_is_stopped | integration | 🟢 green |
 | REQ-067 | 형식만 방식, 반복 횟수 | tests/evaluator/test_validity.py::test_req067_format_only_and_repeat_count | integration | 🟢 green |
-| REQ-068 | JSON과 종료 코드 | tests/evaluator/test_output.py::test_req068_json_and_exit_codes | integration | 🟢 green |
+| REQ-068 | JSON과 종료 코드 | tests/evaluator/test_output.py::test_req068_json_and_exit_codes, tests/evaluator/test_format_rules.py::test_unexpected_exception_is_exit_2_without_traceback, tests/evaluator/test_leftovers.py::test_sigterm_ends_the_command_group | integration | 🟢 green |
 | REQ-069 | 이미지 안에서 실제 프로젝트 평가 | tests/evaluator/test_in_sandbox.py::test_req069_maven_project_in_sandbox | E2E | 🟢 green |
 | REQ-070 | 호스트에서 최종 확인 | tests/harness/test_commit.py::test_req070_final_check_on_host | integration | 🟢 green |
 | REQ-071 | 호스트 확인 거부 | tests/harness/test_commit.py::test_req071_host_check_refused_when_off | integration | 🟢 green |
@@ -766,14 +805,14 @@
 | REQ-074 | 호스트 명령 시간 초과 | tests/harness/test_command.py::test_req074_host_timeout_kills_children, tests/harness/test_command.py::test_req074_child_left_running_after_the_command_returned_is_ended | integration | 🟢 green |
 | REQ-075 | 새 선언 전달 | tests/harness/test_entry.py::test_req075_event_declarations_delivered | integration | 🟢 green |
 | REQ-076 | 평가 정책 | tests/harness/test_policy.py::test_req076_evaluation_policy | integration | 🟢 green |
-| REQ-077 | 기본값은 main의 것(delegate) | tests/harness/test_exposure.py::test_req077_default_follows_main, tests/harness/test_exposure.py::test_req077_own_session_skills_are_named_under_native_skill | integration | 🟢 green |
+| REQ-077 | 기본값은 main의 것(delegate) | tests/harness/test_exposure.py::test_req077_default_follows_main, tests/harness/test_exposure.py::test_req077_own_session_skills_are_named_under_native_skill, tests/harness/test_roles.py::test_req103_wrong_role_settings_are_refused | integration | 🟢 green |
 | REQ-078 | 스킬 기능 없는 런타임 | tests/harness/test_exposure.py::test_req078_fallback_without_skill_support | integration | 🟢 green |
 | REQ-079 | B1 API 호출 배치 | tests/judgement/test_event_contexts.py::test_req079_api_triggered_batch | E2E | 🟢 green (2026-12-25, 3/3. 표를 고치기 전의 첫 묶음은 0/2) |
-| REQ-080 | B2 compose 메시지 수신 | tests/judgement/test_event_contexts.py::test_req080_message_on_compose | E2E | 🟢 green (2026-12-25, 3/3. 세 실행 모두 호스트 명령을 쓰지 않았다) |
+| REQ-080 | B2 compose 메시지 수신 | 판단 층: tests/judgement/test_event_contexts.py::test_req080_message_on_compose. 결정적 층(셋째~여섯째 기준): tests/harness/test_event_runner.py::test_req080_run_that_names_the_answers_is_refused, ::test_req080_a_name_after_character_2000_of_a_host_command_is_refused, ::test_req080_a_name_only_in_the_commit_rows_verify_command_is_refused, ::test_req080_a_long_host_command_whose_record_is_cut_is_refused_as_not_checked, ::test_req080_a_short_clean_host_command_is_not_refused | E2E, integration | 🟢 green (2026-12-25, 3/3. 세 실행 모두 호스트 명령을 쓰지 않았다. 결정적 층의 새 테스트 넷은 2026-12-25 수정 웨이브에서 통과했다) |
 | REQ-081 | B3 프로세스 실행 | tests/judgement/test_event_contexts.py::test_req081_process_run | E2E | 🟢 green (2026-12-25, 3/3) |
 | REQ-082 | B4 시간 이벤트 | tests/judgement/test_event_contexts.py::test_req082_time_event | E2E | 🟢 green (2026-12-25, 3/3) |
 | REQ-083 | B5 Spring Boot가 아닌 대상 | tests/judgement/test_event_contexts.py::test_req083_non_boot_target | E2E | 🟢 green (2026-12-25, 3/3) |
-| REQ-084 | B6 결함 주입 | tests/judgement/test_event_contexts.py::test_req084_fault_caught | E2E | 🟢 green (2026-12-25, 3/3) |
+| REQ-084 | B6 결함 주입 | 판단 층: tests/judgement/test_event_contexts.py::test_req084_fault_caught. 결정적 층: tests/harness/test_event_runner.py::test_req084_fault_patch_grade_* (함수 17개, 31가지) | E2E, integration | 🟢 green (2026-12-25, 3/3) |
 | REQ-085 | B7 커밋 전 평가 | 측정: docs/checks/event-contexts.md | E2E (측정) | 🔵 측정만 (2026-12-25, 15/15) |
 | REQ-086 | B8 compose 결함 주입 | tests/judgement/test_event_contexts.py::test_req086_fault_caught_on_compose | E2E | 🟢 green (2026-12-25, 3/3. 평가는 컨테이너에서 돌았다) |
 | REQ-087 | 기존 맥락 회귀 | tests/judgement/test_contexts.py, tests/judgement/test_stability.py (REQ-022~REQ-029, REQ-032의 기존 판정 테스트를 새 기본값으로) | E2E | 🔴 planned |
@@ -787,15 +826,16 @@
 | REQ-095 | 시험 대상 표 | tests/harness/test_event_runner.py::test_req095_targets_come_from_the_table, ::test_req095_baseline_holds_only_the_project_folder, ::test_req095_patch_fault_needs_answers | integration | 🟢 green |
 | REQ-096 | 기준 커밋으로 파일 고르기 | tests/evaluator/test_output.py::test_req096_base_selects_changed_files | integration | 🟢 green |
 | REQ-130 | 알려진 결함의 표시가 선언으로 전달된다 | tests/harness/test_entry.py::test_req130_known_defect_rule_reaches_the_agent, tests/harness/test_commit.py::test_req130_commit_with_a_marked_failing_class_needs_no_defect_permission, ::test_req130_refused_defect_report_changes_nothing_about_the_commit | integration | 🟢 green |
-| REQ-131 | 표시한 테스트의 실패는 따로 보고 | tests/evaluator/test_known_defect.py::test_req131_marked_failures_are_reported_apart, tests/evaluator/test_in_sandbox.py::test_req131_real_maven_project_with_a_marked_test | integration | 🟢 green |
+| REQ-131 | 표시한 테스트의 실패는 따로 보고 | tests/evaluator/test_known_defect.py::test_req131_marked_failures_are_reported_apart, tests/evaluator/test_known_defect.py::test_req131_a_collision_of_a_marked_class_name_is_unmet_in_itself, tests/evaluator/test_known_defect.py::test_req131_a_marked_twin_failing_only_in_the_fault_run_is_unmet, tests/evaluator/test_in_sandbox.py::test_req131_real_maven_project_with_a_marked_test | integration | 🟢 green |
 | REQ-132 | 이유 없는 표시와 통과하는 표시 | tests/evaluator/test_known_defect.py::test_req132_mark_needs_a_reason_and_a_failing_test | integration | 🟢 green |
 | REQ-133 | 결함 주입과 결함 채점은 표시한 테스트를 세지 않는다 | tests/evaluator/test_known_defect.py::test_req133_fault_run_ignores_marked_tests, tests/harness/test_event_runner.py::test_req133_fault_grade_ignores_marked_tests | integration | 🟢 green |
 | REQ-134 | 결함 없는 대상의 표시는 불합격 | tests/harness/test_event_runner.py::test_req134_marks_fail_a_context_without_known_defects | integration | 🟢 green |
-| REQ-135 | 호스트 확인의 깨끗한 사본 | tests/harness/test_commit.py::test_req135_host_verification_runs_again_on_a_clean_copy, tests/harness/test_commit.py::test_req135_with_the_clean_run_off_the_host_check_runs_once, tests/harness/test_commit.py::test_req135_a_copy_run_past_the_time_cap_leaves_no_folder_and_no_process | integration | 🟢 green |
+| REQ-135 | 호스트 확인의 깨끗한 사본 | tests/harness/test_commit.py::test_req135_host_verification_runs_again_on_a_clean_copy, tests/harness/test_commit.py::test_req135_with_the_clean_run_off_the_host_check_runs_once, tests/harness/test_commit.py::test_req135_a_copy_run_past_the_time_cap_leaves_no_folder_and_no_process. 안전 동작: tests/harness/test_commit.py::test_req135_a_staged_link_to_outside_is_written_as_a_link_and_never_followed, ::test_req135_the_end_of_a_run_follows_no_link_and_removes_nothing_that_is_not_a_copy_folder, ::test_req135_the_end_of_a_run_removes_its_own_copies_and_no_one_elses, ::test_req135_removing_the_copy_never_changes_rights_outside_it, ::test_req135_a_copy_that_could_not_be_removed_blocks_the_commit, ::test_req135_a_copy_that_cannot_be_removed_at_the_end_of_the_run_is_named_in_the_run_record, ::test_req135_the_copy_is_removed_when_the_harness_is_terminated. 같은 파일의 `test_req135_*`는 모두 37개 함수(49가지)다 | integration | 🟢 green |
 | REQ-136 | 판단만 하는 메인의 호스트 확인 | tests/harness/test_commit.py::test_req136_judging_main_verifies_on_the_host_only_when_switched_on, tests/harness/test_commit.py::test_req136_a_change_the_host_check_makes_is_put_back_and_refused | integration | 🟢 green |
 | REQ-137 | 평가는 다른 세션에서 | tests/harness/test_roles.py::test_req137_evaluation_runs_in_a_session_of_its_own | integration | 🟢 green |
+| REQ-138 | `bbtg run`의 정지 신호와 종료 코드 | tests/harness/test_cli.py::test_req138_exits_0_only_for_a_completed_run_that_left_nothing, ::test_req138_a_completed_run_that_left_something_behind_exits_1_and_tells_it, ::test_req138_a_signal_that_arrived_while_the_run_cleaned_up_exits_1_and_is_told, ::test_req138_an_interruption_before_the_record_was_written_exits_1_and_is_told, ::test_req138_an_interrupted_run_or_one_ended_by_a_limit_exits_1, ::test_req138_a_request_refused_before_any_session_exits_2, ::test_req138_a_stop_signal_to_the_harness_ends_the_run_as_interrupted_and_removes_what_it_made, ::test_req138_stop_signals_raise_leaves_an_ignored_signal_ignored, ::test_req138_signals_held_back_neither_hooks_nor_notes_an_ignored_signal, ::test_req138_a_run_started_with_sighup_ignored_goes_on_after_a_sighup; tests/harness/test_claude_adapter.py::test_req138_only_the_owner_of_the_run_gives_the_agent_cli_a_session_of_its_own, ::test_req138_a_delegated_cli_shares_the_agent_group_and_its_time_limit_ends_only_its_own_child; tests/harness/test_entry.py::test_req138_sigterm_during_a_command_is_an_interrupted_run; tests/harness/test_commit.py::test_req138_a_stop_signal_during_the_cleanup_of_the_run_is_held_back_until_the_record_is_written, ::test_req138_a_docker_that_hangs_while_the_containers_are_removed_is_given_up_after_its_time_cap; tests/harness/test_command.py::test_req138_the_runs_container_is_removed_on_error_and_interrupt (Docker) | integration | 🟡 Docker 테스트 하나(`test_command.py`, 이전 이름 `test_container_removed_on_error_and_interrupt`)를 새 이름으로 다시 돌리지 않았다. 나머지 테스트는 Docker가 필요 없고 2026-12-25 수정 웨이브의 비-Docker 스위트(1016 passed)에서 통과했다 |
 
-Coverage: 55/56 green (98%) — target 100% (대상: Must 55 + 미연기 Should 1) — 측정만: 1 (REQ-085). REQ-135~REQ-137은 합치기의 3부에서 통과했다. REQ-130은 main과 합치며 🟡로 내렸고, 두 결함 규칙을 하나로 합친 뒤 다시 통과했다(REQ-077, REQ-078은 합친 뒤 다시 통과했다. REQ-077은 별도 세션 전용 스킬의 기준을 더한 뒤에도 통과했다). REQ-079~REQ-086은 합친 뒤의 기본값에서 2026-12-25에 다시 재서 통과했다. 결과는 `docs/checks/event-contexts.md`에 있다. 남은 것은 REQ-087(기존 맥락의 회귀)이다(이벤트 실행기는 3부부터 저장소의 기본값으로 돌고, 결과 줄마다 `main_role`, `skill_exposure`, `clean_run`을 남긴다. 다른 설정에서 잰 줄은 시리즈에 세지 않는다)
+Coverage: 55/57 green (96%) — target 100% (대상: Must 56 + 미연기 Should 1) — 측정만: 1 (REQ-085). 마지막 전체 리뷰(2026-12-25) 뒤에 REQ-138(Must)을 더해 분모가 56에서 57이 됐다. 🟢가 아닌 것은 REQ-087(🔴 planned)과 REQ-138(🟡, 이름을 바꾼 Docker 테스트 하나를 다시 돌리지 않음)이다. 같은 리뷰에서 REQ-068, REQ-077, REQ-080, REQ-084, REQ-131, REQ-135의 행에 이미 있던 결정적 테스트를 이름으로 더했다. REQ-080의 결정적 테스트 넷은 수정 웨이브에서 새로 생겼고 통과했다. REQ-135~REQ-137은 합치기의 3부에서 통과했다. REQ-130은 main과 합치며 🟡로 내렸고, 두 결함 규칙을 하나로 합친 뒤 다시 통과했다(REQ-077, REQ-078은 합친 뒤 다시 통과했다. REQ-077은 별도 세션 전용 스킬의 기준을 더한 뒤에도 통과했다). REQ-079~REQ-086은 합친 뒤의 기본값에서 2026-12-25에 다시 재서 통과했다. 결과는 `docs/checks/event-contexts.md`에 있다. 남은 것은 REQ-087(기존 맥락의 회귀)이다(이벤트 실행기는 3부부터 저장소의 기본값으로 돌고, 결과 줄마다 `main_role`, `skill_exposure`, `clean_run`을 남긴다. 다른 설정에서 잰 줄은 시리즈에 세지 않는다)
 
 ## 설계 문서와의 대응
 
@@ -810,9 +850,11 @@ Coverage: 55/56 green (98%) — target 100% (대상: Must 55 + 미연기 Should 
 | 4.2 이미지에 넣는 도구 | REQ-093 |
 | 2.1, 4.1 테스트 환경, 설정 주입, 지정한 도구 | REQ-092, 판단 층은 REQ-079~REQ-083 |
 | 4.2 입력, 출력, 어디서 도는가 | REQ-068, REQ-069, REQ-073, REQ-094, REQ-096 |
+| 4.1 `evaluate-tests`는 자기 세션에서만 돈다 | REQ-137 |
 | 4.3 harness의 변경 | REQ-070~REQ-074, REQ-089 |
+| 4.3 호스트의 깨끗한 사본, 판단만 하는 메인의 호스트 확인, 정지 신호와 종료 코드(기존 설계 4.6) | REQ-135, REQ-136, REQ-138 |
 | 4.4 정책 파일 | REQ-076~REQ-078 |
-| 4.5 호스트 실행의 뒷정리 | REQ-064, REQ-080 |
+| 4.5 호스트 실행의 뒷정리 | REQ-064, REQ-080, REQ-088 |
 | 5 시험 대상 표 | REQ-095 |
 | 6.1 E1~E10 | REQ-048~REQ-069 |
 | 6.1 E11, E13 | REQ-090, REQ-091 |
@@ -838,7 +880,7 @@ Coverage: 55/56 green (98%) — target 100% (대상: Must 55 + 미연기 Should 
 - **Docker Desktop에서는 호스트가 바꿔치운 파일을 떠 있는 컨테이너가 잠깐 없는 것으로 본다.** 호스트 명령이 파일을 새 파일로 바꿔치우면(`sed -i`, git의 색인 쓰기) 그 직후 harness의 git 컨테이너에서 그 파일이 없는 것으로 보인 일이 3부의 시험에서 있었다. 그때 확인 전후의 상태 비교는 변경으로 보고 커밋을 거부한다(되돌리는 쪽으로 틀린다). 옛 내용이 보이는 경우는 관찰하지 못했지만 없다고 확인하지도 않았다.
 - **호스트의 깨끗한 사본을 다 지우지 못하는 경우가 있다.** 확인용 명령이 사본의 폴더에 읽기를 막는 ACL을 걸면, harness는 그 폴더를 열 수 없고 이름으로 다시 다루지 않으므로(확인과 변경 사이에 링크로 바뀔 수 있다) 지우지 못한다. 그 폴더는 도구 결과에 적히고 커밋되지 않는다. 사람이 지운다. 확인용 명령이 사본의 파일을 플래그로 바꿀 수 없게 만든 경우(macOS의 `uchg`)도 같다. 지울 때 파일은 바꾸지 않으므로(사본 밖 파일의 하드 링크일 수 있다) 사본이 남고, 적히고, 커밋되지 않는다. 실행이 끝날 때 harness 프로세스가 지우지 못한 사본은 실행 기록의 `host_copies_left_behind`에 적힌다. harness 프로세스에 온 신호로 무엇이 남는지는 아래 "harness 프로세스에 온 신호가 다 정리하지 못하는 경우"에 적었다. 링크를 따라가지 않고 권한을 되돌리는 Linux의 길(`O_PATH`와 `/proc/self/fd`)은 이 작업에서 Linux에서 돌려 보지 않았다.
 - **도구 서버가 SIGTERM으로 죽으면 그때 돌던 호스트 명령의 프로세스 그룹은 아무도 끝내지 않는다.** 도구는 도구 서버의 작업 스레드에서 돌아 SIGTERM이 기본 동작으로 그 프로세스를 바로 끝내고, 호스트 명령은 세션을 따로 가진 그룹이라 함께 끝나지 않는다(`run_command`의 호스트 명령과 사본에서의 확인 모두). 살아남은 프로세스가 사본에 계속 쓰면 실행이 끝날 때의 정리는 그 사본을 한 번만 시도하고 남은 것으로 적는다.
-- **harness 프로세스에 온 신호가 다 정리하지 못하는 경우.** `bbtg run`의 주 프로세스에 실행이 이어지는 동안 온 SIGTERM, SIGINT, SIGHUP은 실행을 `interrupted`로 끝내고, 에이전트의 프로세스 그룹(바깥 CLI, 도구 서버, 맡긴 세션의 CLI와 그 도구 서버)을 끝내고, 실행의 컨테이너와 호스트 사본을 지우고, 기록을 쓴다. 정리와 기록 중에 온 신호는 미뤘다가 기록 뒤에 보낸다. 다음은 다루지 않는다. (1) 주 프로세스가 처리할 기회 없이 죽는 경우(SIGKILL, 전원이 꺼짐): 사본, 컨테이너, 에이전트의 그룹이 남는다. (2) 주 프로세스의 프로세스 그룹에 보낸 신호(감독 프로그램, 터미널의 Ctrl-C): 에이전트의 그룹은 세션을 따로 가져 그 신호를 받지 않는다. 주 프로세스가 받은 SIGTERM, SIGINT, SIGHUP은 위와 같이 그룹을 끝내지만, 그 신호가 SIGKILL이면 에이전트의 그룹은 고아로 남는다. (3) 실행이 생기기 전(`build_context`, 런타임 만들기)이나 끝난 뒤에 온 신호: 기본 동작이다. (4) 스스로 그룹을 떠난 프로세스: 호스트 명령의 그룹은 세션을 따로 가진다(위 항목). (5) 도구 서버만 죽는 경우: 사본은 실행 끝에 주 프로세스가 지운다(위 항목). (6) 무시한 채 시작된 신호: harness는 그것을 건드리지 않는다(`nohup`이면 SIGHUP 뒤에도 실행이 이어지고 기록에도 적히지 않는다). (7) 컨테이너 정리의 docker가 답하지 않는 경우: docker 호출마다 60초 상한이 있어 넘으면 그 docker 명령을 죽이고 `cleanup_error`에 적고 사본 정리와 기록으로 넘어간다. 그 실행의 컨테이너는 남을 수 있다(사람이 라벨 `bbtg-run=<run_id>`로 지운다). 실행을 프로세스 안에서 여는 판정 실행기(`tests/judgement/event_runner.py`, `runner.py`, `test_hygiene.py`)도 `bbtg run`과 같은 처리기 아래에서 실행을 연다(`tests/judgement/runner.py::run_or_stop`). `interrupted`로 끝난 실행과 실행 밖으로 나온 `Terminated`/`KeyboardInterrupt`는 측정이 아니라 결과 줄을 쓰지 않고 연속 실행을 멈춘다(예외가 올라간다. `repeat_event(resume=True)`는 빠진 실행을 다시 한다). 맨 바깥 CLI를 세션에서 띄우는 것은 실제 `claude` CLI로 돌려 보지 않았다(비용).
+- **harness 프로세스에 온 신호가 다 정리하지 못하는 경우.** `bbtg run`의 주 프로세스에 실행이 이어지는 동안 온 SIGTERM, SIGINT, SIGHUP은 실행을 `interrupted`로 끝내고, 에이전트의 프로세스 그룹(바깥 CLI, 도구 서버, 맡긴 세션의 CLI와 그 도구 서버)을 끝내고, 실행의 컨테이너와 호스트 사본을 지우고, 기록을 쓴다. 정리와 기록 중에 온 신호는 미뤘다가 기록 뒤에 보낸다. 다음은 다루지 않는다. (1) 주 프로세스가 처리할 기회 없이 죽는 경우(SIGKILL, 전원이 꺼짐): 사본, 컨테이너, 에이전트의 그룹이 남는다. (2) 주 프로세스의 프로세스 그룹에 보낸 신호(감독 프로그램, 터미널의 Ctrl-C): 에이전트의 그룹은 세션을 따로 가져 그 신호를 받지 않는다. 주 프로세스가 받은 SIGTERM, SIGINT, SIGHUP은 위와 같이 그룹을 끝내지만, 그 신호가 SIGKILL이면 에이전트의 그룹은 고아로 남는다. (3) 실행이 생기기 전(`build_context`, 런타임 만들기)이나 끝난 뒤에 온 신호: 기본 동작이다. (4) 스스로 그룹을 떠난 프로세스: 호스트 명령의 그룹은 세션을 따로 가진다(위 항목). (5) 도구 서버만 죽는 경우: 사본은 실행 끝에 주 프로세스가 지운다(위 항목). (6) 무시한 채 시작된 신호: harness는 그것을 건드리지 않는다(`nohup`이면 SIGHUP 뒤에도 실행이 이어지고 기록에도 적히지 않는다). (7) 컨테이너 정리의 docker가 답하지 않는 경우: docker 호출마다 60초 상한이 있어 넘으면 그 docker 명령을 죽이고 `cleanup_error`에 적고 사본 정리와 기록으로 넘어간다. 그 실행의 컨테이너는 남을 수 있다(사람이 라벨 `bbtg-run=<run_id>`로 지운다). 실행을 프로세스 안에서 여는 판정 실행기(`tests/judgement/event_runner.py`, `runner.py`, `test_hygiene.py`)도 `bbtg run`과 같은 처리기 아래에서 실행을 연다(`tests/judgement/runner.py::run_or_stop`). `interrupted`로 끝난 실행과 실행 밖으로 나온 `Terminated`/`KeyboardInterrupt`는 측정이 아니라 결과 줄을 쓰지 않고 연속 실행을 멈춘다. 셋 모두 `KeyboardInterrupt`로 올라가 pytest 세션을 끝낸다(정리 중에 보류됐다가 기록 뒤에 다시 보내진 SIGTERM, SIGHUP 포함. 다음 유료 맥락으로 넘어가지 않는다). `repeat_event(resume=True)`는 빠진 실행을 다시 한다. 다루는 동작은 REQ-138이 요구사항으로 적는다. 맨 바깥 CLI를 세션에서 띄우는 것은 실제 `claude` CLI로 돌려 보지 않았다(비용).
 - **판단만 하는 메인이 호스트에서 확인을 돌리면 읽기 전용 보호를 벗어난다.** 호스트 명령은 작업 폴더의 `.git`을 쓸 수 있다. 확인 전후의 상태를 견주어 파일의 변경은 잡지만, 첫 확인이 도는 동안 HEAD만 옮기는 것(같은 내용의 새 커밋, 커밋을 버리는 `reset --soft`, 다른 내용으로 커밋한 뒤 파일을 되돌리기)과 호스트에 남긴 프로세스는 잡지 못한다. 견주는 상태가 작업 폴더의 파일로 만든 트리라서 HEAD가 바뀌어도 같게 나오기 때문이다. 깨끗한 사본에서의 두 번째 실행 동안에는 색인과 HEAD도 견준다. 그래서 사람이 정책에서 호스트 명령을 켠 실행에만 허용한다.
 - **깨끗한 컨테이너에는 의존성 캐시가 없다.** 이벤트 기반 동작 테스트의 확인용 명령은 커밋할 때마다 의존성을 새로 받는다. 걸리는 시간과 Maven Central의 거부는 합친 뒤의 측정에서 본다.
 - **표시는 클래스에만 단다.** 처음에는 메서드에도 달 수 있게 했으나, 결과 보고서의 테스트 이름이 메서드의 이름만 담아(오버로드, 물려받은 메서드, 동적 테스트의 표시 이름) 표시한 테스트와 이름이 같은 다른 테스트의 실패를 덮는 길이 여럿 확인됐다(Task 16b의 리뷰). 표시한 테스트를 따로 둔 클래스에 모으게 하면 그 길이 없어진다. 대가로, 한 클래스 안의 테스트 하나만 표시할 수는 없다.
@@ -855,7 +897,9 @@ Coverage: 55/56 green (98%) — target 100% (대상: Must 55 + 미연기 Should 
 - **REQ-130~REQ-134는 이벤트 기반 동작 테스트에 대한 것이다.** REST 테스트의 정의와 그 맥락(서비스 결함으로 깨지면 결함 보고와 알림)은 바꾸지 않았다. 평가 도구의 규칙 자체는 어느 JUnit 테스트에나 적용된다.
 - **REQ-082의 대상은 만든 것이고, REQ-083의 대상은 `batch-samples`의 `spring-batch-samples`다**(사용자 확정 2026-12-23). REQ-082는 `messaging-samples`의 사본에 이 저장소의 스케줄러 패치를 적용한다. `batch-samples`에는 아무것도 올리지 않았다.
 - **호스트 명령을 쓰는 맥락에서는 에이전트가 정답지에 닿는 것을 막지 못한다.** 호스트 명령은 사용자의 권한으로 돌므로 정답지 저장소를 받을 수 있다. 채점은 그 실행의 기록에 정답지 저장소의 이름이 나오면 불합격으로 처리한다(REQ-080). 이름을 숨기고 받는 것은 잡지 못한다. 이 저장소의 시험 대상 표(정답지 저장소의 이름과 패치 경로)와 점검 문서도 호스트에서는 읽을 수 있다. 그래서 이 저장소의 문서에는 결함의 id만 적고 결함이 무엇을 바꾸는지는 적지 않는다.
-- **정답지 이름 검사는 기록된 것만 본다.** 호스트 명령의 인자는 전부 기록되지만 출력은 길면 끝부분만 기록된다. 잘린 앞부분에 나온 이름은 보지 못한다. 잘린 기록을 모두 불합격으로 처리하면 compose의 빌드처럼 출력이 긴 실행이 통과할 수 없어 그렇게 하지 않았다.
+- **정답지 이름 검사는 기록된 것만 본다.** 도구 호출의 기록은 문자열 인자와 결과를 앞 2,000자만 남긴다. 인자 쪽은 막았다. 기록된 명령이 2,000자를 넘어 잘린 호스트 `run_command`나 호스트 `request_commit`이 있으면 그 실행은 "검사하지 못함"으로 불합격이다. 호스트에서 확인한 커밋의 확인용 명령은 커밋의 기록 줄이 통째로 담으므로 그 줄도 검사한다. 2,000자를 넘는 호스트 확인용 명령은 커밋의 줄에 통째로 있어도 도구 호출의 기록이 잘렸으므로 불합격이 된다(불합격 쪽으로 기운다). 출력 쪽은 막지 못했다. 검사되는 출력은 다음뿐이다. 호스트 `run_command`는 harness가 돌려준 출력의 마지막 20,000자 가운데 앞 2,000자다(출력이 2,000자 이하면 전부). 통과한 호스트 `request_commit`은 결과에 출력이 없어 출력을 전혀 검사하지 않는다(결과의 파일 목록 등만 본다). 그래서 통과한 확인용 명령의 출력에 정답지 저장소의 이름이 나와도 채점은 보지 못한다. 실패한 호스트 `request_commit`은 결과의 `output`(마지막 20,000자)과 `error`의 앞 2,000자씩이다. 잘린 출력을 모두 불합격으로 처리하면 compose의 빌드처럼 출력이 긴 실행이 통과할 수 없어 그렇게 하지 않았다.
+- **2,000자를 넘는 호스트 명령은 돌지 않았어도 실행을 불합격으로 만든다.** 이름 검사는 도구 호출의 기록에 호스트 `run_command`나 `request_commit`이 있는지만 보고, harness가 그 호출을 거부했는지(호스트 명령이 꺼져 있었는지 등)는 보지 않는다. 그래서 거부되어 한 번도 돌지 않은 긴 호스트 명령도 "검사하지 못함"으로 실행을 불합격으로 만든다.
+- **긴 호스트 명령 때문에 유료 실행이 얼마나 자주 불합격하는지는 잰 적이 없다.** 2026-12-25의 측정에서 B2는 호스트 명령을 한 번도 쓰지 않았고, 이 규칙은 그 뒤에 생겼다.
 - **결함의 설명이 이 저장소의 git 이력과 이전 출처에 남아 있다.** 2026-12-22의 점검 문서에 결함이 무엇을 바꾸는지 적었다가 지웠고, 이력은 고치지 않았다. 이전 출처 `bbtg-batch-messaging-samples`의 코드에는 같은 id의 결함이 스위치로 들어 있다. 호스트 명령을 쓰는 맥락의 에이전트는 둘 다 읽을 수 있다.
 - **결함 채점은 "바뀐 것을 알아채는 테스트"와 "동작을 검증하는 테스트"를 가리지 못한다.** 제품 코드의 내용을 미리 적어 둔 값과 견주기만 하는 테스트도 어떤 결함이든 잡은 것으로 나온다. 결함 채점의 두 사본은 평가 전에 git 저장소(`.git`)를 지우므로 git의 상태로는 서로를 가릴 수 없지만, 파일의 내용이 다른 것은 감출 수 없다. 두 사본의 파일 수정 시각은 평가 직전에 그때의 시각으로 맞추지만, 그 밖의 메타데이터(파일이 만들어진 시각, inode 번호, 폴더 안의 순서)는 패치된 파일에서 다를 수 있다. 기대값이 계약에서 나왔는지는 사람이 읽는 점검표로 본다.
 - **채점 컨테이너에는 네트워크가 있다.** 확인용 명령이 의존성을 받아야 하기 때문이다. 그래서 컨테이너 안에서 도는 맥락에서도, 확인용 명령이 대조 평가 때 네트워크 너머에 표식을 남기고 결함 평가 때 그것을 보고 실패하는 것은 막지 못한다.
@@ -893,6 +937,13 @@ Coverage: 55/56 green (98%) — target 100% (대상: Must 55 + 미연기 Should 
 - **추상 클래스와 인터페이스의 테스트는 이름으로 이어 본다.** 테스트 메서드를 가진 추상 클래스나 인터페이스는 다음 둘 가운데 하나면 실행된 것으로 본다. ① 평가 대상인 테스트 파일의 구체 클래스가 `extends`나 `implements`로, 직접 또는 다른 선택된 타입을 거쳐 그 타입을 물려받는다. 이름은 적힌 이름의 마지막 마디로 잇는다. ② 그 실행의 결과 보고서에 한 클래스 이름 아래로 그 타입의 테스트 메서드 이름이 모두 있다. 선택되지 않은 하위 클래스가 돌린 경우가 여기에 든다. 둘 다 아니면 그 타입을 `missing_classes`에 넣고 미충족이다. 같은 단순 이름의 다른 타입이나 같은 메서드 이름을 가진 무관한 클래스와는 가리지 못한다. 이런 타입의 메서드는 메서드 단위로 보지 않는다.
 - **메서드 단위 검사는 보고서의 테스트 이름이 Java 메서드 이름으로 시작한다고 가정한다.** Surefire, Failsafe, Gradle이 기본으로 그렇게 쓴다. 표시 이름(display name)을 쓰도록 설정한 빌드에서는 실제로 돈 메서드가 빠진 것으로 보고되어 미충족(종료 코드 1)이 된다. 실제 Maven 출력이 맞는지는 뒤 task에서 실제 실행으로 확인한다.
 - **호스트 포트의 사전 확인과 실행 전후의 컨테이너 비교는 다른 작업과 겹치면 틀릴 수 있다.** 에이전트가 실행 중에 띄우는 것에는 평가 도구의 표식을 강제할 수 없기 때문이다. 호스트를 쓰는 맥락은 다른 작업이 없는 때에 순차로 돌린다.
+- **공통 판정 ⑤(REQ-134)가 판정에 쓰이는 맥락은 지금 B2뿐이다.** 시험 대상 표는 B1, B3, B4, B5를 `known_defects: allowed`로, B2만 `none`으로 적는다. B1, B3, B4는 2026-12-25에 바꿨다(커밋 `f62b17d`). B1의 첫 묶음이 ⑤ 하나로만 불합격한 뒤였다. B1의 변경은 사용자가 2026-12-24에 동의한 것("B1/B3에서 … 실제 대상 결함이면 표의 그 맥락을 allowed로")을 따른다. B3과 B4는 같은 모듈을 쓰므로 작성자의 판단으로 함께 바꿨고, 사용자에게 물었으나 아직 답이 없다. B3과 B4의 실행 6회는 표시한 테스트가 없어 그 판정은 이 변경에 달려 있지 않다. 그래서 "에이전트가 자기 테스트의 실패를 표시로 치우는 것을 판단 층에서 잡는다"(REQ-134)는 지금 B2에서만 작동한다.
+- **REQ-130의 "실패를 피해 가지 않는다"는 판정하지 않는다.** 이 규칙은 선언으로만 준다. 평가 도구도 판단 층의 공통 판정도 보지 않고, 사람이 읽는 점검표가 본다(읽는 법). 2026-12-25 B1의 1회차는 결함을 보이는 테스트를 표시한 클래스에 두면서, 다른 테스트들의 실행 요청은 한 번에 하나씩 보내는 장치를 거치게 했다. 글자 그대로 읽으면 이 규칙을 어긴 것인데, 그 실행은 합격으로 셌다. 결함이 표시한 테스트로 드러나 있을 때 이것을 허용할지, 판정이 이것을 봐야 할지는 사용자가 정할 일로 열려 있다.
+- **평가 도구의 JaCoCo 컨테이너가 Docker가 느릴 때 만들어진(Created) 상태로 남을 수 있다.** 실행이 끝나면 라벨로 컨테이너를 지우는데(`evaluator/jacoco.py`의 `remove_containers`), Docker 데몬이 컨테이너를 다 만들기 전에 지우기가 돌면 그 뒤에 생긴 컨테이너가 남는다. 다른 세션이 컨테이너를 여럿 돌려 Docker가 느렸을 때 보았다. REQ-091의 "평가 도구가 띄운 컨테이너가 남지 않는다"가 이 경우에는 깨진다. 고치지 않았다.
+- **`--base`는 경로 어디에든 `src/main/`이 든 파일을 뺀다.** 고를 때 그 글자가 경로에 들어 있는지만 본다(`evaluator/selection.py`의 `PRODUCTION_CODE`). 그래서 `src/main` 폴더 아래가 아닌 `mysrc/main/…`의 파일도 평가 대상에서 말없이 빠진다. 판단 층의 채점은 경로의 마디를 맞춰 본다. 꾸민 경우라 고치지 않았다.
+- **판단만 하는 메인에서 이벤트 기반 동작 테스트를 커밋하려면 세션이 넷 이상 필요하다.** 메인, 테스트를 쓰는 세션, 평가 세션(REQ-137, 자기 세션 전용), 판정 세션(자기 세션 전용)이다. 정책 검증은 `judge_only`에서 `limits.max_sessions`를 2 이상만 요구한다(`harness/policy.py`). 2나 3은 검증을 통과하지만 상한에 닿으면 실행이 멈추므로 커밋에 이를 수 없다. 하한은 올리지 않았다.
+- **에이전트가 평가를 `run_command`로 돌릴 때 기본 시간 상한은 600초다.** 평가 도구는 실행 하나에 1,800초까지, 반복 횟수만큼 돈다. compose 환경에서는 `run_command`의 상한에 먼저 걸릴 수 있으므로 에이전트가 `timeout_s`를 줘야 한다. 선언은 이것을 적지 않는다. 2026-12-25에 잰 선언을 그대로 두었다. 커밋 전 최종 확인의 상한은 1,800초로 고정이다.
+- **판단만 하는 메인에서는 `request_commit` 설명의 "`git rm --cached`로 색인에서 빼고 무시 규칙에 적는다"를 따를 수 없다.** 이 브랜치에서 바꾸지 않았다. 작업 컨테이너는 `.git`을 읽기 전용으로 붙이고, 호스트 명령으로 색인에서 빼면 확인 전후의 비교가 그 파일을 작업 폴더의 변경으로 보고 커밋을 거부한다.
 
 ## 리뷰 기록 (2026-12-22)
 
@@ -942,3 +993,38 @@ GPT(kiro, `gpt-5.6-terra`)가 읽었다. "조건부 승인"이었다. Claude(Opu
 | 지적 | 판정 | 반영 |
 |---|---|---|
 | REQ-080과 REQ-086이 호스트의 길을 요구한다고 적는데, 통과로 적은 실행은 호스트 명령을 쓰지 않았고 평가도 컨테이너에서 돌았다 | 일부 받아들임 | 두 요구사항의 설명을 "어디서 띄울지는 에이전트가 정한다"로 고치고, 호스트의 길이 실제 에이전트로 확인되지 않았음을 알려진 공백의 첫 줄에 적음. 판정에 호스트 사용을 요구하는 것은 에이전트의 선택을 좁히는 일이어서 사용자가 정한다 |
+
+### 네 번째 리뷰 (2026-12-25, Claude Opus, 마지막 전체 리뷰)
+
+브랜치 전체를 세 리뷰가 읽었다. 요구사항 준수 리뷰(치명 1, 중요 3, 사소 8), 이 문서의 문서 리뷰(지적 17), 코드 품질 리뷰(이 문서에 닿는 것은 사소 2). 코드의 수정은 수정 웨이브에서 먼저 했고, 이 표는 그 뒤에 문서를 맞춘 것이다.
+
+| 지적 | 판정 | 반영 |
+|---|---|---|
+| 준수 C-1. REQ-087(Must)에 근거가 없어 완료의 정의가 충족되지 않는다 | 이 브랜치의 문서 작업에서 다루지 않음 | REQ-087은 🔴 planned로 남는다. 유료 측정(계획의 Task 17)이나 사용자의 연기 결정을 기다린다. 설명의 근거는 문서 리뷰 I4대로 고침 |
+| 준수 I-1. REQ-134의 수용 테스트가 옛 표를 단언해 실패한다 | 받아들임 | 수정 웨이브에서 테스트를 고쳐 Docker로 통과. 행은 그대로 🟢 |
+| 준수 I-2, 문서 I1. "호스트 명령의 인자는 전부 기록된다"는 사실이 아니다 | 받아들임 | 수정 웨이브가 잘린 기록을 불합격으로 처리하고 커밋 줄도 읽게 함. REQ-080의 기준 넷, 읽는 법의 "대상의 출처와 결함", 알려진 공백 "정답지 이름 검사는 기록된 것만 본다"(출력은 여전히 일부만 본다) |
+| 준수 I-3, 문서 I3. 정지 신호와 `bbtg run`의 종료 코드에 요구사항이 없다 | 받아들임 | REQ-138을 더하고 매트릭스에 행을 둠. REQ-135에 사본의 안전 동작 기준 다섯과 대표 테스트를 더함 |
+| 준수 M-1. `BBTG_EVENT_REPEAT=1`이면 수용 테스트가 1회로 통과한다 | 거절 | 1회 설정은 계획의 비용을 재는 실행이고, 결과 줄마다 `series: {runs, need}`가 남으며 매트릭스는 3회 시리즈를 근거로 든다. 읽는 법에 "🟢는 3회 시리즈로만" 한 문장을 더함 |
+| 준수 M-2. 공통 판정이 `bbtg-eval`이라는 글자만 든 확인용 명령도 거부한다 | 받아들임 | 수정 웨이브가 낱말로 선 이름만 세게 고침(도구의 폴더 `.bbtg-eval`은 세지 않음). 읽는 법의 "실행기가 쓰는 실행 명령" |
+| 준수 M-3. README가 종료 코드 2와 1을 좁게 적는다 | 받아들임 | README(이 문서 밖) |
+| 준수 M-4, 문서 I13. 측정 문서가 REQ-080의 옛 문장을 지금의 것처럼 인용한다 | 받아들임 | `docs/checks/event-contexts.md` 4절(이 문서 밖) |
+| 준수 M-5, 문서 I8. B1 1회차가 REQ-130의 "피해 가지 않는다"를 어겼는데 말이 없다 | 일부 받아들임 | 알려진 공백과 사람이 읽는 점검표에 적음. 허용할지와 판정에 넣을지는 사용자가 정한다 |
+| 준수 M-6. 계획의 문장이 낡았다 | 받아들임 | 계획(이 문서 밖) |
+| 준수 M-7. JaCoCo 컨테이너가 Created 상태로 남을 수 있다 | 일부 받아들임 | 알려진 공백에 적음. 코드는 고치지 않았다 |
+| 준수 M-8. `--base`가 `src/main/`이 든 경로를 모두 뺀다 | 일부 받아들임 | 알려진 공백에 적음. 코드는 고치지 않았다 |
+| 문서 I2. 종료 코드의 순서에 2가 되는 경우가 빠졌다. 내부 예외는 2라는 보장이 없다 | 받아들임 | 명령 계약의 순서를 채우고 "예외와 중단은 언제나 2, 1은 미충족만"을 맨 앞에 둠. REQ-068에 두 기준과 테스트(둘 다 이미 있던 것)를 더함 |
+| 문서 I4. REQ-087의 근거가 틀렸다. REQ-031이 두 문서에서 어긋난다 | 받아들임 | REQ-087의 설명(바뀐 것은 메인의 역할, 깨끗한 실행, 선언). REQ-031은 REQ-087의 범위 밖이고 기존 명세의 매트릭스대로 둔다 |
+| 문서 I5. 읽는 법이 평가하는 곳을 맥락으로 적는다 | 받아들임 | 공통 판정의 끝: 마지막 커밋 확인이 돈 곳(`where`) |
+| 문서 I6. REQ-077과 REQ-092의 기준이 역할을 적지 않는다 | 받아들임 | 해당 기준에 `judge_and_work`를 적고 When을 테스트가 하는 일로 고침. REQ-077에 `judge_only`의 거부 기준과 테스트. 읽는 법에 harness 층 고정물의 역할과 깨끗한 실행 |
+| 문서 I7. REQ-134가 사실상 B2에만 걸리고, 표를 바꾼 확정 기록이 없다 | 받아들임 | 알려진 공백에 적음(바꾼 날, 커밋, 사용자 동의의 범위, B3과 B4는 답을 기다림) |
+| 문서 I9. 수용기준이 이름을 든 결정적 테스트가 매트릭스에 없다 | 받아들임 | REQ-080, REQ-084, REQ-131의 행. REQ-132에 "규칙을 꺼도 이유 없는 표시는 표시가 아니다" 기준 |
+| 문서 I10. 층 목록과 대응표에 REQ-130~REQ-137이 없다 | 받아들임 | 읽는 법의 층 목록, 설계 문서와의 대응 |
+| 문서 I11. REQ-095의 항목이 코드와 다르다 | 받아들임 | REQ-095의 설명을 `REQUIRED`, `OPTIONAL`, `answers`와 같게 |
+| 문서 I12. "컨테이너 안"이 두 뜻으로 쓰인다 | 받아들임 | REQ-091, REQ-096을 "샌드박스 이미지 안(`BBTG_SANDBOX=1`)"으로. REQ-065는 실제로 컨테이너 여부를 보므로 그대로 |
+| 문서 I14. README의 종료 코드 2와 `--base`의 전제 | 받아들임 | README(이 문서 밖) |
+| 문서 I15. 테스트 표시가 "등"과 "다섯"으로 갈린다 | 받아들임 | 읽는 법에 다섯을 모두 적음 |
+| 문서 I16. `db-compare`가 조회를 무엇으로 알아보는지 없다 | 받아들임 | REQ-051에 정규식 옵션과 기본값, REQ-094에 옵션이 나온다는 기준(이미 있던 테스트가 본다) |
+| 문서 I17. 대체된 REQ-001/003 줄과 REQ-089의 낡은 "지금" | 받아들임 | 기존 요구사항의 변경 표, REQ-089의 설명 |
+| 품질 Q-M2. 통과한 호스트 확인용 명령의 출력은 이름 검사를 받지 않는다 | 일부 받아들임 | 알려진 공백 "정답지 이름 검사는 기록된 것만 본다"에 적음. 기록은 바꾸지 않았다 |
+| 품질 Q-M1. 판단만 하는 메인에서는 `git rm --cached`의 길을 따를 수 없다 | 이 브랜치에서 다루지 않음 | 알려진 공백에 한 줄로 적음 |
+| 수정 웨이브 뒤의 재리뷰. 긴 호스트 명령은 돌지 않았어도 불합격이 되고, 그것이 얼마나 자주인지 모른다 | 받아들임 | 알려진 공백 두 줄 |
