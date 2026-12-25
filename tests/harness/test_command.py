@@ -45,7 +45,7 @@ def test_long_output_truncated_and_timeout_reported(executor):
 
 
 @pytest.mark.docker
-def test_container_removed_on_error_and_interrupt(make_ctx, fake_runtime):
+def test_req138_the_runs_container_is_removed_on_error_and_interrupt(make_ctx, fake_runtime):
     def interrupted(tools, message):
         assert tools.call("run_command", {"command": "true"})["ok"]
         raise KeyboardInterrupt
