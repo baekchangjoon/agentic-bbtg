@@ -3228,10 +3228,12 @@ def _a_run(stop_reason: str):
 
 
 @pytest.mark.parametrize("context", ["t1", "h1"])
-@pytest.mark.parametrize("how", ["interrupted record", "Terminated after the record", "KeyboardInterrupt after the record"])
+@pytest.mark.parametrize("how", ["interrupted record", "Terminated after the record", "KeyboardInterrupt after the record",
+                                 "SIGHUP held back during the cleanup"])
 def test_an_interrupted_run_stops_the_series_with_no_line_and_a_resume_runs_what_is_missing(world, monkeypatch,
                                                                                           quiet_docker, context, how):
     from evaluator.procgroup import Terminated
+    from harness.signals import signals_held_back
 
     calls = []
 
@@ -3246,12 +3248,16 @@ def test_an_interrupted_run_stops_the_series_with_no_line_and_a_resume_runs_what
                 raise Terminated("SIGTERM")
             if how == "KeyboardInterrupt after the record":
                 raise KeyboardInterrupt
+            if how == "SIGHUP held back during the cleanup":
+                with signals_held_back():   # as harness.entry's cleanup: noted, sent again once the record is written
+                    signal_module.raise_signal(signal_module.SIGHUP)
+                return _a_run("completed")
             return _a_run("interrupted")
         return _a_run("completed")
 
     monkeypatch.setattr(event_runner, "run", run)
-    expected = Terminated if how == "Terminated after the record" else KeyboardInterrupt
-    with pytest.raises(expected):
+    # every stop leaves as KeyboardInterrupt: pytest ends the session instead of going on to the next paid context
+    with pytest.raises(KeyboardInterrupt):
         repeat_event(context, runs=3, need=1, judge=passing, runtime=FakeRuntime([]), **world.options)
     assert len(calls) == 2   # run 3 never started
     [first] = lines_of(world, context)   # no line for run 2; the line of run 1 as it was
@@ -3262,6 +3268,62 @@ def test_an_interrupted_run_stops_the_series_with_no_line_and_a_resume_runs_what
                          **world.options)
     assert lines[0] == first and [line["iteration"] for line in lines] == [1, 2, 3]
     assert len(calls) == 4   # the resume made the two missing runs
+
+
+def test_a_run_that_reached_its_time_limit_is_a_measurement_and_the_series_goes_on(world, monkeypatch, quiet_docker):
+    monkeypatch.setattr(event_runner, "run", lambda ctx, runtime: _a_run("limit:max_wall_minutes"))
+    lines = repeat_event("t1", runs=2, need=1, judge=passing, runtime=FakeRuntime([]), **world.options)
+    assert [line["iteration"] for line in lines] == [1, 2]
+    assert [line["iteration"] for line in lines_of(world, "t1")] == [1, 2]
+    assert not event_runner.lock_path(world.work).exists()
+
+
+def _run_context(tmp_path):
+    from harness.context import RunContext
+
+    return RunContext(run_id="r1", workdir=tmp_path, project_root=REPO_ROOT, policy_path=tmp_path / "policy.yaml",
+                      runtime_name="fake", request="요청", state_dir=tmp_path / "state",
+                      trigger={"kind": "manual", "base": None, "head": None, "pr": None, "repo": None})
+
+
+@pytest.mark.parametrize("stop", ["Terminated raised by the run", "SIGTERM held back, sent after the record",
+                                  "SIGHUP held back, sent after the record"])
+def test_run_or_stop_turns_every_stop_signal_into_keyboard_interrupt(tmp_path, stop):
+    """tests/judgement/runner.run_or_stop: a SIGTERM or SIGHUP stop leaves as KeyboardInterrupt (pytest ends the
+    session), not as Terminated (pytest would count one failed test and go on to the next paid context)."""
+    from evaluator.procgroup import Terminated
+    from harness.signals import signals_held_back
+    from tests.judgement.runner import run_or_stop
+
+    def start(ctx, runtime):
+        if stop == "Terminated raised by the run":
+            raise Terminated("SIGTERM")
+        number = signal_module.SIGTERM if stop.startswith("SIGTERM") else signal_module.SIGHUP
+        with signals_held_back():   # the cleanup: the signal is noted and sent again once the record is written
+            signal_module.raise_signal(number)
+        return _a_run("completed")
+
+    before = (signal_module.getsignal(signal_module.SIGTERM), signal_module.getsignal(signal_module.SIGHUP))
+    with pytest.raises(KeyboardInterrupt, match="run r1 was stopped") as stopped:
+        run_or_stop(_run_context(tmp_path), FakeRuntime([]), start=start)
+    assert isinstance(stopped.value.__cause__, Terminated)
+    # the handlers that were there before are back
+    assert (signal_module.getsignal(signal_module.SIGTERM), signal_module.getsignal(signal_module.SIGHUP)) == before
+
+
+def test_run_or_stop_keeps_its_keyboard_interrupt_paths_and_returns_other_records(tmp_path):
+    from tests.judgement.runner import run_or_stop
+
+    with pytest.raises(KeyboardInterrupt, match="run r1 was interrupted"):
+        run_or_stop(_run_context(tmp_path), FakeRuntime([]), start=lambda ctx, runtime: _a_run("interrupted"))
+
+    def interrupted(ctx, runtime):
+        raise KeyboardInterrupt("as it came")
+    with pytest.raises(KeyboardInterrupt, match="as it came"):
+        run_or_stop(_run_context(tmp_path), FakeRuntime([]), start=interrupted)
+    for stop_reason in ("completed", "limit:max_wall_minutes"):
+        record = run_or_stop(_run_context(tmp_path), FakeRuntime([]), start=lambda ctx, runtime: _a_run(stop_reason))
+        assert record["stop_reason"] == stop_reason
 
 
 @pytest.mark.docker

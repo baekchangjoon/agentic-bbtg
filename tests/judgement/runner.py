@@ -16,6 +16,7 @@ from typing import Callable
 
 import yaml
 
+from evaluator.procgroup import Terminated
 from harness.cli import stop_signals_raise
 from harness.context import RunContext
 from harness.entry import run
@@ -36,13 +37,18 @@ def run_or_stop(ctx: RunContext, runtime, start=run) -> dict:
     as interrupted, as SIGINT does; the agent's process group is ended, the run's containers and host copies are
     removed and its record is written) and returns its record.
 
-    An interrupted run is not a measurement and stops what is being measured: for a record that says `interrupted`
-    KeyboardInterrupt is raised; a Terminated or KeyboardInterrupt that comes out of the run (a signal held back during
-    its cleanup, sent again once the record was written) goes on as it is. Either way no result line is written for
-    the run. `start` is harness.entry.run, or what a test puts in its place.
+    An interrupted run is not a measurement and stops what is being measured: every stop leaves here as
+    KeyboardInterrupt, which ends a pytest session instead of counting one failed test and going on to the next paid
+    context. That is a record that says `interrupted`, a Terminated that comes out of the run (SIGTERM or SIGHUP,
+    also one held back during its cleanup and sent again once the record was written), and a KeyboardInterrupt that
+    comes out of it (which goes on as it is). No result line is written for the run. `start` is harness.entry.run, or
+    what a test puts in its place.
     """
-    with stop_signals_raise():
-        record = start(ctx, runtime)
+    try:
+        with stop_signals_raise():
+            record = start(ctx, runtime)
+    except Terminated as stop:
+        raise KeyboardInterrupt(f"run {ctx.run_id} was stopped ({stop}); its record is in {ctx.state_dir}") from stop
     if record.get("stop_reason") == "interrupted":
         raise KeyboardInterrupt(f"run {ctx.run_id} was interrupted; its record is in {ctx.state_dir}")
     return record
