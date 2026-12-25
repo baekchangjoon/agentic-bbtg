@@ -34,6 +34,8 @@ contexts:
     fault: {patch: "messaging-samples/patches/F01.patch"}
     classes: ["batch-settlement/target/classes"]
     confirmed_by_user: true
+    # 대상(batch-settlement)에 원래 있는 결함이 있다. 2026-12-25의 실행 둘이 찾아 표시했다(docs/checks/event-contexts.md).
+    known_defects: allowed
 
   b2:
     req: REQ-080
@@ -73,6 +75,8 @@ contexts:
     fault: {patch: "messaging-samples/patches/F01.patch"}
     classes: ["batch-settlement/target/classes"]
     confirmed_by_user: true
+    # B1과 같은 모듈이다. 그 결함 가운데 이 맥락에서도 드러날 수 있는 것이 있다(docs/checks/event-contexts.md).
+    known_defects: allowed
 
   b4:
     # batch-samples에 스케줄러가 없어 출발점 사본에 이 저장소의 패치를 더한다(만든 대상).
@@ -94,6 +98,8 @@ contexts:
     fault: {patch: "messaging-samples/patches/F01.patch"}
     classes: ["batch-settlement/target/classes"]
     confirmed_by_user: true
+    # B1과 같은 모듈이다. 그 결함 가운데 이 맥락에서도 드러날 수 있는 것이 있다(docs/checks/event-contexts.md).
+    known_defects: allowed
 
   b5:
     req: REQ-083
