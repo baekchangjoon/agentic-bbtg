@@ -95,7 +95,7 @@ def _record(**fields):
 
 
 @pytest.mark.parametrize("left", ["copies", "containers", "both"])
-def test_cli_tells_what_a_completed_run_left_behind_and_does_not_exit_0(left, workdir, project_root, monkeypatch,
+def test_req138_a_completed_run_that_left_something_behind_exits_1_and_tells_it(left, workdir, project_root, monkeypatch,
                                                                          capsys):
     copies = ["/tmp/bbtg-clean-copy-x-abcdefgh: it is still there"] if left != "containers" else []
     cleanup = "the run's containers could not be removed: FileNotFoundError: docker" if left != "copies" else None
@@ -109,13 +109,42 @@ def test_cli_tells_what_a_completed_run_left_behind_and_does_not_exit_0(left, wo
     assert '"stop_reason": "completed"' in output.out   # the summary is still printed
 
 
-def test_cli_exits_0_only_for_a_completed_run_that_left_nothing(workdir, project_root, monkeypatch, capsys):
+def test_req138_exits_0_only_for_a_completed_run_that_left_nothing(workdir, project_root, monkeypatch, capsys):
     code, output = _main_with(lambda ctx, runtime: _record(), workdir, project_root, monkeypatch, capsys)
     assert code == 0 and output.err == ""
 
 
+@pytest.mark.parametrize("stop_reason", ["interrupted", "limit:max_cost", "limit:max_wall_minutes"])
+def test_req138_an_interrupted_run_or_one_ended_by_a_limit_exits_1(stop_reason, workdir, project_root, monkeypatch,
+                                                                   capsys):
+    """The reason is the record's stop_reason, shown in the summary on stdout (no `bbtg:` line of its own)."""
+    code, output = _main_with(lambda ctx, runtime: _record(stop_reason=stop_reason), workdir, project_root,
+                              monkeypatch, capsys)
+    assert code == 1
+    assert f'"stop_reason": "{stop_reason}"' in output.out
+
+
+@pytest.mark.parametrize("refused", ["working folder", "policy"])
+def test_req138_a_request_refused_before_any_session_exits_2(refused, project_root, workdir, monkeypatch, capsys):
+    from harness import cli, entry
+
+    started = []
+
+    def run(ctx, runtime):   # entry.run refuses a policy before any session starts
+        raise ValueError("the policy is refused")
+
+    monkeypatch.setattr(cli, "make_runtime", lambda name, model, outermost: started.append(name) or object())
+    monkeypatch.setattr(entry, "run", run)
+    target = project_root if refused == "working folder" else workdir
+    code = cli.main(["run", "--workdir", str(target), "--request", "r", "--project-root", str(project_root)])
+    assert code == 2
+    err = capsys.readouterr().err
+    assert err.startswith("bbtg: ") and len(err.splitlines()) == 1
+    assert started == ([] if refused == "working folder" else ["claude"])
+
+
 @pytest.mark.parametrize("raised", ["Terminated", "KeyboardInterrupt"])
-def test_cli_tells_a_signal_that_arrived_while_the_run_cleaned_up(raised, workdir, project_root, monkeypatch, capsys):
+def test_req138_a_signal_that_arrived_while_the_run_cleaned_up_exits_1_and_is_told(raised, workdir, project_root, monkeypatch, capsys):
     """entry.run delivers a held-back signal once the record is written: cli.main reads that record and tells it."""
     import json
 
@@ -138,7 +167,7 @@ def test_cli_tells_a_signal_that_arrived_while_the_run_cleaned_up(raised, workdi
     assert '"stop_reason": "completed"' in output.out
 
 
-def test_cli_tells_an_interruption_before_the_record_was_written(workdir, project_root, monkeypatch, capsys):
+def test_req138_an_interruption_before_the_record_was_written_exits_1_and_is_told(workdir, project_root, monkeypatch, capsys):
     from evaluator.procgroup import Terminated
 
     def run(ctx, runtime):
@@ -222,7 +251,7 @@ def _gone_within(seconds, probe) -> bool:
 
 
 @pytest.mark.parametrize("stop", ["SIGTERM", "SIGHUP", "SIGINT"])
-def test_a_sigterm_to_the_harness_ends_the_run_as_interrupted_and_removes_what_it_made(stop, workdir, project_root,
+def test_req138_a_stop_signal_to_the_harness_ends_the_run_as_interrupted_and_removes_what_it_made(stop, workdir, project_root,
                                                                                        tmp_path):
     import json
     import os
@@ -295,7 +324,7 @@ def test_a_sigterm_to_the_harness_ends_the_run_as_interrupted_and_removes_what_i
 # --- fix round 5 of 16c-3: a signal the process was started ignoring stays ignored (nohup) ---------------------------
 
 @pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP", "SIGINT"])
-def test_stop_signals_raise_leaves_an_ignored_signal_ignored(name):
+def test_req138_stop_signals_raise_leaves_an_ignored_signal_ignored(name):
     import signal
 
     from harness.cli import stop_signals_raise
@@ -312,7 +341,7 @@ def test_stop_signals_raise_leaves_an_ignored_signal_ignored(name):
 
 
 @pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP", "SIGINT"])
-def test_signals_held_back_neither_hooks_nor_notes_an_ignored_signal(name):
+def test_req138_signals_held_back_neither_hooks_nor_notes_an_ignored_signal(name):
     import signal
 
     from harness.signals import signals_held_back
@@ -337,7 +366,7 @@ print(json.dumps({{"result": "ok", "is_error": False, "total_cost_usd": 0.0, "us
 """
 
 
-def test_a_run_started_with_sighup_ignored_goes_on_after_a_sighup(workdir, project_root, tmp_path):
+def test_req138_a_run_started_with_sighup_ignored_goes_on_after_a_sighup(workdir, project_root, tmp_path):
     """As under `nohup bbtg run … &` and a logout: the hang-up is ignored by the harness and the run completes."""
     import json
     import os

@@ -1854,7 +1854,7 @@ def test_req135_an_unreadable_entry_does_not_cost_the_run_its_record(make_ctx, f
 
 @pytest.mark.parametrize("where", ["removing containers", "removing copies", "writing the record"])
 @pytest.mark.parametrize("first", ["SIGTERM", "SIGHUP", "SIGINT"])
-def test_req135_a_stop_signal_during_the_cleanup_of_the_run_is_held_back_until_the_record_is_written(
+def test_req138_a_stop_signal_during_the_cleanup_of_the_run_is_held_back_until_the_record_is_written(
         first, where, make_ctx, fake_runtime, tmp_path, host_temp, monkeypatch):
     import json
     import os
@@ -1921,7 +1921,7 @@ def test_req135_a_stop_signal_during_the_cleanup_of_the_run_is_held_back_until_t
 
 # --- fix round 5 of 16c-3: a Docker that does not answer does not keep the run from its sweep and its record ------
 
-def test_req135_a_docker_that_hangs_while_the_containers_are_removed_is_given_up_after_its_time_cap(
+def test_req138_a_docker_that_hangs_while_the_containers_are_removed_is_given_up_after_its_time_cap(
         make_ctx, fake_runtime, tmp_path, host_temp, monkeypatch):
     import os
     import signal

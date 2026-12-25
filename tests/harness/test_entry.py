@@ -136,7 +136,7 @@ def test_req098_mount_is_checked_again_where_the_container_is_made(make_ctx, pro
         build_executor(make_ctx(), AgentRef("main", None, 0), FakeRuntime([]), None)
 
 
-def test_sigterm_during_a_command_is_an_interrupted_run(make_ctx, fake_runtime):
+def test_req138_sigterm_during_a_command_is_an_interrupted_run(make_ctx, fake_runtime):
     from evaluator.procgroup import Terminated
 
     def terminated(tools, message):

@@ -210,7 +210,7 @@ outer.wait()
 '''
 
 
-def test_a_delegated_cli_shares_the_agent_group_and_its_time_limit_ends_only_its_own_child(tmp_path):
+def test_req138_a_delegated_cli_shares_the_agent_group_and_its_time_limit_ends_only_its_own_child(tmp_path):
     import signal
     import subprocess
     import time
@@ -257,7 +257,7 @@ def test_a_delegated_cli_shares_the_agent_group_and_its_time_limit_ends_only_its
         server.wait()
 
 
-def test_only_the_owner_of_the_run_gives_the_agent_cli_a_session_of_its_own():
+def test_req138_only_the_owner_of_the_run_gives_the_agent_cli_a_session_of_its_own():
     from harness import cli
     from harness.runtime import claude_cli, mcp_server
 
