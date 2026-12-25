@@ -1,6 +1,6 @@
 # bbtg
 
-Java/Spring REST 서비스의 블랙박스 API 테스트를 에이전트가 맡는 도구다. 요청을 주면 에이전트가 대상 저장소의 상태를 보고 이번에 무엇을 할지 스스로 정해 수행한다.
+Java 서비스와 배치 애플리케이션의 블랙박스 테스트를 에이전트가 맡는 도구다. 대상은 REST API를 가진 서비스일 수도 있고, 이벤트(정해진 시간, API 호출, 프로세스 실행, 메시지 수신)를 받아 동작하는 배치 애플리케이션일 수도 있다. 요청을 주면 에이전트가 대상 저장소의 상태를 보고 이번에 무엇을 할지 스스로 정해 수행한다.
 
 - 테스트가 없는 저장소면 테스트를 만들고 실행한다.
 - 테스트가 이미 있으면 모자란 것만 더 만들거나 실행만 한다.
@@ -10,7 +10,10 @@ Java/Spring REST 서비스의 블랙박스 API 테스트를 에이전트가 맡�
 
 무엇을 할지와 어떻게 할지는 코드가 정하지 않는다. `agent/`와 `skills/` 아래의 선언 문서를 읽은 에이전트가 정한다. 코드(`harness/`)는 에이전트를 띄우고, 에이전트가 부른 도구를 실행하고, 정책을 집행하고, 판단 기록을 저장한다.
 
-다루는 테스트는 서비스 프로세스 밖에서 REST Assured로 서비스를 부르는 테스트다. 병렬로 실행되고, DB와 WireMock stub의 전처리와 후처리를 포함한다.
+다루는 테스트는 두 가지이고, 둘 다 대상 프로세스 밖에서 돈다.
+
+- **REST API 테스트.** REST Assured로 서비스를 부른다. 병렬로 실행되고, DB와 WireMock stub의 전처리와 후처리를 포함한다.
+- **이벤트 기반 동작 테스트.** 대상이 실제로 받는 방식으로 이벤트를 일으키고(HTTP 요청, jar 실행, 메시지 전송, 주기 설정), 대상이 한 일을 밖에서 확인한다(DB 조회, 출력 파일, 메시지). Spring Batch, Spring Boot나 Spring Framework로 만든 배치, jar로 실행하는 대상을 다룬다. 이 테스트가 요구 형식에 맞고 유효한지는 [평가 도구](#평가-도구)가 본다.
 
 ## 준비물
 
@@ -57,6 +60,62 @@ docker build -f sandbox/Dockerfile -t bbtg-sandbox:local --build-arg MAVEN_REPO=
 
 에이전트는 테스트를 만들거나 고치면 커밋 전에 이 도구로 그 코드를 검사한다. 검사를 시키는 것은 `agent/main.md`의 제약과 `skills/check-tests/SKILL.md`의 선언이고, 코드는 강제하지 않는다.
 
+## 평가 도구
+
+`bbtg-eval`은 이벤트 기반 동작 테스트가 요구 형식에 맞는지, 유효한지를 평가한다. 에이전트가 커밋 전에 쓰고, 사람도 같은 명령으로 쓴다. 평가할 저장소의 폴더에서 실행한다.
+
+```bash
+# 형식과 유효성을 함께 본다. 테스트를 두 번 돌려 결과가 같은지도 본다
+uv run --project <이 저장소> bbtg-eval full --base <기준 커밋> --command "bash run-tests.sh" --repeats 2
+
+# 형식만 본다. 테스트를 돌리지 않는다
+uv run --project <이 저장소> bbtg-eval format --files "src/test/java/**/*.java"
+
+# 규칙의 목록과 지금의 수준을 본다
+uv run --project <이 저장소> bbtg-eval rules
+```
+
+샌드박스 이미지 안에서는 `bbtg-eval`만 쓰면 된다.
+
+| 옵션 | 뜻 |
+|---|---|
+| `--base <커밋>` | 이 커밋과 작업 폴더를 견주어 바뀐 Java 파일을 평가한다 |
+| `--files <경로나 패턴>` | 평가할 파일을 직접 준다. `--base`와 함께 쓰지 않는다 |
+| `--command "<셸 명령>"` | 테스트를 돌리는 명령 한 줄. `full`에서 필수 |
+| `--repeats <횟수>` | 테스트를 반복해 돌리는 횟수 |
+| `--timeout <초>` | 실행 하나의 시간 상한 |
+| `--fault <이름>=<값>` | 대상에 결함을 넣는 환경 변수. 결함이 있을 때 실패하는 테스트가 있는지 본다 |
+| `--classes <폴더>` | 대상의 클래스 폴더. 줄 커버리지를 잴 때 쓴다 |
+| `--coverage-dir <폴더>` | 테스트 케이스별 커버리지 파일을 둘 곳. 기본은 작업 폴더의 `.bbtg-eval/coverage` |
+| `--json <파일>` | 결과를 JSON으로 쓴다. `-`면 표준 출력에 JSON만 쓴다 |
+| `--rules <폴더>` | 규칙 폴더. 기본은 `evaluator/rules` |
+
+종료 코드는 셋이다.
+
+| 종료 코드 | 뜻 |
+|---|---|
+| 0 | 충족 |
+| 1 | 미충족. 차단 수준의 지적이 있거나, 테스트가 실패하거나, 반복 실행의 결과가 서로 다르다 |
+| 2 | 평가하지 못함. 인자가 틀렸거나 평가 중에 오류가 났다 |
+
+형식 규칙은 `bbtg-eval rules`가 보여 준다. 지금은 아홉 개다.
+
+| 규칙 | 보는 것 |
+|---|---|
+| `out-of-process` | 테스트가 대상의 클래스를 직접 쓰지 않는다 |
+| `no-in-process-boot` | 테스트 안에서 대상을 띄우지 않는다 |
+| `no-fixed-wait` | 정해진 시간만큼 멈춰 기다리지 않는다 |
+| `db-compare` | DB를 직접 조회해 기대값과 견준다 |
+| `parallel-on` | JUnit의 병렬 실행을 켠다 |
+| `event-declared` | 테스트마다 이벤트의 종류를 `@Tag`로 적는다(`event-time`, `event-api`, `event-process`, `event-message`) |
+| `known-defect-reason` | 대상의 결함 때문에 실패하는 테스트는 따로 둔 클래스에 `@Tag("known-defect")`와 이유 주석으로 표시한다 |
+| `coverage-per-test` | 실행된 테스트 케이스마다 커버리지 파일이 있다 |
+| `no-unexplained-skip` | 테스트를 끌 때 이유를 적는다(경고) |
+
+규칙의 수준(차단, 경고, 끔)과 옵션은 `evaluator/rules/config.yaml`에서 바꾼다. 지적 하나를 받아들이지 않으려면 그 줄에 `// bbtg-eval:ignore <규칙> <이유>`를 적는다. 이유가 없는 예외 주석은 받아들이지 않는다.
+
+대상의 결함 때문에 실패하는 테스트를 표시해 두면, 전체 평가는 그 실패를 실패로 세지 않고 결과의 `known_defects`에 따로 적는다. 표시한 테스트가 통과하면 미충족이다. 결함이 고쳐졌으니 표시를 떼라는 뜻이다.
+
 ## 첫 실행
 
 대상 저장소의 사본을 만들고, 그 사본을 작업 폴더로 지정해 요청을 준다. 에이전트는 작업 폴더에 파일을 쓰고 커밋하므로 원본이 아니라 사본을 쓴다.
@@ -77,6 +136,16 @@ git -C /path/to/copy log --stat -3
 기본 알림 통로는 PR 댓글이다. `--pr`과 `--repo`를 주지 않으면 알림은 전송되지 않고, 에이전트는 전송 실패를 결과로 받는다. PR 없이 알림을 받으려면 정책의 `notify.channel`을 `jsonl_file`로 바꾼다.
 
 실제 런타임을 부르므로 실행마다 비용이 든다. 상한을 걸려면 [정책 파일](#정책-파일)의 `limits`를 쓴다.
+
+`bbtg run`의 종료 코드는 셋이다.
+
+| 종료 코드 | 뜻 |
+|---|---|
+| 0 | 실행이 끝까지 갔고 남긴 것이 없다 |
+| 1 | 그 밖의 모든 실행. 상한에 걸렸거나, 중단됐거나, 끝까지 갔지만 컨테이너나 호스트의 임시 폴더를 다 지우지 못했다. 이유는 표준 오류의 `bbtg:` 줄에 나온다 |
+| 2 | 세션을 띄우기 전에 거절됐다(틀린 `--workdir`, 틀린 정책, 형식에 어긋난 스킬) |
+
+실행을 멈추려면 Ctrl-C를 누르거나 `bbtg run` 프로세스에 SIGTERM을 보낸다. 실행은 중단으로 기록되고, 에이전트가 띄운 프로세스와 실행의 컨테이너가 정리된다. SIGKILL로 죽이면 정리하지 못한다.
 
 ### 원하는 행위를 직접 지시하기
 
@@ -123,6 +192,9 @@ actions:               # 되돌리기 어려운 행위. execute(실행) 또는 n
 notify:
   channel: github_comment
   options: {}
+evaluation:            # 커밋 전 평가. 이벤트 기반 동작 테스트에만 해당한다
+  before_commit: full  # full(형식과 유효성) 또는 format(형식만)
+  repeats: 2           # 테스트를 반복해 돌리는 횟수
 final_check:
   enabled: true        # 커밋 전에 확인용 명령을 한 번 더 돌린다
   clean_run: true      # 그 뒤 깨끗한 사본(컨테이너 또는 호스트의 임시 폴더)에서 또 한 번 돌린다
@@ -147,6 +219,7 @@ secrets:
 |---|---|
 | `actions` | 에이전트는 테스트 삭제, 격리 같은 행위 전에 허가를 구한다. `notify_only`면 허가하지 않고 알림을 보낸다. 결함은 `report_defect`로 알리지만 허가를 기다리지 않는다. 답이 무엇이든 결함 때문에 실패하는 테스트의 표시와 커밋은 그대로 진행된다. |
 | `notify.channel` | `github_comment`(PR 댓글) 또는 `jsonl_file`(파일에 한 줄씩 기록). `jsonl_file`은 `options.path`에 파일 경로를 준다. |
+| `evaluation` | 에이전트가 이벤트 기반 동작 테스트를 커밋하기 전에 평가 도구를 어떤 범위로, 몇 번 반복해 돌릴지를 정한다. 에이전트에게 맥락으로 전달된다. 평가를 돌렸는지는 코드가 강제하지 않는다. |
 | `final_check.enabled` | 켜면 에이전트가 통과했다고 해도, 에이전트가 알려 준 확인용 명령을 다시 돌려 종료 코드가 0일 때만 커밋한다. |
 | `final_check.clean_run` | 기본은 켬이다. 위 확인이 통과하면 새 컨테이너에서 같은 명령을 한 번 더 돌린다. 그 컨테이너에는 커밋에 들어갈 내용만 있고, 붙인 폴더(의존성 캐시)도, 떠 있는 서비스도, 무시되는 빌드 산출물도 없다. 실패하면 커밋하지 않는다. 커밋마다 확인이 두 번 돌고 두 번째는 의존성을 새로 받으므로 시간이 는다. 그 컨테이너의 저장소는 커밋 하나뿐이고 정책이 붙이는 폴더는 설정 파일을 포함해 하나도 없다. 확인이 이력, 서브모듈, LFS 파일, 붙인 설정에 기대는 대상은 이 값을 꺼야 한다. 확인을 호스트에서 돌린 커밋(`request_commit`의 `where: host`)은 두 번째 실행을 호스트의 새 임시 폴더에서 한다. 그 폴더에는 커밋에 들어갈 내용과 커밋 하나짜리 이력만 있고, 끝나면 지운다. 다만 호스트의 것(사용자의 의존성 캐시, 호스트에 떠 있는 것)은 거기서도 보인다. 커밋 기록의 줄에 확인이 돈 곳(`where`)과 두 번째 실행의 결과(`clean_run`)가 남는다. |
 | 커밋에 들어가는 것 | 커밋하는 시점의 작업 폴더다. 추적되지 않는 파일은 git의 무시 규칙(`.gitignore`, `.git/info/exclude` 등)에 걸리지 않을 때만 들어가고, 이미 커밋된 파일은 무시 규칙에 걸려도 바뀐 대로 들어간다. 에이전트가 `git add`로 색인에 올려 둔 상태는 쓰지 않는다. 다만 색인에서 뺀(`git rm --cached`) 파일이 무시 규칙에 걸리면 커밋에서도 빠진다. |
@@ -167,7 +240,7 @@ secrets:
 |---|---|
 | `.bbtg/manifest.json` | 에이전트가 쓴 요약. 어떤 대상을 어떤 테스트가 다루는지, 테스트를 돌리는 방법, 마지막 결과 |
 | `.bbtg/decisions/<실행 식별자>.jsonl` | 판단 기록과 도구 호출 기록. 한 줄에 하나 |
-| `.bbtg/runs/<실행 식별자>.json` | 요청, 시작과 종료 시각, 종료 사유, 사용량, 최종 응답. 실행 중의 커밋에는 그 시점까지의 내용(종료 사유 `in_progress`)이 들어가고, 끝난 뒤의 내용은 커밋되지 않은 채 작업 폴더에 남는다 |
+| `.bbtg/runs/<실행 식별자>.json` | 요청, 시작과 종료 시각, 종료 사유, 사용량, 최종 응답. 정리하지 못한 것이 있으면 그것도 적힌다(`cleanup_error`, `host_copies_left_behind`, `signals_held_back`). 실행 중의 커밋에는 그 시점까지의 내용(종료 사유 `in_progress`)이 들어가고, 끝난 뒤의 내용은 커밋되지 않은 채 작업 폴더에 남는다 |
 
 다음 실행의 에이전트는 이 흔적과 저장소의 테스트, git 이력을 보고 전에 다룬 과제인지 판단한다.
 
@@ -226,7 +299,7 @@ description: "테스트가 어떤 엔드포인트를 다루지 않는지 찾는�
 
 ## 테스트
 
-테스트는 세 층이다.
+테스트는 세 층이다. 샌드박스 이미지의 이름이 `bbtg-sandbox:local`이 아니면 Docker를 쓰는 테스트에 `BBTG_SANDBOX_IMAGE=<이미지 이름>`을 준다.
 
 **harness 테스트.** 대본대로 도구를 부르는 가짜 런타임으로 harness를 검증한다. 비용이 들지 않는다. Docker가 떠 있어야 한다.
 
@@ -268,6 +341,25 @@ BBTG_JUDGEMENT=1 BBTG_MODEL=claude-sonnet-5-5 BBTG_REPEAT=1 BBTG_MAX_COST=20 \
 
 각 실행의 작업 폴더와 관측 결과는 `tests/judgement/work/`에 남는다.
 
+이벤트를 받아 동작하는 대상의 맥락 다섯 가지(API 호출, 메시지 수신, 프로세스 실행, 시간, Spring Boot가 아닌 대상)는 따로 돌린다. 대상은 비공개 저장소의 사본이므로 그 저장소를 읽을 수 있는 `gh` 로그인이 필요하다.
+
+```bash
+# 맥락 하나를 세 번 돌린다. 3회 중 2회 이상이 판정을 만족하면 통과다
+BBTG_JUDGEMENT=1 BBTG_MODEL=claude-sonnet-5-5 BBTG_SANDBOX_IMAGE=bbtg-sandbox:local \
+  uv run pytest tests/judgement/test_event_contexts.py::test_req081_process_run -q -s
+
+# 합격한 실행의 테스트가 넣어 둔 결함을 잡는지 채점한다. 모델을 쓰지 않는다
+BBTG_JUDGEMENT=1 BBTG_SANDBOX_IMAGE=bbtg-sandbox:local \
+  uv run pytest tests/judgement/test_event_contexts.py::test_req084_fault_caught -q -s
+```
+
+| 환경 변수 | 뜻 | 기본값 |
+|---|---|---|
+| `BBTG_EVENT_REPEAT` | 맥락마다 돌리는 횟수. 1, 2, 3 가운데 하나 | 3 |
+| `BBTG_EVENT_FRESH` | `1`이면 저장된 결과를 버리고 새로 잰다. 주지 않으면 이미 잰 실행은 두고 모자란 것만 돌린다 | 이어서 잼 |
+
+맥락별 대상은 `tests/judgement/fixtures/event-targets.yaml`에, 잰 결과는 `docs/checks/event-contexts.md`에 있다.
+
 ### 두 묶음의 실행을 비교하기
 
 같은 맥락을 여러 번 돌린 묶음 둘(예: 선언을 고치기 전과 후)을 모델 없이 비교한다. 묶음은 `tests/judgement/work/<맥락 이름>` 폴더이고 그 안에 `01`, `02`처럼 실행별 폴더가 있다.
@@ -298,5 +390,7 @@ uv run python -m tests.judgement.compare_tests --report
 
 - 설계: `docs/superpowers/specs/2026-12-20-agentic-blackbox-design.md`
 - 요구사항과 수용 테스트의 대응: `docs/superpowers/requirements/2026-12-20-agentic-blackbox-requirements.md`
+- 이벤트 기반 동작 테스트와 평가 도구의 설계: `docs/superpowers/specs/2026-12-22-batch-blackbox-design.md`
+- 그 요구사항과 수용 테스트의 대응: `docs/superpowers/requirements/2026-12-22-batch-blackbox-requirements.md`
 - 개발 중 내린 판단: `docs/decisions/`
 - 측정과 점검 기록: `docs/checks/`
