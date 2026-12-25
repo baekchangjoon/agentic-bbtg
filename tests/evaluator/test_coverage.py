@@ -929,3 +929,95 @@ def test_a_failing_du_is_reported_as_such_not_as_too_much_output(direct_tool, tm
     fake_du.chmod(0o755)
     with pytest.raises(ToolError, match="크기를 알 수 없다"):
         tool.inspect(FIXTURE, [ONE_EXEC], [[0]], [CLASSES])
+
+
+# --- the JaCoCo container is removed until none is left (REQ-091), with a stand-in `docker` (no Docker) ---------
+
+def stand_in_docker(tmp_path: Path, monkeypatch, *, run: str, listed: str) -> Path:
+    """A `docker` on PATH: `run` does `run`; `ps` prints what the shell snippet `listed` prints (it sees the number of
+    the look in $look and whether `rm` was called in $removed); every call is logged to calls.log."""
+    folder = tmp_path / "docker-bin"
+    folder.mkdir()
+    state = tmp_path / "docker-state"
+    state.mkdir()
+    script = folder / "docker"
+    script.write_text(
+        "#!/bin/bash\n"
+        f"state={state}\n"
+        'printf "%s\\n" "$1" >> "$state/calls.log"\n'
+        'case "$1" in\n'
+        f'  run) {run} ;;\n'
+        '  ps) look=$(( $(cat "$state/looks" 2>/dev/null || echo 0) + 1 )); echo "$look" > "$state/looks"\n'
+        '      removed=$([ -e "$state/removed" ] && echo yes || echo no)\n'
+        f'      {listed}; exit 0 ;;\n'
+        '  rm) touch "$state/removed" ;;\n'
+        'esac\n', encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    return state
+
+
+def calls_of(state: Path) -> list[str]:
+    return (state / "calls.log").read_text().split()
+
+
+def run_jacoco_container(tmp_path: Path, timeout: float) -> None:
+    (tmp_path / "cov").mkdir(exist_ok=True)
+    (tmp_path / "out").mkdir(exist_ok=True)
+    jacoco.Jacoco("stand-in-image", tmp_path)._run_in_container(tmp_path / "cov", tmp_path / "out", [], [], [],
+                                                                timeout)
+
+
+def test_req091_a_container_that_appears_after_the_client_was_ended_is_removed(tmp_path, monkeypatch):
+    # the client is ended by the time limit; the daemon's container shows up only on the second look
+    state = stand_in_docker(tmp_path, monkeypatch, run="sleep 30",
+                            listed='[ "$look" -ge 2 ] && [ "$removed" = no ] && echo late-container')
+    started = time.monotonic()
+    with pytest.raises(ToolError, match="끝나지 않았다") as raised:
+        run_jacoco_container(tmp_path, timeout=0.5)
+    assert "지우지 못했다" not in str(raised.value)   # it was removed: nothing is reported left
+    calls = calls_of(state)
+    assert calls.count("rm") == 1 and calls.index("rm") > calls.index("ps")
+    # after the removal the list stayed empty over the settle time
+    assert time.monotonic() - started >= 0.5 + jacoco_selection().REMOVAL_SETTLE_S
+
+
+def jacoco_selection():
+    from evaluator import selection
+
+    return selection
+
+
+@pytest.mark.parametrize("client", ["ended", "returned"])
+def test_req091_a_container_that_never_goes_away_fails_the_evaluation_and_is_named(tmp_path, monkeypatch, client):
+    selection = jacoco_selection()
+    monkeypatch.setattr(selection, "REMOVAL_DEADLINE_S", 1.5)
+    monkeypatch.setattr(selection, "REMOVAL_SETTLE_S", 0.3)
+    monkeypatch.setattr(selection, "REMOVAL_LOOK_INTERVAL_S", 0.1)
+    stand_in_docker(tmp_path, monkeypatch, run="sleep 30" if client == "ended" else "exit 0",
+                    listed="echo stuck-container")
+    with pytest.raises(ToolError, match="stuck-container") as raised:
+        run_jacoco_container(tmp_path, timeout=0.5)
+    assert "지우지 못했다" in str(raised.value)
+    if client == "ended":
+        assert "끝나지 않았다" in str(raised.value)   # the time limit is still told
+
+
+def test_req091_a_normal_end_looks_once_and_does_not_wait(tmp_path, monkeypatch):
+    state = stand_in_docker(tmp_path, monkeypatch, run="exit 0", listed="true")
+    started = time.monotonic()
+    run_jacoco_container(tmp_path, timeout=30)
+    assert calls_of(state) == ["run", "ps"]
+    assert time.monotonic() - started < jacoco_selection().REMOVAL_LOOK_INTERVAL_S + 1.0
+
+
+def test_req091_the_git_container_of_base_is_removed_after_its_client_was_ended(tmp_path, monkeypatch):
+    selection = jacoco_selection()
+    monkeypatch.setattr(selection, "GIT_TIMEOUT_SECONDS", 0.5)
+    state = stand_in_docker(tmp_path, monkeypatch, run="sleep 30",
+                            listed='[ "$look" -ge 2 ] && [ "$removed" = no ] && echo late-git-container')
+    (tmp_path / "work").mkdir()
+    with pytest.raises(selection.SelectionError, match="끝나지 않았다") as raised:
+        selection._base_facts_in_throwaway_container(tmp_path / "work", "HEAD")
+    assert "지우지 못했다" not in str(raised.value)
+    assert calls_of(state).count("rm") == 1

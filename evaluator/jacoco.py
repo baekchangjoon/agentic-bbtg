@@ -30,7 +30,8 @@ from evaluator.environment import in_sandbox
 from evaluator.errors import ToolError
 from evaluator.procgroup import sigterm_raises
 from evaluator.selection import (DEFAULT_SANDBOX_IMAGE, DOCKER_FAILURES, TOOL_LABEL, UNMOUNTABLE_CHARACTERS,
-                                 SelectionError, remove_containers, require_image)
+                                 SelectionError, left_containers_message, remove_containers,
+                                 require_image)
 
 JACOCO_JAR = "/opt/jacoco/jacococli.jar"
 JACOCO_BUDGET_S = 900
@@ -255,8 +256,16 @@ class Jacoco:
                 *(f"/classes/{number}" for number in range(len(classes))), *exec_names, *_job_arguments(jobs)]
         try:
             completed = _run_process(argv, None, timeout)
-        finally:
-            remove_containers(label)
+        except BaseException as error:   # the client was ended (time limit, interruption): the container may stay
+            left = remove_containers(label, client_ended=True)
+            if left and isinstance(error, ToolError):
+                raise ToolError(f"{error}; {left_containers_message(left)}") from error
+            if left:
+                error.add_note(left_containers_message(left))
+            raise
+        left = remove_containers(label, client_ended=False)
+        if left:
+            raise ToolError(left_containers_message(left))
         if completed.returncode in DOCKER_FAILURES:
             raise ToolError(f"JaCoCo를 부를 컨테이너를 띄우지 못했다 ({' '.join(completed.stderr.split())})")
         _require_script_success(completed.returncode, completed.stderr)

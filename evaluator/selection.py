@@ -5,6 +5,7 @@ import glob
 import hashlib
 import os
 import subprocess
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +25,14 @@ GIT_ENVIRONMENT = {"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_P
 DEFAULT_SANDBOX_IMAGE = "bbtg-sandbox:local"
 TOOL_LABEL = "bbtg-eval-tool"
 GIT_TIMEOUT_SECONDS = 300
+REMOVAL_SETTLE_S = 2.0
+"""After a `docker run` client was ended (time limit, interruption) or something carrying the label was found, the
+label's list must stay empty this long before the containers count as gone: the daemon may still be creating the
+container when the client is ended, and it then appears in the list a moment later."""
+REMOVAL_LOOK_INTERVAL_S = 0.5
+REMOVAL_DEADLINE_S = 30.0
+"""How long the removal keeps looking and removing before it reports what is still there."""
+REMOVAL_CALL_TIMEOUT_S = 10.0
 DOCKER_FAILURES = (125, 126, 127)
 """Exit statuses of `docker run` (or `sh`) meaning the command itself could not run."""
 NO_SUCH_COMMIT = 3
@@ -234,13 +243,20 @@ def _base_facts_in_throwaway_container(cwd: Path, base: str) -> subprocess.Compl
     try:
         completed = subprocess.run(argv, capture_output=True, encoding="utf-8",
                                    errors="surrogateescape", timeout=GIT_TIMEOUT_SECONDS)
-    except subprocess.TimeoutExpired as error:
-        remove_containers(label)
-        raise SelectionError(f"git이 {GIT_TIMEOUT_SECONDS}초 안에 끝나지 않았다") from error
     except OSError as error:
         raise SelectionError(needs_docker) from error
-    if completed.returncode in DOCKER_FAILURES:
-        raise SelectionError(f"{needs_docker} ({' '.join(completed.stderr.split())})")
+    except BaseException as error:   # the client was ended (time limit, interruption): the container may stay
+        left = remove_containers(label, client_ended=True)
+        if isinstance(error, subprocess.TimeoutExpired):
+            message = f"git이 {GIT_TIMEOUT_SECONDS}초 안에 끝나지 않았다"
+            raise SelectionError(message + (f"; {left_containers_message(left)}" if left else "")) from error
+        if left:
+            error.add_note(left_containers_message(left))
+        raise
+    if completed.returncode in DOCKER_FAILURES:   # a container may have been made before the start failed
+        left = remove_containers(label, client_ended=False)
+        raise SelectionError(f"{needs_docker} ({' '.join(completed.stderr.split())})"
+                             + (f"; {left_containers_message(left)}" if left else ""))
     return completed
 
 
@@ -254,12 +270,57 @@ def require_image(image: str, needs_docker: str) -> None:
         raise SelectionError(f"{needs_docker} ({' '.join(inspected.stderr.split())})")
 
 
-def remove_containers(label: str) -> None:
+def remove_containers(label: str, *, client_ended: bool) -> list[str]:
+    """Removes the containers that carry `label` until none is left; returns those still listed at the deadline (or
+    a note that the label could not be listed), empty when all are gone.
+
+    `client_ended`: the `docker run` client was ended (time limit, interruption) rather than returning by itself.
+    When it returned by itself (`--rm`), one empty look is enough. Otherwise, and whenever a look finds a container,
+    the list must stay empty over REMOVAL_SETTLE_S, looked at every REMOVAL_LOOK_INTERVAL_S, because the daemon may
+    still be creating the container. Gives up after REMOVAL_DEADLINE_S."""
+    deadline = time.monotonic() + REMOVAL_DEADLINE_S
+    settle = client_ended
+    empty_since = None
+    last_seen: list[str] = []
+    while True:
+        listed = _labelled_containers(label, deadline)
+        now = time.monotonic()
+        if listed:
+            last_seen, empty_since, settle = listed, None, True
+            _remove_listed(listed, deadline)
+        elif listed is not None:
+            if not settle:
+                return []
+            empty_since = now if empty_since is None else empty_since
+            if now - empty_since >= REMOVAL_SETTLE_S:
+                return []
+        if now >= deadline:
+            if listed is None:
+                return [f"(라벨 {label}의 컨테이너 목록을 얻지 못했다)"]
+            return listed or last_seen
+        time.sleep(REMOVAL_LOOK_INTERVAL_S)
+
+
+def left_containers_message(left: list[str]) -> str:
+    return f"평가 도구가 띄운 컨테이너를 {REMOVAL_DEADLINE_S:g}초 안에 지우지 못했다: {', '.join(left)}"
+
+
+def _labelled_containers(label: str, deadline: float) -> list[str] | None:
+    """The ids of the containers that carry the label; None when Docker could not be asked."""
     try:
-        listed = subprocess.run(["docker", "ps", "-aq", "--filter", f"label={label}"],
-                                capture_output=True, text=True, timeout=60)
-        if listed.stdout.split():
-            subprocess.run(["docker", "rm", "-f", *listed.stdout.split()], capture_output=True,
-                           timeout=60)
+        listed = subprocess.run(["docker", "ps", "-aq", "--filter", f"label={label}"], capture_output=True,
+                                text=True, timeout=_call_timeout(deadline))
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return listed.stdout.split() if listed.returncode == 0 else None
+
+
+def _remove_listed(ids: list[str], deadline: float) -> None:
+    try:
+        subprocess.run(["docker", "rm", "-f", *ids], capture_output=True, timeout=_call_timeout(deadline))
     except (OSError, subprocess.TimeoutExpired):
         pass
+
+
+def _call_timeout(deadline: float) -> float:
+    return max(1.0, min(REMOVAL_CALL_TIMEOUT_S, deadline - time.monotonic()))
