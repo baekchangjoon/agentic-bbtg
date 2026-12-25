@@ -171,6 +171,13 @@ class Unfinished(RuntimeError):
     """A run was started here before and left no result. It counts as a missing value."""
 
 
+class NotStarted(RuntimeError):
+    """No session of the run started (the copy could not be made, or the tool refused before its first session).
+
+    Nothing was spent and no agent saw the target, so the folder is removed and the run may be made later.
+    """
+
+
 def _listed(folder: Path) -> set[str]:
     return set(os.listdir(folder)) if folder.is_dir() else set()
 
@@ -185,21 +192,35 @@ def run_arm(arm: str, checkout: Path, target: Target, out: Path = OUT, run=_run,
     ledger = ledger or WORK
     entry = budget.start(ledger, f"{arm}/{target.name}", budget.from_env(), per_run_cap=MAX_COST)
     try:
-        folder.mkdir(parents=True)
-        started_head = prepare(target, folder / "repo")
-        policy = policy_file(checkout, folder)
-        image_name = yaml.safe_load(policy.read_text(encoding="utf-8"))["execution"]["image"]
-        states = checkout / ".run-state"
-        row = {"arm": arm, "target": target.name, "image": image(image_name),   # the image as the run found it
-               "checkout_head": subprocess.run([*SAFE_GIT, "-C", str(checkout), "rev-parse", "HEAD"],
-                                               capture_output=True, text=True).stdout.strip(),
-               "started": time.strftime("%F %T")}
+        try:   # nothing here costs anything: a failure leaves no folder behind and closes the entry at nothing
+            folder.mkdir(parents=True)
+            started_head = prepare(target, folder / "repo")
+            policy = policy_file(checkout, folder)
+            image_name = yaml.safe_load(policy.read_text(encoding="utf-8"))["execution"]["image"]
+            states = checkout / ".run-state"
+            row = {"arm": arm, "target": target.name, "image": image(image_name),   # the image as the run found it
+                   "checkout_head": subprocess.run([*SAFE_GIT, "-C", str(checkout), "rev-parse", "HEAD"],
+                                                   capture_output=True, text=True).stdout.strip(),
+                   "started": time.strftime("%F %T")}
+        except Exception as problem:
+            shutil.rmtree(folder, ignore_errors=True)
+            budget.cancel(ledger, entry, str(problem)[:200])
+            raise NotStarted(f"{arm}/{target.name}: {problem}") from problem
         before, started, run_ids = _listed(states), time.time(), []
         try:
             code = run(command(checkout, folder / "repo", policy), checkout, folder / "bbtg.log", CUT_AFTER_S)
         finally:   # whatever happened: the containers of every run this call started are removed, by their own mark
             run_ids = new_run_ids(before, _listed(states))
             row["containers_left"] = sum(remove(run_id) for run_id in run_ids)
+        if not run_ids and code is not None:
+            # The tool writes its state folder before its first session. None was written and the command ended by
+            # itself: it refused, or could not be started. Its output is kept next to the folder that is removed.
+            log = folder / "bbtg.log"
+            if log.is_file():
+                shutil.copyfile(log, folder.parent / f"not-started-{int(time.time())}.log")
+            shutil.rmtree(folder, ignore_errors=True)
+            budget.cancel(ledger, entry, f"exit {code} and no state")
+            raise NotStarted(f"{arm}/{target.name}: the command ended with {code} before any session started")
         run_id, record, problems = (run_ids[0] if len(run_ids) == 1 else None), {}, []
         if run_id:
             try:
@@ -225,6 +246,10 @@ def run_arm(arm: str, checkout: Path, target: Target, out: Path = OUT, run=_run,
         return row
     finally:
         budget.release(ledger)
+
+
+def _interrupt(number, frame) -> None:
+    raise KeyboardInterrupt(f"signal {number}")
 
 
 def fix_record(passed: list[str], excluded: dict[str, str], seed_order: int, base_commit: str) -> dict:
@@ -275,6 +300,10 @@ def main(arguments: list[str]) -> None:
     if os.environ.get("BBTG_JUDGEMENT") != "1":
         raise SystemExit("compare_arms: these runs cost money; set BBTG_JUDGEMENT=1 after approval")
     fixed = json.loads(RECORD.read_text(encoding="utf-8"))
+    # Ended from outside (a closed terminal, a kill): take the same way out as an interrupt, so that the run's
+    # process group is ended with us and nothing goes on spending while the next run could start.
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, _interrupt)
     checkouts = {"base": args.base.resolve(), "goal": args.goal.resolve()}
     for arm, checkout in checkouts.items():   # each configuration is exactly its commit: nothing changed in it
         dirty = subprocess.run([*SAFE_GIT, "-C", str(checkout), "status", "--porcelain"], capture_output=True, text=True).stdout
@@ -307,6 +336,12 @@ def main(arguments: list[str]) -> None:
                 raise SystemExit(f"compare_arms: stopped before {arm}/{name}: {stopped}")
             except Unfinished as left:   # not made again: it stays a missing value, and the order goes on
                 print(f"left as it is: {left}", flush=True)
+                continue
+            except NotStarted as early:   # nothing ran and nothing was spent: it can be made when this is called again
+                print(f"not started: {early}", flush=True)
+                continue
+            except Exception as problem:  # this run is lost (its folder stays, so it is not made again); the others go on
+                print(f"failed: {arm}/{name}: {problem!r}", flush=True)
                 continue
             print(json.dumps(row, ensure_ascii=False), flush=True)
     print(f"spent or set aside: {budget.spent(WORK):.2f}")

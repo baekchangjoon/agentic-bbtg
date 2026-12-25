@@ -410,3 +410,22 @@ def test_with_places_fixed_beforehand_a_job_is_run_once(tmp_path, monkeypatch):
     assert "if args.sites or (" in source   # every row there is counts as done; without --sites only the ended ones
     monkeypatch.setattr(compare_tests, "docker", lambda *args, **more: type("Done", (), {"stdout": "sha256:other\n"})())
     assert compare_tests.image_id() == "sha256:other"
+
+
+def test_a_container_docker_could_not_start_is_an_error_not_a_miss(tmp_path, monkeypatch):
+    monkeypatch.setattr(compare_tests, "export", lambda run_folder, dest: dest.mkdir(parents=True) and None)
+    monkeypatch.setattr(compare_tests, "verify_command", lambda run_folder: "./verify.sh")
+    monkeypatch.setattr(compare_tests, "tools", lambda: tmp_path / "tools")
+    named = []
+    monkeypatch.setattr(compare_tests, "tail_of", lambda argv, timeout: (named.append(argv[argv.index("--name") + 1]), (125, "docker: Error response from daemon"))[1])
+    row = compare_tests.job("one", "01", tmp_path / "run", "plain-1", None, False, _target(), tmp_path / "keep")
+    assert "error" in row and "exit" not in row and compare_tests.MEASURE in named[0]
+
+
+def test_a_broken_line_in_the_records_does_not_hide_the_commit(tmp_path):
+    folder = tmp_path / "01" / "state" / "decisions"
+    folder.mkdir(parents=True)
+    good = json.dumps({"kind": "tool_call", "tool": "request_commit", "args": {"verify_command": "./verify.sh"},
+                       "result": {"committed": True}})
+    (folder / "run.jsonl").write_text('{"kind": "tool_call", "tool": "requ\n' + good + "\n", encoding="utf-8")
+    assert compare_tests.verify_command(tmp_path / "01") == "./verify.sh"

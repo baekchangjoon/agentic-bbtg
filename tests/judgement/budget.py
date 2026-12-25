@@ -119,6 +119,13 @@ def finish(work: Path, entry: str, cost_usd: float | None, stop_reason: str | No
     return amount
 
 
+def cancel(work: Path, entry: str, why: str) -> None:
+    """Closes an entry at nothing: the run was given up before any session of it started, so it spent nothing."""
+    _append(work, {"event": "end", "id": entry, "cost_usd": 0.0, "stop_reason": f"not started: {why}", "counted": 0.0,
+                   "at": time.strftime("%F %T")})
+    release(work)
+
+
 def release(work: Path) -> None:
     """Lets the lock go without an end row: a run that had started keeps its reserve in the sum."""
     descriptor = _held.pop(str(Path(work).resolve()), None)

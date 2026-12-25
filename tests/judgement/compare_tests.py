@@ -254,7 +254,10 @@ def verify_command(run_folder: Path) -> str:
     found = None
     for path in sorted((run_folder / "state" / "decisions").glob("*.jsonl")):
         for line in path.read_text(encoding="utf-8").splitlines():
-            row = json.loads(line)
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:   # left by a process that died while writing: the other rows still count
+                continue
             if row.get("tool") == "request_commit" and (row.get("result") or {}).get("committed"):
                 found = (row.get("args") or {}).get("verify_command")
     if not found:
@@ -336,7 +339,7 @@ def job(arm: str, number: str, run_folder: Path, name: str, change, coverage: bo
     script = command
     if coverage:
         script = coverage_script(command, target)
-    container = f"bbtg-compare-{key}-{name}-{int(time.time())}"
+    container = f"bbtg-compare-{MEASURE}-{key}-{name}"   # this measurement's own: no other one's name can be the same
     started = time.time()
     code, text = tail_of(["docker", "run", "--rm", "--name", container, "--label", f"{LABEL}={MEASURE}", *RESTRICT,
                           "-v", f"{tools()}:/jacoco:ro", *mounts(target, cache), "-v", f"{folder}:/work",
@@ -344,6 +347,10 @@ def job(arm: str, number: str, run_folder: Path, name: str, change, coverage: bo
     if code is None:
         docker("rm", "-f", container)
         text += "\ntimed out"
+    if code == 125:   # docker could not start the container: the verify command never ran, so this says nothing of the tests
+        shutil.rmtree(folder, ignore_errors=True)
+        shutil.rmtree(cache, ignore_errors=True)
+        return {**out, "error": f"docker could not start the container: {text.strip()[-300:]}"}
     (keep / "logs").mkdir(parents=True, exist_ok=True)
     (keep / "logs" / f"{key}-{name}.log").write_text(text[-60000:], encoding="utf-8")
     out.update({"exit": code, "seconds": round(time.time() - started), "command": command,

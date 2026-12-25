@@ -259,12 +259,17 @@ def test_whatever_happens_to_the_run_its_containers_are_removed(checkout, tmp_pa
     assert "did not reach its end" in str(refused.value) and budget.spent(tmp_path / "ledger") == 10.0
 
 
-def test_a_run_that_left_no_state_or_an_unreadable_copy_is_still_written_down(checkout, tmp_path, monkeypatch):
+def test_a_run_whose_state_or_copy_cannot_be_read_is_still_written_down(checkout, tmp_path, monkeypatch):
     def unreadable(repo):
         raise RuntimeError("git rev-parse HEAD failed")
 
-    row, removed = arm("goal", checkout, tmp_path, monkeypatch, run=lambda *call: 1, head=unreadable)
-    assert row["run_id"] is None and removed == [] and row["stop_reason"] == "no record" and row["committed"] is None
+    def two_states(argv, cwd, log, timeout):   # more than one folder was left: which one is the run cannot be told
+        for run_id in ("20261225-000000-aaa111", "20261225-000001-bbb222"):
+            (Path(cwd) / ".run-state" / run_id).mkdir(parents=True)
+        return 1
+
+    row, removed = arm("goal", checkout, tmp_path, monkeypatch, run=two_states, head=unreadable)
+    assert row["run_id"] is None and len(removed) == 2 and row["stop_reason"] == "no record" and row["committed"] is None
     assert len(row["problems"]) == 2 and (tmp_path / "out/goal/one/01/run.json").is_file()
     assert budget.spent(tmp_path / "ledger") == 10.0      # no record of its cost: it counts as what was set aside
     paired = compare_report.pairs(["one"], {"one": measured(3, 3)}, {"one": {"base": RAN, "goal": row}})
@@ -341,3 +346,41 @@ def test_req118_the_shipped_record_matches_the_places_and_the_descriptions():
         for site in picked["sites"]:
             assert site["before"] != site["after"] and ".." not in site["file"]
     assert not set(fixed["excluded"]) & set(names) and all(fixed["excluded"].values())
+
+
+def test_a_run_given_up_before_any_session_costs_nothing_and_can_be_made_later(checkout, tmp_path, monkeypatch):
+    monkeypatch.setenv("BBTG_BUDGET", "100")
+
+    def no_copy(target_, dest):
+        raise OSError("the copy could not be made")
+
+    monkeypatch.setattr(compare_arms, "prepare", no_copy)
+    common = dict(out=tmp_path / "out", remove=lambda run_id: 0, head=lambda repo: "head-after",
+                  image=lambda image: "sha256:abc", ledger=tmp_path / "ledger")
+    with pytest.raises(compare_arms.NotStarted):
+        compare_arms.run_arm("base", checkout, target(), run=fake([]), **common)
+    assert not (tmp_path / "out/base/one/01").exists() and budget.spent(tmp_path / "ledger") == 0
+    # the tool refused before its first session: the command ended by itself and left no state folder
+    monkeypatch.setattr(compare_arms, "prepare", lambda target_, dest: (dest.mkdir(parents=True), "head-before")[1])
+
+    def refuses(argv, cwd, log, timeout):
+        Path(log).write_text("bbtg: the policy was refused\n")
+        return 2
+
+    with pytest.raises(compare_arms.NotStarted):
+        compare_arms.run_arm("base", checkout, target(), run=refuses, **common)
+    assert not (tmp_path / "out/base/one/01").exists() and budget.spent(tmp_path / "ledger") == 0
+    assert [path.read_text() for path in (tmp_path / "out/base/one").glob("not-started-*.log")] == ["bbtg: the policy was refused\n"]
+    row = compare_arms.run_arm("base", checkout, target(), run=fake([]), **common)   # and now it is made
+    assert row["stop_reason"] == "completed" and budget.spent(tmp_path / "ledger") == pytest.approx(1.4)
+    # a command that was cut and left no state is not "not started": it ran for 75 minutes
+    cut, _ = arm("goal", checkout, tmp_path, monkeypatch, run=lambda *call: None, out=tmp_path / "out2", ledger=tmp_path / "ledger2")
+    assert cut["stop_reason"] == "cut" and budget.spent(tmp_path / "ledger2") == 10.0
+
+
+def test_a_signal_from_outside_takes_the_way_out_of_an_interrupt():
+    import signal
+    with pytest.raises(KeyboardInterrupt):
+        compare_arms._interrupt(signal.SIGTERM, None)
+    import inspect
+    assert "signal.SIGTERM, signal.SIGHUP" in inspect.getsource(compare_arms.main)
