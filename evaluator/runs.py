@@ -19,7 +19,9 @@ RUN_ID_PREFIX = "bbtg-eval-"
 RUN_ID_VARIABLE = "BBTG_EVAL_RUN_ID"
 COMPOSE_VARIABLE = "COMPOSE_PROJECT_NAME"
 COVERAGE_VARIABLE = "BBTG_EVAL_COVERAGE_DIR"
-OUTPUT_FOLDER = Path(".bbtg-eval/output")
+TOOL_FOLDER = ".bbtg-eval"
+"""The tool's own folder in the working folder; it holds a `.gitignore` of `*` (owned_folder)."""
+OUTPUT_FOLDER = Path(TOOL_FOLDER) / "output"
 TAIL_CHARACTERS = 20_000
 MAX_LOG_BYTES = 1024 * 1024 * 1024
 """A run whose output grows beyond this is ended and not evaluated (the disk is not filled without bound)."""
@@ -563,7 +565,23 @@ def owned_folder(root: Path, relative: Path) -> Path:
                 raise UnsafeFolder(f"폴더를 만들 수 없다: {shown}: {error.strerror}") from error
         elif not current.is_dir():
             raise UnsafeFolder(f"폴더가 아니라 그 아래에 쓰지 않는다: {shown}")
+        if shown == TOOL_FOLDER:
+            _ignore_everything_in(current, shown)
     return current
+
+
+def _ignore_everything_in(folder: Path, shown: str) -> None:
+    """Puts a `.gitignore` holding `*` into the tool's own folder, so that git leaves the folder out of a commit
+    without a change to the target's own ignore rules. Made without following a link; one already there (also a
+    link) is left as it is."""
+    try:
+        descriptor = os.open(folder / ".gitignore", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    except FileExistsError:
+        return
+    except OSError as error:
+        raise UnsafeFolder(f"무시 파일을 만들 수 없다: {shown}/.gitignore: {error.strerror}") from error
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write("*\n")
 
 
 def _coverage_folder(root: Path, coverage_root: Path) -> Path:

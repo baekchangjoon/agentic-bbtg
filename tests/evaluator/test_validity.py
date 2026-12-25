@@ -443,6 +443,50 @@ def test_coverage_folder_per_run_when_the_rule_is_on(repo, tmp_path):
     assert Path(recorded_env(tmp_path, 1)["BBTG_EVAL_COVERAGE_DIR"]).resolve() == expected.resolve()
 
 
+COVERAGE_ONLY = dict.fromkeys(("out_of_process", "db_compare", "parallel_on", "event_declared", "no_in_process_boot",
+                               "no_fixed_wait", "no_unexplained_skip"), "off")
+
+
+def _git(folder: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(folder), *args], check=True, capture_output=True, text=True).stdout
+
+
+def test_the_tools_own_folder_stays_out_of_git(repo, tmp_path):
+    _git(repo, "init", "-q")
+    result = full(repo, tmp_path, {"runs": [run(print_bytes=10)]}, "--repeats", "1",
+                  rules=rules_dir(tmp_path, **COVERAGE_ONLY))
+    assert (repo / ".bbtg-eval/output").is_dir() and (repo / ".bbtg-eval/coverage").is_dir(), result.stdout
+    assert (repo / ".bbtg-eval/.gitignore").read_text() == "*\n"
+    listed = _git(repo, "status", "--porcelain", "--untracked-files=all")
+    assert ".bbtg-eval" not in listed and "src/test/java" in listed   # the target's own files are still seen
+    assert _git(repo, "add", "-A", "--dry-run").count(".bbtg-eval") == 0
+
+
+def test_an_ignore_file_already_in_the_tools_folder_is_left_as_it_is(repo, tmp_path):
+    (repo / ".bbtg-eval").mkdir()
+    (repo / ".bbtg-eval/.gitignore").write_text("output/\n")
+    result = full(repo, tmp_path, {"runs": [run()]}, "--repeats", "1")
+    assert result.code == 0, result.stdout
+    assert (repo / ".bbtg-eval/.gitignore").read_text() == "output/\n"
+
+
+def test_an_ignore_file_that_is_a_link_is_neither_followed_nor_replaced(repo, tmp_path):
+    outside = tmp_path / "outside-ignore"
+    (repo / ".bbtg-eval").mkdir()
+    (repo / ".bbtg-eval/.gitignore").symlink_to(outside)
+    result = full(repo, tmp_path, {"runs": [run()]}, "--repeats", "1")
+    assert result.code == 0, result.stdout
+    assert not outside.exists() and (repo / ".bbtg-eval/.gitignore").is_symlink()
+
+
+def test_a_coverage_folder_the_caller_names_gets_no_ignore_file(repo, tmp_path):
+    elsewhere = tmp_path / "coverage-elsewhere"
+    result = full(repo, tmp_path, {"runs": [run()]}, "--repeats", "1", "--coverage-dir", str(elsewhere),
+                  rules=rules_dir(tmp_path, **COVERAGE_ONLY))
+    assert elsewhere.is_dir(), result.stdout
+    assert not (elsewhere / ".gitignore").exists() and not list(elsewhere.rglob(".gitignore"))
+
+
 @pytest.mark.parametrize("planted", [".bbtg-eval", ".bbtg-eval/output", ".bbtg-eval/coverage"])
 def test_written_folders_never_go_through_a_link(repo, tmp_path, planted):
     outside = tmp_path / "outside"
