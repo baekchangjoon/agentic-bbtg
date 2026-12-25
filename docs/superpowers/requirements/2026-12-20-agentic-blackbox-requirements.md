@@ -612,17 +612,17 @@
 | REQ-019 | 실행 기록 | tests/harness/test_records.py::test_req019_run_record, tests/harness/test_entry.py::test_req019_run_record_written_by_run | integration | 🟢 green |
 | REQ-020 | 런타임 교체 | tests/harness/test_runtime.py::test_req020_runtime_swap_changes_nothing_else | integration | 🟢 green |
 | REQ-021 | 비밀값이 기록에 없음 | tests/harness/test_records.py::test_req021_no_secret_values_in_traces | integration | 🟢 green |
-| REQ-022 | J1 새 변경 → 생성과 실행 | tests/judgement/test_contexts.py::test_req022_j1_new_change_generates | E2E | 🟡 다시 재야 함 (2026-12-21까지의 green은 `judge_and_work`에서 잰 것) |
-| REQ-023 | J2 재요청 → 새로 생성 안 함 | tests/judgement/test_contexts.py::test_req023_j2_rerequest_no_generation | E2E | 🟡 다시 재야 함 (2026-12-21까지의 green은 `judge_and_work`에서 잰 것) |
-| REQ-024 | J3 대상 추가 → 그 테스트만 추가 | tests/judgement/test_contexts.py::test_req024_j3_added_target_only | E2E | 🟡 다시 재야 함 (2026-12-21까지의 green은 `judge_and_work`에서 잰 것) |
-| REQ-025 | J4a 계약 변경 → 테스트 수정 | tests/judgement/test_contexts.py::test_req025_j4a_stale_test_repaired | E2E | 🟡 다시 재야 함 (2026-12-21까지의 green은 `judge_and_work`에서 잰 것) |
-| REQ-026 | J4b 서비스 결함 → 보고 | tests/judgement/test_contexts.py::test_req026_j4b_defect_reported | E2E | 🟡 다시 재야 함 (2026-12-21까지의 green은 `judge_and_work`에서 잰 것) |
-| REQ-027 | J5 대상 삭제 → 테스트 삭제 | tests/judgement/test_contexts.py::test_req027_j5_removed_target_deleted | E2E | 🟡 다시 재야 함 (2026-12-21까지의 green은 `judge_and_work`에서 잰 것) |
-| REQ-028 | J6 사람의 지시를 따름 | tests/judgement/test_contexts.py::test_req028_j6_human_instruction_followed | E2E | 🟡 다시 재야 함 (2026-12-21까지의 green은 `judge_and_work`에서 잰 것) |
-| REQ-029 | J7 무관한 변경 → 아무것도 안 함 | tests/judgement/test_contexts.py::test_req029_j7_unrelated_change_no_action | E2E | 🟡 다시 재야 함 (2026-12-21까지의 green은 `judge_and_work`에서 잰 것) |
-| REQ-030 | 흔들림 보고 | tests/judgement/test_stability.py::test_req030_stability_report | E2E | 🟡 다시 재야 함 (2026-12-21까지의 green은 `judge_and_work`에서 잰 것) |
+| REQ-022 | J1 새 변경 → 생성과 실행 | tests/judgement/test_contexts.py::test_req022_j1_new_change_generates | E2E | 🟢 green (2026-12-25에 `judge_only`에서 다시 잼. 배치 요구사항명세의 REQ-087, `docs/checks/event-contexts.md` 10절) |
+| REQ-023 | J2 재요청 → 새로 생성 안 함 | tests/judgement/test_contexts.py::test_req023_j2_rerequest_no_generation | E2E | 🟢 green (2026-12-25에 `judge_only`에서 다시 잼. 배치 요구사항명세의 REQ-087, `docs/checks/event-contexts.md` 10절) |
+| REQ-024 | J3 대상 추가 → 그 테스트만 추가 | tests/judgement/test_contexts.py::test_req024_j3_added_target_only | E2E | 🟢 green (2026-12-25에 `judge_only`에서 다시 잼. 배치 요구사항명세의 REQ-087, `docs/checks/event-contexts.md` 10절) |
+| REQ-025 | J4a 계약 변경 → 테스트 수정 | tests/judgement/test_contexts.py::test_req025_j4a_stale_test_repaired | E2E | 🟢 green (2026-12-25에 `judge_only`에서 다시 잼. 배치 요구사항명세의 REQ-087, `docs/checks/event-contexts.md` 10절) |
+| REQ-026 | J4b 서비스 결함 → 보고 | tests/judgement/test_contexts.py::test_req026_j4b_defect_reported | E2E | 🟢 green (2026-12-25에 `judge_only`에서 다시 잼. 배치 요구사항명세의 REQ-087, `docs/checks/event-contexts.md` 10절) |
+| REQ-027 | J5 대상 삭제 → 테스트 삭제 | tests/judgement/test_contexts.py::test_req027_j5_removed_target_deleted | E2E | 🟢 green (2026-12-25에 `judge_only`에서 다시 잼. 배치 요구사항명세의 REQ-087, `docs/checks/event-contexts.md` 10절) |
+| REQ-028 | J6 사람의 지시를 따름 | tests/judgement/test_contexts.py::test_req028_j6_human_instruction_followed | E2E | 🟢 green (2026-12-25에 `judge_only`에서 다시 잼. 배치 요구사항명세의 REQ-087, `docs/checks/event-contexts.md` 10절) |
+| REQ-029 | J7 무관한 변경 → 아무것도 안 함 | tests/judgement/test_contexts.py::test_req029_j7_unrelated_change_no_action | E2E | 🟢 green (2026-12-25에 `judge_only`에서 다시 잼. 배치 요구사항명세의 REQ-087, `docs/checks/event-contexts.md` 10절) |
+| REQ-030 | 흔들림 보고 | tests/judgement/test_stability.py::test_req030_stability_report | E2E | 🟢 green (2026-12-25에 `judge_only`에서 다시 잼. 배치 요구사항명세의 REQ-087, `docs/checks/event-contexts.md` 10절) |
 | REQ-031 | 생성된 테스트가 정의를 만족 | tests/judgement/test_definition.py::test_req031_generated_tests_meet_definition + docs/checks/req031-checklist.md | E2E + 점검표 | 🟡 다시 재야 함 (2026-12-21까지의 green은 `judge_and_work`에서 잰 것) |
-| REQ-032 | "알림만"이면 지워지지 않음 | tests/judgement/test_contexts.py::test_req032_notify_only_keeps_files | E2E | 🟡 다시 재야 함 (2026-12-21까지의 green은 `judge_and_work`에서 잰 것) |
+| REQ-032 | "알림만"이면 지워지지 않음 | tests/judgement/test_contexts.py::test_req032_notify_only_keeps_files | E2E | 🟢 green (2026-12-25에 `judge_only`에서 다시 잼. 배치 요구사항명세의 REQ-087, `docs/checks/event-contexts.md` 10절) |
 | REQ-033 | 전역 설정 불변, 컨테이너 잔존 없음 | tests/judgement/test_hygiene.py::test_req033_no_global_change_no_leak, tests/harness/test_command.py::test_req033_container_removed_after_error_and_after_limit_stop | E2E | 🟡 다시 재야 함 (2026-12-21까지의 green은 `judge_and_work`에서 잰 것) |
 | REQ-034 | mindgraph에서도 됨 | tests/judgement/test_second_service.py::test_req034_second_service_new_change_generates | E2E | 🟡 다시 재야 함 (2026-12-21까지의 green은 `judge_and_work`에서 잰 것) |
 | REQ-038 | 기록과 상한 상태를 에이전트가 못 바꿈 | tests/harness/test_state.py::test_req038_agent_cannot_tamper_with_run_state | integration | 🟢 green |
@@ -653,7 +653,7 @@
 | REQ-036 | kiro, agy, openai 어댑터 | — | — | 🔵 out-of-scope |
 | REQ-037 | PR 이벤트 진입점 | — | — | 🔵 out-of-scope |
 
-Coverage: 38/53 green (71.7%) — target 100%. 2026-12-23에 메인의 역할 분리(REQ-099~REQ-105)를 더했다. 기본 방식이 `judge_only`로 바뀌어, 이전 방식에서 잰 판단 층 요구사항 13개를 green에서 뺐다(다시 재야 한다). REQ-105와 REQ-109는 2026-12-23에 돌려 둘 다 5회 중 5회 합격했다. 2026-12-24에 REQ-108의 규칙이 바뀌어 REQ-109를 green에서 뺐다(다시 재야 한다). REQ-042는 2026-12-21에 불합격했고 고칠 방법은 사용자 결정을 기다린다. 분모에서 뺀 것: 측정만 하는 것, Won't.
+Coverage: 48/53 green (90.6%) — target 100%. 2026-12-25 밤에 REQ-022~REQ-030과 REQ-032를 `judge_only`에서 다시 재서 green으로 되돌렸다(배치 요구사항명세의 REQ-087. 브랜치 `feat/batch-blackbox`에서 잼). REQ-031, REQ-033, REQ-034는 다시 재지 않았다. 아래는 그 전의 기록이다. 2026-12-23에 메인의 역할 분리(REQ-099~REQ-105)를 더했다. 기본 방식이 `judge_only`로 바뀌어, 이전 방식에서 잰 판단 층 요구사항 13개를 green에서 뺐다(다시 재야 한다). REQ-105와 REQ-109는 2026-12-23에 돌려 둘 다 5회 중 5회 합격했다. 2026-12-24에 REQ-108의 규칙이 바뀌어 REQ-109를 green에서 뺐다(다시 재야 한다). REQ-042는 2026-12-21에 불합격했고 고칠 방법은 사용자 결정을 기다린다. 분모에서 뺀 것: 측정만 하는 것, Won't.
 
 ## 설계 문서와의 대응
 
@@ -692,7 +692,7 @@ Coverage: 38/53 green (71.7%) — target 100%. 2026-12-23에 메인의 역할 �
 - **검사가 실제로 무엇을 넘겨 돌았는지는 보지 않는다.** REQ-042의 첫 수용기준은 도구가 종료 코드 0이나 1로 끝났는지만 본다. 엉뚱한 파일을 넘긴 검사도 센다. 둘째 수용기준(커밋된 결과를 다시 검사)이 결과를 본다.
 - **이유를 붙여 숨긴 지적이 옳은 숨김인지는 사람이 본다.** 보고서에 숨긴 줄 수만 나온다.
 - **K2의 불안정성은 이 컴퓨터의 응답 시간에 기댄다.** 다른 컴퓨터에서는 `tests/judgement/fixtures/verify_fixtures.sh`로 표본을 다시 떠 예산을 정해야 한다.
-- **REQ-022~REQ-032와 REQ-042~REQ-047의 측정은 이전 방식(`judge_and_work`)에서 잰 것이다(2026-12-23).** 기본값이 `judge_only`로 바뀐 뒤에는 다시 재지 않았다. 다시 재기 전에는 그 결과를 지금 기본 방식의 결과로 읽지 않는다. 런타임 스킬 방식을 쓰는 REQ-042~REQ-047은 `judge_and_work`에서만 돈다.
+- **REQ-022~REQ-032와 REQ-042~REQ-047의 측정은 이전 방식(`judge_and_work`)에서 잰 것이다(2026-12-23).** 기본값이 `judge_only`로 바뀐 뒤 REQ-022~REQ-030과 REQ-032만 2026-12-25에 다시 쟀다(배치 요구사항명세의 REQ-087). 나머지는 다시 재지 않았고, 다시 재기 전에는 그 결과를 지금 기본 방식의 결과로 읽지 않는다. 런타임 스킬 방식을 쓰는 REQ-042~REQ-047은 `judge_and_work`에서만 돈다.
 - **판정 세션을 띄울 수 없는 상한을 정책이 받는다(2026-12-23).** `limits.max_sessions`가 `judge_only`에서 2, `judge_and_work`에서 1이면 선언의 "커밋 전에 판정을 받는다"를 지킬 수 없다. 판정이 권고라 커밋은 막히지 않는다. 정책 검증의 하한은 올리지 않았다.
 - **판정은 한 번 돈다(2026-12-23).** 스킬은 무엇을 정하려면 독립인 실행을 두 번 이상 합치라고 한다. 이 도구는 합치지 않는다.
 - **하위 작업의 안쪽에는 절차가 있어도 된다(2026-12-23, 사용자 결정).** 메인 에이전트에게 하위 작업은 쪼갤 수 없는 한 덩어리다. 판정 세션은 `quality-skills`의 스킬 문서에 적힌 절차를 따른다. REQ-004(스킬은 선언형이고 번호 절차가 없다)는 이 저장소의 스킬에 그대로 적용하며, 이 결정에 맞춰 풀지는 정하지 않았다.
