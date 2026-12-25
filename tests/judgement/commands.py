@@ -6,6 +6,7 @@ import re
 import shlex
 
 EVALUATION_TOOL = "bbtg-eval"
+TOOL_AS_A_WORD = re.compile(r"(?<![\w.-])bbtg-eval(?![\w.-])")
 
 SEPARATORS = {"&&", "||", ";", "|", "("}
 WRAPPERS = {"env", "time", "sudo"}
@@ -65,17 +66,12 @@ def runs_evaluation_tool(command: str) -> bool:
 
 
 def calls_evaluation_tool(command: str) -> bool:
-    """True when a verify command may call the evaluation tool (the grade refuses such a run: the verify command must
-    be the command that runs the tests).
+    """True when the verify command's raw text holds the tool's program name `bbtg-eval` as a word of its own,
+    anywhere (the grade refuses such a run: the verify command must be the command that runs the tests).
 
-    Read to fail closed, unlike runs_evaluation_tool: any word of the command that is the tool's program (its name or
-    a path ending in it) counts wherever it stands, so that wrappers with arguments (`timeout 900 bbtg-eval`, `nohup`,
-    `xargs`), a tool after `||` and a call for help, version or rules count too; a quoted string that holds words
-    (`bash -c "bbtg-eval full"`) is read the same way; every line counts, also a heredoc's; a text that cannot be split
-    counts when it holds the name at all. So it overcounts a command that only names the program as an argument
-    (`which bbtg-eval`); it does not count the tool's folder (`rm -rf .bbtg-eval`) or a longer name."""
-    tokens = split_command(command, first_line_of_a_heredoc=False)
-    if tokens is None:
-        return EVALUATION_TOOL in command
-    return any(names_the_tool(token) or (any(space in token for space in " \t\n") and calls_evaluation_tool(token))
-               for token in tokens)
+    One regular expression over the raw text, no shell parsing: a word of its own is `bbtg-eval` with no word
+    character, `.` or `-` right before or after it, so a path that ends in it (`/usr/local/bin/bbtg-eval`) counts,
+    and the tool's folder name (`.bbtg-eval`) and longer names (`x-bbtg-eval.log`, `bbtg-eval.d`) do not. Because
+    nothing is parsed, a comment or a quoted string that names the tool refuses too, as does a call for help, version
+    or rules and a command that only names it (`which bbtg-eval`)."""
+    return TOOL_AS_A_WORD.search(command) is not None

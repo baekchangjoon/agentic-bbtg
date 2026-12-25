@@ -1004,6 +1004,17 @@ def test_grade_refuses_without_an_exception(tmp_path, rows, message):
     ("cat <<EOF > x\nbbtg-eval full\nEOF\nmvn verify", True),
     ("echo 'unclosed bbtg-eval", True),
     ("echo 'unclosed .bbtg", False),
+    ("which bbtg-eval", True),
+    ("# run the suite\nbbtg-eval full", True),
+    ("mvn verify # run the tests\nbbtg-eval full", True),
+    ("mvn -Dx=a#b verify && bbtg-eval full", True),
+    ("mvn verify && `bbtg-eval full`", True),
+    ('bash -c "bbtg-eval full"', True),
+    ('"bbtg-eval" full', True),
+    ("# bbtg-eval was run before\nmvn verify", True),   # over-refusing a comment is accepted
+    ("bash -c \"echo it's; rm -rf .bbtg-eval; mvn verify\"", False),
+    ("ls bbtg-eval.d", False),
+    ("bash run-tests.sh", False),
 ])
 def test_req089_a_verify_command_that_calls_the_evaluation_tool_is_refused(tmp_path, monkeypatch, command, refused):
     from tests.judgement.commands import calls_evaluation_tool
