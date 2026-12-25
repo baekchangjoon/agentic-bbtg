@@ -160,6 +160,23 @@ def test_base_in_the_sandbox_runs_git_without_docker(tmp_path, structure_off, mo
     assert result.data["files"]["tests"] == ["src/test/java/OrderIT.java"]
 
 
+def test_base_leaves_out_only_files_under_a_src_main_folder(tmp_path, structure_off, monkeypatch):
+    """REQ-096: product code is a path with the two components `src` and `main` in a row, not one that merely holds
+    the text `src/main/` (`mysrc/main/...`)."""
+    repo = init_repo(tmp_path / "repo")
+    paths = {"mysrc/main/java/ATest.java": True, "x/notsrc/main/java/BTest.java": True,
+             "module/src/main/java/A.java": False, "src/main/java/A.java": False}
+    for path in paths:
+        java(repo, path, ORDER_TEST)
+    base = commit_all(repo, "base")
+    for path in paths:
+        java(repo, path, ORDER_TEST.replace("places", "placesAgain"))
+    monkeypatch.setenv("BBTG_SANDBOX", "1")   # git runs directly: no Docker
+    result = run_eval(repo, "format", "--base", base, "--rules", str(structure_off))
+    assert result.code == 0, result.stdout
+    assert result.data["files"]["tests"] == sorted(path for path, selected in paths.items() if selected)
+
+
 @pytest.mark.docker
 def test_filter_that_hides_a_change_does_not_hide_it_from_base(tmp_path, structure_off):
     repo = modified_repo(tmp_path)

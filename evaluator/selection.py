@@ -14,7 +14,9 @@ from evaluator.environment import in_sandbox
 from evaluator.java_source import JavaFile, SourceError, parse_java
 from evaluator.repo_files import UnsafePath, contained
 
-PRODUCTION_CODE = "src/main/"
+PRODUCTION_CODE = "/src/main/"
+"""Product code is a path with the components `src` and `main` in a row: tested on `/` + the path, so that
+`mysrc/main/...` is not product code and `src/main/...` at the top is."""
 # Replace refs (`refs/replace/`) would let the repository swap the base commit's tree; both the
 # option and the variable turn them off. Grafts only change parent lists, never a commit's tree,
 # so they cannot change what `ls-tree <base>` reads.
@@ -129,7 +131,7 @@ def _by_base(cwd: Path, base: str) -> list[str]:
     chosen = []
     # A base path is compared even when the index no longer lists it and .gitignore hides it.
     for path in sorted(set(base_blobs) | listed):
-        if PRODUCTION_CODE in path:
+        if PRODUCTION_CODE in f"/{path}":
             continue
         if _is_real_directory(root / path):
             _refuse_java_in_nested_repository(root, path)
