@@ -34,23 +34,26 @@ def remove_container(name: str) -> str | None:
     return None
 
 
-def _git_in_container(workdir: Path, *args: str, image: str = OBSERVE_IMAGE) -> subprocess.CompletedProcess:
+def _git_in_container(workdir: Path, *args: str, image: str = OBSERVE_IMAGE,
+                      timeout: float = 300) -> subprocess.CompletedProcess:
     name = f"bbtg-observe-{uuid.uuid4().hex[:10]}"   # named, so that a timeout of the docker command can remove it
-    # the agent can add refs/replace/* to make git show other objects than the ones that are there: never honoured
-    argv = ["docker", "run", "--rm", "--name", name, "--network", "none", "--label", "bbtg-observe=1",
+    # the agent can add refs/replace/* to make git show other objects than the ones that are there: never honoured;
+    # a missing image is an error at once, never a pull from a registry
+    argv = ["docker", "run", "--rm", "--pull", "never", "--name", name, "--network", "none",
+            "--label", "bbtg-observe=1",
             "-e", "GIT_NO_REPLACE_OBJECTS=1", "-v", f"{Path(workdir).resolve()}:/work:ro", image,
             "git", "--no-replace-objects", "-c", "safe.directory=/work", "-c", "core.hooksPath=/dev/null",
             "-C", "/work", *args]
     try:
-        return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=300)
+        return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout)
     finally:
         warning = remove_container(name)
         if warning:
             print(warning, file=sys.stderr)
 
 
-def git(workdir: Path, *args: str, image: str = OBSERVE_IMAGE) -> str:
-    done = _git_in_container(workdir, *args, image=image)
+def git(workdir: Path, *args: str, image: str = OBSERVE_IMAGE, timeout: float = 300) -> str:
+    done = _git_in_container(workdir, *args, image=image, timeout=timeout)
     if done.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {done.stderr.strip()}")
     return done.stdout

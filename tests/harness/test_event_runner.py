@@ -3518,20 +3518,36 @@ def test_req087_the_older_judgement_runners_policy_names_the_image_of_the_enviro
 
 # --- a run folder re-made at the same path can be shown stale to a new container: no agent on that view ----------
 
+LOOK_FAILURES = {
+    # what a look through a container can raise that is not a stale view
+    "no docker": FileNotFoundError(2, "No such file or directory", "docker"),
+    "no daemon": RuntimeError("git rev-parse HEAD failed: Cannot connect to the Docker daemon at unix:///var/run/"
+                              "docker.sock. Is the docker daemon running?"),
+    "no image": RuntimeError("git rev-parse HEAD failed: Unable to find image 'bbtg-sandbox:none' locally\n"
+                             "docker: Error response from daemon: No such image: bbtg-sandbox:none"),
+    "time-out": subprocess.TimeoutExpired(["docker", "run"], 10),
+}
+
+
 def scripted_views(monkeypatch, module, attribute: str, answers: list[str]) -> list[list[str]]:
     """Stands in for the container git of a runner: the n-th look answers answers[n] ("right": what the host has,
-    "old": another commit, "missing": not a git repository); the last answer repeats. Returns the looks made."""
+    "old": another commit, "missing": not a git repository, "no ref": the marker ref unknown, or a key of
+    LOOK_FAILURES); the last answer repeats. Returns the looks made, each with the time-out it was given last."""
     from tests.judgement import runner
 
     monkeypatch.setattr(runner, "FRESH_VIEW_PAUSE_S", 0.01)
     monkeypatch.setattr(runner, "FRESH_VIEW_DEADLINE_S", 0.3)
     looks: list[list[str]] = []
 
-    def look(workdir, *args, **_options):
-        looks.append(list(args))
+    def look(workdir, *args, timeout=None, **_options):
+        looks.append([*args, f"timeout={timeout}"])
         answer = answers[min(len(looks), len(answers)) - 1]
+        if answer in LOOK_FAILURES:
+            raise LOOK_FAILURES[answer]
         if answer == "missing":
-            raise RuntimeError("git rev-parse failed: fatal: not a git repository")
+            raise RuntimeError("git rev-parse failed: fatal: not a git repository (or any of the parent directories)")
+        if answer == "no ref":
+            raise RuntimeError(f"git rev-parse failed: fatal: ambiguous argument '{args[2]}': unknown revision or path")
         if answer == "old":
             return "1" * 40 + "\n" + "1" * 40 + "\n"
         return git(workdir, "rev-parse", *args[1:]) + "\n"   # the host's answer, the ref included
@@ -3541,7 +3557,8 @@ def scripted_views(monkeypatch, module, attribute: str, answers: list[str]) -> l
 
 
 def no_view_refs_left(workdir: Path) -> bool:
-    return git(workdir, "for-each-ref", "refs/bbtg-view") == ""
+    """Neither the marker ref nor its folder is left in the working folder's repository."""
+    return git(workdir, "for-each-ref", "refs/bbtg-view") == "" and not (workdir / ".git/refs/bbtg-view").exists()
 
 
 def test_a_stale_view_of_the_run_folder_is_waited_out_and_the_agent_starts_once(world, monkeypatch, quiet_docker):
@@ -3551,11 +3568,34 @@ def test_a_stale_view_of_the_run_folder_is_waited_out_and_the_agent_starts_once(
     result = run_event_once("t1", 1, runtime=FakeRuntime([]), **world.options)
     assert result.status == "ran" and len(started) == 1 and len(looks) == 3
     assert all(look[:2] == ["rev-parse", "HEAD"] and look[2].startswith("refs/bbtg-view/") for look in looks)
+    assert all(look[3] == "timeout=10.0" for look in looks)   # each look has its own short time-out
     assert no_view_refs_left(started[0])
     # a new path agrees on the first look
     looks = scripted_views(monkeypatch, event_runner, "_container_git", ["right"])
     run_event_once("t1", 2, runtime=FakeRuntime([]), **world.options)
     assert len(started) == 2 and len(looks) == 1
+
+
+def test_an_unknown_marker_ref_is_a_stale_view_that_is_waited_out(world, monkeypatch, quiet_docker):
+    looks = scripted_views(monkeypatch, event_runner, "_container_git", ["no ref", "right"])
+    monkeypatch.setattr(event_runner, "run", lambda ctx, runtime: _a_run("completed"))
+    assert run_event_once("t1", 1, runtime=FakeRuntime([]), **world.options).status == "ran" and len(looks) == 2
+
+
+@pytest.mark.parametrize("failure", list(LOOK_FAILURES))
+def test_a_look_that_fails_for_another_reason_ends_at_once_and_is_not_called_stale(world, monkeypatch, quiet_docker,
+                                                                                  failure):
+    from tests.judgement import runner
+
+    looks = scripted_views(monkeypatch, event_runner, "_container_git", [failure])
+    runtime = FakeRuntime([])
+    monkeypatch.setattr(event_runner, "run", lambda ctx, runtime: pytest.fail("the agent was started"))
+    result = run_event_once("t1", 1, runtime=runtime, **world.options)
+    assert result.status == event_runner.STATUS_NOT_STARTED and runtime.specs == [] and len(looks) == 1
+    [problem] = result.problems
+    assert problem.startswith(runner.NOT_CHECKED) and runner.STALE_VIEW not in problem
+    assert type(LOOK_FAILURES[failure]).__name__ in problem
+    assert no_view_refs_left(run_folder_of(world) / "repo")
 
 
 @pytest.mark.parametrize("answer", ["old", "missing"])
@@ -3575,7 +3615,8 @@ def test_a_view_that_stays_stale_starts_no_agent_and_names_it(world, monkeypatch
     assert not (world.work / "results/t1.jsonl").exists() or lines_of(world, "t1") == []
 
 
-@pytest.mark.parametrize("answers, starts", [(["missing", "right"], True), (["old"], False)])
+@pytest.mark.parametrize("answers, starts", [(["missing", "right"], True), (["old"], "stale"),
+                                             (["no daemon"], "failed")])
 def test_the_older_judgement_runner_checks_the_view_before_the_agent_starts(tmp_path, monkeypatch, answers, starts):
     from tests.judgement import runner
 
@@ -3595,8 +3636,8 @@ def test_the_older_judgement_runner_checks_the_view_before_the_agent_starts(tmp_
     seen_images = []
     looks = scripted_views(monkeypatch, runner.observe_module, "git", answers)
     real_look = runner.observe_module.git
-    monkeypatch.setattr(runner.observe_module, "git",
-                        lambda workdir, *args, image: seen_images.append(image) or real_look(workdir, *args))
+    monkeypatch.setattr(runner.observe_module, "git", lambda workdir, *args, image, timeout: seen_images.append(image)
+                        or real_look(workdir, *args, timeout=timeout))
     monkeypatch.setenv("BBTG_SANDBOX_IMAGE", "image-of-the-runs:1")
     started = []
 
@@ -3608,13 +3649,17 @@ def test_the_older_judgement_runner_checks_the_view_before_the_agent_starts(tmp_
         raise Started
 
     monkeypatch.setattr(runner, "run_or_stop", run_or_stop)
-    if starts:
+    if starts is True:
         with pytest.raises(Started):
             runner.run_once("ctx", 1, base="baseline", request="요청")
         assert len(started) == 1 and len(looks) == 2
-    else:
+    elif starts == "stale":
         with pytest.raises(runner.StaleView, match=runner.STALE_VIEW):
             runner.run_once("ctx", 1, base="baseline", request="요청")
         assert started == []
+    else:
+        with pytest.raises(runner.ViewNotChecked, match=runner.NOT_CHECKED):
+            runner.run_once("ctx", 1, base="baseline", request="요청")
+        assert started == [] and len(looks) == 1
     assert set(seen_images) == {"image-of-the-runs:1"}   # the image the run's sandbox uses
     assert no_view_refs_left(tmp_path / "work/ctx/01/repo")

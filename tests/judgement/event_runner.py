@@ -607,9 +607,9 @@ def _sandbox_image() -> str:
     return os.environ.get("BBTG_SANDBOX_IMAGE", observe.OBSERVE_IMAGE)
 
 
-def _container_git(workdir: Path, *args: str) -> str:
-    """Git on a folder the agent wrote runs in a throwaway container (read-only, no network)."""
-    return observe.git(workdir, *args, image=_sandbox_image())
+def _container_git(workdir: Path, *args: str, timeout: float = 300) -> str:
+    """Git on a folder the agent wrote runs in a throwaway container (read-only, no network, no pull)."""
+    return observe.git(workdir, *args, image=_sandbox_image(), timeout=timeout)
 
 
 def _remove_container(name: str) -> str | None:
@@ -749,7 +749,8 @@ def _run_body(target: Target, iteration: int, fixtures: Path, runtime, prepare: 
     """One run. When it ends (also by an exception), after the harness removed its sandbox, the run folder is given
     back to the host user and the cache copy is removed; what does not work goes into `warnings` (the caller's list,
     so that it keeps them also when the run raises). Before the agent starts, a new container must see the re-made run
-    folder as the host has it (runner.stale_view); when it does not by the deadline the run is not started."""
+    folder as the host has it (runner.stale_view); when it does not by the deadline, or the look fails, the run is not
+    started."""
     folder = work / "event" / target.name / f"{iteration:02d}"
     try:
         cache, base = _ensure_baseline(target, work, fixtures, prepare)
@@ -761,7 +762,7 @@ def _run_body(target: Target, iteration: int, fixtures: Path, runtime, prepare: 
     with (workdir / ".git/info/exclude").open("a") as handle:   # a git hook on this computer may add an index folder
         handle.write(".codegraph/\n")
     # re-made at the same path, the folder can be shown to a new container as the old one: no agent on that view
-    problem = stale_view(workdir, lambda path, *args: _container_git(path, *args))
+    problem = stale_view(workdir, lambda path, *args, timeout: _container_git(path, *args, timeout=timeout))
     if problem:
         return EventRun(STATUS_NOT_STARTED, [problem], None, None, None), []
     run_id = f"event-{target.name}-{iteration:02d}-{datetime.now().strftime('%H%M%S')}-{uuid.uuid4().hex[:6]}"
