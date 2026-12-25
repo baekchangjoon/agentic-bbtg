@@ -3149,9 +3149,10 @@ def test_req134_marks_fail_a_context_without_known_defects(tmp_path, monkeypatch
         table = write_table(tmp_path / "bad", {"t1": entry("a" * 40, known_defects=bad)})
         with pytest.raises(TargetError, match="t1: known_defects"):
             load_targets(table)
-    # The committed table: only b5 has known defects.
+    # The committed table: only b2 has none. b1, b3 and b4 share the module batch-settlement, whose known defects
+    # were found on 2026-12-25; b5 has its own.
     assert {name: target.known_defects for name, target in load_targets(TARGETS).items()} == {
-        "b1": "none", "b2": "none", "b3": "none", "b4": "none", "b5": "allowed"}
+        "b1": "allowed", "b2": "none", "b3": "allowed", "b4": "allowed", "b5": "allowed"}
 
     # Names in the evaluation's document are the agent's: only plain names are kept, at most fifty, and the reason
     # counts them all.
@@ -3276,8 +3277,11 @@ def test_a_session_interrupted_in_the_harness_stops_the_series_on_the_real_path(
     assert first["iteration"] == 1 and first["problems"] == ["the run made no commit"]
 
 
+@pytest.mark.docker
 def test_the_older_judgement_runner_stops_at_an_interrupted_run_and_writes_no_row_for_it(tmp_path, monkeypatch):
-    """tests/judgement/runner.py (the contexts before the event runner): same rule, through its repeat()."""
+    """tests/judgement/runner.py (the contexts before the event runner): same rule, through its repeat().
+
+    Docker: the run of iteration 1 is observed through runner.observe, which reads the folder in a container."""
     from tests.judgement import runner
 
     def prepare(dest, base, patch=None, **_args):
