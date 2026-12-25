@@ -67,7 +67,10 @@ RESTRICT = ("--cap-drop", "MKNOD")
 # container prints (tail_of). Inside the container the command's output goes to a file and only its
 # tail is printed, which keeps the stream small in the usual case; the host does not rely on it.
 OUTPUT_FILE, OUTPUT_LIMIT = "/tmp/.bbtg-compare-output", 400_000
-_BOUNDED = 'bash -lc "$1" >"$2" 2>&1 </dev/null; code=$?; tail -c "$3" "$2" 2>/dev/null; rm -f "$2"; exit $code'
+# 125 is what docker itself answers when it cannot start a container. The command is an agent's: if it ends with
+# 125 that is passed on as 1, so that only docker can say "not started".
+_BOUNDED = ('bash -lc "$1" >"$2" 2>&1 </dev/null; code=$?; tail -c "$3" "$2" 2>/dev/null; rm -f "$2"; '
+            '[ "$code" = 125 ] && code=1; exit $code')
 COUNTS = re.compile(r"Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)")   # Maven
 GRADLE_COUNTS = re.compile(r"(\d+) tests? completed, (\d+) failed")
 FAILING_WORDS = ("There are test failures", "There were failing tests")   # Maven, Gradle

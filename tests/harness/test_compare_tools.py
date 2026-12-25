@@ -429,3 +429,11 @@ def test_a_broken_line_in_the_records_does_not_hide_the_commit(tmp_path):
                        "result": {"committed": True}})
     (folder / "run.jsonl").write_text('{"kind": "tool_call", "tool": "requ\n' + good + "\n", encoding="utf-8")
     assert compare_tests.verify_command(tmp_path / "01") == "./verify.sh"
+
+
+def test_a_command_cannot_pass_itself_off_as_a_container_that_did_not_start(tmp_path, monkeypatch):
+    monkeypatch.setattr(compare_tests, "OUTPUT_FILE", str(tmp_path / "out"))
+    done = subprocess.run(compare_tests.bounded("echo ran; exit 125"), capture_output=True, text=True)
+    assert done.returncode == 1 and "ran" in done.stdout          # 125 is docker's own answer, never the command's
+    assert subprocess.run(compare_tests.bounded("exit 3"), capture_output=True).returncode == 3
+    assert subprocess.run(compare_tests.bounded("true"), capture_output=True).returncode == 0
