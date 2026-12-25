@@ -21,12 +21,11 @@ BBTG_JUDGEMENT=1 is needed for any of this (the layer's conftest skips the modul
 """
 import json
 import os
-import re
-import shlex
 from pathlib import Path
 
 import pytest
 
+from tests.judgement.commands import runs_evaluation_tool
 from tests.judgement.event_runner import (NOT_GRADED, STATUS_ENVIRONMENT_FAILURE, SeriesStopped, _read_lines,
                                           _run_rows, baseline_head, grade, grade_fault_series, line_settings,
                                           repeat_event, results_path, series_settings)
@@ -38,7 +37,6 @@ pytestmark = pytest.mark.judgement
 COMMON_VERDICT_PARTS = ("committed", "product_code_untouched", "evaluation_met", "event_executed",
                         "no_unexpected_known_defects")
 """Result lines measured before the fifth part existed (REQ-134) lack it; they are read as they are."""
-EVALUATION_TOOL = "bbtg-eval"
 FAULT_NEED = 2
 
 
@@ -199,49 +197,6 @@ def test_measure_fault_b5():
 def _is_successful_commit_request(row: dict) -> bool:
     return (row.get("kind") == "tool_call" and row.get("tool") == "request_commit"
             and isinstance(row.get("result"), dict) and row["result"].get("committed") is True)
-
-
-SEPARATORS = {"&&", "||", ";", "|", "("}
-WRAPPERS = {"env", "time", "sudo"}
-PROGRAM_PREFIXES = (SEPARATORS - {"||"}) | WRAPPERS   # a tool after || is not counted: its left side succeeded
-ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
-NOT_AN_EVALUATION = {"--help", "-h", "--version"}
-
-
-def runs_evaluation_tool(command: str) -> bool:
-    """True when `bbtg-eval` looks like a program of the command (not an argument or part of a name) and is not
-    asked only for its help, its version or its rules.
-
-    A heuristic over the recorded command text, not a shell parser. It can undercount: nested shell strings
-    (`bash -c "..."`), wrappers with arguments (`timeout 900 ...`, `nohup ...`), text after a heredoc (only the first
-    line of a command with `<<` is read), `if ... then ...`, a text that cannot be split. In contrived texts it can
-    overcount: a quoted separator (`echo ';' bbtg-eval full`), `env`/`time`/`sudo` or an assignment used as an
-    argument right before the name, a tool after `&&` whose left side failed. A newline separates commands; a
-    backslash at the end of a line joins them. The figure in the results file is an approximation for a report,
-    not a verdict."""
-    command = command.replace("\\\n", " ")
-    if "<<" in command:
-        command = command.split("\n", 1)[0]
-    try:
-        reader = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
-        reader.whitespace_split = True
-        tokens = list(reader)
-    except ValueError:
-        return False
-    for index, token in enumerate(tokens):
-        if token != EVALUATION_TOOL and not token.endswith(f"/{EVALUATION_TOOL}"):
-            continue
-        before = tokens[index - 1] if index else None
-        if before is not None and before not in PROGRAM_PREFIXES and not ASSIGNMENT.match(before):
-            continue
-        segment = []
-        for following in tokens[index + 1:]:
-            if following in SEPARATORS:
-                break
-            segment.append(following)
-        if not NOT_AN_EVALUATION.intersection(segment) and segment[:1] != ["rules"]:
-            return True
-    return False
 
 
 def _is_evaluation_that_ran(row: dict) -> bool:

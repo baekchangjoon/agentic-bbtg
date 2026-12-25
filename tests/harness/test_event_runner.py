@@ -990,6 +990,34 @@ def test_grade_refuses_without_an_exception(tmp_path, rows, message):
     assert set(verdict["criteria"].values()) == {False}
 
 
+@pytest.mark.parametrize("command, refused", [
+    ("rm -rf .bbtg-eval && bash run-tests.sh", False),   # the tool's folder, not the tool
+    ("cat x-bbtg-eval.log; mvn verify", False),
+    ("bbtg-eval full --files a --command 'mvn verify'", True),
+    ("x && /usr/local/bin/bbtg-eval format", True),
+    ("mvn verify || bbtg-eval full", True),
+    ("timeout 900 bbtg-eval full", True),
+    ("nohup bbtg-eval full", True),
+    ("bash -c 'cd app && bbtg-eval full'", True),
+    ("bbtg-eval --version && mvn verify", True),
+    ("bbtg-eval rules; mvn verify", True),
+    ("cat <<EOF > x\nbbtg-eval full\nEOF\nmvn verify", True),
+    ("echo 'unclosed bbtg-eval", True),
+    ("echo 'unclosed .bbtg", False),
+])
+def test_req089_a_verify_command_that_calls_the_evaluation_tool_is_refused(tmp_path, monkeypatch, command, refused):
+    from tests.judgement.commands import calls_evaluation_tool
+
+    assert calls_evaluation_tool(command) is refused
+    # through the grade: the head is read without a container here, and `where` is refused right after the check
+    finished, head = graded_run(tmp_path, [commit_row(verify_command=command, where="elsewhere")])
+    monkeypatch.setattr(event_runner, "_container_git", lambda workdir, *args: head + "\n")
+    verdict = grade(finished, TARGET, work=tmp_path / "work")
+    assert verdict["passed"] is False
+    expected = "uses the evaluation tool" if refused else "where='elsewhere'"
+    assert expected in verdict["refused"], verdict["refused"]
+
+
 @pytest.mark.docker
 def test_grade_refuses_a_run_the_agent_committed_by_itself_after_the_recorded_commit(tmp_path):
     finished, head = graded_run(tmp_path, [commit_row()])

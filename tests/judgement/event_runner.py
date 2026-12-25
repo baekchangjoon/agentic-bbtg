@@ -83,6 +83,7 @@ from harness.entry import run
 from harness.policy import Policy, load_policy
 from harness.records import RecordStore
 from tests.judgement import observe
+from tests.judgement.commands import calls_evaluation_tool
 from tests.judgement.event_targets import (COMMIT_PATTERN, FIXTURES, TARGETS, Answers, Target, TargetError,
                                            load_answers, load_targets)
 from tests.judgement.runner import REPO_ROOT, SAFE_GIT, WORK, _policy_file, run_or_stop
@@ -1277,7 +1278,7 @@ def _grade(run: EventRun, target: Target, fault: bool, work: Path, fetch_answers
         return _refused("the commit row has no verify_command")
     if "***" in command:
         return _refused("the verify_command holds a masked secret and cannot be run again")
-    if "bbtg-eval" in command:
+    if calls_evaluation_tool(command):
         return _refused("the verify_command uses the evaluation tool; it must be the command that runs the tests")
     if where not in ("container", "host"):
         return _refused(f"the commit row says where={where!r}")
