@@ -357,7 +357,8 @@ def _is_copy_of(name: str, run_id: str) -> bool:
 
 
 def run_on_a_host_copy(archive, files: int, command: str, timeout_s: int, keep_out: tuple[Path, ...],
-                       run_id: str = "", registry: Path | None = None) -> CommandResult:
+                       run_id: str = "", registry: Path | None = None,
+                       extra_env: dict[str, str] | None = None) -> CommandResult:
     """Runs a command on the host, in a new folder that holds one state of the repository and nothing else.
 
     archive is that state as a tar stream with a history of one commit (Sandbox.archive with history), files
@@ -368,7 +369,7 @@ def run_on_a_host_copy(archive, files: int, command: str, timeout_s: int, keep_o
     that the main harness process can find it again at the end of the run (remove_host_copies_for_run). It
     is laid out without following a link, and only plain files, folders and links go in: a link is written
     as a link, whatever it points at. The command runs through run_on_host, without the GIT_ variables of the
-    harness's environment.
+    harness's environment and with extra_env on top of it.
 
     Who removes the folder: this function, on every path it gets to the end of, an exception included; on
     the main thread also after a SIGTERM (raised as procgroup.Terminated) or another signal its caller turns
@@ -387,6 +388,7 @@ def run_on_a_host_copy(archive, files: int, command: str, timeout_s: int, keep_o
                 result = CommandResult(1, f"{SETUP_MARK} {problem}", False, False, setup_failed=True)
             else:
                 environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+                environment.update(extra_env or {})
                 result = run_on_host(command, folder, timeout_s, env=environment)
         except BaseException as failure:   # also Terminated and KeyboardInterrupt: the folder still goes, or is told
             left = _remove_copy(folder) if folder is not None else None

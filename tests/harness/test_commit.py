@@ -265,9 +265,9 @@ def spy_on_host(monkeypatch):
     sent = []
     real = executor_module.run_on_host
 
-    def recording(command, cwd, timeout_s=600):
+    def recording(command, cwd, timeout_s=600, **kwargs):
         sent.append(command)
-        return real(command, cwd, timeout_s)
+        return real(command, cwd, timeout_s, **kwargs)
 
     monkeypatch.setattr(executor_module, "run_on_host", recording)
     return sent
@@ -866,6 +866,57 @@ def test_req135_a_copy_inside_a_folder_it_must_stay_out_of_is_refused(tmp_path, 
     with _archive_of(tmp_path, [*HISTORY, ("./a.txt", "file", b"a")]).open("rb") as archive:
         done = run_on_a_host_copy(archive, 1, f"touch {marker}", 10, keep_out=(tmp_path,))
     assert done.setup_failed is True and "outside" in done.output and not marker.exists()
+    assert list(host_temp.iterdir()) == []
+
+
+# Host commands run with the policy's sandbox image in BBTG_SANDBOX_IMAGE (no Docker: the git of the commit path is
+# stood in for; the host command itself is real).
+
+POLICY_IMAGE = "image-of-the-policy:1"
+PRINTS_THE_IMAGE = 'echo "image=$BBTG_SANDBOX_IMAGE other=$BBTG_OTHER_SETTING"; exit 5'
+SEEN = f"image={POLICY_IMAGE} other=kept"
+
+
+@pytest.fixture
+def host_executor(make_ctx, project_root, fake_runtime, monkeypatch):
+    """A main agent of a policy that allows host commands and names its own image; the harness's own environment
+    names another image and one more variable."""
+    from tests.harness.conftest import write_policy_image
+
+    monkeypatch.setenv("BBTG_SANDBOX_IMAGE", "image-of-the-harness:2")
+    monkeypatch.setenv("BBTG_OTHER_SETTING", "kept")
+    write_policy_image(project_root, POLICY_IMAGE)
+    return lambda role: executor_as(make_ctx, project_root, fake_runtime, role, host_commands=True, clean_run=True)
+
+
+def test_req073_a_host_command_gets_the_policys_image(host_executor):
+    import os
+
+    main = host_executor("judge_and_work")
+    out = main.call("run_command", {"command": PRINTS_THE_IMAGE, "where": "host"})
+    assert out["exit_code"] == 5 and SEEN in out["output"], out
+    assert os.environ["BBTG_SANDBOX_IMAGE"] == "image-of-the-harness:2"   # the harness's own is left as it was
+
+
+@pytest.mark.parametrize("role", ["judge_only", "judge_and_work"])
+def test_req070_a_host_verify_command_gets_the_policys_image(host_executor, monkeypatch, role):
+    main = host_executor(role)
+    if role == "judge_only":   # the state of the working folder is read with git in a container: stood in for
+        monkeypatch.setattr(main, "_working_folder_state", lambda: "the same state")
+        refusal, _ = main._verify_without_changing(PRINTS_THE_IMAGE, "host")
+    else:
+        refusal = main._run(PRINTS_THE_IMAGE, 60, "host")
+    assert refusal["exit_code"] == 5 and SEEN in refusal["output"], refusal
+
+
+def test_req135_the_clean_copy_run_on_the_host_gets_the_policys_image(host_executor, monkeypatch, tmp_path,
+                                                                      host_temp):
+    main = host_executor("judge_and_work")
+    answers = {"write-tree": "tree-1", "rev-parse": "head-1"}   # git in a container, stood in for
+    monkeypatch.setattr(main, "_git", lambda *args: (0, answers[args[0]] + "\n"))
+    with _archive_of(tmp_path, [*HISTORY, ("./a.txt", "file", b"a")]).open("rb") as archive:
+        refusal = main._clean_run_on_host(PRINTS_THE_IMAGE, "tree-1", archive, 1)
+    assert refusal["exit_code"] == 5 and SEEN in refusal["output"], refusal
     assert list(host_temp.iterdir()) == []
 
 

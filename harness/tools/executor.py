@@ -252,7 +252,8 @@ class ToolExecutor:
             return ({"ok": True, "committed": False, "error": why + ". Nothing was committed."}, None)
         try:
             if where == "host":
-                done = run_on_host(command, self.ctx.workdir, self._within_wall_limit(1800))
+                done = run_on_host(command, self.ctx.workdir, self._within_wall_limit(1800),
+                                   env=self._host_environment())
             else:
                 done = self.sandbox.exec(command, self._within_wall_limit(1800))
         except BaseException as failure:   # what the command changed before it broke is put back all the same
@@ -379,7 +380,8 @@ class ToolExecutor:
         try:
             clean = run_on_a_host_copy(archive, files, command, self._within_wall_limit(1800),
                                        keep_out=(self.ctx.workdir, self.ctx.project_root, self.ctx.state_dir),
-                                       run_id=self.ctx.run_id, registry=host_copy_registry(self.ctx.state_dir))
+                                       run_id=self.ctx.run_id, registry=host_copy_registry(self.ctx.state_dir),
+                                       extra_env=self._host_settings())
         except BaseException as failure:   # the copy run broke: a change it made is put back all the same
             changed = self._changed_since(before, CommandResult(None, "", False, False)) if before else None
             self._unstage()
@@ -588,7 +590,8 @@ class ToolExecutor:
             refusal = self._host_refusal()
             if refusal:
                 return refusal
-            done = run_on_host(command, self.ctx.workdir, self._within_wall_limit(timeout_s))
+            done = run_on_host(command, self.ctx.workdir, self._within_wall_limit(timeout_s),
+                               env=self._host_environment())
         else:
             done = self.sandbox.exec(command, self._within_wall_limit(timeout_s))
         return {"ok": True, "exit_code": done.exit_code, "output": done.output,
@@ -600,6 +603,15 @@ class ToolExecutor:
             return None
         return {"ok": False, "error": "running commands on the host is not allowed by "
                                       "policy (execution.host_commands is false)"}
+
+    def _host_settings(self) -> dict[str, str]:
+        """What a command the harness runs on the host for this run gets in its environment on top of the harness's
+        own: the policy's sandbox image, which bbtg-eval on the host reads from BBTG_SANDBOX_IMAGE (it wins over a
+        value in the harness's own environment)."""
+        return {"BBTG_SANDBOX_IMAGE": self.policy.image}
+
+    def _host_environment(self) -> dict[str, str]:
+        return {**os.environ, **self._host_settings()}
 
     def _within_wall_limit(self, timeout_s: int) -> int:
         """A single command may not run past the wall-clock limit of the run."""
