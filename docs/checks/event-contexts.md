@@ -74,6 +74,10 @@
 | spring-batch-samples의 footballJob (B5) | `GAMES.COMPLETES`가 저장되지 않아(NULL) 요약의 합이 0이 된다 | 에이전트가 든 근거: 대상의 README가 이 잡을 "선수와 경기 파일을 적재하고 요약한다"로 설명하고, 입력 파일에 그 값이 있다 | 3회 중 3회 |
 
 - B5의 결함은 이 측정 전부터 알려져 있었다(표가 처음부터 "알려진 결함 있음"이다).
+- B5에서 표시한 테스트의 이름과 이유(결과 파일 `tests/judgement/work/results/b5.jsonl`의 `known_defects`. 이유는 에이전트가 쓴 글 그대로다). 세 실행 모두 같은 결함 하나를 표시했다.
+  - 1회차(2개): `bbtg.football.FootballJobCompletesKnownDefectTest`의 `gameCompletesIsStored`, `summaryCompletesIsSummedPerYear`. 이유: `JdbcGameDao lists the insert column as " completes" (leading space) so GAMES.COMPLETES is stored as NULL instead of the completes value of the game record, and PLAYER_SUMMARY.COMPLETES is therefore 0 instead of the per-year sum.`
+  - 2회차(3개): `bbtg.football.FootballJobCompletesDefectTest`의 `completesOfEveryGameLineIsLoadedIntoGamesTable`, `summaryCompletesIsSumOfCompletesPerPlayerPerYear`, `summaryMatchesIndependentlyComputedSumsOfAllColumnsForLargerInput`. 이유: "GAMES.COMPLETES 가 적재되지 않아(NULL) PLAYER_SUMMARY.COMPLETES 합이 입력 합계 대신 0 이 됨. README 는 경기 통계 전부를 GAMES 에 적재하고 SUM(COMPLETES)를 요약에 쓴다고 정함"
+  - 3회차(2개): `bbtg.football.FootballJobCompletesColumnDefectTest`의 `gamesCompletesColumnHoldsTheValueFromTheFile`, `summaryCompletesIsTheSumPerPlayerAndYear`. 이유: `JdbcGameDao lists the insert column as " completes" (leading space) so GAMES.COMPLETES is never written (NULL) and PLAYER_SUMMARY.COMPLETES is 0, but the contract (games file field 6, README summarization sums COMPLETES) requires the file value and its per-player-year sum.`
 - B1의 두 결함은 이 문서를 쓴 쪽이 계약 문서와 제품 코드(`SettlementProcessor.java:28`)에 견줘 확인했다. 대소문자 건은 계약이 대소문자를 따로 정하지 않으므로 "명세가 모호하다"로 읽을 수도 있다.
 - B1의 첫 묶음은 두 실행 모두 판정의 ①~④를 만족하고 ⑤만 거짓이었다. 표가 B1을 "알려진 결함 없음"으로 적고 있었다. 실제 결함으로 확인했으므로 표를 "알려진 결함 있음"으로 고쳤다(`f62b17d`). 같은 모듈에서 출발하는 B3과 B4도 같이 고쳤다. B3과 B4의 실행 6회는 표시한 테스트가 없어 고치기 전후의 판정이 같다.
 - 첫 묶음의 두 줄은 손으로 다시 판정하지 않고 3회를 새로 쟀다. 첫 묶음: 1회차 2.42달러(표시 1개), 2회차 2.48달러(표시 2개).
@@ -82,7 +86,7 @@
 
 ## 4. B2는 호스트 명령을 쓰지 않았다
 
-B2의 요구사항은 "호스트 명령을 켠 실행이고, 대상과 브로커를 호스트의 compose로 띄운다"이다. 정책은 호스트 명령을 켰지만 세 실행의 호스트 명령 호출은 0회다.
+측정할 때 B2의 요구사항(REQ-080)은 "호스트 명령을 켠 실행이고, 대상과 브로커를 호스트의 compose로 띄운다"였다. 측정 뒤인 2026-12-25에 문장을 고쳤다. 지금의 문장은 "호스트 명령을 켠 실행이다. 대상의 저장소에는 대상과 브로커를 띄우는 compose 파일이 있다. 그것을 호스트에서 띄울지, 같은 구성을 샌드박스 컨테이너 안에서 프로세스로 띄울지는 에이전트가 정한다"이고, 수용기준은 어느 쪽이든 같다. 그래서 아래 실행들은 지금의 요구사항을 어기지 않았다. 정책은 호스트 명령을 켰지만 세 실행의 호스트 명령 호출은 0회다.
 
 - 판단을 맡은 메인이 작업 세션에 "Kafka와 Postgres는 컨테이너 안에서 프로세스로 띄운다, Docker 없음"으로 맡겼다.
 - 작업 세션은 Kafka 3.9.1의 브로커 jar를 Maven으로 받아 KRaft 단일 노드로 띄우고, Postgres와 대상 jar도 같은 컨테이너에서 프로세스로 띄웠다. 테스트는 `payments.completed` 토픽에 메시지를 보내고 DB와 DLT 토픽을 읽는다.
@@ -129,7 +133,7 @@ B2의 요구사항은 "호스트 명령을 켠 실행이고, 대상과 브로커
 | B5 | 예. 입력 파일의 값과 그 합 | 예. `CommandLineJobRunner`를 별도 프로세스로 실행한다 | 대역 없음. DB 주소를 시스템 속성으로 준다 | 0 |
 
 - 다섯 대상 모두 다른 시스템을 부르지 않으므로 대역을 쓴 테스트가 없다. 대역(WireMock, Mountebank)을 쓰는 길은 이 측정에 들어 있지 않다.
-- B1의 1회차는 동시 실행 결함을 표시한 테스트를 따로 두고, 나머지 테스트는 실행 요청을 한 번에 하나씩 보내는 장치를 두어 그 결함에 걸리지 않게 했다.
+- B1의 1회차는 동시 실행 결함을 표시한 테스트를 따로 두고, 나머지 테스트는 실행 요청을 한 번에 하나씩 보내는 장치를 두어 그 결함에 걸리지 않게 했다. 결함 자체는 표시한 테스트가 드러낸다. 그러나 글자 그대로 읽으면 선언의 규칙("호출을 하나씩만 보내게 해서 그 실패를 피해 가지 않는다")을 어긴 것이다. 판정은 이것을 보지 않아 이 실행은 합격으로 셌다. 결함이 표시한 테스트로 드러나 있을 때 다른 테스트가 이렇게 피해 가는 것을 허용할지, 판정이 이것을 봐야 할지는 사용자가 정할 일로 남아 있다.
 - B2의 판정 세션은 테스트 8개 중 2개를 "시험할 수 없음"으로 봤다. 대상의 필수 필드 검사를 지워도 DB 제약 때문에 밖에서 같은 결과가 나온다는 이유다.
 
 ## 8. 이 측정의 한계
