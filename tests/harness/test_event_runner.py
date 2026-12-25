@@ -2709,8 +2709,10 @@ def test_req084_fault_patch_grade_evaluates_the_changed_test_files_chosen_by_the
     fake = FakeAnswers(tmp_path)
     evaluations = SeenEvaluations(monkeypatch, captured(CONTROL_MET, 0), captured(FAULT_FAILING, 1))
     grade(finished, PATCH_TARGET, fault=True, work=work, fetch_answers=fake.fetch, answers=fake.answers)
+    # the tool's own selection, escaped: never a pattern or an option; app/src/main/... is product code and left
+    # out, xsrc/main/... only holds the text "src/main/" and is selected
     expected = sorted(["./--json.java", "./-odd/OddIT.java", "t/[*]IT.java", "t/[[]B]aseX.java", "t/Wh[?]t IT.java",
-                       "tests/BlackBoxIT.java"])   # the tool's own selection, escaped: never a pattern or an option
+                       "tests/BlackBoxIT.java", "xsrc/main/FooIT.java"])
     assert len(evaluations.calls) == 2
     for call in evaluations.calls:
         argv = call["argv"]
@@ -2898,7 +2900,9 @@ def test_the_graders_file_list_is_what_the_tool_selects_by_its_base(tmp_path, mo
 
     by_base = evaluated("--base", base)
     assert by_base == evaluated("--files", *chosen)
-    assert by_base == {"tests/OldIT.java", "tests/NewIT.java", "t/*IT.java"}   # "src/main/" anywhere in the path is product code to the tool
+    # product code is a path under a folder `src` with a subfolder `main` (app/src/main/...): left out; a path that
+    # merely holds the text "src/main/" (xsrc/main/...) is a test file like any other
+    assert by_base == {"tests/OldIT.java", "tests/NewIT.java", "t/*IT.java", "xsrc/main/FooIT.java"}
 
 
 @pytest.mark.docker
