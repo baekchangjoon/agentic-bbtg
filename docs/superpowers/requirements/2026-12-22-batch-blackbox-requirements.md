@@ -768,14 +768,14 @@
 | REQ-076 | 평가 정책 | tests/harness/test_policy.py::test_req076_evaluation_policy | integration | 🟢 green |
 | REQ-077 | 기본값은 main의 것(delegate) | tests/harness/test_exposure.py::test_req077_default_follows_main, tests/harness/test_exposure.py::test_req077_own_session_skills_are_named_under_native_skill | integration | 🟢 green |
 | REQ-078 | 스킬 기능 없는 런타임 | tests/harness/test_exposure.py::test_req078_fallback_without_skill_support | integration | 🟢 green |
-| REQ-079 | B1 API 호출 배치 | tests/judgement/test_event_contexts.py::test_req079_api_triggered_batch | E2E | 🔴 planned |
-| REQ-080 | B2 compose 메시지 수신 | tests/judgement/test_event_contexts.py::test_req080_message_on_compose | E2E | 🔴 planned |
-| REQ-081 | B3 프로세스 실행 | tests/judgement/test_event_contexts.py::test_req081_process_run | E2E | 🔴 planned |
-| REQ-082 | B4 시간 이벤트 | tests/judgement/test_event_contexts.py::test_req082_time_event | E2E | 🔴 planned |
-| REQ-083 | B5 Spring Boot가 아닌 대상 | tests/judgement/test_event_contexts.py::test_req083_non_boot_target | E2E | 🔴 planned |
-| REQ-084 | B6 결함 주입 | tests/judgement/test_event_contexts.py::test_req084_fault_caught | E2E | 🔴 planned |
-| REQ-085 | B7 커밋 전 평가 | 측정: docs/checks/event-contexts.md | E2E (측정) | 🔵 측정만 |
-| REQ-086 | B8 compose 결함 주입 | tests/judgement/test_event_contexts.py::test_req086_fault_caught_on_compose | E2E | 🔴 planned |
+| REQ-079 | B1 API 호출 배치 | tests/judgement/test_event_contexts.py::test_req079_api_triggered_batch | E2E | 🟢 green (2026-12-25, 3/3. 표를 고치기 전의 첫 묶음은 0/2) |
+| REQ-080 | B2 compose 메시지 수신 | tests/judgement/test_event_contexts.py::test_req080_message_on_compose | E2E | 🟢 green (2026-12-25, 3/3. 세 실행 모두 호스트 명령을 쓰지 않았다) |
+| REQ-081 | B3 프로세스 실행 | tests/judgement/test_event_contexts.py::test_req081_process_run | E2E | 🟢 green (2026-12-25, 3/3) |
+| REQ-082 | B4 시간 이벤트 | tests/judgement/test_event_contexts.py::test_req082_time_event | E2E | 🟢 green (2026-12-25, 3/3) |
+| REQ-083 | B5 Spring Boot가 아닌 대상 | tests/judgement/test_event_contexts.py::test_req083_non_boot_target | E2E | 🟢 green (2026-12-25, 3/3) |
+| REQ-084 | B6 결함 주입 | tests/judgement/test_event_contexts.py::test_req084_fault_caught | E2E | 🟢 green (2026-12-25, 3/3) |
+| REQ-085 | B7 커밋 전 평가 | 측정: docs/checks/event-contexts.md | E2E (측정) | 🔵 측정만 (2026-12-25, 15/15) |
+| REQ-086 | B8 compose 결함 주입 | tests/judgement/test_event_contexts.py::test_req086_fault_caught_on_compose | E2E | 🟢 green (2026-12-25, 3/3. 평가는 컨테이너에서 돌았다) |
 | REQ-087 | 기존 맥락 회귀 | tests/judgement/test_contexts.py, tests/judgement/test_stability.py (REQ-022~REQ-029, REQ-032의 기존 판정 테스트를 새 기본값으로) | E2E | 🔴 planned |
 | REQ-088 | 호스트 맥락 실행기의 안전 장치 | tests/harness/test_event_runner.py::test_req088_host_runner_guards | integration | 🟢 green |
 | REQ-089 | 확인용 명령의 기록 | tests/harness/test_commit.py::test_req089_verify_command_recorded_whole | integration | 🟢 green |
@@ -795,7 +795,7 @@
 | REQ-136 | 판단만 하는 메인의 호스트 확인 | tests/harness/test_commit.py::test_req136_judging_main_verifies_on_the_host_only_when_switched_on, tests/harness/test_commit.py::test_req136_a_change_the_host_check_makes_is_put_back_and_refused | integration | 🟢 green |
 | REQ-137 | 평가는 다른 세션에서 | tests/harness/test_roles.py::test_req137_evaluation_runs_in_a_session_of_its_own | integration | 🟢 green |
 
-Coverage: 48/56 green (86%) — target 100% (대상: Must 55 + 미연기 Should 1) — 측정만: 1 (REQ-085). REQ-135~REQ-137은 합치기의 3부에서 통과했다. REQ-130은 main과 합치며 🟡로 내렸고, 두 결함 규칙을 하나로 합친 뒤 다시 통과했다(REQ-077, REQ-078은 합친 뒤 다시 통과했다. REQ-077은 별도 세션 전용 스킬의 기준을 더한 뒤에도 통과했다). REQ-079~REQ-086은 합친 뒤의 기본값에서 다시 잰다(이벤트 실행기는 3부부터 저장소의 기본값으로 돌고, 결과 줄마다 `main_role`, `skill_exposure`, `clean_run`을 남긴다. 다른 설정에서 잰 줄은 시리즈에 세지 않는다)
+Coverage: 55/56 green (98%) — target 100% (대상: Must 55 + 미연기 Should 1) — 측정만: 1 (REQ-085). REQ-135~REQ-137은 합치기의 3부에서 통과했다. REQ-130은 main과 합치며 🟡로 내렸고, 두 결함 규칙을 하나로 합친 뒤 다시 통과했다(REQ-077, REQ-078은 합친 뒤 다시 통과했다. REQ-077은 별도 세션 전용 스킬의 기준을 더한 뒤에도 통과했다). REQ-079~REQ-086은 합친 뒤의 기본값에서 2026-12-25에 다시 재서 통과했다. 결과는 `docs/checks/event-contexts.md`에 있다. 남은 것은 REQ-087(기존 맥락의 회귀)이다(이벤트 실행기는 3부부터 저장소의 기본값으로 돌고, 결과 줄마다 `main_role`, `skill_exposure`, `clean_run`을 남긴다. 다른 설정에서 잰 줄은 시리즈에 세지 않는다)
 
 ## 설계 문서와의 대응
 

@@ -280,3 +280,15 @@ B1과 같은 jar를 `--spring.main.web-application-type=none --spring.batch.job.
 - Oracle Free 23, 손으로 쓴 DDL로 PostgreSQL을 쓰는 길, HSQLDB 서버 하나에 DB 여럿, 잡이 도는 동안 파일 모드 DB를 읽는 것, 같은 DB를 두 테스트가 동시에 쓰는 것(겹침은 차례로만 보였다).
 - 빈 캐시에서 Maven Central로 받는 빌드가 지금의 429 제한에서 되는지.
 - pjacoco/JaCoCo를 이 빌드들에 붙이는 것, 평가 도구와 판단 층의 실제 실행 경로, 실제 저장소로 `build_event_baseline.sh`를 돌리는 것(스크립트는 로컬 저장소로만 시험했다).
+
+## 13. 2026-12-25: 대상에 원래 있는 결함
+
+시험 대상 표(`tests/judgement/fixtures/event-targets.yaml`)의 `known_defects`를 고쳤다.
+
+| 맥락 | 대상 | 값 | 근거 |
+|---|---|---|---|
+| B1, B3, B4 | `batch-settlement` | `allowed` (고침) | 2026-12-25의 B1 실행이 결함 둘을 찾았다. 동시에 받은 실행 요청의 일부가 500으로 끝나고, `status`를 대소문자 구분 없이 비교한다. B3과 B4는 같은 모듈에서 출발한다 |
+| B2 | `kafka-order` | `none` | 실행 3회가 계약과 어긋나는 동작을 찾지 못했다 |
+| B5 | `spring-batch-samples`의 footballJob | `allowed` (그대로) | `GAMES.COMPLETES`가 저장되지 않는다 |
+
+실행별 결과와 결함의 근거는 `docs/checks/event-contexts.md` 3절에 있다.
