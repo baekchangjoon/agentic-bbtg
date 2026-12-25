@@ -651,7 +651,7 @@ git commit -m "test: event contexts judged on a real runtime; results and measur
 
 **Files:**
 - Create: `evaluator/structure/known_defect.py`(규칙 `known-defect-reason`과 표시한 테스트를 알아내는 함수), `tests/evaluator/test_known_defect.py`
-- Modify: `evaluator/rules/config.yaml`, `evaluator/structure/__init__.py`, `evaluator/reports.py`(호출별 통과와 실패, failure와 error의 구분), `evaluator/runs.py`, `evaluator/findings.py`(이 규칙의 지적은 예외 주석으로 없애지 못함), `evaluator/output.py`, `evaluator/cli.py`(요약과 `rules`), `tests/evaluator/test_rules_config.py`(규칙 목록), `tests/evaluator/test_in_sandbox.py`와 `tests/evaluator/fixtures/maven-example/`(실제 Maven 프로젝트의 경우), `agent/context/test-definition.md`, `agent/modules/write-event-tests/module.md`, `agent/modules/evaluate-tests/module.md`, `agent/main.md`(기대가 맞고 대상이 틀린 경우의 문장 곁에 한 문장), `tests/harness/test_entry.py`, `tests/judgement/event_targets.py`, `tests/judgement/event_runner.py`, `tests/judgement/fixtures/event-targets.yaml`(b5만 `known_defects: allowed`), `tests/harness/test_event_runner.py`(판정의 부분 집합을 단언하는 곳 포함), `tests/judgement/test_event_contexts.py`의 `COMMON_VERDICT_PARTS`, `tests/harness/test_event_contexts_wiring.py`, 요구사항명세의 매트릭스
+- Modify: `evaluator/rules/config.yaml`, `evaluator/structure/__init__.py`, `evaluator/reports.py`(호출별 통과와 실패, failure와 error의 구분), `evaluator/runs.py`, `evaluator/findings.py`(이 규칙의 지적은 예외 주석으로 없애지 못함), `evaluator/output.py`, `evaluator/cli.py`(요약과 `rules`), `tests/evaluator/test_rules_config.py`(규칙 목록), `tests/evaluator/test_in_sandbox.py`와 `tests/evaluator/fixtures/maven-example/`(실제 Maven 프로젝트의 경우), `agent/context/test-definition.md`, `agent/modules/write-event-tests/module.md`, `agent/modules/evaluate-tests/module.md`, `agent/main.md`(기대가 맞고 대상이 틀린 경우의 문장 곁에 한 문장), `tests/harness/test_entry.py`, `tests/judgement/event_targets.py`, `tests/judgement/event_runner.py`, `tests/judgement/fixtures/event-targets.yaml`(b5만 `known_defects: allowed`. 2026-12-25에 b1, b3, b4도), `tests/harness/test_event_runner.py`(판정의 부분 집합을 단언하는 곳 포함), `tests/judgement/test_event_contexts.py`의 `COMMON_VERDICT_PARTS`, `tests/harness/test_event_contexts_wiring.py`, 요구사항명세의 매트릭스
 
 **Interfaces:**
 - Produces: 결과 JSON의 `known_defects: [{"test": "<클래스>#<메서드>", "reason": "...", "runs": [{"index": 1, "kind": "repeat", "failed": true}, ...]}]`. 실행별 `failed`와 `flaky`는 표시한 테스트를 담지 않는다. `Target.known_defects: "none" | "allowed"`. `grade`의 판정에 `no_unexpected_known_defects`.
@@ -690,7 +690,7 @@ git commit -m "test: event contexts judged on a real runtime; results and measur
 
 **REQ-IDs:** 없음 (완료의 정의를 확인한다)
 
-- [ ] **Step 1: 문서를 맞춘다.** `README.md`(평가 도구의 쓰는 법: `uv run bbtg-eval ...`, 정책의 `evaluation`과 `execution.host_commands`의 넓어진 뜻, 기본값 `native_skill`, 이미지 빌드 명령과 들어 있는 도구, 테스트를 돌리는 명령), 두 설계 문서, 두 요구사항명세. 글은 `writing-documentation` 스킬의 규칙으로 쓴다. README의 명령은 실제로 따라 해 본다.
+- [ ] **Step 1: 문서를 맞춘다.** `README.md`(평가 도구의 쓰는 법: `uv run bbtg-eval ...`, 정책의 `evaluation`과 `execution.host_commands`의 넓어진 뜻, 지금의 기본값(메인은 판단만 하는 `judge_only`, 스킬은 `delegate`. 이 계획을 쓸 때는 `native_skill`이었고 2026-12-24에 main의 기본값으로 돌아왔다), 이미지 빌드 명령과 들어 있는 도구, 테스트를 돌리는 명령), 두 설계 문서, 두 요구사항명세. 글은 `writing-documentation` 스킬의 규칙으로 쓴다. README의 명령은 실제로 따라 해 본다.
 - [ ] **Step 2: 회귀 전체를 돌린다.** `BBTG_SANDBOX_IMAGE=bbtg-sandbox:batch uv run pytest tests/harness tests/evaluator -q`. 결과를 그대로 적는다. 돌리지 못한 것이 있으면 무엇을 왜 못 돌렸는지 적는다.
 - [ ] **Step 3: 누수 검증.** `docker ps -a --filter label=bbtg-run`, `--filter label=bbtg-eval-test`, `--filter label=bbtg-eval-run`, `--filter label=bbtg-eval-tool`이 모두 비고, 같은 라벨의 네트워크와 볼륨도 0이다.
 - [ ] **Step 4: 매트릭스를 실제 테스트 결과와 대조한다.** 🟢인 REQ마다 그 이름의 테스트가 통과했는지 본다. Coverage 줄을 고친다.
@@ -699,7 +699,7 @@ git commit -m "test: event contexts judged on a real runtime; results and measur
 
 ## 완료의 정의
 
-- 요구사항명세의 추적 매트릭스에서 미루지 않은 대상 요구사항이 모두 🟢이고, 각각이 그 이름의 통과한 테스트와 맞는다. 지금은 48개(Must 47, 미연기 Should 1)다. Task 1에서 사용자와 정해 미루거나 뺀 맥락(REQ-082, REQ-083, REQ-086이 그럴 수 있다)은 요구사항명세에 그렇게 적고 Coverage 줄의 분모를 고친다.
+- 요구사항명세의 추적 매트릭스에서 미루지 않은 대상 요구사항이 모두 🟢이고, 각각이 그 이름의 통과한 테스트와 맞는다. 계획을 쓸 때는 48개(Must 47, 미연기 Should 1)였다. 2026-12-25의 매트릭스에서는 57개(Must 56, 미연기 Should 1)다. Task 1에서 사용자와 정해 미루거나 뺀 맥락(REQ-082, REQ-083, REQ-086이 그럴 수 있다)은 요구사항명세에 그렇게 적고 Coverage 줄의 분모를 고친다.
 - 기존 harness 테스트가 모두 통과한다.
 - 이 작업의 테스트가 띄운 컨테이너, 네트워크, 볼륨, 프로세스가 남아 있지 않다.
 - README, 두 설계 문서, 두 요구사항명세가 바뀐 동작과 맞다.
