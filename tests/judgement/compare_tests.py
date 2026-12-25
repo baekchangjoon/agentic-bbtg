@@ -358,6 +358,16 @@ def job(arm: str, number: str, run_folder: Path, name: str, change, coverage: bo
     return out
 
 
+def image_id() -> str:
+    return docker("image", "inspect", "-f", "{{.Id}}", IMAGE).stdout.strip()
+
+
+def fixed_image_id() -> str | None:
+    """The image the record fixed beforehand names, when there is such a record."""
+    record = Path(__file__).resolve().parent / "fixtures" / "goal-comparison.json"
+    return json.loads(record.read_text(encoding="utf-8")).get("image") if record.is_file() else None
+
+
 def remove_own() -> int:
     """Removes the containers of this measurement and returns how many of them are left. Others' are not touched."""
     mine = f"label={LABEL}={MEASURE}"
@@ -476,10 +486,15 @@ def main() -> None:
         put = changes(args)
     except (TargetError, ValueError) as refused:
         raise SystemExit(f"compare_tests: {refused}")
+    fixed_image = fixed_image_id() if args.sites else None
+    if fixed_image and image_id() != fixed_image:
+        raise SystemExit(f"compare_tests: {IMAGE} is not the image fixed beforehand ({fixed_image[:19]})")
     keep.mkdir(parents=True, exist_ok=True)
     print(f"containers of this measurement carry {LABEL}={MEASURE}", flush=True)
+    # With places fixed beforehand a job is run once: one that did not end or could not be put in is not run
+    # again, so that nobody who has seen a result can choose what to run again. Without them, as before.
     done = {(row["arm"], row["run"], row["job"]) for row in kept(results)
-            if "error" not in row and row.get("exit") is not None}
+            if args.sites or ("error" not in row and row.get("exit") is not None)}
 
     def run_and_keep(args: tuple) -> dict:
         row = job(*args)

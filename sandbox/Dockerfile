@@ -51,5 +51,20 @@ RUN curl -fsSL "https://archive.apache.org/dist/kafka/${KAFKA_VERSION}/kafka_2.1
     && printf 'export PATH="/opt/kafka/bin:$PATH"\n' > /etc/profile.d/kafka.sh
 ENV PATH="/opt/kafka/bin:${PATH}"
 
+# JDK 23. 패키지 저장소에 없어 Temurin의 배포본을 받아 체크섬으로 확인한다. 기본 `java`는 바꾸지 않는다(JDK 21 그대로).
+# 다른 JDK와 같은 자리(/usr/lib/jvm)에 두므로 Gradle의 toolchain이 찾는다.
+ARG JDK23_VERSION=23.0.2_7
+ARG JDK23_SHA256_ARM64=fb43ae1202402842559cb6223886ec1663b90ffbec48479abbcb92c92c9012eb
+ARG JDK23_SHA256_AMD64=870ac8c05c6fe563e7a3878a47d0234b83c050e83651d2c47e8b822ec74512dd
+RUN arch="$(dpkg --print-architecture)" \
+    && case "$arch" in arm64) name=aarch64; sum="${JDK23_SHA256_ARM64}" ;; amd64) name=x64; sum="${JDK23_SHA256_AMD64}" ;; \
+         *) echo "no JDK 23 for $arch" >&2; exit 1 ;; esac \
+    && tag="jdk-$(echo "${JDK23_VERSION}" | sed 's/_/%2B/')" \
+    && curl -fsSL "https://github.com/adoptium/temurin23-binaries/releases/download/${tag}/OpenJDK23U-jdk_${name}_linux_hotspot_${JDK23_VERSION}.tar.gz" -o /tmp/jdk23.tgz \
+    && echo "${sum}  /tmp/jdk23.tgz" | sha256sum -c - \
+    && mkdir -p "/usr/lib/jvm/java-23-temurin-${arch}" \
+    && tar -xzf /tmp/jdk23.tgz -C "/usr/lib/jvm/java-23-temurin-${arch}" --strip-components=1 \
+    && rm -f /tmp/jdk23.tgz
+
 WORKDIR /work
 CMD ["sleep", "infinity"]

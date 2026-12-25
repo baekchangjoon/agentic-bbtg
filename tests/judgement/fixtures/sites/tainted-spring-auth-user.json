@@ -1,0 +1,249 @@
+{
+ "target": "tainted-spring-auth-user",
+ "commit": "c269e2a",
+ "seed": 20261225,
+ "candidates": 106,
+ "dropped": [],
+ "sites": [
+  {
+   "name": "글자를 바꿈 (social/KakaoCodeVerifier.java:37)",
+   "file": "social/KakaoCodeVerifier.java",
+   "line": 37,
+   "rule": "글자를 바꿈",
+   "before": "            form.add(\"client_id\", config.getClientId());",
+   "after": "            form.add(\"client_id-x\", config.getClientId());"
+  },
+  {
+   "name": "호출을 뺌 (social/KakaoCodeVerifier.java:39)",
+   "file": "social/KakaoCodeVerifier.java",
+   "line": 39,
+   "rule": "호출을 뺌",
+   "before": "                form.add(\"client_secret\", config.getClientSecret());",
+   "after": "                ;"
+  },
+  {
+   "name": "호출을 뺌 (social/KakaoCodeVerifier.java:37)",
+   "file": "social/KakaoCodeVerifier.java",
+   "line": 37,
+   "rule": "호출을 뺌",
+   "before": "            form.add(\"client_id\", config.getClientId());",
+   "after": "            ;"
+  },
+  {
+   "name": "글자를 바꿈 (social/MockSocialVerifier.java:19)",
+   "file": "social/MockSocialVerifier.java",
+   "line": 19,
+   "rule": "글자를 바꿈",
+   "before": "            throw new InvalidTokenException(\"unsupported provider: \" + provider);",
+   "after": "            throw new InvalidTokenException(\"unsupported provider: -x\" + provider);"
+  },
+  {
+   "name": "글자를 바꿈 (social/MockSocialVerifier.java:23)",
+   "file": "social/MockSocialVerifier.java",
+   "line": 23,
+   "rule": "글자를 바꿈",
+   "before": "            throw new InvalidTokenException(\"malformed token for provider: \" + provider);",
+   "after": "            throw new InvalidTokenException(\"malformed token for provider: -x\" + provider);"
+  },
+  {
+   "name": "글자를 바꿈 (social/NaverTokenVerifier.java:43)",
+   "file": "social/NaverTokenVerifier.java",
+   "line": 43,
+   "rule": "글자를 바꿈",
+   "before": "                throw new InvalidTokenException(\"naver nid/me returned no id\");",
+   "after": "                throw new InvalidTokenException(\"naver nid/me returned no id-x\");"
+  },
+  {
+   "name": "null을 돌려줌 (service/AuthService.java:62)",
+   "file": "service/AuthService.java",
+   "line": 62,
+   "rule": "null을 돌려줌",
+   "before": "        return new MeResponse(user.getId(), DISPLAY_NAME, user.getSocialProvider());",
+   "after": "        return null;"
+  },
+  {
+   "name": "그리고와 또는을 바꿈 (web/MeController.java:24)",
+   "file": "web/MeController.java",
+   "line": 24,
+   "rule": "그리고와 또는을 바꿈",
+   "before": "        if (authorization == null || !authorization.startsWith(\"Bearer \")) {",
+   "after": "        if (authorization == null && !authorization.startsWith(\"Bearer \")) {"
+  },
+  {
+   "name": "null을 돌려줌 (social/MockSocialVerifier.java:29)",
+   "file": "social/MockSocialVerifier.java",
+   "line": 29,
+   "rule": "null을 돌려줌",
+   "before": "        return new ExternalIdentity(provider, provider + \":\" + seed);",
+   "after": "        return null;"
+  },
+  {
+   "name": "글자를 바꿈 (social/KakaoCodeVerifier.java:36)",
+   "file": "social/KakaoCodeVerifier.java",
+   "line": 36,
+   "rule": "글자를 바꿈",
+   "before": "            form.add(\"grant_type\", \"authorization_code\");",
+   "after": "            form.add(\"grant_type-x\", \"authorization_code\");"
+  },
+  {
+   "name": "글자를 바꿈 (social/NaverTokenVerifier.java:41)",
+   "file": "social/NaverTokenVerifier.java",
+   "line": 41,
+   "rule": "글자를 바꿈",
+   "before": "            String id = body.path(\"response\").path(\"id\").asText(null);",
+   "after": "            String id = body.path(\"response-x\").path(\"id\").asText(null);"
+  },
+  {
+   "name": "조건을 뒤집음 (social/MockSocialVerifier.java:26)",
+   "file": "social/MockSocialVerifier.java",
+   "line": 26,
+   "rule": "조건을 뒤집음",
+   "before": "        if (seed.isBlank()) {",
+   "after": "        if (!(seed.isBlank())) {"
+  },
+  {
+   "name": "글자를 바꿈 (social/CompositeSocialVerifier.java:38)",
+   "file": "social/CompositeSocialVerifier.java",
+   "line": 38,
+   "rule": "글자를 바꿈",
+   "before": "            case \"naver\" -> pick(\"naver\", naver).verify(provider, providerToken);",
+   "after": "            case \"naver-x\" -> pick(\"naver\", naver).verify(provider, providerToken);"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (social/NaverTokenVerifier.java:42)",
+   "file": "social/NaverTokenVerifier.java",
+   "line": 42,
+   "rule": "같음과 다름을 바꿈",
+   "before": "            if (id == null || id.isBlank() || \"null\".equals(id)) {",
+   "after": "            if (id != null || id.isBlank() || \"null\".equals(id)) {"
+  },
+  {
+   "name": "글자를 바꿈 (social/MockSocialVerifier.java:21)",
+   "file": "social/MockSocialVerifier.java",
+   "line": 21,
+   "rule": "글자를 바꿈",
+   "before": "        String prefix = \"valid-\" + provider + \"-\";",
+   "after": "        String prefix = \"valid--x\" + provider + \"-\";"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (social/CompositeSocialVerifier.java:35)",
+   "file": "social/CompositeSocialVerifier.java",
+   "line": 35,
+   "rule": "같음과 다름을 바꿈",
+   "before": "        return switch (provider == null ? \"\" : provider) {",
+   "after": "        return switch (provider != null ? \"\" : provider) {"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (social/MockSocialVerifier.java:22)",
+   "file": "social/MockSocialVerifier.java",
+   "line": 22,
+   "rule": "같음과 다름을 바꿈",
+   "before": "        if (providerToken == null || !providerToken.startsWith(prefix)) {",
+   "after": "        if (providerToken != null || !providerToken.startsWith(prefix)) {"
+  },
+  {
+   "name": "조건을 뒤집음 (web/MeController.java:24)",
+   "file": "web/MeController.java",
+   "line": 24,
+   "rule": "조건을 뒤집음",
+   "before": "        if (authorization == null || !authorization.startsWith(\"Bearer \")) {",
+   "after": "        if (!(authorization == null || !authorization.startsWith(\"Bearer \"))) {"
+  },
+  {
+   "name": "글자를 바꿈 (error/GlobalExceptionHandler.java:23)",
+   "file": "error/GlobalExceptionHandler.java",
+   "line": 23,
+   "rule": "글자를 바꿈",
+   "before": "        pd.setTitle(\"User not found\");",
+   "after": "        pd.setTitle(\"User not found-x\");"
+  },
+  {
+   "name": "조건을 뒤집음 (social/KakaoCodeVerifier.java:31)",
+   "file": "social/KakaoCodeVerifier.java",
+   "line": 31,
+   "rule": "조건을 뒤집음",
+   "before": "        if (providerToken == null || providerToken.isBlank()) {",
+   "after": "        if (!(providerToken == null || providerToken.isBlank())) {"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (social/NaverTokenVerifier.java:27)",
+   "file": "social/NaverTokenVerifier.java",
+   "line": 27,
+   "rule": "같음과 다름을 바꿈",
+   "before": "        if (providerToken == null || providerToken.isBlank()) {",
+   "after": "        if (providerToken != null || providerToken.isBlank()) {"
+  },
+  {
+   "name": "그리고와 또는을 바꿈 (social/MockSocialVerifier.java:22)",
+   "file": "social/MockSocialVerifier.java",
+   "line": 22,
+   "rule": "그리고와 또는을 바꿈",
+   "before": "        if (providerToken == null || !providerToken.startsWith(prefix)) {",
+   "after": "        if (providerToken == null && !providerToken.startsWith(prefix)) {"
+  },
+  {
+   "name": "글자를 바꿈 (service/AuthService.java:51)",
+   "file": "service/AuthService.java",
+   "line": 51,
+   "rule": "글자를 바꿈",
+   "before": "                idGenerator.newId(), \"guest\", \"guest:\" + idGenerator.newId(), Instant.now(clock)));",
+   "after": "                idGenerator.newId(), \"guest-x\", \"guest:\" + idGenerator.newId(), Instant.now(clock)));"
+  },
+  {
+   "name": "조건을 뒤집음 (social/KakaoCodeVerifier.java:64)",
+   "file": "social/KakaoCodeVerifier.java",
+   "line": 64,
+   "rule": "조건을 뒤집음",
+   "before": "            if (id == null || id.isBlank() || \"null\".equals(id)) {",
+   "after": "            if (!(id == null || id.isBlank() || \"null\".equals(id))) {"
+  },
+  {
+   "name": "글자를 바꿈 (service/AuthService.java:61)",
+   "file": "service/AuthService.java",
+   "line": 61,
+   "rule": "글자를 바꿈",
+   "before": "                .orElseThrow(() -> new UserNotFoundException(\"user not found: \" + userId));",
+   "after": "                .orElseThrow(() -> new UserNotFoundException(\"user not found: -x\" + userId));"
+  },
+  {
+   "name": "글자를 바꿈 (web/MeController.java:25)",
+   "file": "web/MeController.java",
+   "line": 25,
+   "rule": "글자를 바꿈",
+   "before": "            throw new InvalidTokenException(\"missing bearer token\");",
+   "after": "            throw new InvalidTokenException(\"missing bearer token-x\");"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (social/KakaoCodeVerifier.java:31)",
+   "file": "social/KakaoCodeVerifier.java",
+   "line": 31,
+   "rule": "같음과 다름을 바꿈",
+   "before": "        if (providerToken == null || providerToken.isBlank()) {",
+   "after": "        if (providerToken != null || providerToken.isBlank()) {"
+  },
+  {
+   "name": "글자를 바꿈 (web/MeController.java:19)",
+   "file": "web/MeController.java",
+   "line": 19,
+   "rule": "글자를 바꿈",
+   "before": "    public MeResponse me(@RequestHeader(value = \"Authorization\", required = false) String authorization) {",
+   "after": "    public MeResponse me(@RequestHeader(value = \"Authorization-x\", required = false) String authorization) {"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (social/KakaoCodeVerifier.java:38)",
+   "file": "social/KakaoCodeVerifier.java",
+   "line": 38,
+   "rule": "같음과 다름을 바꿈",
+   "before": "            if (config.getClientSecret() != null && !config.getClientSecret().isBlank()) {",
+   "after": "            if (config.getClientSecret() == null && !config.getClientSecret().isBlank()) {"
+  },
+  {
+   "name": "글자를 바꿈 (social/KakaoCodeVerifier.java:64)",
+   "file": "social/KakaoCodeVerifier.java",
+   "line": 64,
+   "rule": "글자를 바꿈",
+   "before": "            if (id == null || id.isBlank() || \"null\".equals(id)) {",
+   "after": "            if (id == null || id.isBlank() || \"null-x\".equals(id)) {"
+  }
+ ]
+}

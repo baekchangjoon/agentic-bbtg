@@ -16,8 +16,9 @@ configurations on each target come from the record fixed beforehand
     BBTG_JUDGEMENT=1 BBTG_BUDGET=100 uv run python -m tests.judgement.compare_arms \\
         --base <checkout of the base commit> --goal <checkout of the commit that fixed the record> [target ...]
 
-A run that is already there (run.json) is not made again. Every run goes through the ledger of
-budget.py. A run that does not end is cut after 75 minutes and its containers are removed.
+A run that is already there is not made again, whether it reached its end (run.json) or not: one
+that did not is a missing value. The targets given only pick from the order fixed beforehand;
+they do not change it. Every run goes through the ledger of budget.py. A run that does not end is cut after 75 minutes and its containers are removed.
 """
 from __future__ import annotations
 
@@ -166,6 +167,10 @@ def _head(repo: Path) -> str:
     return git(repo, "rev-parse", "HEAD").strip()
 
 
+class Unfinished(RuntimeError):
+    """A run was started here before and left no result. It counts as a missing value."""
+
+
 def _listed(folder: Path) -> set[str]:
     return set(os.listdir(folder)) if folder.is_dir() else set()
 
@@ -175,8 +180,8 @@ def run_arm(arm: str, checkout: Path, target: Target, out: Path = OUT, run=_run,
     folder = out / arm / target.name / "01"
     if (folder / "run.json").is_file():
         return json.loads((folder / "run.json").read_text(encoding="utf-8"))
-    if folder.exists():   # not made again by itself: that would pay for the same run twice without anyone looking
-        raise RuntimeError(f"{folder} holds a run that did not reach its end: look at it and move it away first")
+    if folder.exists():   # not made again: a second try would be a new draw, by someone who could have seen the first
+        raise Unfinished(f"{folder} holds a run that did not reach its end")
     ledger = ledger or WORK
     entry = budget.start(ledger, f"{arm}/{target.name}", budget.from_env(), per_run_cap=MAX_COST)
     try:
@@ -234,6 +239,8 @@ def fix_record(passed: list[str], excluded: dict[str, str], seed_order: int, bas
             "excluded": excluded, "base_commit": base_commit, "request": REQUEST, "model": MODEL,
             "limits": {"max_cost": MAX_COST, "max_wall_minutes": MAX_MINUTES, "cut_after_seconds": CUT_AFTER_S,
                        "budget": 100.0, "reserve": budget.RESERVE},
+            "measure": {"workers": 3, "job_seconds": 1500, "min_shared_places": 20, "min_differences": 6,
+                        "unchanged_runs": 3, "significance": 0.05},
             "image_name": policy["execution"]["image"], "image": image_id(policy["execution"]["image"])}
 
 
@@ -249,8 +256,16 @@ def main(arguments: list[str]) -> None:
     parser.add_argument("targets", nargs="*", help="only these targets, in the order fixed beforehand")
     args = parser.parse_args(arguments)
     if args.fix:
+        from tests.judgement.precheck_targets import PRE
+
+        # the candidates that are not measured, each with why: not describable at all, or not through the check
         excluded = {one["name"]: one["reason"] for one in json.loads(
             (RECORD.parent / "excluded-targets.json").read_text(encoding="utf-8"))}
+        checked = {row["target"]: row for row in json.loads((PRE / "results.json").read_text(encoding="utf-8"))}
+        for name in args.targets:
+            if not checked.get(name, {}).get("passed"):
+                parser.error(f"{name} did not pass the check of the targets")
+        excluded.update({name: "; ".join(row["reasons"]) for name, row in checked.items() if not row["passed"]})
         RECORD.write_text(json.dumps(fix_record(args.targets, excluded, args.seed, args.base_commit),
                                      ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         print(f"written: {RECORD}")
@@ -265,6 +280,10 @@ def main(arguments: list[str]) -> None:
         dirty = subprocess.run([*SAFE_GIT, "-C", str(checkout), "status", "--porcelain"], capture_output=True, text=True).stdout
         if dirty.strip():
             raise SystemExit(f"compare_arms: the {arm} checkout has changes that are not committed")
+    base_head = subprocess.run([*SAFE_GIT, "-C", str(checkouts["base"]), "rev-parse", "HEAD"], capture_output=True,
+                               text=True).stdout.strip()
+    if not base_head.startswith(fixed["base_commit"]):
+        raise SystemExit(f"compare_arms: the base checkout is at {base_head[:12]}, not at {fixed['base_commit']}")
     theirs = checkouts["goal"] / RECORD.relative_to(Path(__file__).resolve().parents[2])
     if not theirs.is_file() or theirs.read_bytes() != RECORD.read_bytes():
         raise SystemExit("compare_arms: the goal checkout does not hold this record fixed beforehand")
@@ -284,8 +303,11 @@ def main(arguments: list[str]) -> None:
                 raise SystemExit(f"compare_arms: {fixed['image_name']} is no longer the image fixed beforehand")
             try:
                 row = run_arm(arm, checkouts[arm], target)
-            except (budget.BudgetError, RuntimeError) as stopped:
+            except budget.BudgetError as stopped:   # everything after this point is not run
                 raise SystemExit(f"compare_arms: stopped before {arm}/{name}: {stopped}")
+            except Unfinished as left:   # not made again: it stays a missing value, and the order goes on
+                print(f"left as it is: {left}", flush=True)
+                continue
             print(json.dumps(row, ensure_ascii=False), flush=True)
     print(f"spent or set aside: {budget.spent(WORK):.2f}")
 

@@ -1,0 +1,249 @@
+{
+ "target": "order-service",
+ "commit": "7cf037f",
+ "seed": 20261225,
+ "candidates": 352,
+ "dropped": [],
+ "sites": [
+  {
+   "name": "숫자를 바꿈 (auth/AuthTimeInterceptor.java:38)",
+   "file": "auth/AuthTimeInterceptor.java",
+   "line": 38,
+   "rule": "숫자를 바꿈",
+   "before": "            Instant sent = LocalDateTime.parse(t.substring(0, 14), FMT).atZone(SEOUL).toInstant();",
+   "after": "            Instant sent = LocalDateTime.parse(t.substring(1, 14), FMT).atZone(SEOUL).toInstant();"
+  },
+  {
+   "name": "글자를 바꿈 (MultiCommandWebController.java:41)",
+   "file": "MultiCommandWebController.java",
+   "line": 41,
+   "rule": "글자를 바꿈",
+   "before": "    public String submit(@ModelAttribute(\"helper\") HelperForm helper,",
+   "after": "    public String submit(@ModelAttribute(\"helper-x\") HelperForm helper,"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (PromoService.java:10)",
+   "file": "PromoService.java",
+   "line": 10,
+   "rule": "같음과 다름을 바꿈",
+   "before": "        if (score != null && score == 99) {",
+   "after": "        if (score == null && score == 99) {"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (BatchEventConsumer.java:29)",
+   "file": "BatchEventConsumer.java",
+   "line": 29,
+   "rule": "같음과 다름을 바꿈",
+   "before": "            if (it.eventId() == null || it.userId() == null) {",
+   "after": "            if (it.eventId() != null || it.userId() == null) {"
+  },
+  {
+   "name": "글자를 바꿈 (auth/JwtAuthFilter.java:28)",
+   "file": "auth/JwtAuthFilter.java",
+   "line": 28,
+   "rule": "글자를 바꿈",
+   "before": "        if (header != null && header.startsWith(\"Bearer \")) {",
+   "after": "        if (header != null && header.startsWith(\"Bearer -x\")) {"
+  },
+  {
+   "name": "그리고와 또는을 바꿈 (BookingController.java:96)",
+   "file": "BookingController.java",
+   "line": 96,
+   "rule": "그리고와 또는을 바꿈",
+   "before": "            if (req.nights() < 1 || req.nights() > 30) {",
+   "after": "            if (req.nights() < 1 && req.nights() > 30) {"
+  },
+  {
+   "name": "글자를 바꿈 (FulfillmentController.java:26)",
+   "file": "FulfillmentController.java",
+   "line": 26,
+   "rule": "글자를 바꿈",
+   "before": "                baseUrl + \"/carriers/policy?code=\" + req.carrierCode(), CarrierPolicy.class);",
+   "after": "                baseUrl + \"/carriers/policy?code=-x\" + req.carrierCode(), CarrierPolicy.class);"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (FulfillmentController.java:30)",
+   "file": "FulfillmentController.java",
+   "line": 30,
+   "rule": "같음과 다름을 바꿈",
+   "before": "                    \"carrierCode must start with '\" + (policy == null ? \"?\" : policy.allowedPrefix()) + \"'\");",
+   "after": "                    \"carrierCode must start with '\" + (policy != null ? \"?\" : policy.allowedPrefix()) + \"'\");"
+  },
+  {
+   "name": "숫자를 바꿈 (TransferController.java:41)",
+   "file": "TransferController.java",
+   "line": 41,
+   "rule": "숫자를 바꿈",
+   "before": "        return ResponseEntity.status(201).body(Map.of(\"id\", \"TRF-\" + req.fromAccountId(), \"note\", req.note()));",
+   "after": "        return ResponseEntity.status(202).body(Map.of(\"id\", \"TRF-\" + req.fromAccountId(), \"note\", req.note()));"
+  },
+  {
+   "name": "그리고와 또는을 바꿈 (BookingController.java:79)",
+   "file": "BookingController.java",
+   "line": 79,
+   "rule": "그리고와 또는을 바꿈",
+   "before": "        if (!includeStale && b.getCheckInDate().isBefore(LocalDate.now())) {",
+   "after": "        if (!includeStale || b.getCheckInDate().isBefore(LocalDate.now())) {"
+  },
+  {
+   "name": "조건을 뒤집음 (CollectionsController.java:46)",
+   "file": "CollectionsController.java",
+   "line": 46,
+   "rule": "조건을 뒤집음",
+   "before": "        if (p.name() == null || p.name().isBlank()) {",
+   "after": "        if (!(p.name() == null || p.name().isBlank())) {"
+  },
+  {
+   "name": "조건을 뒤집음 (BookingController.java:101)",
+   "file": "BookingController.java",
+   "line": 101,
+   "rule": "조건을 뒤집음",
+   "before": "        if (req.status() != null) {",
+   "after": "        if (!(req.status() != null)) {"
+  },
+  {
+   "name": "조건을 뒤집음 (BookingController.java:58)",
+   "file": "BookingController.java",
+   "line": 58,
+   "rule": "조건을 뒤집음",
+   "before": "        if (req.checkInDate() == null || !req.checkInDate().isAfter(LocalDate.now())) {",
+   "after": "        if (!(req.checkInDate() == null || !req.checkInDate().isAfter(LocalDate.now()))) {"
+  },
+  {
+   "name": "그리고와 또는을 바꿈 (OrderEventConsumer.java:31)",
+   "file": "OrderEventConsumer.java",
+   "line": 31,
+   "rule": "그리고와 또는을 바꿈",
+   "before": "            if (event.eventId() == null || event.userId() == null) {",
+   "after": "            if (event.eventId() == null && event.userId() == null) {"
+  },
+  {
+   "name": "참과 거짓을 바꿈 (auth/AuthTimeInterceptor.java:40)",
+   "file": "auth/AuthTimeInterceptor.java",
+   "line": 40,
+   "rule": "참과 거짓을 바꿈",
+   "before": "        } catch (Exception e) { return false; }",
+   "after": "        } catch (Exception e) { return true; }"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (TransferController.java:33)",
+   "file": "TransferController.java",
+   "line": 33,
+   "rule": "같음과 다름을 바꿈",
+   "before": "        if (req.items() == null || req.items().isEmpty() || req.items().get(0).qty() <= 0) {",
+   "after": "        if (req.items() != null || req.items().isEmpty() || req.items().get(0).qty() <= 0) {"
+  },
+  {
+   "name": "조건을 뒤집음 (auth/JwtAuthFilter.java:28)",
+   "file": "auth/JwtAuthFilter.java",
+   "line": 28,
+   "rule": "조건을 뒤집음",
+   "before": "        if (header != null && header.startsWith(\"Bearer \")) {",
+   "after": "        if (!(header != null && header.startsWith(\"Bearer \"))) {"
+  },
+  {
+   "name": "조건을 뒤집음 (BookingController.java:90)",
+   "file": "BookingController.java",
+   "line": 90,
+   "rule": "조건을 뒤집음",
+   "before": "        if (req == null || (req.nights() == null && req.status() == null)) {",
+   "after": "        if (!(req == null || (req.nights() == null && req.status() == null))) {"
+  },
+  {
+   "name": "조건을 뒤집음 (BookingController.java:46)",
+   "file": "BookingController.java",
+   "line": 46,
+   "rule": "조건을 뒤집음",
+   "before": "        if (req.nights() == null || req.nights() < 1 || req.nights() > 30) {",
+   "after": "        if (!(req.nights() == null || req.nights() < 1 || req.nights() > 30)) {"
+  },
+  {
+   "name": "조건을 뒤집음 (OrderController.java:64)",
+   "file": "OrderController.java",
+   "line": 64,
+   "rule": "조건을 뒤집음",
+   "before": "                    if (stock.available() <= 0) {",
+   "after": "                    if (!(stock.available() <= 0)) {"
+  },
+  {
+   "name": "참과 거짓을 바꿈 (auth/JwtUtil.java:32)",
+   "file": "auth/JwtUtil.java",
+   "line": 32,
+   "rule": "참과 거짓을 바꿈",
+   "before": "            return true;",
+   "after": "            return false;"
+  },
+  {
+   "name": "그리고와 또는을 바꿈 (auth/AuthTimeInterceptor.java:29)",
+   "file": "auth/AuthTimeInterceptor.java",
+   "line": 29,
+   "rule": "그리고와 또는을 바꿈",
+   "before": "        if (t == null || !t.matches(\"\\\\d{14}0900\") || !fresh(t)) {",
+   "after": "        if (t == null && !t.matches(\"\\\\d{14}0900\") || !fresh(t)) {"
+  },
+  {
+   "name": "글자를 바꿈 (CouponController.java:25)",
+   "file": "CouponController.java",
+   "line": 25,
+   "rule": "글자를 바꿈",
+   "before": "        return \"standard\";",
+   "after": "        return \"standard-x\";"
+  },
+  {
+   "name": "조건을 뒤집음 (BookingController.java:113)",
+   "file": "BookingController.java",
+   "line": 113,
+   "rule": "조건을 뒤집음",
+   "before": "        if (!confirm) {",
+   "after": "        if (!(!confirm)) {"
+  },
+  {
+   "name": "조건을 뒤집음 (TransferController.java:30)",
+   "file": "TransferController.java",
+   "line": 30,
+   "rule": "조건을 뒤집음",
+   "before": "        if (account.getBalance() < req.amount()) {",
+   "after": "        if (!(account.getBalance() < req.amount())) {"
+  },
+  {
+   "name": "조건을 뒤집음 (PromoService.java:13)",
+   "file": "PromoService.java",
+   "line": 13,
+   "rule": "조건을 뒤집음",
+   "before": "        if (\"vip\".equals(tier)) {",
+   "after": "        if (!(\"vip\".equals(tier))) {"
+  },
+  {
+   "name": "조건을 뒤집음 (CollectionsController.java:33)",
+   "file": "CollectionsController.java",
+   "line": 33,
+   "rule": "조건을 뒤집음",
+   "before": "            if (t == null || t.isBlank()) {",
+   "after": "            if (!(t == null || t.isBlank())) {"
+  },
+  {
+   "name": "그리고와 또는을 바꿈 (TransferController.java:33)",
+   "file": "TransferController.java",
+   "line": 33,
+   "rule": "그리고와 또는을 바꿈",
+   "before": "        if (req.items() == null || req.items().isEmpty() || req.items().get(0).qty() <= 0) {",
+   "after": "        if (req.items() == null && req.items().isEmpty() || req.items().get(0).qty() <= 0) {"
+  },
+  {
+   "name": "숫자를 바꿈 (IdRefFormController.java:35)",
+   "file": "IdRefFormController.java",
+   "line": 35,
+   "rule": "숫자를 바꿈",
+   "before": "                || form.getQuantity() == null || form.getQuantity() < 1 || form.getQuantity() > 100) {",
+   "after": "                || form.getQuantity() == null || form.getQuantity() < 2 || form.getQuantity() > 100) {"
+  },
+  {
+   "name": "조건을 뒤집음 (FulfillmentController.java:32)",
+   "file": "FulfillmentController.java",
+   "line": 32,
+   "rule": "조건을 뒤집음",
+   "before": "        if (req.parcelWeight() > policy.maxWeight()) {",
+   "after": "        if (!(req.parcelWeight() > policy.maxWeight())) {"
+  }
+ ]
+}

@@ -31,7 +31,7 @@ uv sync
 docker build -t bbtg-sandbox:local sandbox/
 ```
 
-`uv sync`는 Python 3.12 가상 환경을 만들고 의존성을 설치한다. `docker build`는 에이전트의 명령이 실행될 컨테이너 이미지를 만든다. 이미지에는 JDK 11, 17, 21, Maven, MySQL, PostgreSQL, Redis, Kafka 3.9.1(브로커 하나를 컨테이너 안에서 띄울 수 있다)과 테스트 코드의 정적 검사 도구(Semgrep 1.189.0, `quality-skills`의 `restassured-unslop`과 `restassured-semgrep`), 테스트가 결함을 잡는지 판정하는 방법과 그 결과를 검증하는 스크립트(`quality-skills`의 `judge-tests`)가 들어 있고 크기는 약 3.2GB다. 정적 검사 도구와 Kafka는 이미지를 만들 때 GitHub와 Apache의 보관소에서 받으므로 네트워크가 필요하다.
+`uv sync`는 Python 3.12 가상 환경을 만들고 의존성을 설치한다. `docker build`는 에이전트의 명령이 실행될 컨테이너 이미지를 만든다. 이미지에는 JDK 11, 17, 21, 23(기본은 21), Maven, MySQL, PostgreSQL, Redis, Kafka 3.9.1(브로커 하나를 컨테이너 안에서 띄울 수 있다)과 테스트 코드의 정적 검사 도구(Semgrep 1.189.0, `quality-skills`의 `restassured-unslop`과 `restassured-semgrep`), 테스트가 결함을 잡는지 판정하는 방법과 그 결과를 검증하는 스크립트(`quality-skills`의 `judge-tests`)가 들어 있고 크기는 약 3.8GB다. 정적 검사 도구, Kafka, JDK 23은 이미지를 만들 때 GitHub와 Apache의 보관소에서 받으므로 네트워크가 필요하다.
 
 에이전트는 테스트를 만들거나 고치면 커밋 전에 이 도구로 그 코드를 검사한다. 검사를 시키는 것은 `agent/main.md`의 제약과 `skills/check-tests/SKILL.md`의 선언이고, 코드는 강제하지 않는다.
 
@@ -258,7 +258,7 @@ uv run python -m tests.judgement.compare_tests --report
 대상마다 다른 것은 설명 파일 하나(`tests/judgement/targets/<대상>.json`)에 적는다. 소스의 위치, 바꿔 볼 곳을 뽑지 않을 파일, 빌드가 클래스 파일을 두는 곳, 커버리지에 넣을 패키지, 의존성을 받아 두는 컨테이너 안의 폴더, 그리고 사전 확인이 쓰는 빌드 명령과 띄우는 방법이다.
 
 ```bash
-# 대상을 잴 수 있는지 모델 없이 확인한다: 빌드되고 뜨는가, 엔드포인트가 있는가, 바꿔 볼 곳이 40개 이상인가, 커버리지 도구가 붙는가
+# 대상을 잴 수 있는지 모델 없이 확인한다: 빌드되고 뜨는가, 엔드포인트가 있는가, 바꿔 볼 곳이 30개 이상인가, 커버리지 도구가 붙는가
 uv run python -m tests.judgement.precheck_targets [대상 ...]
 
 # 대상의 서비스에 넣을 30곳을 고정한다. 섞은 순서의 앞에서부터, 넣어도 빌드가 통과하는 것만 채운다

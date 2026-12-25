@@ -9,7 +9,8 @@ The main measure is the share of the places put in that the committed tests caug
 denominator is the places that were put in and whose job ended in both configurations, so both
 configurations are counted over the same places. A target is left out, with the reason, when a
 configuration committed nothing, when its commit does not pass three times with nothing changed,
-or when fewer than MIN_SHARED places are left. The test is an exact sign-flip test over the
+or when fewer than MIN_SHARED places are left. A job counts by its first row, and a run that did not
+end by itself (a limit, a cut, an error) is left out even when it committed. The test is an exact sign-flip test over the
 targets, two-sided; with fewer than MIN_PAIRS differences other than zero it is not made.
 """
 from __future__ import annotations
@@ -26,9 +27,17 @@ MIN_SHARED, MIN_PAIRS = 20, 6
 UNCHANGED = ("coverage", "plain-1", "plain-2")
 
 
-def last_rows(rows: list[dict], arm: str) -> dict[str, dict]:
-    """The rows of one configuration by job. A job run again counts by its last row."""
-    return {row["job"]: row for row in rows if row.get("arm") == arm}
+def first_rows(rows: list[dict], arm: str) -> dict[str, dict]:
+    """The rows of one configuration by job. A job counts by its first row: running it again changes nothing.
+
+    Otherwise a job that did not end, or a commit that failed once with nothing changed, could be
+    run again until it looked right, by someone who had seen the result.
+    """
+    out: dict[str, dict] = {}
+    for row in rows:
+        if row.get("arm") == arm:
+            out.setdefault(row["job"], row)
+    return out
 
 
 def unsound(jobs: dict[str, dict]) -> str | None:
@@ -49,7 +58,7 @@ def ended(jobs: dict[str, dict]) -> dict[str, dict]:
 
 def ratios(rows: list[dict]) -> dict | str:
     """The share caught by each configuration over the places usable in both, or why the target is left out."""
-    jobs = {arm: last_rows(rows, arm) for arm in ARMS}
+    jobs = {arm: first_rows(rows, arm) for arm in ARMS}
     for arm in ARMS:
         problem = unsound(jobs[arm])
         if problem:
@@ -80,8 +89,8 @@ def pairs(names: list[str], measured: dict[str, list[dict]], runs: dict[str, dic
                 reason = f"{arm}: no run"
             elif not run.get("committed"):
                 reason = f"{arm}: nothing was committed (the run ended with {run.get('stop_reason')})"
-            elif str(run.get("stop_reason") or "").startswith(("limit:", "cut")):
-                reason = f"{arm}: the run ended at a limit ({run.get('stop_reason')}): what it committed is not all it would have"
+            elif run.get("stop_reason") != "completed":   # a limit, a cut, an error: what it committed is not all it would have
+                reason = f"{arm}: the run did not end by itself ({run.get('stop_reason')})"
             if reason:
                 break
         if not reason:
@@ -105,6 +114,15 @@ def sign_flip_p(diffs: list[float]) -> float | None:
 def completeness(fixed: dict, measured: dict[str, list[dict]], runs: dict[str, dict]) -> list[str]:
     """What is missing against the record fixed beforehand. Empty when nothing is."""
     problems = []
+    heads = {arm: {run.get("checkout_head") for per_target in runs.values() for one, run in per_target.items() if one == arm}
+             for arm in ARMS}
+    for arm in ARMS:   # each configuration is one commit, and the base one is the commit fixed beforehand
+        if len(heads[arm]) > 1:
+            problems.append(f"{arm}: its runs were made from more than one commit ({', '.join(sorted(map(str, heads[arm])))})")
+    if fixed.get("base_commit") and any(not str(head).startswith(fixed["base_commit"]) for head in heads["base"]):
+        problems.append(f"base: not run from the commit fixed beforehand ({fixed['base_commit']})")
+    if heads["base"] & heads["goal"]:
+        problems.append("the two configurations were run from the same commit")
     for name in fixed["targets"]:
         wanted = fixed["site_names"][name]
         for arm in ARMS:
@@ -118,7 +136,7 @@ def completeness(fixed: dict, measured: dict[str, list[dict]], runs: dict[str, d
                 problems.append(f"{name}/{arm}: ran on another image than the one fixed beforehand")
             if not run.get("committed"):
                 continue   # nothing to measure: the pair says why it is left out
-            jobs = last_rows(measured.get(name) or [], arm)
+            jobs = first_rows(measured.get(name) or [], arm)
             used = [jobs.get(f"site-{index:02d}", {}).get("defect") for index in range(1, len(wanted) + 1)]
             if used != wanted:
                 lacking = [f"site-{index:02d}" for index, (got, want) in enumerate(zip(used, wanted), 1) if got != want]
@@ -134,7 +152,7 @@ def completeness(fixed: dict, measured: dict[str, list[dict]], runs: dict[str, d
 
 def values(run: dict, rows: list[dict], decisions: list[dict], manifest: object) -> dict:
     """What is written down next to the main measure for one run. None where there is nothing to read."""
-    jobs = last_rows(rows, run["arm"])
+    jobs = first_rows(rows, run["arm"])
     coverage = (jobs.get("coverage") or {}).get("coverage") or {}
     branch = coverage.get("branch")
     protection = manifest.get("protection") if isinstance(manifest, dict) else None

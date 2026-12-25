@@ -1,0 +1,249 @@
+{
+ "target": "tainted-spring-diary",
+ "commit": "0ed76e2",
+ "seed": 20261225,
+ "candidates": 31,
+ "dropped": [],
+ "sites": [
+  {
+   "name": "호출을 뺌 (event/DiaryEventListener.java:40)",
+   "file": "event/DiaryEventListener.java",
+   "line": 40,
+   "rule": "호출을 뺌",
+   "before": "        kafkaTemplate.send(TOPIC, event.diaryId(), payload);",
+   "after": "        ;"
+  },
+  {
+   "name": "글자를 바꿈 (crypto/EnvelopeCryptoService.java:36)",
+   "file": "crypto/EnvelopeCryptoService.java",
+   "line": 36,
+   "rule": "글자를 바꿈",
+   "before": "    public EnvelopeCryptoService(@Value(\"${diary.kek-base64}\") String kekBase64) {",
+   "after": "    public EnvelopeCryptoService(@Value(\"${diary.kek-base64}-x\") String kekBase64) {"
+  },
+  {
+   "name": "호출을 뺌 (crypto/EnvelopeCryptoService.java:138)",
+   "file": "crypto/EnvelopeCryptoService.java",
+   "line": 138,
+   "rule": "호출을 뺌",
+   "before": "        cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_LEN, iv));",
+   "after": "        ;"
+  },
+  {
+   "name": "호출을 뺌 (service/DiaryService.java:128)",
+   "file": "service/DiaryService.java",
+   "line": 128,
+   "rule": "호출을 뺌",
+   "before": "        repository.delete(entry);",
+   "after": "        ;"
+  },
+  {
+   "name": "호출을 뺌 (error/GlobalExceptionHandler.java:23)",
+   "file": "error/GlobalExceptionHandler.java",
+   "line": 23,
+   "rule": "호출을 뺌",
+   "before": "        pd.setTitle(\"Validation failed\");",
+   "after": "        ;"
+  },
+  {
+   "name": "숫자를 바꿈 (crypto/EnvelopeCryptoService.java:30)",
+   "file": "crypto/EnvelopeCryptoService.java",
+   "line": 30,
+   "rule": "숫자를 바꿈",
+   "before": "    private static final int GCM_IV_LEN = 12;   // bytes",
+   "after": "    private static final int GCM_IV_LEN = 13;   // bytes"
+  },
+  {
+   "name": "null을 돌려줌 (crypto/EnvelopeCryptoService.java:122)",
+   "file": "crypto/EnvelopeCryptoService.java",
+   "line": 122,
+   "rule": "null을 돌려줌",
+   "before": "            return new String(plain, StandardCharsets.UTF_8);",
+   "after": "            return null;"
+  },
+  {
+   "name": "호출을 뺌 (error/GlobalExceptionHandler.java:15)",
+   "file": "error/GlobalExceptionHandler.java",
+   "line": 15,
+   "rule": "호출을 뺌",
+   "before": "        pd.setTitle(\"Diary not found\");",
+   "after": "        ;"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (crypto/EnvelopeCryptoService.java:38)",
+   "file": "crypto/EnvelopeCryptoService.java",
+   "line": 38,
+   "rule": "같음과 다름을 바꿈",
+   "before": "        if (kekBytes.length != 32) {",
+   "after": "        if (kekBytes.length == 32) {"
+  },
+  {
+   "name": "조건을 뒤집음 (crypto/EnvelopeCryptoService.java:38)",
+   "file": "crypto/EnvelopeCryptoService.java",
+   "line": 38,
+   "rule": "조건을 뒤집음",
+   "before": "        if (kekBytes.length != 32) {",
+   "after": "        if (!(kekBytes.length != 32)) {"
+  },
+  {
+   "name": "글자를 바꿈 (error/GlobalExceptionHandler.java:25)",
+   "file": "error/GlobalExceptionHandler.java",
+   "line": 25,
+   "rule": "글자를 바꿈",
+   "before": "                ? \"invalid request\"",
+   "after": "                ? \"invalid request-x\""
+  },
+  {
+   "name": "숫자를 바꿈 (crypto/EnvelopeCryptoService.java:38)",
+   "file": "crypto/EnvelopeCryptoService.java",
+   "line": 38,
+   "rule": "숫자를 바꿈",
+   "before": "        if (kekBytes.length != 32) {",
+   "after": "        if (kekBytes.length != 33) {"
+  },
+  {
+   "name": "글자를 바꿈 (crypto/EnvelopeCryptoService.java:124)",
+   "file": "crypto/EnvelopeCryptoService.java",
+   "line": 124,
+   "rule": "글자를 바꿈",
+   "before": "            throw new IllegalStateException(\"Decryption failed\", e);",
+   "after": "            throw new IllegalStateException(\"Decryption failed-x\", e);"
+  },
+  {
+   "name": "글자를 바꿈 (crypto/EnvelopeCryptoService.java:118)",
+   "file": "crypto/EnvelopeCryptoService.java",
+   "line": 118,
+   "rule": "글자를 바꿈",
+   "before": "            SecretKey dek = new SecretKeySpec(dekBytes, \"AES\");",
+   "after": "            SecretKey dek = new SecretKeySpec(dekBytes, \"AES-x\");"
+  },
+  {
+   "name": "호출을 뺌 (web/DiaryController.java:49)",
+   "file": "web/DiaryController.java",
+   "line": 49,
+   "rule": "호출을 뺌",
+   "before": "        diaryService.delete(id);",
+   "after": "        ;"
+  },
+  {
+   "name": "호출을 뺌 (error/GlobalExceptionHandler.java:16)",
+   "file": "error/GlobalExceptionHandler.java",
+   "line": 16,
+   "rule": "호출을 뺌",
+   "before": "        pd.setDetail(ex.getMessage());",
+   "after": "        ;"
+  },
+  {
+   "name": "글자를 바꿈 (crypto/EnvelopeCryptoService.java:40)",
+   "file": "crypto/EnvelopeCryptoService.java",
+   "line": 40,
+   "rule": "글자를 바꿈",
+   "before": "                    \"KEK must be 32 bytes (256 bits); got \" + kekBytes.length);",
+   "after": "                    \"KEK must be 32 bytes (256 bits); got -x\" + kekBytes.length);"
+  },
+  {
+   "name": "null을 돌려줌 (service/DiaryService.java:105)",
+   "file": "service/DiaryService.java",
+   "line": 105,
+   "rule": "null을 돌려줌",
+   "before": "        return new DiaryContentResponse(diaryId, title, content);",
+   "after": "        return null;"
+  },
+  {
+   "name": "글자를 바꿈 (crypto/EnvelopeCryptoService.java:29)",
+   "file": "crypto/EnvelopeCryptoService.java",
+   "line": 29,
+   "rule": "글자를 바꿈",
+   "before": "    private static final String AES_GCM = \"AES/GCM/NoPadding\";",
+   "after": "    private static final String AES_GCM = \"AES/GCM/NoPadding-x\";"
+  },
+  {
+   "name": "글자를 바꿈 (error/GlobalExceptionHandler.java:23)",
+   "file": "error/GlobalExceptionHandler.java",
+   "line": 23,
+   "rule": "글자를 바꿈",
+   "before": "        pd.setTitle(\"Validation failed\");",
+   "after": "        pd.setTitle(\"Validation failed-x\");"
+  },
+  {
+   "name": "글자를 바꿈 (crypto/EnvelopeCryptoService.java:42)",
+   "file": "crypto/EnvelopeCryptoService.java",
+   "line": 42,
+   "rule": "글자를 바꿈",
+   "before": "        this.kek = new SecretKeySpec(kekBytes, \"AES\");",
+   "after": "        this.kek = new SecretKeySpec(kekBytes, \"AES-x\");"
+  },
+  {
+   "name": "글자를 바꿈 (crypto/EnvelopeCryptoService.java:105)",
+   "file": "crypto/EnvelopeCryptoService.java",
+   "line": 105,
+   "rule": "글자를 바꿈",
+   "before": "            throw new IllegalStateException(\"Field encryption failed\", e);",
+   "after": "            throw new IllegalStateException(\"Field encryption failed-x\", e);"
+  },
+  {
+   "name": "글자를 바꿈 (crypto/EnvelopeCryptoService.java:72)",
+   "file": "crypto/EnvelopeCryptoService.java",
+   "line": 72,
+   "rule": "글자를 바꿈",
+   "before": "            throw new IllegalStateException(\"Encryption failed\", e);",
+   "after": "            throw new IllegalStateException(\"Encryption failed-x\", e);"
+  },
+  {
+   "name": "숫자를 바꿈 (error/GlobalExceptionHandler.java:26)",
+   "file": "error/GlobalExceptionHandler.java",
+   "line": 26,
+   "rule": "숫자를 바꿈",
+   "before": "                : ex.getBindingResult().getAllErrors().get(0).getDefaultMessage());",
+   "after": "                : ex.getBindingResult().getAllErrors().get(1).getDefaultMessage());"
+  },
+  {
+   "name": "호출을 뺌 (service/DiaryService.java:62)",
+   "file": "service/DiaryService.java",
+   "line": 62,
+   "rule": "호출을 뺌",
+   "before": "        repository.save(entry);",
+   "after": "        ;"
+  },
+  {
+   "name": "호출을 뺌 (crypto/EnvelopeCryptoService.java:144)",
+   "file": "crypto/EnvelopeCryptoService.java",
+   "line": 144,
+   "rule": "호출을 뺌",
+   "before": "        random.nextBytes(iv);",
+   "after": "        ;"
+  },
+  {
+   "name": "숫자를 바꿈 (crypto/EnvelopeCryptoService.java:31)",
+   "file": "crypto/EnvelopeCryptoService.java",
+   "line": 31,
+   "rule": "숫자를 바꿈",
+   "before": "    private static final int GCM_TAG_LEN = 128;  // bits",
+   "after": "    private static final int GCM_TAG_LEN = 129;  // bits"
+  },
+  {
+   "name": "글자를 바꿈 (service/DiaryService.java:135)",
+   "file": "service/DiaryService.java",
+   "line": 135,
+   "rule": "글자를 바꿈",
+   "before": "                .orElseThrow(() -> new DiaryNotFoundException(\"diary not found: \" + diaryId));",
+   "after": "                .orElseThrow(() -> new DiaryNotFoundException(\"diary not found: -x\" + diaryId));"
+  },
+  {
+   "name": "글자를 바꿈 (event/DiaryEventListener.java:21)",
+   "file": "event/DiaryEventListener.java",
+   "line": 21,
+   "rule": "글자를 바꿈",
+   "before": "    private static final String TOPIC = \"diary.created\";",
+   "after": "    private static final String TOPIC = \"diary.created-x\";"
+  },
+  {
+   "name": "글자를 바꿈 (error/GlobalExceptionHandler.java:15)",
+   "file": "error/GlobalExceptionHandler.java",
+   "line": 15,
+   "rule": "글자를 바꿈",
+   "before": "        pd.setTitle(\"Diary not found\");",
+   "after": "        pd.setTitle(\"Diary not found-x\");"
+  }
+ ]
+}

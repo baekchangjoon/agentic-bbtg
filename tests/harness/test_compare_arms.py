@@ -48,6 +48,7 @@ def measured(base_caught, goal_caught, places=30):
 
 
 RAN = {"committed": True, "cost_usd": 1.4, "stop_reason": "completed", "image": "sha256:abc"}
+BASE, GOAL = {**RAN, "checkout_head": "8c6c974aaaa"}, {**RAN, "checkout_head": "1234567bbbb"}
 
 
 def test_req118_a_target_without_both_results_is_left_out_and_named():
@@ -97,25 +98,39 @@ def test_req118_completeness_names_what_is_missing():
     names = [f"place {index}" for index in range(1, 31)]
     fixed = {"targets": ["whole", "other-places", "no-run", "no-cost", "other-image", "uncommitted"],
              "site_names": {name: names for name in ("whole", "other-places", "no-run", "no-cost", "other-image", "uncommitted")},
-             "image": "sha256:abc"}
+             "image": "sha256:abc", "base_commit": "8c6c974"}
     moved = [({**row, "defect": "another place"} if row["arm"] == "goal" and row["job"] == "site-03" else row) for row in measured(3, 3)]
     results = {name: measured(3, 3) for name in fixed["targets"]}
     results["other-places"] = moved
     results["uncommitted"] = []
-    runs = {name: {"base": RAN, "goal": RAN} for name in fixed["targets"]}
-    runs["no-run"] = {"base": RAN}
-    runs["no-cost"] = {"base": RAN, "goal": {**RAN, "cost_usd": None}}
-    runs["other-image"] = {"base": {**RAN, "image": "sha256:def"}, "goal": RAN}
-    runs["uncommitted"] = {"base": {**RAN, "committed": False}, "goal": {**RAN, "committed": False}}
+    runs = {name: {"base": BASE, "goal": GOAL} for name in fixed["targets"]}
+    runs["no-run"] = {"base": BASE}
+    runs["no-cost"] = {"base": BASE, "goal": {**GOAL, "cost_usd": None}}
+    runs["other-image"] = {"base": {**BASE, "image": "sha256:def"}, "goal": GOAL}
+    runs["uncommitted"] = {"base": {**BASE, "committed": False}, "goal": {**GOAL, "committed": False}}
     problems = compare_report.completeness(fixed, results, runs)
     assert len(problems) == 4, problems
     for start, word in (("other-places/goal", "site-03"), ("no-run/goal", "no run"), ("no-cost/goal", "no cost"),
                         ("other-image/base", "another image")):
         assert any(problem.startswith(start) and word in problem for problem in problems), (start, problems)
-    whole = {"targets": ["whole"], "site_names": {"whole": names}, "image": "sha256:abc"}
+    whole = {"targets": ["whole"], "site_names": {"whole": names}, "image": "sha256:abc", "base_commit": "8c6c974"}
     assert compare_report.completeness(whole, results, runs) == []
     lacking = [row for row in measured(3, 3) if row["job"] != "plain-2"]
     assert any("plain-2" in problem for problem in compare_report.completeness(whole, {"whole": lacking}, runs))
+    # each configuration is one commit, the base one the commit fixed beforehand, and the two differ
+    for changed, word in (({"whole": {"base": {**BASE, "checkout_head": "9999999"}, "goal": GOAL}}, "fixed beforehand"),
+                          ({"whole": {"base": BASE, "goal": GOAL}, "other": {"base": BASE, "goal": {**GOAL, "checkout_head": "7654321"}}}, "more than one commit"),
+                          ({"whole": {"base": BASE, "goal": BASE}}, "same commit")):
+        assert any(word in problem for problem in compare_report.completeness(whole, results, changed)), word
+
+
+def test_req118_a_job_counts_by_its_first_row():
+    rows = measured(15, 15)
+    again = [{**row, "exit": 0, "caught": False} for row in rows if row["arm"] == "goal" and row["job"] == "site-01"]
+    assert compare_report.ratios(rows + again)["goal"] == 0.5          # run again and not caught: the first result stands
+    flaky = [({**row, "exit": 1} if row["arm"] == "base" and row["job"] == "plain-1" else row) for row in rows]
+    passes_later = [{**row, "exit": 0} for row in flaky if row["arm"] == "base" and row["job"] == "plain-1"]
+    assert "nothing changed" in compare_report.ratios(flaky + passes_later)   # a commit that failed once is not made sound by a second try
 
 
 def test_the_run_is_found_by_the_folder_it_left():
@@ -202,7 +217,7 @@ def test_a_run_refused_for_the_budget_touches_nothing(checkout, tmp_path, monkey
 
 
 def test_req118_a_run_that_ended_at_a_limit_is_left_out_even_with_a_commit():
-    for stop in ("limit:max_cost", "limit:max_wall_minutes", "cut"):
+    for stop in ("limit:max_cost", "limit:max_wall_minutes", "cut", "error", "interrupted", "no record"):
         runs = {"one": {"base": RAN, "goal": {**RAN, "stop_reason": stop}}}   # it committed before it was stopped
         paired = compare_report.pairs(["one"], {"one": measured(15, 18)}, runs)
         assert set(paired["one"]) == {"left_out"} and stop in paired["one"]["left_out"], stop
@@ -239,7 +254,7 @@ def test_whatever_happens_to_the_run_its_containers_are_removed(checkout, tmp_pa
     folder = tmp_path / "out/base/one/01"
     assert removed == ["20261225-000000-dead00"] and not (folder / "run.json").exists()
     assert budget.spent(tmp_path / "ledger") == 10.0      # what was set aside for it stays
-    with pytest.raises(RuntimeError) as refused:          # and it is not paid for again without anyone looking
+    with pytest.raises(compare_arms.Unfinished) as refused:   # and it is not made again: it stays a missing value
         arm("base", checkout, tmp_path, monkeypatch, run=fake([]))
     assert "did not reach its end" in str(refused.value) and budget.spent(tmp_path / "ledger") == 10.0
 
@@ -296,3 +311,33 @@ def test_an_interrupted_run_ends_the_group_too(tmp_path, monkeypatch):
             break
         time.sleep(0.1)
     assert subprocess.run(["ps", "-p", str(child), "-o", "stat="], capture_output=True, text=True).stdout.strip() in ("", "Z")
+
+
+def test_req118_the_shipped_record_matches_the_places_and_the_descriptions():
+    from tests.judgement import targets
+    from tests.judgement.pick_sites import SEED, SITES
+
+    fixed = json.loads(compare_arms.RECORD.read_text(encoding="utf-8"))
+    names = fixed["targets"]
+    assert len(names) == len(set(names)) >= 6
+    assert [name for name, _ in fixed["order"]] == names
+    assert fixed["order"] == [[name, list(arms)] for name, arms in compare_arms.order(names, fixed["seed_order"])]
+    assert names == compare_arms.target_order([targets.load(name) for name in names], fixed["seed_order"])
+    assert fixed["seed_sites"] == SEED and fixed["image"].startswith("sha256:") and fixed["base_commit"]
+    assert fixed["request"] == compare_arms.REQUEST and fixed["limits"]["max_cost"] == 5.0
+    # what the record says of the measuring is what the tools do
+    from tests.judgement import compare_tests
+    import inspect
+    assert fixed["measure"]["min_shared_places"] == compare_report.MIN_SHARED and fixed["measure"]["min_differences"] == compare_report.MIN_PAIRS
+    assert fixed["measure"]["unchanged_runs"] == len(compare_report.UNCHANGED)
+    assert fixed["measure"]["workers"] == compare_tests.parse(["a=."]).workers
+    assert f"timeout={fixed['measure']['job_seconds']}" in inspect.getsource(compare_tests.job)
+    for name in names:
+        picked = json.loads((SITES / f"{name}.json").read_text(encoding="utf-8"))
+        assert picked["target"] == name and picked["seed"] == SEED
+        assert picked["commit"] == targets.load(name).source["commit"]
+        assert [site["name"] for site in picked["sites"]] == fixed["site_names"][name]
+        assert 20 <= len(picked["sites"]) <= 30 and len({site["name"] for site in picked["sites"]}) == len(picked["sites"])
+        for site in picked["sites"]:
+            assert site["before"] != site["after"] and ".." not in site["file"]
+    assert not set(fixed["excluded"]) & set(names) and all(fixed["excluded"].values())

@@ -41,10 +41,10 @@ def test_endpoints_are_counted_from_annotations_and_router_functions(tmp_path):
 
 
 def test_a_target_passes_only_with_all_four():
-    good = {"built": True, "answered": True, "endpoints": 3, "candidates": 40, "covered_classes": 1}
+    good = {"built": True, "answered": True, "endpoints": 3, "candidates": 30, "covered_classes": 1}
     assert precheck.verdict(good) == (True, [])
     for change, word in (({"built": False}, "build"), ({"answered": False}, "answer"), ({"endpoints": 0}, "endpoint"),
-                         ({"candidates": 39}, "40"), ({"covered_classes": 0}, "coverage")):
+                         ({"candidates": 29}, "30"), ({"covered_classes": 0}, "coverage")):
         passed, reasons = precheck.verdict({**good, **change})
         assert not passed and len(reasons) == 1 and word in reasons[0], change
     passed, reasons = precheck.verdict({"built": False, "answered": False, "endpoints": 0, "candidates": 0, "covered_classes": 0})
@@ -71,7 +71,7 @@ def test_the_script_builds_with_the_target_s_jdk_and_asks_the_probe_once():
                     build="mvn -q package", start={"prepare": "redis-server --daemonize yes", "command": "java -jar target/one.jar",
                                                    "port": 8081, "probe": "/api/v1/me"})
     script = precheck.script(target)
-    assert "java-17-openjdk" in script and "mvn -q package" in script and "redis-server" in script
+    assert "/usr/lib/jvm/java-17-*" in script and "__NO_JDK__ 17" in script and "mvn -q package" in script and "redis-server" in script
     assert "http://localhost:8081/api/v1/me" in script and "includes=com.one.*" in script
     assert script.index("mvn -q package") < script.index("java -jar target/one.jar")
 

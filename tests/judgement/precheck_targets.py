@@ -2,7 +2,7 @@
 
   it builds in the sandbox image and answers HTTP within 120 seconds of being started
   it has at least one REST endpoint
-  the maker of places to change finds at least 40 candidates
+  the maker of places to change finds at least 30 candidates (as many as are put in)
   the coverage tool reaches the service's JVM (the same way the comparison tool attaches it)
 
     uv run python -m tests.judgement.precheck_targets [target ...]
@@ -34,7 +34,7 @@ LABEL = "bbtg-precheck"
 SAFE_GIT = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
 MAPPING = re.compile(r"^\s*@(?:Get|Post|Put|Delete|Patch)Mapping\b", re.MULTILINE)
 ROUTE = re.compile(r"\b(?:GET|POST|PUT|DELETE|PATCH)\(\s*\"|\.path\(\s*\"")
-MIN_CANDIDATES, WAIT_SECONDS = 40, 120
+MIN_CANDIDATES, WAIT_SECONDS = 30, 120   # 40 until 2026-12-25; see docs/checks/2026-12-25-goal-comparison-plan.md
 LOG_READ_LIMIT = 5_000_000
 
 
@@ -90,7 +90,7 @@ def usable(wanted: list[str], folder: Path = TARGETS) -> tuple[list[Target], dic
 def java_home(jdk: int | None) -> str:
     if not jdk:
         return ""
-    return (f'export JAVA_HOME="$(ls -d /usr/lib/jvm/java-{int(jdk)}-openjdk-* 2>/dev/null | head -1)"\n'
+    return (f'export JAVA_HOME="$(ls -d /usr/lib/jvm/java-{int(jdk)}-* 2>/dev/null | head -1)"\n'
             f'[ -n "$JAVA_HOME" ] || {{ echo "__NO_JDK__ {int(jdk)}"; exit 91; }}\n'   # not silently the default one
             'export PATH="$JAVA_HOME/bin:$PATH"\n')
 

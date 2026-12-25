@@ -1,0 +1,24 @@
+{
+ "name": "tainted-spring-analytics",
+ "source": {
+  "repo": "tainted-spring-analytics",
+  "commit": "577b148",
+  "folder": null
+ },
+ "source_root": "src/main/java/com/tainted/analytics",
+ "left_out": {},
+ "coverage_includes": "com.tainted.analytics.*",
+ "jdk": 23,
+ "build": "mvn -q -B -DskipTests package",
+ "compile": "mvn -q -B -o -DskipTests package",
+ "class_files": "target/classes",
+ "dependency_caches": [
+  "/root/.m2"
+ ],
+ "start": {
+  "prepare": "service postgresql start >/dev/null 2>&1; for i in $(seq 1 60); do su postgres -c \"pg_isready -q\" && break; sleep 1; done; su postgres -c \"psql -q -c \\\"ALTER USER postgres PASSWORD 'postgrespw'\\\" -c 'CREATE DATABASE analytics'\"; kafka-server-start.sh -daemon /opt/kafka/config/kraft/server.properties; for i in $(seq 1 40); do nc -z localhost 9092 2>/dev/null && break; sleep 1; done",
+  "command": "java -jar target/analytics-service-0.1.0.jar",
+  "port": 8086,
+  "probe": "/actuator/health"
+ }
+}

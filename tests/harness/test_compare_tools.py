@@ -401,3 +401,12 @@ def test_a_commit_that_fails_once_with_nothing_changed_is_left_out():
     told = compare_tests.report(rows)["one"]
     assert told["runs"] == ["02"] and told["left_out_runs"] == ["01"]
     assert told["defect_jobs"] == 1 and told["caught"] == 1   # the runs with nothing changed are no places
+
+
+def test_with_places_fixed_beforehand_a_job_is_run_once(tmp_path, monkeypatch):
+    """A job that did not end, or whose place could not be put in, is not run again when the places are fixed."""
+    import inspect
+    source = inspect.getsource(compare_tests.main)
+    assert "if args.sites or (" in source   # every row there is counts as done; without --sites only the ended ones
+    monkeypatch.setattr(compare_tests, "docker", lambda *args, **more: type("Done", (), {"stdout": "sha256:other\n"})())
+    assert compare_tests.image_id() == "sha256:other"

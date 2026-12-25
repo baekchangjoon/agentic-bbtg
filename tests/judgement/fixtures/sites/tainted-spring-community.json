@@ -1,0 +1,249 @@
+{
+ "target": "tainted-spring-community",
+ "commit": "227ed11",
+ "seed": 20261225,
+ "candidates": 71,
+ "dropped": [],
+ "sites": [
+  {
+   "name": "조건을 뒤집음 (seed/SeedDataRunner.java:62)",
+   "file": "seed/SeedDataRunner.java",
+   "line": 62,
+   "rule": "조건을 뒤집음",
+   "before": "            if (postRepository.existsById(id)) {",
+   "after": "            if (!(postRepository.existsById(id))) {"
+  },
+  {
+   "name": "null을 돌려줌 (service/CommunityService.java:99)",
+   "file": "service/CommunityService.java",
+   "line": 99,
+   "rule": "null을 돌려줌",
+   "before": "        return new LikeResponse(post.getId(), post.getLikes());",
+   "after": "        return null;"
+  },
+  {
+   "name": "글자를 바꿈 (seed/SeedDataRunner.java:46)",
+   "file": "seed/SeedDataRunner.java",
+   "line": 46,
+   "rule": "글자를 바꿈",
+   "before": "                {\"seed-8\", \"user-river\", \"짝사랑을 고백할까요\", \"relationship\",",
+   "after": "                {\"seed-8-x\", \"user-river\", \"짝사랑을 고백할까요\", \"relationship\","
+  },
+  {
+   "name": "글자를 바꿈 (error/GlobalExceptionHandler.java:13)",
+   "file": "error/GlobalExceptionHandler.java",
+   "line": 13,
+   "rule": "글자를 바꿈",
+   "before": "    private static final MediaType PROBLEM_JSON = MediaType.valueOf(\"application/problem+json\");",
+   "after": "    private static final MediaType PROBLEM_JSON = MediaType.valueOf(\"application/problem+json-x\");"
+  },
+  {
+   "name": "글자를 바꿈 (event/CommunityEventPublisher.java:67)",
+   "file": "event/CommunityEventPublisher.java",
+   "line": 67,
+   "rule": "글자를 바꿈",
+   "before": "        payload.put(\"score\", 0);",
+   "after": "        payload.put(\"score-x\", 0);"
+  },
+  {
+   "name": "숫자를 바꿈 (seed/SeedDataRunner.java:65)",
+   "file": "seed/SeedDataRunner.java",
+   "line": 65,
+   "rule": "숫자를 바꿈",
+   "before": "            Post post = new Post(id, s[1], s[2], s[3], s[4], s[5], s[6], 0, now);",
+   "after": "            Post post = new Post(id, s[2], s[2], s[3], s[4], s[5], s[6], 0, now);"
+  },
+  {
+   "name": "글자를 바꿈 (seed/SeedDataRunner.java:35)",
+   "file": "seed/SeedDataRunner.java",
+   "line": 35,
+   "rule": "글자를 바꿈",
+   "before": "                        \"사소한 일에도 폭발 직전이라 스스로가 무서워요.\", \"😡\", \"폭발직전화산\"},",
+   "after": "                        \"사소한 일에도 폭발 직전이라 스스로가 무서워요.-x\", \"😡\", \"폭발직전화산\"},"
+  },
+  {
+   "name": "글자를 바꿈 (event/CommunityEventPublisher.java:66)",
+   "file": "event/CommunityEventPublisher.java",
+   "line": 66,
+   "rule": "글자를 바꿈",
+   "before": "        payload.put(\"mood\", post.getMoodEmoji());",
+   "after": "        payload.put(\"mood-x\", post.getMoodEmoji());"
+  },
+  {
+   "name": "글자를 바꿈 (seed/SeedDataRunner.java:32)",
+   "file": "seed/SeedDataRunner.java",
+   "line": 32,
+   "rule": "글자를 바꿈",
+   "before": "                {\"seed-1\", \"user-seabird\", \"이직 준비가 너무 막막해요\", \"career\",",
+   "after": "                {\"seed-1-x\", \"user-seabird\", \"이직 준비가 너무 막막해요\", \"career\","
+  },
+  {
+   "name": "호출을 뺌 (service/CommunityService.java:89)",
+   "file": "service/CommunityService.java",
+   "line": 89,
+   "rule": "호출을 뺌",
+   "before": "        eventPublisher.publishCommentCreated(comment, post.getUserId());",
+   "after": "        ;"
+  },
+  {
+   "name": "숫자를 바꿈 (seed/SeedDataRunner.java:61)",
+   "file": "seed/SeedDataRunner.java",
+   "line": 61,
+   "rule": "숫자를 바꿈",
+   "before": "            String id = s[0];",
+   "after": "            String id = s[1];"
+  },
+  {
+   "name": "호출을 뺌 (event/CommunityEventPublisher.java:65)",
+   "file": "event/CommunityEventPublisher.java",
+   "line": 65,
+   "rule": "호출을 뺌",
+   "before": "        payload.put(\"source\", \"community\");",
+   "after": "        ;"
+  },
+  {
+   "name": "글자를 바꿈 (seed/SeedDataRunner.java:34)",
+   "file": "seed/SeedDataRunner.java",
+   "line": 34,
+   "rule": "글자를 바꿈",
+   "before": "                {\"seed-2\", \"user-volcano\", \"분노를 어떻게 다스리죠\", \"mental\",",
+   "after": "                {\"seed-2-x\", \"user-volcano\", \"분노를 어떻게 다스리죠\", \"mental\","
+  },
+  {
+   "name": "글자를 바꿈 (seed/SeedDataRunner.java:55)",
+   "file": "seed/SeedDataRunner.java",
+   "line": 55,
+   "rule": "글자를 바꿈",
+   "before": "                        \"협업이 매번 스트레스로 다가옵니다.\", \"😣\", \"마른들판\"}",
+   "after": "                        \"협업이 매번 스트레스로 다가옵니다.-x\", \"😣\", \"마른들판\"}"
+  },
+  {
+   "name": "호출을 뺌 (service/CommunityService.java:88)",
+   "file": "service/CommunityService.java",
+   "line": 88,
+   "rule": "호출을 뺌",
+   "before": "        commentRepository.saveAndFlush(comment);",
+   "after": "        ;"
+  },
+  {
+   "name": "호출을 뺌 (event/CommunityEventPublisher.java:78)",
+   "file": "event/CommunityEventPublisher.java",
+   "line": 78,
+   "rule": "호출을 뺌",
+   "before": "        payload.put(\"postAuthorUserId\", postAuthorUserId);",
+   "after": "        ;"
+  },
+  {
+   "name": "호출을 뺌 (event/CommunityEventPublisher.java:69)",
+   "file": "event/CommunityEventPublisher.java",
+   "line": 69,
+   "rule": "호출을 뺌",
+   "before": "        send(moodLoggedTopic, post.getUserId(), payload);",
+   "after": "        ;"
+  },
+  {
+   "name": "글자를 바꿈 (seed/SeedDataRunner.java:37)",
+   "file": "seed/SeedDataRunner.java",
+   "line": 37,
+   "rule": "글자를 바꿈",
+   "before": "                        \"대화만 하면 다투게 됩니다. 제가 문제일까요?\", \"😢\", \"잔잔한강물\"},",
+   "after": "                        \"대화만 하면 다투게 됩니다. 제가 문제일까요?-x\", \"😢\", \"잔잔한강물\"},"
+  },
+  {
+   "name": "숫자를 바꿈 (service/CommunityService.java:55)",
+   "file": "service/CommunityService.java",
+   "line": 55,
+   "rule": "숫자를 바꿈",
+   "before": "                0,",
+   "after": "                1,"
+  },
+  {
+   "name": "숫자를 바꿈 (error/GlobalExceptionHandler.java:26)",
+   "file": "error/GlobalExceptionHandler.java",
+   "line": 26,
+   "rule": "숫자를 바꿈",
+   "before": "                : ex.getBindingResult().getAllErrors().get(0).getDefaultMessage();",
+   "after": "                : ex.getBindingResult().getAllErrors().get(1).getDefaultMessage();"
+  },
+  {
+   "name": "호출을 뺌 (event/CommunityEventPublisher.java:57)",
+   "file": "event/CommunityEventPublisher.java",
+   "line": 57,
+   "rule": "호출을 뺌",
+   "before": "        send(postCreatedTopic, post.getId(), payload);",
+   "after": "        ;"
+  },
+  {
+   "name": "호출을 뺌 (service/CommunityService.java:97)",
+   "file": "service/CommunityService.java",
+   "line": 97,
+   "rule": "호출을 뺌",
+   "before": "        post.incrementLikes();",
+   "after": "        ;"
+  },
+  {
+   "name": "글자를 바꿈 (event/CommunityEventPublisher.java:54)",
+   "file": "event/CommunityEventPublisher.java",
+   "line": 54,
+   "rule": "글자를 바꿈",
+   "before": "        payload.put(\"category\", post.getCategory());",
+   "after": "        payload.put(\"category-x\", post.getCategory());"
+  },
+  {
+   "name": "글자를 바꿈 (event/CommunityEventPublisher.java:65)",
+   "file": "event/CommunityEventPublisher.java",
+   "line": 65,
+   "rule": "글자를 바꿈",
+   "before": "        payload.put(\"source\", \"community\");",
+   "after": "        payload.put(\"source-x\", \"community\");"
+  },
+  {
+   "name": "글자를 바꿈 (seed/SeedDataRunner.java:47)",
+   "file": "seed/SeedDataRunner.java",
+   "line": 47,
+   "rule": "글자를 바꿈",
+   "before": "                        \"용기가 안 나서 몇 달째 망설이고 있어요.\", \"😶\", \"잔잔한강물\"},",
+   "after": "                        \"용기가 안 나서 몇 달째 망설이고 있어요.-x\", \"😶\", \"잔잔한강물\"},"
+  },
+  {
+   "name": "글자를 바꿈 (event/CommunityEventPublisher.java:78)",
+   "file": "event/CommunityEventPublisher.java",
+   "line": 78,
+   "rule": "글자를 바꿈",
+   "before": "        payload.put(\"postAuthorUserId\", postAuthorUserId);",
+   "after": "        payload.put(\"postAuthorUserId-x\", postAuthorUserId);"
+  },
+  {
+   "name": "호출을 뺌 (event/CommunityEventPublisher.java:54)",
+   "file": "event/CommunityEventPublisher.java",
+   "line": 54,
+   "rule": "호출을 뺌",
+   "before": "        payload.put(\"category\", post.getCategory());",
+   "after": "        ;"
+  },
+  {
+   "name": "호출을 뺌 (event/CommunityEventPublisher.java:87)",
+   "file": "event/CommunityEventPublisher.java",
+   "line": 87,
+   "rule": "호출을 뺌",
+   "before": "            kafkaTemplate.send(topic, key, json);",
+   "after": "            ;"
+  },
+  {
+   "name": "글자를 바꿈 (seed/SeedDataRunner.java:43)",
+   "file": "seed/SeedDataRunner.java",
+   "line": 43,
+   "rule": "글자를 바꿈",
+   "before": "                        \"이력서 공백을 어떻게 설명해야 할지 모르겠어요.\", \"😰\", \"길을잃은갈매기\"},",
+   "after": "                        \"이력서 공백을 어떻게 설명해야 할지 모르겠어요.-x\", \"😰\", \"길을잃은갈매기\"},"
+  },
+  {
+   "name": "글자를 바꿈 (seed/SeedDataRunner.java:40)",
+   "file": "seed/SeedDataRunner.java",
+   "line": 40,
+   "rule": "글자를 바꿈",
+   "before": "                {\"seed-5\", \"user-leaf\", \"오늘은 그냥 평범했어요\", \"daily\",",
+   "after": "                {\"seed-5-x\", \"user-leaf\", \"오늘은 그냥 평범했어요\", \"daily\","
+  }
+ ]
+}

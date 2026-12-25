@@ -1,0 +1,254 @@
+{
+ "target": "tainted-spring-mindgraph",
+ "commit": "3004a71",
+ "seed": 20261225,
+ "candidates": 82,
+ "dropped": [
+  {
+   "name": "참과 거짓을 바꿈 (graph/RuleBasedGraphExtractor.java:110)",
+   "reason": "the build does not pass with it"
+  }
+ ],
+ "sites": [
+  {
+   "name": "조건을 뒤집음 (graph/RuleBasedGraphExtractor.java:63)",
+   "file": "graph/RuleBasedGraphExtractor.java",
+   "line": 63,
+   "rule": "조건을 뒤집음",
+   "before": "            if (count > 0) {",
+   "after": "            if (!(count > 0)) {"
+  },
+  {
+   "name": "숫자를 바꿈 (graph/RuleBasedGraphExtractor.java:109)",
+   "file": "graph/RuleBasedGraphExtractor.java",
+   "line": 109,
+   "rule": "숫자를 바꿈",
+   "before": "        int from = 0;",
+   "after": "        int from = 1;"
+  },
+  {
+   "name": "호출을 뺌 (service/GraphService.java:68)",
+   "file": "service/GraphService.java",
+   "line": 68,
+   "rule": "호출을 뺌",
+   "before": "        cache.putLatest(event.getUserId(), writeJson(graph));",
+   "after": "        ;"
+  },
+  {
+   "name": "글자를 바꿈 (graph/RuleBasedGraphExtractor.java:49)",
+   "file": "graph/RuleBasedGraphExtractor.java",
+   "line": 49,
+   "rule": "글자를 바꿈",
+   "before": "        m.put(\"평온\", new Rule(\"EMOTION\", \"POSITIVE\"));",
+   "after": "        m.put(\"평온-x\", new Rule(\"EMOTION\", \"POSITIVE\"));"
+  },
+  {
+   "name": "호출을 뺌 (graph/RuleBasedGraphExtractor.java:88)",
+   "file": "graph/RuleBasedGraphExtractor.java",
+   "line": 88,
+   "rule": "호출을 뺌",
+   "before": "                links.add(new MindLink(n.getId(), emotion.getId(), relation));",
+   "after": "                ;"
+  },
+  {
+   "name": "호출을 뺌 (graph/RuleBasedGraphExtractor.java:34)",
+   "file": "graph/RuleBasedGraphExtractor.java",
+   "line": 34,
+   "rule": "호출을 뺌",
+   "before": "        m.put(\"상사\", new Rule(\"STRESSOR\", \"NEGATIVE\"));",
+   "after": "        ;"
+  },
+  {
+   "name": "글자를 바꿈 (graph/RuleBasedGraphExtractor.java:35)",
+   "file": "graph/RuleBasedGraphExtractor.java",
+   "line": 35,
+   "rule": "글자를 바꿈",
+   "before": "        m.put(\"회사\", new Rule(\"STRESSOR\", \"NEGATIVE\"));",
+   "after": "        m.put(\"회사-x\", new Rule(\"STRESSOR\", \"NEGATIVE\"));"
+  },
+  {
+   "name": "글자를 바꿈 (service/GraphService.java:90)",
+   "file": "service/GraphService.java",
+   "line": 90,
+   "rule": "글자를 바꿈",
+   "before": "                .orElseThrow(() -> new GraphNotFoundException(\"no cached graph for user: \" + userId));",
+   "after": "                .orElseThrow(() -> new GraphNotFoundException(\"no cached graph for user: -x\" + userId));"
+  },
+  {
+   "name": "호출을 뺌 (error/GlobalExceptionHandler.java:26)",
+   "file": "error/GlobalExceptionHandler.java",
+   "line": 26,
+   "rule": "호출을 뺌",
+   "before": "        body.put(\"status\", status.value());",
+   "after": "        ;"
+  },
+  {
+   "name": "호출을 뺌 (graph/RuleBasedGraphExtractor.java:38)",
+   "file": "graph/RuleBasedGraphExtractor.java",
+   "line": 38,
+   "rule": "호출을 뺌",
+   "before": "        m.put(\"엄마\", new Rule(\"SUPPORTER\", \"POSITIVE\"));",
+   "after": "        ;"
+  },
+  {
+   "name": "글자를 바꿈 (graph/RuleBasedGraphExtractor.java:101)",
+   "file": "graph/RuleBasedGraphExtractor.java",
+   "line": 101,
+   "rule": "글자를 바꿈",
+   "before": "        if (\"SUPPORTER\".equals(group)) {",
+   "after": "        if (\"SUPPORTER-x\".equals(group)) {"
+  },
+  {
+   "name": "호출을 뺌 (graph/RuleBasedGraphExtractor.java:44)",
+   "file": "graph/RuleBasedGraphExtractor.java",
+   "line": 44,
+   "rule": "호출을 뺌",
+   "before": "        m.put(\"노래방\", new Rule(\"COPING_MECHANISM\", \"POSITIVE\"));",
+   "after": "        ;"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (service/GraphService.java:57)",
+   "file": "service/GraphService.java",
+   "line": 57,
+   "rule": "같음과 다름을 바꿈",
+   "before": "        String text = content.getContent() == null ? \"\" : content.getContent();",
+   "after": "        String text = content.getContent() != null ? \"\" : content.getContent();"
+  },
+  {
+   "name": "글자를 바꿈 (graph/RuleBasedGraphExtractor.java:96)",
+   "file": "graph/RuleBasedGraphExtractor.java",
+   "line": 96,
+   "rule": "글자를 바꿈",
+   "before": "            return \"TRIGGERS\";",
+   "after": "            return \"TRIGGERS-x\";"
+  },
+  {
+   "name": "null을 돌려줌 (graph/RuleBasedGraphExtractor.java:71)",
+   "file": "graph/RuleBasedGraphExtractor.java",
+   "line": 71,
+   "rule": "null을 돌려줌",
+   "before": "        return new MindGraph(nodes, links);",
+   "after": "        return null;"
+  },
+  {
+   "name": "호출을 뺌 (graph/RuleBasedGraphExtractor.java:47)",
+   "file": "graph/RuleBasedGraphExtractor.java",
+   "line": 47,
+   "rule": "호출을 뺌",
+   "before": "        m.put(\"불안\", new Rule(\"EMOTION\", \"NEGATIVE\"));",
+   "after": "        ;"
+  },
+  {
+   "name": "글자를 바꿈 (service/GraphService.java:117)",
+   "file": "service/GraphService.java",
+   "line": 117,
+   "rule": "글자를 바꿈",
+   "before": "            throw new IllegalStateException(\"failed to serialize graph\", e);",
+   "after": "            throw new IllegalStateException(\"failed to serialize graph-x\", e);"
+  },
+  {
+   "name": "호출을 뺌 (event/DiaryCreatedConsumer.java:22)",
+   "file": "event/DiaryCreatedConsumer.java",
+   "line": 22,
+   "rule": "호출을 뺌",
+   "before": "        graphService.handleDiaryCreated(event);",
+   "after": "        ;"
+  },
+  {
+   "name": "글자를 바꿈 (graph/MindNode.java:10)",
+   "file": "graph/MindNode.java",
+   "line": 10,
+   "rule": "글자를 바꿈",
+   "before": "    private String id;        // 라벨 (예: \"상사\")",
+   "after": "    private String id;        // 라벨 (예: \"상사-x\")"
+  },
+  {
+   "name": "글자를 바꿈 (graph/RuleBasedGraphExtractor.java:34)",
+   "file": "graph/RuleBasedGraphExtractor.java",
+   "line": 34,
+   "rule": "글자를 바꿈",
+   "before": "        m.put(\"상사\", new Rule(\"STRESSOR\", \"NEGATIVE\"));",
+   "after": "        m.put(\"상사-x\", new Rule(\"STRESSOR\", \"NEGATIVE\"));"
+  },
+  {
+   "name": "호출을 뺌 (graph/RuleBasedGraphExtractor.java:39)",
+   "file": "graph/RuleBasedGraphExtractor.java",
+   "line": 39,
+   "rule": "호출을 뺌",
+   "before": "        m.put(\"아빠\", new Rule(\"SUPPORTER\", \"POSITIVE\"));",
+   "after": "        ;"
+  },
+  {
+   "name": "null을 돌려줌 (graph/RuleBasedGraphExtractor.java:57)",
+   "file": "graph/RuleBasedGraphExtractor.java",
+   "line": 57,
+   "rule": "null을 돌려줌",
+   "before": "            return new MindGraph(nodes, new ArrayList<>());",
+   "after": "            return null;"
+  },
+  {
+   "name": "조건을 뒤집음 (graph/RuleBasedGraphExtractor.java:84)",
+   "file": "graph/RuleBasedGraphExtractor.java",
+   "line": 84,
+   "rule": "조건을 뒤집음",
+   "before": "            if (relation == null) {",
+   "after": "            if (!(relation == null)) {"
+  },
+  {
+   "name": "글자를 바꿈 (error/GlobalExceptionHandler.java:26)",
+   "file": "error/GlobalExceptionHandler.java",
+   "line": 26,
+   "rule": "글자를 바꿈",
+   "before": "        body.put(\"status\", status.value());",
+   "after": "        body.put(\"status-x\", status.value());"
+  },
+  {
+   "name": "호출을 뺌 (cache/GraphCache.java:22)",
+   "file": "cache/GraphCache.java",
+   "line": 22,
+   "rule": "호출을 뺌",
+   "before": "        redis.opsForValue().set(PREFIX + userId, graphJson);",
+   "after": "        ;"
+  },
+  {
+   "name": "조건을 뒤집음 (graph/RuleBasedGraphExtractor.java:98)",
+   "file": "graph/RuleBasedGraphExtractor.java",
+   "line": 98,
+   "rule": "조건을 뒤집음",
+   "before": "        if (\"COPING_MECHANISM\".equals(group)) {",
+   "after": "        if (!(\"COPING_MECHANISM\".equals(group))) {"
+  },
+  {
+   "name": "글자를 바꿈 (graph/RuleBasedGraphExtractor.java:38)",
+   "file": "graph/RuleBasedGraphExtractor.java",
+   "line": 38,
+   "rule": "글자를 바꿈",
+   "before": "        m.put(\"엄마\", new Rule(\"SUPPORTER\", \"POSITIVE\"));",
+   "after": "        m.put(\"엄마-x\", new Rule(\"SUPPORTER\", \"POSITIVE\"));"
+  },
+  {
+   "name": "조건을 뒤집음 (graph/RuleBasedGraphExtractor.java:56)",
+   "file": "graph/RuleBasedGraphExtractor.java",
+   "line": 56,
+   "rule": "조건을 뒤집음",
+   "before": "        if (content == null || content.isEmpty()) {",
+   "after": "        if (!(content == null || content.isEmpty())) {"
+  },
+  {
+   "name": "조건을 뒤집음 (graph/RuleBasedGraphExtractor.java:101)",
+   "file": "graph/RuleBasedGraphExtractor.java",
+   "line": 101,
+   "rule": "조건을 뒤집음",
+   "before": "        if (\"SUPPORTER\".equals(group)) {",
+   "after": "        if (!(\"SUPPORTER\".equals(group))) {"
+  },
+  {
+   "name": "호출을 뺌 (graph/RuleBasedGraphExtractor.java:35)",
+   "file": "graph/RuleBasedGraphExtractor.java",
+   "line": 35,
+   "rule": "호출을 뺌",
+   "before": "        m.put(\"회사\", new Rule(\"STRESSOR\", \"NEGATIVE\"));",
+   "after": "        ;"
+  }
+ ]
+}

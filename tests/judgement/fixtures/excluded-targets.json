@@ -7,23 +7,5 @@
    "folder": "legacy-tram"
   },
   "reason": "서비스 셋(order-web, reservation, ledger)과 따로 받아야 하는 CDC 서비스의 이미지, ZooKeeper가 함께 떠야 한다. Java 8이 필요하고 Gradle 본체가 저장소에도 실행 환경에도 없다. 컨테이너 하나에서 확인용 명령이 띄울 수 있는 구성이 아니다."
- },
- {
-  "name": "tainted-spring-diary",
-  "source": {
-   "repo": "tainted-spring-diary",
-   "commit": "0ed76e2",
-   "folder": null
-  },
-  "reason": "Java 23을 요구한다. 실행 환경의 이미지에는 JDK 11, 17, 21만 있어 빌드되지 않는다(2026-12-25에 JDK 21로 시도해 실패)."
- },
- {
-  "name": "tainted-spring-analytics",
-  "source": {
-   "repo": "tainted-spring-analytics",
-   "commit": "577b148",
-   "folder": null
-  },
-  "reason": "Java 23을 요구한다. 실행 환경의 이미지에는 JDK 11, 17, 21만 있어 빌드되지 않는다(2026-12-25에 JDK 21로 시도해 실패)."
  }
 ]
