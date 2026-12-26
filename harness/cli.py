@@ -139,7 +139,7 @@ def main(argv: list[str] | None = None) -> int:
         # copies (harness/entry.py).
         with stop_signals_raise():
             record = run(ctx, runtime)
-    except ValueError as problem:   # a policy the run refuses before any session starts
+    except (ValueError, FileNotFoundError) as problem:   # a policy the run refuses, or no goal file: before any session
         print(f"bbtg: {problem}", file=sys.stderr)
         return 2
     except (Terminated, KeyboardInterrupt) as stop:

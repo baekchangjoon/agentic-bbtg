@@ -419,3 +419,17 @@ def test_req138_a_run_started_with_sighup_ignored_goes_on_after_a_sighup(workdir
             except ProcessLookupError:
                 continue
             os.killpg(group, signal.SIGKILL)
+
+
+def test_req112_a_run_without_the_goal_file_is_refused_in_one_line(workdir, project_root, monkeypatch, capsys):
+    """The goal every session is given is missing: the same shape as a refused policy, with the file's path."""
+    from harness import cli
+    from harness.context import goal_path
+
+    goal_path(project_root).unlink()
+    monkeypatch.setattr(cli, "make_runtime", lambda name, model, outermost: object())
+    code = cli.main(["run", "--workdir", str(workdir), "--request", "r", "--project-root", str(project_root)])
+    assert code == 2
+    err = capsys.readouterr().err
+    assert err.startswith("bbtg: ") and len(err.splitlines()) == 1 and str(goal_path(project_root)) in err
+    assert not (workdir / ".bbtg").exists() or not any((workdir / ".bbtg").rglob("*.json"))   # no record was written

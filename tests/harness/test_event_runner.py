@@ -3490,6 +3490,7 @@ def test_the_older_judgement_runner_stops_at_an_interrupted_run_and_writes_no_ro
     monkeypatch.setattr(runner, "prepare", prepare)
     monkeypatch.setattr(runner, "ClaudeCliRuntime", lambda **options: made.append(options) or fake)
     monkeypatch.setenv("BBTG_REPEAT", "3")
+    monkeypatch.setenv("BBTG_BUDGET", "100")   # every run is entered in the ledger first; this one's lies under tmp_path
     with pytest.raises(KeyboardInterrupt, match="interrupted"):
         runner.repeat("ctx", lambda observation: (True, []), base="baseline", request="요청")
     assert len(main_sessions(fake)) == 2 and all(options["outermost"] is True for options in made)

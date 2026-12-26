@@ -82,7 +82,7 @@ from harness.context import RunContext
 from harness.entry import run
 from harness.policy import Policy, load_policy
 from harness.records import RecordStore
-from tests.judgement import observe
+from tests.judgement import budget, observe
 from tests.judgement.commands import calls_evaluation_tool
 from tests.judgement.event_targets import (COMMIT_PATTERN, FIXTURES, TARGETS, Answers, Target, TargetError,
                                            load_answers, load_targets)
@@ -779,9 +779,14 @@ def _run_body(target: Target, iteration: int, fixtures: Path, runtime, prepare: 
     if problem:
         return EventRun(STATUS_NOT_STARTED, [problem], None, None, None), []
     run_id = f"event-{target.name}-{iteration:02d}-{datetime.now().strftime('%H%M%S')}-{uuid.uuid4().hex[:6]}"
+    entry = None
     if runtime is None:
         from harness.runtime.claude_cli import ClaudeCliRuntime
         from tests.judgement.runner import model
+        # a paid run like the others: entered in the one ledger before it starts, refused without BBTG_BUDGET, one at
+        # a time. After the view was checked, so that a run that is not started reserves nothing.
+        entry = budget.start(WORK, f"event/{target.name}/{iteration:02d}", budget.from_env(),
+                             per_run_cap=float(os.environ.get("BBTG_MAX_COST", "5")))
         runtime, runtime_name = ClaudeCliRuntime(model=model(), outermost=True), "claude"
     else:
         runtime_name = "fake"
@@ -796,7 +801,11 @@ def _run_body(target: Target, iteration: int, fixtures: Path, runtime, prepare: 
         )
         # removes its sandbox container before it returns or raises; an interrupted run raises (run_or_stop)
         record = run_or_stop(ctx, runtime, start=run)
+        if entry is not None:
+            budget.finish(WORK, entry, (record.get("usage") or {}).get("cost_usd"), record.get("stop_reason"))
     finally:
+        if entry is not None:
+            budget.release(WORK)   # a run that did not reach its end keeps its reserve in the ledger
         try:
             if _foreign_files_in(folder):
                 _note(warnings, _give_back(folder, _sandbox_image()))

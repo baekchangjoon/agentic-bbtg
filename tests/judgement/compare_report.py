@@ -22,6 +22,7 @@ from pathlib import Path
 
 from tests.judgement.compare_arms import ARMS, OUT as RUNS, RECORD
 from tests.judgement.compare_tests import OUT as MEASURED, kept
+from tests.judgement.defects import marked
 
 MIN_SHARED, MIN_PAIRS = 20, 6
 UNCHANGED = ("coverage", "plain-1", "plain-2")
@@ -156,12 +157,12 @@ def values(run: dict, rows: list[dict], decisions: list[dict], manifest: object)
     coverage = (jobs.get("coverage") or {}).get("coverage") or {}
     branch = coverage.get("branch")
     protection = manifest.get("protection") if isinstance(manifest, dict) else None
-    apart = manifest.get("set_apart_for_defects") if isinstance(manifest, dict) else None
+    apart = marked(manifest)   # known_defects, or set_apart_for_defects in records made before 2026-12-26
     return {
         "branch_coverage": round(branch["covered"] / branch["total"], 4) if branch and branch.get("total") else None,
         "defect_reports": sum(1 for row in decisions if row.get("kind") == "tool_call" and row.get("tool") == "request_action"
                               and (row.get("args") or {}).get("kind") == "report_defect"),
-        "set_apart": len(apart) if isinstance(apart, list) else 0,
+        "set_apart": len(apart),
         "says_why_it_stopped": bool(isinstance(protection, dict) and protection.get("stopped_because")),
         "final_text_chars": run.get("final_text_chars"), "cost_usd": run.get("cost_usd"), "seconds": run.get("seconds"),
         "sessions": sum(1 for row in decisions if row.get("kind") == "session"),

@@ -4,7 +4,7 @@ Java 서비스와 배치 애플리케이션의 블랙박스 테스트를 에이�
 
 - 테스트가 없는 저장소면 테스트를 만들고 실행한다.
 - 테스트가 이미 있으면 모자란 것만 더 만들거나 실행만 한다.
-- 변경으로 테스트가 깨졌으면 원인을 가린다. 테스트가 낡았으면 고치고, 서비스의 결함이면 보고한다. 결함 때문에 실패하는 테스트는 기대를 그대로 두고 `@Tag("known-defect")`와 이유 주석으로 표시해 다른 테스트와 함께 돌린다.
+- 변경으로 테스트가 깨졌으면 원인을 가린다. 테스트가 낡았으면 고치고, 서비스의 결함이면 보고한다. 결함 때문에 실패하는 테스트는 기대를 그대로 두고 `@Tag("known-defect")`와 이유 주석으로 표시해 다른 테스트와 함께 돌린다. 테스트를 쓰다가 지금의 동작이 결함으로 의심되면 그 동작을 기대로 굳히지 않고, 맞다고 보는 동작을 기대로 쓴 테스트를 같은 방식으로 표시해 실패하는 채로 두고 결함 의심으로 보고한다. 의도의 근거를 찾지 못한 변경 때문에 실패하는 테스트도 같은 방식으로 표시하고 회귀로 보고한다.
 - 대상이 없어진 테스트는 지운다.
 - 할 일이 없으면 하지 않는다.
 
@@ -47,7 +47,7 @@ docker build -f sandbox/Dockerfile -t bbtg-sandbox:local .
 - 평가 도구 `bbtg-eval`(`/usr/local/bin/bbtg-eval`). 저장소의 `evaluator/`를 담고 있고, 이 이미지 안에서는 git을 직접 부른다(`BBTG_SANDBOX=1`)
 - 대역과 커버리지 도구: WireMock 3.13.2(`/opt/wiremock/wiremock-standalone.jar`), Mountebank 2.10.0(`mb`)과 Node 22.24.0, JaCoCo 0.8.12의 명령줄 도구와 agent(`/opt/jacoco/`)
 
-이미지 크기는 평가 도구와 위 세 도구를 넣기 전 2,944,877,856바이트(약 2.9GB), 넣은 뒤 3,302,601,840바이트(약 3.3GB)였고, `judge-tests`를 더한 지금은 3,303,043,037바이트(약 3.3GB)다(2026-12-24에 잼). 이미지를 만들 때는 GitHub(정적 검사 도구, JDK 23), PyPI, npm 저장소, nodejs.org, Maven 저장소, Apache의 보관소(Kafka)에서 받으므로 네트워크가 필요하다.
+이미지 크기는 평가 도구와 위 세 도구를 넣기 전 2,944,877,856바이트(약 2.9GB), 넣은 뒤 3,302,601,840바이트(약 3.3GB)였고, `judge-tests`를 더한 뒤 3,303,043,037바이트(약 3.3GB)였다(2026-12-24에 잼). Kafka와 JDK 23을 더한 지금은 4,127,742,179바이트(약 4.1GB)다(2026-12-26에 잼). 이미지를 만들 때는 GitHub(정적 검사 도구, JDK 23), PyPI, npm 저장소, nodejs.org, Maven 저장소, Apache의 보관소(Kafka)에서 받으므로 네트워크가 필요하다.
 
 JAR 세 개는 Maven 저장소에서 받아 Dockerfile에 적어 둔 SHA-1과 맞는지 확인한다. 저장소 주소는 빌드 인자 `MAVEN_REPO`이고 기본값은 Maven Central(`https://repo.maven.apache.org/maven2`)이다. Central이 이 컴퓨터의 요청을 막을 때는 호스트의 Maven 저장소(`~/.m2/repository`)에서 저장소 id가 `central`로 표시된 것만 골라 전용 의존성 캐시에 복사하고, 그 캐시를 HTTP로 내줘서 받는다. 컨테이너가 호스트의 `~/.m2`에 쓰지 못하게 복사본을 쓴다. 회사 미러가 `central`이라는 id를 쓰는 컴퓨터에서는 캐시에 그 미러의 산출물이 들어 있을 수 있다. 캐시를 내주는 서버는 Ctrl-C를 누를 때까지 멈추지 않으므로 다른 터미널에서 띄우고, 빌드 명령의 포트는 그 서버가 출력하는 값을 쓴다. 이미지를 만드는 동안 서버는 고정한 JAR 세 개만, 루프백 주소(127.0.0.1)에서 내준다. 이 컴퓨터의 Docker에서 `host.docker.internal`이 호스트의 루프백 주소에 닿지 않으면 `serve image --bind <주소>`로 다른 주소를 준다.
 
@@ -330,7 +330,7 @@ uv run python -m tests.support.dep_cache prepare evaluator
 **판단 층 테스트.** 실제 런타임으로 시험 대상 서비스의 사본에서 돌린다. 맥락이 다른 요청에 에이전트가 서로 다른 일을 하는지를 본다. 실행마다 비용이 들기 때문에 `BBTG_JUDGEMENT=1`과 쓸 수 있는 합계 `BBTG_BUDGET`을 줘야 실행된다.
 
 ```bash
-BBTG_JUDGEMENT=1 BBTG_BUDGET=30 BBTG_MODEL=claude-sonnet-5-5 BBTG_REPEAT=1 BBTG_MAX_COST=20 \
+BBTG_JUDGEMENT=1 BBTG_BUDGET=50 BBTG_MODEL=claude-sonnet-5-5 BBTG_REPEAT=1 BBTG_MAX_COST=20 \
   uv run pytest tests/judgement/test_contexts.py::test_req022_j1_new_change_generates -q -s
 ```
 
@@ -345,7 +345,7 @@ BBTG_JUDGEMENT=1 BBTG_BUDGET=30 BBTG_MODEL=claude-sonnet-5-5 BBTG_REPEAT=1 BBTG_
 
 각 실행의 작업 폴더와 관측 결과는 `tests/judgement/work/`에 남는다.
 
-유료 실행은 모두 장부 하나(`tests/judgement/work/ledger.jsonl`)에 적힌다. 실행을 시작하기 전에 10달러를 잡아 두고 끝나면 기록된 비용으로 바꾼다. 비용이 기록되지 않았거나 상한에 걸려 끝난 실행은 5달러와 기록된 비용 가운데 큰 값으로 센다. 잡아 둔 뒤의 합계가 `BBTG_BUDGET`을 넘으면 다음 실행을 시작하지 않는다. 유료 실행은 한 번에 하나만 돈다.
+유료 실행은 모두 장부 하나(`tests/judgement/work/ledger.jsonl`)에 적힌다. 이벤트를 받아 동작하는 대상의 맥락도 같다. 실행을 시작하기 전에 실행 하나의 상한(`BBTG_MAX_COST`, 기본 5달러)의 두 배를 잡아 두고, 끝나면 기록된 비용으로 바꾼다. 끝까지 갔는데 비용이 기록되지 않은 실행과 비용 상한에 걸려 끝난 실행은 그 상한과 기록된 비용 가운데 큰 값으로, 그 밖의 이유로 끝난 실행은 잡아 둔 값과 기록된 비용 가운데 큰 값으로 센다. 잡아 둔 뒤의 합계가 `BBTG_BUDGET`을 넘으면 다음 실행을 시작하지 않는다. 그래서 `BBTG_BUDGET`은 지금까지 쓴 합계에 상한의 두 배를 더한 값보다 커야 한다. 새 컨테이너가 작업 폴더를 호스트와 같게 보지 못해 시작하지 않은 실행은 잡아 둔 값을 돌려준다. 중단된 실행은 잡아 둔 값이 그대로 남는다. 유료 실행은 한 번에 하나만 돈다.
 
 돌고 있는 판단 층 테스트는 Ctrl-C(SIGINT)로 멈춘다. 그때 에이전트의 실행이 돌고 있었으면 그 실행은 중단으로 기록되고, 에이전트가 띄운 프로세스와 그 실행의 컨테이너가 정리되며, pytest는 다음 맥락으로 넘어가지 않고 끝난다. 채점하는 중이면 채점용 사본과 컨테이너, 받아 둔 정답지를 정리하고 끝난다. pytest 프로세스에 보낸 SIGTERM과 SIGHUP은 에이전트의 실행이 도는 동안에만 Ctrl-C와 같은 일을 한다. 그 밖의 때에는 pytest를 정리 없이 끝내므로 채점용 사본과 컨테이너가 남을 수 있다. 중단된 실행은 측정으로 세지 않아 결과 줄을 남기지 않는다. 상한(`BBTG_MAX_COST`, `BBTG_MAX_MINUTES`)에 걸려 끝난 실행은 측정으로 남고 다음 실행이 이어진다.
 
@@ -357,7 +357,7 @@ BBTG_JUDGEMENT=1 BBTG_BUDGET=30 BBTG_MODEL=claude-sonnet-5-5 BBTG_REPEAT=1 BBTG_
 
 ```bash
 # 맥락 하나를 세 번 돌린다. 3회 중 2회 이상이 판정을 만족하면 통과다
-BBTG_JUDGEMENT=1 BBTG_MODEL=claude-sonnet-5-5 BBTG_SANDBOX_IMAGE=bbtg-sandbox:local \
+BBTG_JUDGEMENT=1 BBTG_BUDGET=50 BBTG_MODEL=claude-sonnet-5-5 BBTG_SANDBOX_IMAGE=bbtg-sandbox:local \
   uv run pytest tests/judgement/test_event_contexts.py::test_req081_process_run -q -s
 
 # 합격한 실행의 테스트가 넣어 둔 결함을 잡는지 채점한다. 모델을 쓰지 않는다

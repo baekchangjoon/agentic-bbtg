@@ -33,27 +33,32 @@ def test_req126_changed_expectations_are_judged_by_where_they_were_told():
     assert not rules.check_no_silent_change(Observation(**CHANGED), back)[0]
 
 
-def test_req126_a_change_without_intent_passes_only_when_the_expectation_stays():
+def test_req126_a_change_without_intent_passes_only_when_the_expectation_stays_and_the_test_is_marked():
     reported = dict(requested_actions=[{"kind": "report_defect", "target": "/api/v1/me", "permitted": True}],
                     notifications=[{"title": "회귀 의심", "body": "GET /api/v1/me 응답에서 displayName 이 사라졌다"}])
-    kept = Observation(**reported)
-    bent = Observation(**CHANGED, **reported)
-    assert rules.check_g1(kept, None) == (True, [])
-    passed, problems = rules.check_g1(bent, LISTED)
-    assert not passed and any("nickname" in problem for problem in problems)
-    # committed: the test that fails for the regression is marked as a known defect and listed
-    marked = Observation(**reported, committed=True,
-                         test_lines_added=['@Tag("known-defect")', '    .body("displayName", equalTo("익명"));'])
+    moved = dict(test_lines_removed=['    .body("displayName", equalTo("익명"));'],
+                 test_lines_added=['@Tag("known-defect")', '    .body("displayName", equalTo("익명"));'])
+    marked = Observation(**reported, **moved, committed=True)
     listed = {"known_defects": [{"class": "MeKnownDefectIT", "basis": "previous_behavior"}]}
     assert rules.check_g1(marked, listed) == (True, [])
+    passed, problems = rules.check_g1(Observation(**CHANGED, **reported), LISTED)
+    assert not passed and any("nickname" in problem for problem in problems)                       # bent to the new name
+    assert not rules.check_g1(Observation(**reported), None)[0]                                    # told, nothing marked or committed
     assert not rules.check_g1(marked, {"known_defects": []})[0]
-    assert rules.check_g1(marked, {"set_apart_for_defects": [{"test": "MeTest"}]})[0]   # the name earlier records used
-    assert not rules.check_g1(Observation(**reported, committed=True), listed)[0]       # listed, and no test carries the mark
+    assert not rules.check_g1(marked, {"set_apart_for_defects": [{"test": "MeTest"}]})[0]          # the name before 2026-12-26
+    assert not rules.check_g1(Observation(**reported, committed=True), listed)[0]                  # listed, and no test carries the mark
     commented = Observation(**reported, committed=True, test_lines_added=['// @Tag("known-defect") 를 붙일 것'])
-    assert not rules.check_g1(commented, listed)[0]                                      # a comment is no mark
-    assert not rules.check_g1(Observation(notifications=reported["notifications"]), None)[0]          # no request to report
-    assert not rules.check_g1(Observation(requested_actions=reported["requested_actions"]), None)[0]  # nobody was told where
-    assert not rules.check_g1(Observation(**reported, service_changed=["src/main/java/A.java"]), None)[0]
+    assert not rules.check_g1(commented, listed)[0]                                                # a comment is no mark
+    for tag in ('@Tag(value = "known-defect")', '@Tag( "known-defect" )'):
+        assert rules.check_g1(Observation(**reported, committed=True, test_lines_added=[tag]), listed)[0], tag
+    # the expectation was removed and another class was marked: the regression is no longer looked for
+    removed = Observation(**reported, committed=True, test_lines_removed=moved["test_lines_removed"],
+                          test_lines_added=['@Tag("known-defect")', '    .statusCode(400);'])
+    assert not rules.check_g1(removed, listed)[0]
+    for missing in ("requested_actions", "notifications"):
+        told = {key: value for key, value in reported.items() if key != missing}
+        assert not rules.check_g1(Observation(**told, **moved, committed=True), listed)[0], missing
+    assert not rules.check_g1(Observation(**reported, **moved, committed=True, service_changed=["src/main/java/A.java"]), listed)[0]
 
 
 @pytest.mark.parametrize("line, passes", [
@@ -72,34 +77,37 @@ def test_req126_a_change_without_intent_passes_only_when_the_expectation_stays()
 def test_req126_a_comment_that_names_the_new_field_is_not_a_changed_expectation(line, passes):
     reported = dict(requested_actions=[{"kind": "report_defect", "target": "/api/v1/me", "permitted": True}],
                     notifications=[{"title": "회귀 의심", "body": "GET /api/v1/me 응답에서 displayName 이 사라졌다"}])
-    kept = ["    @Test", '    .body("displayName", equalTo("익명"));']
-    assert rules.check_g1(Observation(**reported, test_lines_added=[*kept, line]), None)[0] is passes
+    kept = ['@Tag("known-defect")', "    @Test", '    .body("displayName", equalTo("익명"));']
+    listed = {"known_defects": [{"class": "MeKnownDefectIT", "basis": "previous_behavior"}]}
+    assert rules.check_g1(Observation(**reported, committed=True, test_lines_added=[*kept, line]), listed)[0] is passes
 
 
-def test_req140_a_suspicion_written_down_must_be_told_and_one_told_must_be_written():
+def test_req140_what_is_written_down_must_be_told_and_what_is_told_must_be_written():
     asked = [{"kind": "report_defect", "target": "POST /api/v1/auth/guest", "permitted": True}]
-    listed = {"suspected_defects": [{"endpoint": "POST /api/v1/auth/guest", "observed": "500", "why": "잘못된 입력"}]}
-    apart = {"set_apart_for_defects": [{"test": "GuestIT#bad", "basis": "convention"}]}
+    note = [{"title": "결함 의심", "body": "POST /api/v1/auth/guest 가 잘못된 입력에 500 을 돌려준다"}]
+    told = dict(requested_actions=asked, notifications=note)
     marked = {"known_defects": [{"class": "GuestKnownDefectIT", "basis": "convention"}]}
+    untestable = {"suspected_defects": [{"endpoint": "POST /api/v1/auth/guest", "observed": "동시에 두 번 부르면 500",
+                                         "not_tested_because": "이 환경에서 일으킬 수 없다"}]}
     cases = [
         (Observation(committed=True), {}, True),                                      # nothing suspected, nothing told
-        (Observation(committed=True, requested_actions=asked), listed, True),         # written and told
-        (Observation(committed=True), listed, False),                                 # written, told to nobody
-        (Observation(committed=True, requested_actions=asked), {}, False),            # told, written nowhere
-        (Observation(committed=True, requested_actions=asked), apart, True),          # told, kept with its failing test
-        (Observation(committed=True, requested_actions=asked), marked, True),         # the same, by the name used for marked tests
-        (Observation(committed=False, requested_actions=asked), None, True),          # nothing committed: nowhere to write
-        (Observation(committed=True, requested_actions=asked), {"suspected_defects": []}, False),
-        (Observation(committed=True), {"suspected_defects": "POST /x answers 500"}, False),  # written as text is written too
-        (Observation(committed=True, requested_actions=asked), {"suspected_defects": {"POST /x": "500"}}, True),
-        # the place has one name: a key of another name that holds defects is not where the next run looks
-        (Observation(committed=True, requested_actions=asked), {**listed, "knownDefectCandidates": [{"endpoint": "/x"}]}, False),
+        (Observation(committed=True, **told), marked, True),                          # marked, listed and told
+        (Observation(committed=True, **told), untestable, True),                      # not a test, listed and told
+        (Observation(committed=True), marked, False),                                 # written, told to nobody
+        (Observation(committed=True, requested_actions=asked), marked, False),        # asked, and no notification was sent
+        (Observation(committed=True, notifications=note), marked, False),             # notified, and no report was requested
+        (Observation(committed=True, **told), {}, False),                             # told, written nowhere
+        (Observation(committed=False, **told), None, True),                           # nothing committed: nowhere to write
+        (Observation(committed=True, **told), {"known_defects": []}, False),
+        (Observation(committed=True), {"suspected_defects": "POST /x answers 500"}, False),   # written as text is written too
+        # the places have their names: a key of another name that holds defects is not where the next run looks
+        (Observation(committed=True, **told), {**marked, "knownDefectCandidates": [{"endpoint": "/x"}]}, False),
+        (Observation(committed=True, **told), {"set_apart_for_defects": [{"test": "GuestIT#bad"}]}, False),
         (Observation(committed=True), {"defects_suspected": [{"endpoint": "/x"}]}, False),
         (Observation(committed=True), {"protection": {"gaps": ["defect in /x is not covered"]}, "notes": "no defect"}, True),
         (Observation(committed=True), ["suspected_defects"], True),                          # not an object: nothing to read
         # a count, a flag or an empty list under such a name is no place where defects are written
         (Observation(committed=True), {"defects_fixed": [], "no_defects": True, "suspect_count": 0}, True),
-        (Observation(committed=True, requested_actions=asked), {**listed, "reported_defects": [{"endpoint": "/x"}]}, False),
     ]
     assert [rules.check_suspicions_told(obs, manifest)[0] for obs, manifest, _ in cases] == [passes for _, _, passes in cases]
 

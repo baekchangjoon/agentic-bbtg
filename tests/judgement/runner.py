@@ -116,6 +116,9 @@ def run_or_stop(ctx: RunContext, runtime, start=run) -> dict:
     also one held back during its cleanup and sent again once the record was written), and a KeyboardInterrupt that
     comes out of it (which goes on as it is). No result line is written for the run. `start` is harness.entry.run, or
     what a test puts in its place.
+
+    In the ledger a stopped run keeps its reserve: the caller's `budget.finish` is not reached, so what the run had
+    spent is not read and the reserve (twice the cap of one run) stays in the sum. That errs on the dear side.
     """
     try:
         with stop_signals_raise():
@@ -218,6 +221,7 @@ def _run_once(folder: Path, name: str, iteration: int, base: str, request: str, 
     problem = stale_view(workdir, lambda path, *args, timeout: observe_module.git(path, *args, image=image,
                                                                                  timeout=timeout))
     if problem:
+        budget.cancel(WORK, entry, problem)   # no session started: it spent nothing, its reserve is given back
         raise not_ready(problem)
     run_id = f"{name}-{iteration:02d}-{datetime.now().strftime('%H%M%S')}"
     ctx = RunContext(
