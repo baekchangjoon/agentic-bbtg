@@ -280,11 +280,14 @@ def test_req138_a_stop_signal_to_the_harness_ends_the_run_as_interrupted_and_rem
            "PYTHONPATH": str(REPO_ROOT)}
     # never the real agent CLI: it would cost money
     assert shutil.which("claude", path=env["PATH"]) == str(claude)
-    # In a session of its own, so that the test can end the harness's group without touching its own.
+    # In a session of its own, so that the test can end the harness's group without touching its own. The signal starts
+    # at its default: a shell that started pytest with `&` hands down an ignored SIGINT, and the harness leaves an
+    # ignored signal ignored, so the run would never end.
     harness = subprocess.Popen([sys.executable, "-m", "harness.cli", "run", "--workdir", str(workdir),
                                 "--request", "요청", "--project-root", str(project_root), "--runtime", "claude"],
                                cwd=str(REPO_ROOT), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                               start_new_session=True)
+                               start_new_session=True,
+                               preexec_fn=lambda: signal.signal(getattr(signal, stop), signal.SIG_DFL))
     groups_gone: set[int] = set()   # group ids only, each shown gone by killpg(group, 0); never a PID
     try:
         deadline = time.monotonic() + 60
