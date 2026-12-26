@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.harness.conftest import docker_ps
 from tests.judgement import compare_tests, read_runs
 
 
@@ -437,3 +438,229 @@ def test_a_command_cannot_pass_itself_off_as_a_container_that_did_not_start(tmp_
     assert done.returncode == 1 and "ran" in done.stdout          # 125 is docker's own answer, never the command's
     assert subprocess.run(compare_tests.bounded("exit 3"), capture_output=True).returncode == 3
     assert subprocess.run(compare_tests.bounded("true"), capture_output=True).returncode == 0
+
+
+# --- ended from outside: its containers go, and what was running leaves no row ---
+
+def _end_when(ready, after: float = 0.0):
+    """Sends this process SIGTERM once `ready` holds (and `after` seconds have passed): no fixed time is relied on."""
+    import signal
+    import threading
+
+    def watch() -> None:
+        while not ready():
+            threading.Event().wait(0.01)
+        threading.Event().wait(after)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
+def _blocked_jobs(monkeypatch):
+    """Jobs that run until this measurement's containers are removed, as a container would."""
+    import threading
+    released, started, removed = threading.Event(), [], []
+
+    def job(arm, number, *rest):
+        started.append(number)
+        released.wait(30)
+        return {"arm": arm, "run": number, "job": "plain-1", "exit": 137, "caught": False}
+
+    monkeypatch.setattr(compare_tests, "job", job)
+    monkeypatch.setattr(compare_tests, "remove_own", lambda: (removed.append(1), released.set(), 0)[2])
+    monkeypatch.setattr(compare_tests, "STOPPING", threading.Event())
+    return started, removed
+
+
+def test_req118_a_measurement_ended_from_outside_removes_its_containers_and_keeps_no_row_of_what_ran(tmp_path, monkeypatch):
+    import functools
+    import signal
+    import threading
+    started, removed = _blocked_jobs(monkeypatch)
+    results = tmp_path / "results.jsonl"
+    (tmp_path / "logs").mkdir()
+    for number in ("01", "02"):
+        (tmp_path / "logs" / f"one-{number}-plain-1.log").write_text("what the removed container printed")
+    before = signal.signal(signal.SIGTERM, compare_tests._interrupt)
+    _end_when(lambda: len(started) == 2)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            compare_tests.run_all([("one", f"{number:02d}") for number in range(1, 7)], 2,
+                                  functools.partial(compare_tests.keep_row, results))
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert list((tmp_path / "logs").iterdir()) == []      # the log of a job cut short is not kept either
+    assert compare_tests.STOPPING.is_set() and removed     # the containers were removed before the jobs were waited for
+    assert sorted(started) == ["01", "02"]                 # the jobs that waited their turn were not started
+    assert not results.exists()                            # a job cut short is no result: it is run again next time
+    cut = [json.loads(line) for line in (tmp_path / "interrupted.jsonl").read_text().splitlines()]
+    assert sorted(row["run"] for row in cut) == ["01", "02"] and all(row["job"] == "plain-1" for row in cut)
+
+
+def test_only_the_first_signal_is_raised(monkeypatch):
+    import inspect
+    import threading
+    monkeypatch.setattr(compare_tests, "STOPPING", threading.Event())
+    with pytest.raises(KeyboardInterrupt):
+        compare_tests._interrupt(15, None)
+    assert compare_tests.STOPPING.is_set()   # set where the signal lands, before anything can catch it
+    compare_tests._interrupt(2, None)        # already on the way out: nothing is raised into the cleaning up
+    source = inspect.getsource(compare_tests.main)
+    assert "(signal.SIGINT, signal.SIGTERM, signal.SIGHUP)" in source   # an interrupt typed twice is one of them
+
+
+def test_a_signal_that_lands_while_jobs_are_waited_for_after_a_failure_still_stops_them(tmp_path, monkeypatch):
+    """A job raised, the others are waited for, and the signal comes then: their containers go and no row is kept."""
+    import signal
+    import threading
+    started, removed = _blocked_jobs(monkeypatch)
+    results = tmp_path / "results.jsonl"
+
+    raised = []
+
+    def run_one(args):
+        if args[1] == "01":
+            while len(started) < 1:
+                threading.Event().wait(0.01)
+            raised.append(args)
+            raise ValueError("no commit")
+        return compare_tests.keep_row(results, args)
+
+    before = signal.signal(signal.SIGTERM, compare_tests._interrupt)
+    _end_when(lambda: raised, after=0.3)
+    try:
+        with pytest.raises(KeyboardInterrupt) as stop:
+            compare_tests.run_all([("one", "01"), ("one", "02"), ("one", "03")], 2, run_one)
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert isinstance(stop.value.__context__, ValueError)   # the signal landed while the failure was being left
+    # the third job may have been picked up before the waiting ones were dropped: it is stopped with the second
+    assert removed and "02" in started and not results.exists()
+
+
+def test_no_container_is_started_once_the_measurement_stops(tmp_path, monkeypatch):
+    import threading
+    stopping = threading.Event()
+    monkeypatch.setattr(compare_tests, "STOPPING", stopping)
+    monkeypatch.setattr(compare_tests, "export", lambda run_folder, dest: (dest.mkdir(parents=True), stopping.set(), None)[2])
+    monkeypatch.setattr(compare_tests, "verify_command", lambda run_folder: "./verify.sh")
+    monkeypatch.setattr(compare_tests, "tools", lambda: tmp_path / "tools")
+    monkeypatch.setattr(compare_tests, "tail_of", lambda argv, timeout: pytest.fail("a container was started"))
+    row = compare_tests.job("one", "01", tmp_path / "run", "plain-1", None, False, _target(), tmp_path / "keep")
+    assert row["error"] == "stopped" and "exit" not in row
+
+
+def test_a_job_that_ends_on_its_own_keeps_its_row(tmp_path, monkeypatch):
+    import threading
+    monkeypatch.setattr(compare_tests, "STOPPING", threading.Event())
+    monkeypatch.setattr(compare_tests, "job", lambda *args: {"arm": "one", "run": "01", "job": "plain-1", "exit": 0, "caught": False})
+    results = tmp_path / "results.jsonl"
+    compare_tests.run_all([("one", "01")], 1, lambda args: compare_tests.keep_row(results, args))
+    assert [json.loads(line)["job"] for line in results.read_text().splitlines()] == ["plain-1"]
+    compare_tests.STOPPING.set()
+    assert compare_tests.keep_row(results, ("one", "02")) is None   # nothing is started once it stops
+    assert len(results.read_text().splitlines()) == 1
+
+
+def test_a_job_that_raises_is_not_taken_for_a_stop(tmp_path, monkeypatch):
+    import threading
+    monkeypatch.setattr(compare_tests, "STOPPING", threading.Event())
+    monkeypatch.setattr(compare_tests, "remove_own", lambda: pytest.fail("containers are removed only on a stop"))
+
+    def broken(args):
+        raise ValueError("no commit")
+
+    with pytest.raises(ValueError):
+        compare_tests.run_all([("one", "01")], 1, broken)
+    assert not compare_tests.STOPPING.is_set()
+
+
+_DRIVER = """
+import sys
+from pathlib import Path
+from tests.judgement import compare_tests as tool
+out, runs = Path(sys.argv[1]), sys.argv[2]
+tool.OUT = out
+tool.tools = lambda: out / "tools"
+sys.argv = ["compare_tests", f"one={runs}", "--workers", "2"]
+tool.main()
+"""
+
+
+@pytest.mark.docker
+def test_req118_a_measurement_that_is_terminated_leaves_no_container_and_no_row(tmp_path):
+    """The whole tool, started as a command and ended with SIGTERM while a container of its own runs."""
+    import signal
+    import sys
+    import time
+    root, out = tmp_path / "set", tmp_path / "out"
+    (out / "tools").mkdir(parents=True)
+    for number in ("01", "02"):
+        folder = _run_folder(root, number, "skill")
+        (folder / "state/decisions/run.jsonl").write_text(json.dumps(
+            _call("main", "request_commit", {"verify_command": "sleep 600"}, {"ok": True, "committed": True})))
+        repo = folder / "repo"
+        (repo / "README.md").write_text("a target\n")
+        for arguments in (["init", "-q"], ["add", "-A"],
+                          ["-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "-m", "tests"]):
+            subprocess.run(["git", "-C", str(repo), *arguments], check=True, capture_output=True)
+    project = Path(__file__).resolve().parents[2]
+    tool = subprocess.Popen([sys.executable, "-c", _DRIVER, str(out), str(root)], cwd=project, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    mark = None
+    try:
+        for line in tool.stdout:
+            if "containers of this measurement carry " in line:
+                mark = line.strip().rsplit(" ", 1)[1]
+                break
+        assert mark and mark.startswith("bbtg-compare=")
+
+        def running() -> list[str]:
+            listed = subprocess.run(["docker", "ps", "--filter", f"label={mark}", "--format", "{{.Names}}"],
+                                    capture_output=True, text=True, check=True).stdout.split()
+            return [name for name in listed if name.endswith("-coverage")]   # the verify command, not the export
+
+        waited = time.time()
+        while len(running()) < 2 and time.time() - waited < 120:
+            time.sleep(1)
+        assert len(running()) == 2, "the two jobs did not get to their verify commands"
+        tool.send_signal(signal.SIGTERM)
+        assert tool.wait(timeout=90) != 0
+        said = tool.stdout.read()
+        assert "leftover containers: 0" in said
+        assert docker_ps(mark) == []
+        assert not (out / "results.jsonl").exists()
+        cut = [json.loads(line) for line in (out / "interrupted.jsonl").read_text().splitlines()]
+        assert sorted(row["run"] for row in cut) == ["01", "02"] and {row["job"] for row in cut} == {"coverage"}
+    finally:
+        if tool.poll() is None:
+            tool.kill()
+            tool.wait()
+        if mark:   # only this measurement's containers, by its own mark
+            listed = subprocess.run(["docker", "ps", "-aq", "--filter", f"label={mark}"], capture_output=True, text=True)
+            if listed.stdout.split():
+                subprocess.run(["docker", "rm", "-f", *listed.stdout.split()], capture_output=True)
+
+
+def test_req118_an_interrupt_while_jobs_are_handed_over_is_cleaned_up_after_too(tmp_path, monkeypatch):
+    """The signal can arrive before every job has been given to the pool."""
+    import threading
+    started, removed = _blocked_jobs(monkeypatch)
+    handed = []
+
+    class Pool(compare_tests.ThreadPoolExecutor):
+        def submit(self, run_one, args):
+            if len(handed) == 1:   # the first job is running when the second one is handed over: the interrupt comes then
+                while not started:
+                    threading.Event().wait(0.01)
+                handed.append(args)
+                raise KeyboardInterrupt("signal 15")
+            handed.append(args)
+            return super().submit(run_one, args)
+
+    monkeypatch.setattr(compare_tests, "ThreadPoolExecutor", Pool)
+    results = tmp_path / "results.jsonl"
+    with pytest.raises(KeyboardInterrupt):
+        compare_tests.run_all([("one", "01"), ("one", "02"), ("one", "03")], 1,
+                              lambda args: compare_tests.keep_row(results, args))
+    assert compare_tests.STOPPING.is_set() and removed and started == ["01"] and not results.exists()

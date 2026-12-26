@@ -252,6 +252,7 @@ uv run python -m tests.judgement.compare_tests --report
 - 대상을 주지 않으면 `tainted-spring-auth-user`에서 돌린 묶음으로 보고, 그 서비스의 코드에 맞춰 손으로 쓴 결함 17개를 넣는다.
 - 묶음 하나(5회)에 약 30분이 걸린다. 결과는 `tests/judgement/work/compare/results.jsonl`에 묶음의 이름으로 쌓이고, 이미 있는 항목은 다시 돌리지 않는다. 그래서 이름 하나는 묶음 하나에만 쓴다.
 - 컨테이너에는 `bbtg-compare=<이번 측정의 식별자>` label이 붙는다. 끝날 때 이번 측정의 것만 지우고 남은 수를 출력한다.
+- 도중에 멈춰도 된다(Ctrl-C, 터미널 닫기, `kill`의 기본 신호). 이번 측정의 컨테이너를 지우고 끝난다. 그때 돌던 항목은 결과에 남지 않고, 같은 명령을 다시 주면 결과에 없는 항목이 돈다. 돌다가 끊긴 항목의 이름은 결과 파일 옆의 `interrupted.jsonl`에 남는다. `kill -9`로 끝내면 컨테이너를 지우지 못한다.
 
 ### 다른 대상을 재기
 

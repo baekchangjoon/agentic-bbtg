@@ -26,6 +26,10 @@ instead of the ones written by hand. With `--target` the results are kept apart 
 A set is a folder holding 01, 02, ... as `repeat` leaves them. Results are kept in
 `work/compare/results.jsonl` under each set's name; a job already there is not run again, so a
 name is used for one set only. `--report` prints what is kept, per set.
+
+Ended with an interrupt or from outside (SIGINT, SIGTERM, SIGHUP), the tool removes the containers of
+this measurement before it leaves. A job that was running then keeps no row, so the same command
+runs it again; it is named in `interrupted.jsonl` beside the results. SIGKILL cannot be answered.
 """
 from __future__ import annotations
 
@@ -35,13 +39,14 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import threading
 import time
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path, PurePosixPath
 
 from harness import safe_fs
@@ -74,6 +79,9 @@ _BOUNDED = ('bash -lc "$1" >"$2" 2>&1 </dev/null; code=$?; tail -c "$3" "$2" 2>/
 COUNTS = re.compile(r"Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)")   # Maven
 GRADLE_COUNTS = re.compile(r"(\d+) tests? completed, (\d+) failed")
 FAILING_WORDS = ("There are test failures", "There were failing tests")   # Maven, Gradle
+# Set once the measurement is on its way out. From then on no job is started and no row is kept: a job whose
+# container was removed under it ends as a failure would, and with places fixed beforehand a row is never run again.
+STOPPING = threading.Event()
 
 
 def failing_tests(text: str) -> int:
@@ -343,6 +351,10 @@ def job(arm: str, number: str, run_folder: Path, name: str, change, coverage: bo
     if coverage:
         script = coverage_script(command, target)
     container = f"bbtg-compare-{MEASURE}-{key}-{name}"   # this measurement's own: no other one's name can be the same
+    if STOPPING.is_set():   # no container is started on the way out; the row is not kept either way
+        shutil.rmtree(folder, ignore_errors=True)
+        shutil.rmtree(cache, ignore_errors=True)
+        return {**out, "error": "stopped"}
     started = time.time()
     code, text = tail_of(["docker", "run", "--rm", "--name", container, "--label", f"{LABEL}={MEASURE}", *RESTRICT,
                           "-v", f"{tools()}:/jacoco:ro", *mounts(target, cache), "-v", f"{folder}:/work",
@@ -381,10 +393,81 @@ def fixed_image_id() -> str | None:
 def remove_own() -> int:
     """Removes the containers of this measurement and returns how many of them are left. Others' are not touched."""
     mine = f"label={LABEL}={MEASURE}"
-    left = docker("ps", "-aq", "--filter", mine).stdout.split()
+    left = docker("ps", "-aq", "--filter", mine, timeout=60).stdout.split()
     if left:
-        docker("rm", "-f", *left)
-    return len(docker("ps", "-aq", "--filter", mine).stdout.split())
+        docker("rm", "-f", *left, timeout=120)
+    return len(docker("ps", "-aq", "--filter", mine, timeout=60).stdout.split())
+
+
+def _interrupt(number, frame) -> None:
+    """An interrupt, or an end from outside (a closed terminal, a kill): one way out for all of them. The first
+    signal sets the stop where it lands and is raised; the ones after it are dropped, so the cleaning up is not cut."""
+    if STOPPING.is_set():
+        return
+    STOPPING.set()
+    raise KeyboardInterrupt(f"signal {number}")
+
+
+def keep_row(results: Path, args: tuple) -> dict | None:
+    """Runs one job and keeps its row. Once the measurement stops, a job is not started and one that ends keeps no
+    row; it is named in interrupted.jsonl beside the results, so that what was run again can be told afterwards."""
+    if STOPPING.is_set():
+        return None
+    row = job(*args)
+    if STOPPING.is_set():
+        # the log of a job cut short is no result either: nobody reads how it went before it is run again
+        (results.parent / "logs" / f"{row.get('arm')}-{row.get('run')}-{row.get('job')}.log").unlink(missing_ok=True)
+        with (results.parent / "interrupted.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({key: row.get(key) for key in ("arm", "run", "job", "measure")}
+                                    | {"at": round(time.time())}, ensure_ascii=False) + "\n")
+        return None
+    with results.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+    print(json.dumps({key: value for key, value in row.items() if key != "coverage"}, ensure_ascii=False), flush=True)
+    return row
+
+
+def _come_back(futures: list) -> None:
+    """Waits until every job has come back. While the measurement stops, its containers are removed on every round
+    (one started just now is caught on the next), so that leaving does not wait for a verify command to end."""
+    interrupted = None
+    while True:
+        try:
+            for future in futures:   # the ones still waiting their turn are dropped; a running one cannot be
+                future.cancel()
+            if STOPPING.is_set():
+                try:
+                    remove_own()
+                except (OSError, subprocess.SubprocessError) as failed:   # docker does not answer: said, tried again
+                    print(f"compare_tests: could not remove the containers ({failed!r})", file=sys.stderr, flush=True)
+            if not wait(futures, timeout=1).not_done:
+                break
+        except KeyboardInterrupt as stop:   # the first signal can land here, while jobs are waited for after a failure
+            STOPPING.set()
+            interrupted = stop
+    if STOPPING.is_set():   # nobody asks these jobs for their result: what one of them raised is said here
+        for future in futures:
+            if not future.cancelled() and future.exception() is not None:
+                print(f"compare_tests: a job ended with {future.exception()!r}", file=sys.stderr, flush=True)
+    if interrupted:
+        raise interrupted
+
+
+def run_all(jobs: list[tuple], workers: int, run_one) -> None:
+    """Runs the jobs, some at a time. Whichever way it is left (an interrupt, a job that raised), the waiting jobs are
+    dropped and the running ones are waited for here; on an interrupt their containers are removed first."""
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = []
+        try:
+            for args in jobs:   # inside the try: a job handed over just before an interrupt is cleaned up after too
+                futures.append(pool.submit(run_one, args))
+            for future in futures:
+                future.result()
+        except KeyboardInterrupt:
+            STOPPING.set()
+            raise
+        finally:
+            _come_back(futures)
 
 
 def report(rows: list[dict]) -> dict:
@@ -503,32 +586,41 @@ def main() -> None:
     print(f"containers of this measurement carry {LABEL}={MEASURE}", flush=True)
     # With places fixed beforehand a job is run once: one that did not end or could not be put in is not run
     # again, so that nobody who has seen a result can choose what to run again. Without them, as before.
+    # One exception: a job that was running when the measurement was stopped has no row and is run again. Its
+    # result is that of a removed container, not of the tests. Such jobs are named in interrupted.jsonl.
     done = {(row["arm"], row["run"], row["job"]) for row in kept(results)
             if args.sites or ("error" not in row and row.get("exit") is not None)}
 
-    def run_and_keep(args: tuple) -> dict:
-        row = job(*args)
-        with results.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
-        print(json.dumps({key: value for key, value in row.items() if key != "coverage"}, ensure_ascii=False), flush=True)
-        return row
+    def run_and_keep(args: tuple) -> dict | None:
+        return keep_row(results, args)
 
+    STOPPING.clear()
+    before = {}
     try:
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            before[number] = signal.signal(number, _interrupt)
         # coverage first: it is also the run with nothing changed, and it leaves each commit's dependencies behind
         first = [(arm, number, folder, "coverage", None, True, target, keep) for arm, number, folder in runs
                  if (arm, number, "coverage") not in done]
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            list(pool.map(run_and_keep, first))
+        run_all(first, workers, run_and_keep)
         # with places made by rule, the commit is run twice more with nothing changed: a verify command that
         # fails now and then would make places look caught
         unchanged = [(name, None) for name in ("plain-1", "plain-2")] if args.sites else []
         rest = [(arm, number, folder, name, change, False, target, keep)
                 for name, change in unchanged + put for arm, number, folder in runs
                 if (arm, number, name) not in done]
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            list(pool.map(run_and_keep, rest))
+        run_all(rest, workers, run_and_keep)
+    except KeyboardInterrupt as stop:
+        failed = f" It came while this was being left: {stop.__context__!r}." if stop.__context__ else ""
+        raise SystemExit(f"compare_tests: stopped ({str(stop) or 'interrupted'}). A job that was running kept no row; "
+                         f"the same command runs it again.{failed}")
     finally:
-        print(f"leftover containers: {remove_own()}")
+        STOPPING.set()   # no job runs any more; from here a signal is dropped, so that the last removal is not cut
+        try:
+            print(f"leftover containers: {remove_own()}")
+        finally:
+            for number, handler in before.items():
+                signal.signal(number, handler)
 
 
 if __name__ == "__main__":
