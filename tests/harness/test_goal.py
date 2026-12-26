@@ -108,13 +108,16 @@ def test_req124_the_shipped_goal_says_what_was_decided():
 
 def test_req139_a_suspected_defect_is_told_and_written_in_one_place():
     goal = (REPO_ROOT / "agent/context/goal.md").read_text(encoding="utf-8")
-    for part in ("옳다고 본 것은 아니다", "대신하지 않는다"):
+    for part in ("결함으로 의심되면 그 동작을 기대로 삼지 않는다", "실패하는 채로 둔다", "대신하지 않는다"):
         assert part in goal, part
+    assert "옳다고 본 것은 아니다" not in goal   # read as leave to fix a suspected defect as the expectation
     main = (REPO_ROOT / "agent/main.md").read_text(encoding="utf-8")
     constraints = section(main, "## 제약")
-    for part in ("`suspected_defects`", "`report_defect`", "통과하더라도", "대신하지 않는다", "두 곳에 적지 않",
-                 "다른 이름으로 더 만들지 않는다", "답과 상관없다", "근거가 얼마나 분명한지"):
+    for part in ("`suspected_defects`", "`report_defect`", "기대로 굳히는 테스트", "실패하는 채로 둔다", "관례뿐이어도",
+                 "테스트로 쓸 수 없는", "대신하지 않는다", "두 곳에 적지 않", "다른 이름으로 더 만들지 않는다", "답과 상관없다"):
         assert part in constraints, part
+    for part in ("통과하더라도", "근거가 얼마나 분명한지"):   # both left the choice to fix the suspected behaviour
+        assert part not in constraints, part
     assert '"suspected_defects"' in section(main, "## 흔적 남기기")
     assert "suspected_defects" not in section(main, SKILLS_HEADING)   # the rule stays whichever way skills are given
 
