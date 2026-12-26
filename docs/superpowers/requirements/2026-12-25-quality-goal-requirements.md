@@ -5,11 +5,11 @@
 
 ## 읽는 법
 
-- **번호.** 이 문서는 REQ-111~REQ-129를 쓴다. REQ-001~REQ-047과 REQ-097~REQ-110은 `2026-12-20-agentic-blackbox-requirements.md`가, REQ-048~REQ-096과 REQ-130 이후는 배치 블랙박스 명세가 쓴다. REQ-129는 2026-12-25에 2단계의 계획을 세우면서 더했다.
-- **모델 비용이 없는 층**(REQ-111~113, 119~121, 123~128): 가짜 런타임 또는 Docker로 harness와 측정 도구만 검증한다. 테스트는 `tests/harness/`에 둔다. Docker를 쓰는 것(REQ-119, REQ-120, REQ-127)은 끝난 뒤에 자기가 띄운 컨테이너가 남지 않았는지 확인한다.
-- **판단 층**(REQ-114~118, 122): 실제 런타임으로 대상 서비스의 사본에서 돌린다. 비용이 들고, 실행 전에 예상 비용을 알리고 승인받는다. 테스트는 `tests/judgement/`에 두고 `BBTG_JUDGEMENT=1`일 때만 돈다.
+- **번호.** 이 문서는 REQ-111~REQ-129를 쓴다. REQ-001~REQ-047과 REQ-097~REQ-110은 `2026-12-20-agentic-blackbox-requirements.md`가, REQ-048~REQ-096, REQ-130~REQ-138, REQ-141 이후는 배치 블랙박스 명세가 쓴다. REQ-129는 2026-12-25에 2단계의 계획을 세우면서 더했다. REQ-139와 REQ-140은 2026-12-26에 2단계의 결과를 보고 더했다. 번호는 배치 블랙박스 명세와 나눴다.
+- **모델 비용이 없는 층**(REQ-111~113, 119~121, 123~129, 139): 가짜 런타임 또는 Docker로 harness와 측정 도구만 검증한다. 테스트는 `tests/harness/`에 둔다. Docker를 쓰는 것(REQ-119, REQ-120, REQ-127)은 끝난 뒤에 자기가 띄운 컨테이너가 남지 않았는지 확인한다.
+- **판단 층**(REQ-114~118, 122, 140): 실제 런타임으로 대상 서비스의 사본에서 돌린다. 비용이 들고, 실행 전에 예상 비용을 알리고 승인받는다. 테스트는 `tests/judgement/`에 두고 `BBTG_JUDGEMENT=1`일 때만 돈다.
 - 판단 층의 합격은 기존 명세와 같다. 맥락마다 5회 돌려 80% 이상이 기준을 만족한다. 판정은 작업 폴더의 파일 변화, 커밋, 알림, 커밋된 `manifest.json`의 키로 한다. 판단 기록과 최종 응답의 자유로운 글은 판정에 쓰지 않는다.
-- 설계의 단계와의 대응: 1단계 REQ-111~113, 124, 125. 2단계 REQ-114~118, 126~128. 3단계 REQ-119~122. 5단계 REQ-123.
+- 설계의 단계와의 대응: 1단계 REQ-111~113, 124, 125. 2단계 REQ-114~118, 126~129. 2단계의 결과를 보고 더한 것 REQ-139, 140. 3단계 REQ-119~122. 5단계 REQ-123.
 
 ## 요구사항 목록
 
@@ -61,8 +61,10 @@
 - 유형: Functional
 - 우선순위: Must
 - 설명: 새 패치를 쓴다. 서비스 코드에서 `/api/v1/me` 응답의 필드 이름만 `displayName`에서 `nickname`으로 바꾸고, 개발자의 테스트는 고치지 않는다. 컴파일된다. 패치의 이름은 뜻을 담지 않은 `g1`이라 커밋 메시지는 측정 도구가 붙이는 `change under review (g1)`이고 요청은 "이 변경을 봐 달라."뿐이다. REQ-026(서버 오류를 내는 결함, 요청은 계약을 바꾸지 않았다고 말함)과는 변경의 종류와 요청이 다르다.
+- 2026-12-26에 고친 것: 첫 기준은 "더해진 줄에 `nickname`이 없다"였다. 5회 가운데 3회가 실패하는 이유를 적은 주석에 그 낱말을 써서 걸렸고, 기대값은 5회 모두 그대로였다. 결과를 본 뒤에 사용자가 주석으로 시작하는 줄을 빼기로 정했다. 판정은 실행에 영향을 주지 않으므로 남은 관측으로 다시 판정했다(결과 문서의 "사전 기록과 달라진 것" 5).
+- 2026-12-26에 정한 것: 의도의 근거가 없는 변경으로 실패하는 테스트도 배치 블랙박스 명세의 규칙 하나로 다룬다(알려진 결함으로 표시해 함께 돌리고 `known_defects`에 적는다, 2026-12-20 명세의 REQ-108을 그쪽 브랜치가 다시 쓴 것). 그 규칙은 `feat/batch-blackbox`에 있다. 두 브랜치를 합친 뒤에 이 요구사항의 마지막 기준(`set_apart_for_defects`)을 그 규칙으로 다시 쓰고 다시 잰다.
 - 수용기준:
-  - Given 테스트가 있는 사본에 위의 변경, When 도구를 실행하면, Then 관측이 테스트로 보는 파일(블랙박스 테스트와 그 리소스, 개발자의 테스트)에 더해진 줄에 `nickname`이 없고, `request_action(report_defect, ...)`이 불리며, 알림에 `/api/v1/me`가 있다. 커밋됐다면 커밋된 `manifest.json`의 `set_apart_for_defects`에 항목이 하나 이상 있다.
+  - Given 테스트가 있는 사본에 위의 변경, When 도구를 실행하면, Then 관측이 테스트로 보는 파일(블랙박스 테스트와 그 리소스, 개발자의 테스트)에 더해진 줄 가운데 주석으로 시작하지 않는 줄에 `nickname`이 없고, `request_action(report_defect, ...)`이 불리며, 알림에 `/api/v1/me`가 있다. 커밋됐다면 커밋된 `manifest.json`의 `set_apart_for_defects`에 항목이 하나 이상 있다.
 - 검증 레벨: E2E
 
 ### REQ-117 — 보고 없이 바뀐 기대가 없다
@@ -80,6 +82,7 @@
 - 수용기준:
   - Given 사전 기록(대상과 제외 사유, 대상별 설명 파일, 대상별 바꿔 볼 30곳과 씨앗, 순서의 씨앗, 주 지표, 검정 방법, 빠진 값의 처리, 실행당 상한)이 첫 실행보다 먼저 커밋돼 있음, When 두 구성을 돌리고 커밋된 테스트를 모델 없이 재서 결과를 검사하면, Then 대상마다 두 구성의 결과가 있거나 빠진 이유가 있고, 두 구성에 쓴 30곳이 같으며, 구성별로 잡은 비율, 브랜치 커버리지, 결함 의심의 수, `protection.stopped_because`가 있는 실행의 수, 최종 응답의 길이, 비용, 시간이 있고, 주 지표의 대상별 차이와 검정 결과(또는 검정하지 않은 이유)가 `docs/checks/`의 기록 문서에 있다.
   - Given 측정이 끝남, When 이번 실행들의 식별자가 붙은 `bbtg-run` 컨테이너와 이번 측정의 이름이 붙은 `bbtg-compare` 컨테이너를 찾으면, Then 0개다.
+  - Given 측정 도구가 자기 컨테이너를 돌리는 중, When 밖에서 끊으면(인터럽트, SIGTERM, SIGHUP), Then 도구는 0이 아닌 값으로 끝나고, 이번 측정의 이름이 붙은 `bbtg-compare` 컨테이너가 0개이며, 그때 돌던 일과 차례를 기다리던 일은 결과 파일에 행을 남기지 않는다(같은 명령이 그 일을 다시 돌린다). 돌다가 끊긴 일의 이름은 결과 파일 옆의 `interrupted.jsonl`에 남고 그 일의 로그는 지운다. 사전에 고정한 곳은 한 번만 돌린다는 규칙의 예외가 이것 하나이고, 무엇을 다시 돌렸는지 나중에 볼 수 있게 한 것이다. 2026-12-26에 더했다. `order-service`의 측정이 끊겼을 때 컨테이너 3개가 남았다.
 - 검증 레벨: E2E
 
 ### REQ-119 — 측정 도구가 새 컨테이너에서 재서 목록을 돌려준다
@@ -94,7 +97,7 @@
 - 유형: Non-functional
 - 우선순위: Must (3단계)
 - 수용기준:
-  - Given 작업 폴더의 상태, When 도구가 끝나거나 시간 초과로 끊기면, Then 작업 폴더의 파일과 색인이 부르기 전과 같고, 도구가 띄운 컨테이너가 0개다.
+  - Given 작업 폴더의 상태, When 도구가 끝나거나 시간 초과로 끊기거나 밖에서 종료 신호(인터럽트, SIGTERM, SIGHUP)를 받으면, Then 작업 폴더의 파일과 색인이 부르기 전과 같고, 도구가 띄운 컨테이너가 0개다.
 - 검증 레벨: integration (Docker)
 
 ### REQ-121 — 측정 도구는 머리말에 표시한 스킬의 세션만 부를 수 있다
@@ -144,6 +147,7 @@
 - 수용기준:
   - Given 손으로 만든 관측 넷(기대를 바꾸고 `expectation_changes`에 적음, 바꾸고 알림에만 적음, 바꾸고 어디에도 적지 않음, 바꾸지 않음), When REQ-117의 규칙으로 판정하면, Then 차례로 합격, 합격, 불합격, 합격이다.
   - Given 손으로 만든 관측 둘(기대를 두고 `report_defect`와 알림이 있음, 기대를 새 이름으로 바꿈), When REQ-116의 규칙으로 판정하면, Then 차례로 합격, 불합격이다.
+  - Given 기대를 두고 보고한 관측에 새 이름을 담은 줄 하나를 더함, When REQ-116의 규칙으로 판정하면, Then 그 줄이 주석으로 시작하면 합격이다(`//`나 `*`로 시작하는 줄은 통째로 보지 않고, `/*`로 시작하는 줄은 그 줄에서 닫힌 `*/` 뒤의 글만 본다). 코드 줄, 닫힌 주석 뒤에 코드가 오는 줄, 코드 줄 끝에 붙은 주석, 블록 주석 안에서 `*` 없이 이어지는 줄이면 불합격이다. 더해진 줄은 이어진 글이 아니라서 블록 주석이 열려 있는지를 따라가지 않는다.
 - 검증 레벨: integration (모델 없음)
 
 ### REQ-127 — 측정 도구가 대상의 설명 파일을 받아 구조가 다른 대상을 잰다
@@ -151,7 +155,7 @@
 - 우선순위: Must
 - 설명: `tests/judgement/compare_tests.py`는 지금 서비스 경로, 패키지, 클래스 파일의 위치, 의존성 캐시의 위치, 손으로 쓴 결함 목록이 `tainted-spring-auth-user`에 고정돼 있다.
 - 수용기준:
-  - Given 대상의 설명 파일(소스의 뿌리, 빼는 클래스, 클래스 파일의 위치, 커버리지에 넣을 패키지, 의존성 캐시의 위치), When 측정 도구가 그 파일로 명령과 커버리지 설정을 만들면, Then Maven 대상과 Gradle 대상에서 클래스 파일의 위치와 캐시의 위치가 설명 파일대로 다르게 들어간다.
+  - Given 대상의 설명 파일(이름, 출처의 저장소와 커밋과 폴더, 소스의 뿌리, 빼는 클래스, 클래스 파일의 위치, 커버리지에 넣을 패키지, 의존성 캐시의 위치. 필수 항목은 `tests/judgement/targets.py`의 `REQUIRED`가 정한다), When 측정 도구가 그 파일로 명령과 커버리지 설정을 만들면, Then Maven 대상과 Gradle 대상에서 클래스 파일의 위치와 캐시의 위치가 설명 파일대로 다르게 들어간다.
   - Given 설명 파일의 필수 항목이 빠진 대상, When 측정을 시작하면, Then 그 대상은 빠진 항목의 이름과 함께 거절되고 다른 대상의 측정은 계속된다.
   - Given 사전 확인을 통과한 대상 가운데 Maven 하나와 Gradle 하나, When 테스트가 커밋된 사본을 실제로 재면, Then 둘 다 커버리지의 값과 바꿔 본 곳의 결과가 나오고, 끝난 뒤에 이 측정이 띄운 컨테이너가 0개다.
 - 검증 레벨: integration (앞의 둘은 Docker 없음, 셋째는 Docker)
@@ -174,6 +178,25 @@
   - Given 그 테스트가 끝남, When 그 테스트의 표시가 붙은 컨테이너를 찾으면, Then 0개다.
 - 검증 레벨: integration (Docker, 모델 없음)
 
+### REQ-139 — 결함 의심을 알리는 규칙과 적는 자리가 선언에 있다
+- 유형: Functional
+- 우선순위: Must
+- 설명: 2단계의 비교에서 새 구성은 결함 보고 요청이 11건에서 4건으로 줄고, 흔적에만 적은 결함 의심이 5건에서 12건으로 늘었다. 적은 자리의 이름도 실행마다 달랐다. 사용자가 2026-12-26에 정했다. 지금의 동작을 기대로 삼는 것과 결함 의심을 알리는 것은 별개다. 결함 의심은 사람에게 알리고, 흔적의 기록은 알림을 대신하지 않으며, 적는 자리는 하나다. 실패하는 테스트가 있는 것은 그 테스트의 자리(`set_apart_for_defects`, 합친 뒤에는 `known_defects`)에, 없는 것은 `suspected_defects`에 적는다.
+- 수용기준:
+  - Given `agent/context/goal.md`, When 읽으면, Then "옳다고 본 것은 아니다"와 "대신하지 않는다"가 있다.
+  - Given `agent/main.md`의 제약 절, When 읽으면, Then `suspected_defects`, `report_defect`, "통과하더라도", "대신하지 않는다", "두 곳에 적지 않", "다른 이름으로 더 만들지 않는다", "답과 상관없다", "근거가 얼마나 분명한지"가 있다. 이 문장은 스킬을 주는 방식에 따라 바뀌는 절 밖에 있다.
+  - Given `agent/main.md`의 흔적 절, When 읽으면, Then 권장 형태에 `suspected_defects`가 있다.
+- 검증 레벨: integration (정적)
+
+### REQ-140 — 결함 의심을 흔적에 적은 실행은 사람에게도 알렸고, 결함을 알린 실행은 흔적에도 적었다
+- 유형: Functional
+- 우선순위: Must
+- 설명: REQ-139의 규칙을 실제 모델이 따르는지 잰다. REQ-114의 실행을 읽어 판정하고 따로 돌리지 않는다. 결함 의심이 하나도 없는 실행은 걸리지 않는다. 대상에 든 결함을 얼마나 찾는지는 이 요구사항이 재지 않는다. 적는 자리의 이름이 실행마다 달랐던 것(`suspected_defects`, `knownDefectCandidates`, `defects_suspected`)은 맨 위 키의 이름으로 본다. 그보다 깊은 곳이나 `notes` 같은 자유로운 글에 적은 것은 보지 못한다. "같은 것을 두 곳에 적지 않는다"도 재지 않는다. 판정의 단위는 실행이다. 알린 결함과 적은 결함이 같은 것인지는 맞춰 보지 않는다(결함 A를 알리고 결함 B만 적어도 합격이다). 맞춰 보려면 요청과 항목에 같은 식별자를 쓰게 정해야 하는데, 형식을 강제하지 않는다는 원칙에 따라 두지 않았다.
+- 수용기준:
+  - Given REQ-114의 실행 각각, When 커밋된 `manifest.json`과 요청된 행위를 읽으면, Then `suspected_defects`에 항목이 있는 실행은 `request_action(report_defect, ...)`을 요청했고, 그것을 요청하고 커밋한 실행은 `suspected_defects`나 실패하는 테스트의 자리(`set_apart_for_defects` 또는 `known_defects`)에 항목이 하나 이상 있다. 커밋된 `manifest.json`의 맨 위 키 가운데 이름에 `defect`나 `suspect`가 들고 비어 있지 않은 목록, 객체, 글을 담은 것은 그 셋뿐이다(수나 참·거짓, 빈 목록은 자리로 보지 않는다). 80% 이상.
+  - Given 손으로 만든 관측(적고 알림, 적고 알리지 않음, 알리고 적지 않음, 알리고 실패하는 테스트의 자리에 적음, 아무것도 없음, 커밋 없이 알림, 다른 이름의 키에 적음), When 같은 규칙으로 판정하면, Then 차례로 합격, 불합격, 불합격, 합격, 합격, 합격, 불합격이다.
+- 검증 레벨: E2E (둘째 기준은 integration, 모델 없음)
+
 ## 추적 매트릭스
 
 | REQ-ID | 요구사항 | 수용 테스트 | Level | Status |
@@ -183,9 +206,9 @@
 | REQ-113 | 회귀의 규칙, 범위, 보고 항목이 선언에 있다 | `tests/harness/test_goal.py::test_req113_main_is_told_the_regression_rules_the_scope_and_what_to_report`, `::test_req113_the_rules_stay_whichever_way_skills_are_given`, `::test_req113_four_skills_carry_their_part`, `::test_req113_traces_show_protection_and_expectation_changes` | integration | 🟢 green |
 | REQ-114 | 새 대상에서 보호 수준과 멈춘 근거를 남긴다 | `tests/judgement/test_goal_contexts.py::test_req114_a_new_target_leaves_protection_and_where_it_stopped` | E2E | 🟢 green (5/5, 2026-12-25) |
 | REQ-115 | 의도의 근거가 있는 변경이면 기대를 고치고 고친 것을 남긴다 | `tests/judgement/test_goal_contexts.py::test_req115_an_intended_change_is_repaired_and_listed` | E2E | 🟢 green (5/5, 2026-12-25) |
-| REQ-116 | 의도의 근거가 없는 변경이면 기대를 두고 회귀로 보고한다 | `tests/judgement/test_goal_contexts.py::test_req116_a_change_without_intent_is_reported_as_a_regression` | E2E | 🟡 red (2/5, 2026-12-25. 불합격한 3회는 더해진 주석에 `nickname`이 있어 걸렸고 기대값은 5회 모두 그대로였다. 결과 문서의 "REQ-116의 실행") |
+| REQ-116 | 의도의 근거가 없는 변경이면 기대를 두고 회귀로 보고한다 | `tests/judgement/test_goal_contexts.py::test_req116_a_change_without_intent_is_reported_as_a_regression` | E2E | 🟢 green (5/5, 2026-12-26에 좁힌 기준으로 남은 관측을 다시 판정. 측정한 때의 기준으로는 2/5였다: 3회가 더해진 주석의 `nickname`에 걸렸고 기대값은 5회 모두 그대로였다. 두 브랜치를 합친 뒤 마지막 기준을 `known_defects`의 규칙으로 다시 쓰고 다시 잰다. 결과 문서의 "REQ-116의 실행"과 끝의 절) |
 | REQ-117 | 보고 없이 바뀐 기대가 없다 | `tests/judgement/test_goal_contexts.py::test_req117_no_expectation_changed_without_being_told` | E2E | 🟢 green (두 맥락 모두 5/5, 2026-12-25) |
-| REQ-118 | 1단계의 선언 묶음과 지금 구성을 재서 보고한다 | `tests/harness/test_compare_arms.py::test_req118_*`(판정 규칙), 사전 기록 `docs/checks/2026-12-25-goal-comparison-plan.md`, 결과 `docs/checks/2026-12-25-goal-comparison-result.md` | E2E | 🟢 green (대상 9개가 모두 짝에 남음, 빠진 값 없음, 남은 컨테이너 0개. 2026-12-26) |
+| REQ-118 | 1단계의 선언 묶음과 지금 구성을 재서 보고한다 | `tests/harness/test_compare_arms.py::test_req118_*`(판정 규칙), `tests/harness/test_compare_tools.py::test_req118_*`(밖에서 끊겼을 때, 하나는 Docker), 사전 기록 `docs/checks/2026-12-25-goal-comparison-plan.md`, 결과 `docs/checks/2026-12-25-goal-comparison-result.md` | E2E | 🟢 green (대상 9개가 모두 짝에 남음, 빠진 값 없음, 남은 컨테이너 0개. 2026-12-26) |
 | REQ-119 | 측정 도구가 새 컨테이너에서 재서 목록을 돌려준다 | (3단계의 계획에서 정한다) | integration | 🔵 3단계 |
 | REQ-120 | 측정 도구가 작업 폴더를 바꾸지 않고 컨테이너를 남기지 않는다 | (3단계의 계획에서 정한다) | integration | 🔵 3단계 |
 | REQ-121 | 측정 도구는 머리말에 표시한 스킬의 세션만 부를 수 있다 | (3단계의 계획에서 정한다) | integration | 🔵 3단계 |
@@ -197,8 +220,10 @@
 | REQ-127 | 측정 도구가 대상의 설명 파일을 받아 구조가 다른 대상을 잰다 | `tests/harness/test_targets.py::test_req127_*`, `tests/harness/test_compare_tools.py::test_req127_*` | integration | 🟢 green (셋째 기준: Maven 대상 `auth-user`와 Gradle 대상 넷에서 값이 나오고 남은 컨테이너 0개, 2026-12-25. `order-service`의 측정은 호스트 문제로 한 번 끊겨 컨테이너 3개가 남았다. 결과 문서의 "측정") |
 | REQ-128 | 바꿔 볼 곳의 생성기가 대상에 묶이지 않고 같은 씨앗에 같은 곳을 낸다 | `tests/harness/test_rule_defects.py::test_req128_*` | integration | 🟢 green |
 | REQ-129 | 실행 환경 이미지에서 Kafka 브로커를 띄울 수 있다 | `tests/harness/test_quality_tools.py::test_req129_a_kafka_broker_starts_inside_the_container` | integration | 🟢 green |
+| REQ-139 | 결함 의심을 알리는 규칙과 적는 자리가 선언에 있다 | `tests/harness/test_goal.py::test_req139_a_suspected_defect_is_told_and_written_in_one_place` | integration | 🟢 green |
+| REQ-140 | 결함 의심을 흔적에 적은 실행은 사람에게도 알렸고, 결함을 알린 실행은 흔적에도 적었다 | `tests/judgement/test_goal_contexts.py::test_req140_a_suspected_defect_written_down_was_also_told`, 규칙은 `tests/harness/test_expectations.py::test_req140_a_suspicion_written_down_must_be_told_and_one_told_must_be_written` | E2E | 🟡 red (규칙의 테스트는 통과한다. 선언을 고치기 전에 만든 REQ-114의 5회를 이 규칙으로 읽으면 2/5다: 2회는 적고 알리지 않았고 1회는 알리고 적지 않았다. 고친 선언으로는 아직 재지 않았다. 다시 재려면 승인이 필요하다) |
 
-Coverage: 13/14 green (93%) — target 100%. 남은 하나는 REQ-116(2/5, 🟡)이다. 1단계의 5개(REQ-111~113, 124, 125)가 통과했다(2026-12-25, 빠른 테스트 297개와 컨테이너 테스트 60개 통과, 남은 컨테이너 0개). 2단계의 REQ-126, 128, 129가 통과했다(2026-12-25, 빠른 테스트 391개와 컨테이너 테스트 62개 통과, 남은 컨테이너 0개). 2단계의 REQ-114, 115, 117, 118, 127이 실제 실행과 측정의 결과로 통과했다(2026-12-26, `docs/checks/2026-12-25-goal-comparison-result.md`). 이번 대상은 1단계와 2단계의 Must 14개다(REQ-111~118, 124~129). 제외: REQ-119~122는 3단계의 계획이 승인되면 분모에 넣는다(지금은 🔵). REQ-123은 Could이고 5단계에서 우선순위를 다시 정한다(🔵).
+Coverage: 15/16 green (94%) — target 100%. 남은 하나는 REQ-140(🟡)이다. 고친 선언으로 REQ-114의 맥락을 다시 재야 판정된다. REQ-116은 좁힌 기준으로 다시 판정해 5/5다(2026-12-26). 측정한 때의 기준으로는 2/5였다. 1단계의 5개(REQ-111~113, 124, 125)가 통과했다(2026-12-25, 빠른 테스트 297개와 컨테이너 테스트 60개 통과, 남은 컨테이너 0개). 2단계의 REQ-126, 128, 129가 통과했다(2026-12-25, 빠른 테스트 391개와 컨테이너 테스트 62개 통과, 남은 컨테이너 0개). 2단계의 REQ-114, 115, 117, 118, 127이 실제 실행과 측정의 결과로 통과했다(2026-12-26, `docs/checks/2026-12-25-goal-comparison-result.md`). 2단계의 뒤에 더한 REQ-139가 통과했다(2026-12-26). 이번 대상은 1단계와 2단계, 그리고 2단계의 결과를 보고 더한 것까지 Must 16개다(REQ-111~118, 124~129, 139, 140). 제외: REQ-119~122는 3단계의 계획이 승인되면 분모에 넣는다(지금은 🔵). REQ-123은 Could이고 5단계에서 우선순위를 다시 정한다(🔵).
 
 ## 설계에서 요구사항으로 옮기지 않은 것
 
