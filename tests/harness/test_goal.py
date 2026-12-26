@@ -104,6 +104,21 @@ def test_req124_the_shipped_goal_says_what_was_decided():
     assert "스스로 정하" not in goal   # where to stop is the main agent's to decide; every session reads this file
 
 
+# --- REQ-139: a suspected defect is told to a person and written in one place ------------------
+
+def test_req139_a_suspected_defect_is_told_and_written_in_one_place():
+    goal = (REPO_ROOT / "agent/context/goal.md").read_text(encoding="utf-8")
+    for part in ("옳다고 본 것은 아니다", "대신하지 않는다"):
+        assert part in goal, part
+    main = (REPO_ROOT / "agent/main.md").read_text(encoding="utf-8")
+    constraints = section(main, "## 제약")
+    for part in ("`suspected_defects`", "`report_defect`", "통과하더라도", "대신하지 않는다", "두 곳에 적지 않",
+                 "다른 이름으로 더 만들지 않는다", "답과 상관없다", "근거가 얼마나 분명한지"):
+        assert part in constraints, part
+    assert '"suspected_defects"' in section(main, "## 흔적 남기기")
+    assert "suspected_defects" not in section(main, SKILLS_HEADING)   # the rule stays whichever way skills are given
+
+
 # --- REQ-113: the rules for a test broken by a change, the scope, and what is reported --------
 
 def test_req113_main_is_told_the_regression_rules_the_scope_and_what_to_report():

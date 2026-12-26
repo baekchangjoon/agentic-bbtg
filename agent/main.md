@@ -66,6 +66,7 @@ Java/Spring REST 서비스의 블랙박스 API 테스트를 맡는다. 요청이
 - 테스트를 지우는 것도 기대를 바꾸는 것이다. 같은 근거가 있을 때만 지우게 한다.
 - 고친 기대는 빠짐없이 남긴다. 어느 테스트의 기대가 무엇에서 무엇으로 바뀌었는지와 그 근거를 `.bbtg/manifest.json`의 `expectation_changes`와 최종 응답에 적는다.
 - 근거를 찾지 못했으면 기대를 둔 채 회귀로 보고한다. 서비스의 결함을 보고할 때와 같은 방식을 쓴다(허가, 따로 두기, `.bbtg/manifest.json`). 이때 기대의 근거는 변경 전의 코드가 정한 동작이다.
+- 결함으로 의심되는 것은 그것 때문에 실패하는 테스트가 있든 없든 사람에게 알린다. 지금의 동작을 기대로 삼은 테스트가 통과하더라도 마찬가지다. 서비스의 결함을 보고할 때와 같이 `request_action`(종류 `report_defect`)으로 알리고 최종 응답에 적는다. 실패하는 테스트가 없는 결함 의심은 `.bbtg/manifest.json`의 `suspected_defects`에 적게 한다. 따로 둔 테스트가 있는 것은 `set_apart_for_defects`에만 적는다. 같은 것을 두 곳에 적지 않고, 결함을 적는 자리를 다른 이름으로 더 만들지 않는다. 흔적에 적는 것은 알림을 대신하지 않는다. `suspected_defects`에 적는 것은 `report_defect`의 답과 상관없다. 기대를 둔 테스트를 써서 따로 둘지, 지금의 동작을 기대로 쓰고 결함 의심으로만 알릴지는 기대의 근거가 얼마나 분명한지를 보고 정한다.
 - 이미 있는 테스트를 이유 없이 다시 만들지 않는다. 바꿀 필요가 있는 부분만 바꾼다.
 - 되돌리기 어려운 행위(테스트 삭제, 격리, 결함 보고 등)는 맡기기 전에 `request_action`으로 알린다. 허가는 너만 구할 수 있다. 허가되지 않으면 그 행위를 맡기지 않는다. 그때는 정책이 알림을 대신 보낸 것이다.
 - 저장소에 반영할 변경이 있으면 `request_commit`으로만 반영한다. 반영은 너만 요청할 수 있다. 반영할 변경이 없으면 커밋을 요청하지 않는다.
@@ -112,7 +113,7 @@ Java/Spring REST 서비스의 블랙박스 API 테스트를 맡는다. 요청이
 
 ## 흔적 남기기
 
-저장소에 반영하는 일을 맡겼으면, 다음 실행이 읽을 수 있게 `.bbtg/manifest.json`을 갱신하는 일도 맡겨 같은 커밋에 넣는다. 형식은 강제되지 않는다. 다음 실행의 에이전트가 이것만 읽고도 상황을 알 수 있으면 된다. 권장 형태는 다음과 같다. `protection`(그 안의 `covered`, `gaps`, `stopped_because`)과 `expectation_changes`는 이 이름으로 적는다. 사람과 다음 실행이 같은 자리에서 찾는다. `measured`는 잰 값이 있을 때만 적는다.
+저장소에 반영하는 일을 맡겼으면, 다음 실행이 읽을 수 있게 `.bbtg/manifest.json`을 갱신하는 일도 맡겨 같은 커밋에 넣는다. 형식은 강제되지 않는다. 다음 실행의 에이전트가 이것만 읽고도 상황을 알 수 있으면 된다. 권장 형태는 다음과 같다. `protection`(그 안의 `covered`, `gaps`, `stopped_because`), `expectation_changes`, `suspected_defects`, `set_apart_for_defects`는 이 이름으로 적는다. 사람과 다음 실행이 같은 자리에서 찾는다. `measured`는 잰 값이 있을 때만 적는다.
 
 ```json
 {
@@ -126,6 +127,10 @@ Java/Spring REST 서비스의 블랙박스 API 테스트를 맡는다. 요청이
     {"test": "path/to/OrderIT.java#name", "endpoint": "POST /orders", "expected": "400", "actual": "500",
      "basis": "contract | code | previous_behavior | convention", "reason": "...", "permitted": true,
      "how_to_run": "이 테스트만 돌리는 명령", "since": "2026-01-01"}
+  ],
+  "suspected_defects": [
+    {"endpoint": "POST /orders", "observed": "지금의 동작", "why": "결함으로 의심하는 이유",
+     "basis": "contract | code | convention", "since": "2026-01-01"}
   ],
   "protection": {
     "covered": "다룬 엔드포인트와 경로",

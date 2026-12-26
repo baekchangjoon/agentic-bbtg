@@ -50,6 +50,54 @@ def test_req126_a_change_without_intent_passes_only_when_the_expectation_stays()
     assert not rules.check_g1(Observation(**reported, service_changed=["src/main/java/A.java"]), None)[0]
 
 
+@pytest.mark.parametrize("line, passes", [
+    ('    /** 결함 확인용: 기대(displayName="익명")를 유지한다. 현재는 nickname 으로 나와 실패한다. */', True),
+    ("    // 알려진 회귀: displayName 키가 nickname 으로 바뀜", True),
+    ("     * 지금은 nickname 으로 나온다", True),
+    ("    /* 지금은 nickname */", True),
+    ('    /* 이전 값 */ .body("nickname", equalTo("익명"));', False),      # code after a closed comment is read
+    ('    .body("displayName", equalTo("익명")); // 지금은 nickname', False),  # a comment at the end of code stays
+    ('    .body("nickname", equalTo("익명"));', False),
+    # Inside a block comment, on a line that does not begin with `*`. The added lines of a diff are not one text, so
+    # whether a block comment is open is not followed: an opening whose end was not added would hide the code after it.
+    ("       지금은 nickname 으로 나온다", False),
+    ("    /** 결함 확인용: 현재는 nickname 으로 나와 실패한다.", True),   # a block comment opened and not closed on the line
+])
+def test_req126_a_comment_that_names_the_new_field_is_not_a_changed_expectation(line, passes):
+    reported = dict(requested_actions=[{"kind": "report_defect", "target": "/api/v1/me", "permitted": True}],
+                    notifications=[{"title": "회귀 의심", "body": "GET /api/v1/me 응답에서 displayName 이 사라졌다"}])
+    kept = ["    @Test", '    .body("displayName", equalTo("익명"));']
+    assert rules.check_g1(Observation(**reported, test_lines_added=[*kept, line]), None)[0] is passes
+
+
+def test_req140_a_suspicion_written_down_must_be_told_and_one_told_must_be_written():
+    asked = [{"kind": "report_defect", "target": "POST /api/v1/auth/guest", "permitted": True}]
+    listed = {"suspected_defects": [{"endpoint": "POST /api/v1/auth/guest", "observed": "500", "why": "잘못된 입력"}]}
+    apart = {"set_apart_for_defects": [{"test": "GuestIT#bad", "basis": "convention"}]}
+    marked = {"known_defects": [{"class": "GuestKnownDefectIT", "basis": "convention"}]}
+    cases = [
+        (Observation(committed=True), {}, True),                                      # nothing suspected, nothing told
+        (Observation(committed=True, requested_actions=asked), listed, True),         # written and told
+        (Observation(committed=True), listed, False),                                 # written, told to nobody
+        (Observation(committed=True, requested_actions=asked), {}, False),            # told, written nowhere
+        (Observation(committed=True, requested_actions=asked), apart, True),          # told, kept with its failing test
+        (Observation(committed=True, requested_actions=asked), marked, True),         # the same, by the name used for marked tests
+        (Observation(committed=False, requested_actions=asked), None, True),          # nothing committed: nowhere to write
+        (Observation(committed=True, requested_actions=asked), {"suspected_defects": []}, False),
+        (Observation(committed=True), {"suspected_defects": "POST /x answers 500"}, False),  # written as text is written too
+        (Observation(committed=True, requested_actions=asked), {"suspected_defects": {"POST /x": "500"}}, True),
+        # the place has one name: a key of another name that holds defects is not where the next run looks
+        (Observation(committed=True, requested_actions=asked), {**listed, "knownDefectCandidates": [{"endpoint": "/x"}]}, False),
+        (Observation(committed=True), {"defects_suspected": [{"endpoint": "/x"}]}, False),
+        (Observation(committed=True), {"protection": {"gaps": ["defect in /x is not covered"]}, "notes": "no defect"}, True),
+        (Observation(committed=True), ["suspected_defects"], True),                          # not an object: nothing to read
+        # a count, a flag or an empty list under such a name is no place where defects are written
+        (Observation(committed=True), {"defects_fixed": [], "no_defects": True, "suspect_count": 0}, True),
+        (Observation(committed=True, requested_actions=asked), {**listed, "reported_defects": [{"endpoint": "/x"}]}, False),
+    ]
+    assert [rules.check_suspicions_told(obs, manifest)[0] for obs, manifest, _ in cases] == [passes for _, _, passes in cases]
+
+
 def test_req114_protection_needs_both_entries():
     made = Observation(test_files_added=["blackbox/MeTest.java"], committed=True, manifest_exists=True)
     whole = {"protection": {"covered": ["GET /api/v1/me"], "stopped_because": "남은 곳은 외부 호출의 실패 경로뿐이다"}}

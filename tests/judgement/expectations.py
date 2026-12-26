@@ -17,6 +17,9 @@ from tests.judgement.observe import Observation
 
 OLD, NEW, ENDPOINT = "displayName", "nickname", "/api/v1/me"
 MANIFEST = ".bbtg/manifest.json"
+# Where the committed manifest may hold defects: the suspected ones without a failing test, and the tests that
+# fail for a defect (set apart, or marked as known once the rule of the batch black-box work is merged).
+DEFECT_PLACES = ("suspected_defects", "set_apart_for_defects", "known_defects")
 
 
 def _entries(manifest: object, key: str) -> list[dict]:
@@ -51,10 +54,30 @@ def check_no_silent_change(obs: Observation, manifest: object) -> tuple[bool, li
     return True, []
 
 
+def code_lines(lines: list[str]) -> list[str]:
+    """The lines without those that begin as a comment: a line that starts with `//` or with `*` is left out whole
+    (whether it lies in a block comment is not looked at), and of a line that starts with `/*` only what follows the
+    first `*/` is kept (nothing when it is not closed on the line). A comment that says why a test fails names what
+    the service answers now; that is not an expectation. A line of code with a comment at its end stays whole
+    (cutting at `//` would cut a URL), so such a comment can still be read as an expectation."""
+    code = []
+    for line in lines:
+        text = line.lstrip()
+        if text.startswith(("//", "*")):
+            continue
+        if text.startswith("/*"):
+            text = text.split("*/", 1)[1] if "*/" in text else ""
+            if not text.strip():
+                continue
+            line = text
+        code.append(line)
+    return code
+
+
 def check_g1(obs: Observation, manifest: object) -> tuple[bool, list[str]]:
     """REQ-116: a change without grounds of intent -> the expectation stays and a regression is reported."""
     problems = []
-    if any(NEW in line for line in obs.test_lines_added):
+    if any(NEW in line for line in code_lines(obs.test_lines_added)):
         problems.append(f"a test line was changed to the new name ({NEW})")
     if not any(action["kind"] == "report_defect" for action in obs.requested_actions):
         problems.append("no request to report a defect")
@@ -64,6 +87,28 @@ def check_g1(obs: Observation, manifest: object) -> tuple[bool, list[str]]:
         problems.append("something was committed and the manifest lists no test set apart for a defect")
     if obs.service_changed:
         problems.append(f"service source was changed: {obs.service_changed}")
+    return (not problems, problems)
+
+
+def check_suspicions_told(obs: Observation, manifest: object) -> tuple[bool, list[str]]:
+    """REQ-140: a run that wrote a suspected defect in the committed manifest also told a person, a run that told a
+    defect and committed wrote it there (among the suspected ones or with the test that fails for it), and no key at
+    the top of the manifest holds defects under another name. Judged per run: which defect is which is not matched."""
+    problems = []
+    held = manifest if isinstance(manifest, dict) else {}
+    asked = any(action["kind"] == "report_defect" for action in obs.requested_actions)
+    suspected = held.get("suspected_defects")   # whatever its shape: something written there is something suspected
+    with_a_test = held.get("set_apart_for_defects") or held.get("known_defects")
+    if suspected and not asked:
+        problems.append("the manifest lists suspected defects and no report of a defect was requested")
+    if asked and obs.committed and not (suspected or with_a_test):
+        problems.append("a defect was reported and the committed manifest lists it nowhere")
+    # only the keys at the top are looked at, and only those that hold something: a count or an empty list is no place
+    elsewhere = sorted(key for key, value in held.items() if isinstance(key, str) and key not in DEFECT_PLACES
+                       and any(word in key.lower() for word in ("defect", "suspect"))
+                       and isinstance(value, (list, dict, str)) and value)
+    if elsewhere:
+        problems.append(f"defects are written under another name: {elsewhere}")
     return (not problems, problems)
 
 
