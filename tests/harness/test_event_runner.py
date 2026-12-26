@@ -3663,3 +3663,39 @@ def test_the_older_judgement_runner_checks_the_view_before_the_agent_starts(tmp_
         assert started == [] and len(looks) == 1
     assert set(seen_images) == {"image-of-the-runs:1"}   # the image the run's sandbox uses
     assert no_view_refs_left(tmp_path / "work/ctx/01/repo")
+
+
+# --- a chown the file sharing refuses for the user's own read-only files (Docker Desktop, 2026-12-26) ----------------
+
+def _chown_refused(argv, **kwargs):
+    if argv[:2] == ["docker", "run"]:
+        return SimpleNamespace(returncode=1, stdout="",
+                               stderr="chown: changing ownership of '/c/.git/objects/4a/f8': Permission denied")
+    return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+
+def test_a_refused_chown_is_no_warning_when_everything_in_the_folder_is_the_users_own(tmp_path, monkeypatch):
+    (tmp_path / "object").write_text("x")
+    (tmp_path / "object").chmod(0o444)
+    monkeypatch.setattr(subprocess, "run", _chown_refused)
+    assert event_runner._give_back(tmp_path, IMAGE) is None
+
+
+def test_a_refused_chown_is_a_warning_when_something_in_the_folder_is_not_the_users_own(tmp_path, monkeypatch):
+    (tmp_path / "object").write_text("x")
+    monkeypatch.setattr(subprocess, "run", _chown_refused)
+    monkeypatch.setattr(event_runner, "_foreign_files_in", lambda folder: True)   # as on Linux after a root container
+    warning = event_runner._give_back(tmp_path, IMAGE)
+    assert warning is not None and "could not be given back" in warning and "Permission denied" in warning
+
+
+@pytest.mark.docker
+def test_the_real_give_back_of_a_folder_with_the_users_own_read_only_files_warns_of_nothing(tmp_path):
+    folder = tmp_path / "event/t1/01"
+    objects = folder / "repo/.git/objects/4a"
+    objects.mkdir(parents=True)
+    (objects / "f8446c").write_text("x")
+    (objects / "f8446c").chmod(0o444)   # as git leaves its objects
+    assert event_runner._give_back(folder, IMAGE) is None
+    shutil.rmtree(folder)
+    assert not folder.exists()

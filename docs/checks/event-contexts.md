@@ -161,6 +161,13 @@
 - 호스트에 쓰고 곧바로 컨테이너를 띄우는 다른 Docker 테스트도 이 호스트에서 같은 이유로 실패할 수 있다. 이 브랜치가 바꾸지 않은 `tests/harness/test_quality_tools.py::test_req041_sandbox_runs_both_checkers_offline`이 혼자 돌려 4번 중 2번 실패했다.
 - 위 1~8절의 측정은 이 일이 보이기 전의 것이다.
 
+### Docker Desktop을 다시 시작한 뒤 (2026-12-26 오전)
+
+- 10:41에 Docker Desktop을 다시 시작했다. 10:45에 같은 실험을 다시 쟀다. 같은 경로에 `mv`로 덮어 바꾼 파일은 12번 중 12번 새 내용이었고, 같은 경로에 갈아 끼운 폴더도 12번 중 12번 새 내용이었다. 옛 모습은 보이지 않았다.
+- 그 뒤의 Docker 전체 실행: 평가 도구 406 passed, harness 894 passed와 1 skipped(실패 없음). 앞 문단의 `test_req041_sandbox_runs_both_checkers_offline`도 통과했다. 실행 뒤에 남은 컨테이너와 임시 폴더는 없었다.
+- 다시 시작한 뒤 새로 보인 것이 하나 있다. 컨테이너의 root가 호스트 사용자의 읽기 전용 파일(git이 0444로 두는 객체)의 소유자를 바꾸려 하면 "Permission denied"로 거부된다. Docker Desktop은 컨테이너가 본 소유자를 호스트 파일의 확장 속성에 적는데, 읽기 전용 파일에는 적지 못한다. 그래서 판정 실행기가 실행 폴더를 호스트 사용자에게 돌려주는 단계가 경고를 냈고, 그 경고가 없기를 기대하는 테스트 하나(`test_passed_runs_drops_a_run_whose_folder_head_or_base_changed`)가 혼자 돌려 4번 중 4번 실패했다. 다시 시작하기 전의 측정 결과(B1~B5의 15회)에는 이 경고가 없다. 같은 버전(4.95.0)에서 왜 달라졌는지는 확인하지 않았다.
+- 고친 것: 돌려주는 단계는 소유자 바꾸기가 실패해도 그 폴더에 다른 사용자의 것이나 읽지 못하는 것이 남아 있을 때만 경고한다. 남은 것이 모두 호스트 사용자의 것이면 돌려줄 것이 없다. 제품 코드(`harness/`, `evaluator/`)는 소유자를 바꾸지 않는다.
+
 ## 10. 기존 맥락의 회귀 (2026-12-25 밤, REQ-087)
 
 이벤트 맥락이 아니라, 이 브랜치가 생기기 전부터 있던 REST API 맥락 열 개를 지금의 선언과 기본값으로 다시 잰 것이다. `tests/judgement/test_contexts.py`와 `tests/judgement/test_stability.py`가 돌렸다. 대상은 `tainted-spring-auth-user`다.

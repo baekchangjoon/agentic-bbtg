@@ -296,7 +296,8 @@ _remapped_docker.cache_clear = _remapped_answer.clear
 def _give_back(folder: Path, image: str) -> str | None:
     """A container that ran as root left root-owned files in `folder` (on Linux the host user cannot remove them):
     a throwaway container with no network gives them back to the host user. Returns a warning on failure; a folder
-    that does not exist has nothing to give back."""
+    that does not exist has nothing to give back. A chown that fails is a failure only when something in the folder
+    still belongs to another user, or cannot be read."""
     folder = Path(folder)
     if folder.is_symlink():
         return f"{folder} is a link: not given back"
@@ -315,7 +316,9 @@ def _give_back(folder: Path, image: str) -> str | None:
              # part of the script.
              "sh", "-c", 'chown -R -h "$1" /c && chmod -R u+rwX /c', "sh", f"{os.getuid()}:{os.getgid()}"],
             capture_output=True, text=True, errors="replace", timeout=300)
-        if done.returncode != 0:
+        # Docker Desktop keeps a file's owner in an attribute on the host's file and refuses the chown of a
+        # read-only file of the host user's own (a git object): nothing is left to give back then.
+        if done.returncode != 0 and _foreign_files_in(folder):
             warnings.append(f"the owner of {folder} could not be given back (chown): {done.stderr.strip()[-200:]}")
     except (OSError, subprocess.SubprocessError) as failure:
         warnings.append(f"the owner of {folder} could not be given back (chown): {failure}")
