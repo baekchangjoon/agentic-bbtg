@@ -78,11 +78,27 @@ def effective_exposure(policy_value: str, runtime) -> str:
     return policy_value
 
 
+def goal_path(project_root: Path) -> Path:
+    return project_root / "agent" / "context" / "goal.md"
+
+
+def check_goal(project_root: Path) -> None:
+    """Every session is given the goal, so a run without the file does not start."""
+    if not goal_path(project_root).is_file():
+        raise FileNotFoundError(f"the goal every session is given is missing: {goal_path(project_root)}")
+
+
+def _goal(project_root: Path) -> str:
+    """What every session works towards. Handed over as written; nothing here reads meaning into it."""
+    return goal_path(project_root).read_text(encoding="utf-8")
+
+
 def build_system_prompt(ctx: RunContext, policy, extra: str = "") -> str:
-    """The main agent's declaration, the test definition and any format rules."""
+    """The main agent's declaration, the goal, the test definition and any format rules."""
     agent_dir = ctx.project_root / "agent"
     parts = [
         _main_declaration(agent_dir, policy.skill_exposure, getattr(policy, "main_role", "judge_only")),
+        _goal(ctx.project_root),
         (agent_dir / "context" / "test-definition.md").read_text(encoding="utf-8"),
     ]
     if policy.format_rules:
@@ -113,6 +129,7 @@ def build_sub_prompt(ctx: RunContext, policy, skill_body: str | None, skills: li
         shared = earlier if judge_and_work and earlier.exists() else agent_dir / "context" / "subagent.md"
     if shared.exists():
         parts.append(shared.read_text(encoding="utf-8"))
+    parts.append(_goal(ctx.project_root))
     if skills and not judge_and_work:
         lines = "\n".join(f"- {skill.name}: {describe(skill)}{_marks(skill)}" for skill in skills)
         parts.append("# 하위 행위 스킬\n\n" + lines)

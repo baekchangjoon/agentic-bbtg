@@ -1,0 +1,249 @@
+{
+ "target": "tainted-spring-counseling",
+ "commit": "6db78fe",
+ "seed": 20261225,
+ "candidates": 45,
+ "dropped": [],
+ "sites": [
+  {
+   "name": "글자를 바꿈 (counselor/DeterministicCounselorClient.java:26)",
+   "file": "counselor/DeterministicCounselorClient.java",
+   "line": 26,
+   "rule": "글자를 바꿈",
+   "before": "            \"앞으로 나아질 수 있어요. 작은 한 걸음부터 시작해 보세요.\",",
+   "after": "            \"앞으로 나아질 수 있어요. 작은 한 걸음부터 시작해 보세요.-x\","
+  },
+  {
+   "name": "글자를 바꿈 (counselor/DeterministicCounselorClient.java:33)",
+   "file": "counselor/DeterministicCounselorClient.java",
+   "line": 33,
+   "rule": "글자를 바꿈",
+   "before": "        String prefix = PERSONA_PREFIX.getOrDefault(personaKey, \"[상담사]\");",
+   "after": "        String prefix = PERSONA_PREFIX.getOrDefault(personaKey, \"[상담사]-x\");"
+  },
+  {
+   "name": "글자를 바꿈 (error/SessionNotFoundException.java:5)",
+   "file": "error/SessionNotFoundException.java",
+   "line": 5,
+   "rule": "글자를 바꿈",
+   "before": "        super(\"상담 세션을 찾을 수 없습니다: \" + sessionId);",
+   "after": "        super(\"상담 세션을 찾을 수 없습니다: -x\" + sessionId);"
+  },
+  {
+   "name": "글자를 바꿈 (web/CounselingHandler.java:27)",
+   "file": "web/CounselingHandler.java",
+   "line": 27,
+   "rule": "글자를 바꿈",
+   "before": "        String sessionId = request.pathVariable(\"id\");",
+   "after": "        String sessionId = request.pathVariable(\"id-x\");"
+  },
+  {
+   "name": "글자를 바꿈 (counselor/DeterministicCounselorClient.java:16)",
+   "file": "counselor/DeterministicCounselorClient.java",
+   "line": 16,
+   "rule": "글자를 바꿈",
+   "before": "            \"empathic\",   \"[수현]\",",
+   "after": "            \"empathic-x\",   \"[수현]\","
+  },
+  {
+   "name": "호출을 뺌 (error/GlobalErrorWebExceptionHandler.java:33)",
+   "file": "error/GlobalErrorWebExceptionHandler.java",
+   "line": 33,
+   "rule": "호출을 뺌",
+   "before": "        exchange.getResponse().setStatusCode(status);",
+   "after": "        ;"
+  },
+  {
+   "name": "글자를 바꿈 (error/GlobalErrorWebExceptionHandler.java:26)",
+   "file": "error/GlobalErrorWebExceptionHandler.java",
+   "line": 26,
+   "rule": "글자를 바꿈",
+   "before": "            title = \"Internal error\";",
+   "after": "            title = \"Internal error-x\";"
+  },
+  {
+   "name": "글자를 바꿈 (counselor/DeterministicCounselorClient.java:37)",
+   "file": "counselor/DeterministicCounselorClient.java",
+   "line": 37,
+   "rule": "글자를 바꿈",
+   "before": "        return prefix + \" \" + body;",
+   "after": "        return prefix + \" -x\" + body;"
+  },
+  {
+   "name": "null을 돌려줌 (domain/ChatMessage.java:11)",
+   "file": "domain/ChatMessage.java",
+   "line": 11,
+   "rule": "null을 돌려줌",
+   "before": "        return new ChatMessage(\"user\", content, createdAt);",
+   "after": "        return null;"
+  },
+  {
+   "name": "글자를 바꿈 (client/WebClientMindGraphClient.java:17)",
+   "file": "client/WebClientMindGraphClient.java",
+   "line": 17,
+   "rule": "글자를 바꿈",
+   "before": "                    .uri(\"/internal/graphs/user/{userId}\", userId)",
+   "after": "                    .uri(\"/internal/graphs/user/{userId}-x\", userId)"
+  },
+  {
+   "name": "숫자를 바꿈 (domain/ChatRepository.java:16)",
+   "file": "domain/ChatRepository.java",
+   "line": 16,
+   "rule": "숫자를 바꿈",
+   "before": "    private static final Duration TTL = Duration.ofHours(24);",
+   "after": "    private static final Duration TTL = Duration.ofHours(25);"
+  },
+  {
+   "name": "글자를 바꿈 (counselor/DeterministicCounselorClient.java:28)",
+   "file": "counselor/DeterministicCounselorClient.java",
+   "line": 28,
+   "rule": "글자를 바꿈",
+   "before": "            \"함께라면 분명 좋은 방법을 찾을 수 있을 거예요.\"",
+   "after": "            \"함께라면 분명 좋은 방법을 찾을 수 있을 거예요.-x\""
+  },
+  {
+   "name": "null을 돌려줌 (domain/ChatMessage.java:15)",
+   "file": "domain/ChatMessage.java",
+   "line": 15,
+   "rule": "null을 돌려줌",
+   "before": "        return new ChatMessage(\"model\", content, createdAt);",
+   "after": "        return null;"
+  },
+  {
+   "name": "호출을 뺌 (kafka/CounselingKafkaConsumer.java:19)",
+   "file": "kafka/CounselingKafkaConsumer.java",
+   "line": 19,
+   "rule": "호출을 뺌",
+   "before": "        counselingService.handlePostCreated(event.getPostId(), event.getUserId());",
+   "after": "        ;"
+  },
+  {
+   "name": "호출을 뺌 (service/CounselingService.java:60)",
+   "file": "service/CounselingService.java",
+   "line": 60,
+   "rule": "호출을 뺌",
+   "before": "                    session.addMessage(ChatMessage.model(replyText, Instant.now(clock)));",
+   "after": "                    ;"
+  },
+  {
+   "name": "글자를 바꿈 (counselor/DeterministicCounselorClient.java:24)",
+   "file": "counselor/DeterministicCounselorClient.java",
+   "line": 24,
+   "rule": "글자를 바꿈",
+   "before": "            \"상황을 정리해 보면, 주된 원인은 외부 압박으로 보입니다.\",",
+   "after": "            \"상황을 정리해 보면, 주된 원인은 외부 압박으로 보입니다.-x\","
+  },
+  {
+   "name": "글자를 바꿈 (client/WebClientCommunityClient.java:18)",
+   "file": "client/WebClientCommunityClient.java",
+   "line": 18,
+   "rule": "글자를 바꿈",
+   "before": "                .bodyValue(Map.of(\"role\", role, \"content\", content))",
+   "after": "                .bodyValue(Map.of(\"role-x\", role, \"content\", content))"
+  },
+  {
+   "name": "글자를 바꿈 (domain/ChatMessage.java:11)",
+   "file": "domain/ChatMessage.java",
+   "line": 11,
+   "rule": "글자를 바꿈",
+   "before": "        return new ChatMessage(\"user\", content, createdAt);",
+   "after": "        return new ChatMessage(\"user-x\", content, createdAt);"
+  },
+  {
+   "name": "호출을 뺌 (service/CounselingService.java:59)",
+   "file": "service/CounselingService.java",
+   "line": 59,
+   "rule": "호출을 뺌",
+   "before": "                    session.addMessage(ChatMessage.user(request.message(), Instant.now(clock)));",
+   "after": "                    ;"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (kafka/CounselingKafkaConsumer.java:24)",
+   "file": "kafka/CounselingKafkaConsumer.java",
+   "line": 24,
+   "rule": "같음과 다름을 바꿈",
+   "before": "        if (event.getUserId() == null) return;",
+   "after": "        if (event.getUserId() != null) return;"
+  },
+  {
+   "name": "호출을 뺌 (kafka/CounselingKafkaConsumer.java:25)",
+   "file": "kafka/CounselingKafkaConsumer.java",
+   "line": 25,
+   "rule": "호출을 뺌",
+   "before": "        counselingService.handleGraphUpdated(event.getUserId());",
+   "after": "        ;"
+  },
+  {
+   "name": "글자를 바꿈 (counselor/DeterministicCounselorClient.java:23)",
+   "file": "counselor/DeterministicCounselorClient.java",
+   "line": 23,
+   "rule": "글자를 바꿈",
+   "before": "            \"지금 많이 힘드시겠어요. 조금 더 이야기해 주실 수 있나요?\",",
+   "after": "            \"지금 많이 힘드시겠어요. 조금 더 이야기해 주실 수 있나요?-x\","
+  },
+  {
+   "name": "글자를 바꿈 (counselor/DeterministicCounselorClient.java:19)",
+   "file": "counselor/DeterministicCounselorClient.java",
+   "line": 19,
+   "rule": "글자를 바꿈",
+   "before": "            \"hopeful\",    \"[다혜]\"",
+   "after": "            \"hopeful-x\",    \"[다혜]\""
+  },
+  {
+   "name": "글자를 바꿈 (domain/ChatRepository.java:15)",
+   "file": "domain/ChatRepository.java",
+   "line": 15,
+   "rule": "글자를 바꿈",
+   "before": "    private static final String KEY_PREFIX = \"counseling:session:\";",
+   "after": "    private static final String KEY_PREFIX = \"counseling:session:-x\";"
+  },
+  {
+   "name": "글자를 바꿈 (counselor/DeterministicCounselorClient.java:25)",
+   "file": "counselor/DeterministicCounselorClient.java",
+   "line": 25,
+   "rule": "글자를 바꿈",
+   "before": "            \"솔직히 말씀드리면, 이 감정은 충분히 자연스러운 반응입니다.\",",
+   "after": "            \"솔직히 말씀드리면, 이 감정은 충분히 자연스러운 반응입니다.-x\","
+  },
+  {
+   "name": "글자를 바꿈 (counselor/DeterministicCounselorClient.java:18)",
+   "file": "counselor/DeterministicCounselorClient.java",
+   "line": 18,
+   "rule": "글자를 바꿈",
+   "before": "            \"sincere\",    \"[진수]\",",
+   "after": "            \"sincere-x\",    \"[진수]\","
+  },
+  {
+   "name": "글자를 바꿈 (error/GlobalErrorWebExceptionHandler.java:23)",
+   "file": "error/GlobalErrorWebExceptionHandler.java",
+   "line": 23,
+   "rule": "글자를 바꿈",
+   "before": "            title = \"Session not found\";",
+   "after": "            title = \"Session not found-x\";"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (client/WebClientMindGraphClient.java:21)",
+   "file": "client/WebClientMindGraphClient.java",
+   "line": 21,
+   "rule": "같음과 다름을 바꿈",
+   "before": "            return body != null ? body : \"\";",
+   "after": "            return body == null ? body : \"\";"
+  },
+  {
+   "name": "글자를 바꿈 (counselor/DeterministicCounselorClient.java:27)",
+   "file": "counselor/DeterministicCounselorClient.java",
+   "line": 27,
+   "rule": "글자를 바꿈",
+   "before": "            \"말씀해 주셔서 고맙습니다. 당신의 감정은 소중합니다.\",",
+   "after": "            \"말씀해 주셔서 고맙습니다. 당신의 감정은 소중합니다.-x\","
+  },
+  {
+   "name": "호출을 뺌 (error/GlobalErrorWebExceptionHandler.java:31)",
+   "file": "error/GlobalErrorWebExceptionHandler.java",
+   "line": 31,
+   "rule": "호출을 뺌",
+   "before": "        pd.setDetail(ex.getMessage());",
+   "after": "        ;"
+  }
+ ]
+}

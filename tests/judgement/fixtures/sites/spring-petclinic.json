@@ -1,0 +1,249 @@
+{
+ "target": "spring-petclinic",
+ "commit": "7cf037f",
+ "seed": 20261225,
+ "candidates": 375,
+ "dropped": [],
+ "sites": [
+  {
+   "name": "같음과 다름을 바꿈 (boarding/ReservationRestController.java:87)",
+   "file": "boarding/ReservationRestController.java",
+   "line": 87,
+   "rule": "같음과 다름을 바꿈",
+   "before": "\t\tif (minNights != null && minNights < 0) {",
+   "after": "\t\tif (minNights == null && minNights < 0) {"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (boarding/ReservationService.java:138)",
+   "file": "boarding/ReservationService.java",
+   "line": 138,
+   "rule": "같음과 다름을 바꿈",
+   "before": "\t\t\tif (req.nights() != existing.getNights() && repository.countByRoomNumberAndStatus(existing.getRoomNumber(),",
+   "after": "\t\t\tif (req.nights() == existing.getNights() && repository.countByRoomNumberAndStatus(existing.getRoomNumber(),"
+  },
+  {
+   "name": "참과 거짓을 바꿈 (boarding/ReservationStatus.java:33)",
+   "file": "boarding/ReservationStatus.java",
+   "line": 33,
+   "rule": "참과 거짓을 바꿈",
+   "before": "\t\t\tcase CHECKED_IN, CANCELLED -> false;",
+   "after": "\t\t\tcase CHECKED_IN, CANCELLED -> true;"
+  },
+  {
+   "name": "글자를 바꿈 (owner/OwnerRestController.java:51)",
+   "file": "owner/OwnerRestController.java",
+   "line": 51,
+   "rule": "글자를 바꿈",
+   "before": "\tpublic ResponseEntity<Owner> getOwner(@PathVariable @Parameter(description = \"Owner ID\") Integer ownerId) {",
+   "after": "\tpublic ResponseEntity<Owner> getOwner(@PathVariable @Parameter(description = \"Owner ID-x\") Integer ownerId) {"
+  },
+  {
+   "name": "호출을 뺌 (security/AuthController.java:93)",
+   "file": "security/AuthController.java",
+   "line": 93,
+   "rule": "호출을 뺌",
+   "before": "\t\t\tresponse.put(\"error\", \"Invalid token\");",
+   "after": "\t\t\t;"
+  },
+  {
+   "name": "조건을 뒤집음 (owner/PetController.java:169)",
+   "file": "owner/PetController.java",
+   "line": 169,
+   "rule": "조건을 뒤집음",
+   "before": "\t\tif (existingPet != null) {",
+   "after": "\t\tif (!(existingPet != null)) {"
+  },
+  {
+   "name": "숫자를 바꿈 (boarding/ReservationService.java:159)",
+   "file": "boarding/ReservationService.java",
+   "line": 159,
+   "rule": "숫자를 바꿈",
+   "before": "\t\tif (checkIn.isBefore(LocalDateTime.now().plusHours(48))) {",
+   "after": "\t\tif (checkIn.isBefore(LocalDateTime.now().plusHours(49))) {"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (boarding/ReservationService.java:58)",
+   "file": "boarding/ReservationService.java",
+   "line": 58,
+   "rule": "같음과 다름을 바꿈",
+   "before": "\t\tif (req.petName() == null || req.petName().length() < 2 || req.petName().length() > 50) {",
+   "after": "\t\tif (req.petName() != null || req.petName().length() < 2 || req.petName().length() > 50) {"
+  },
+  {
+   "name": "글자를 바꿈 (owner/Owner.java:150)",
+   "file": "owner/Owner.java",
+   "line": 150,
+   "rule": "글자를 바꿈",
+   "before": "\t\t\t.append(\"new\", this.isNew())",
+   "after": "\t\t\t.append(\"new-x\", this.isNew())"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (boarding/ReservationService.java:67)",
+   "file": "boarding/ReservationService.java",
+   "line": 67,
+   "rule": "같음과 다름을 바꿈",
+   "before": "\t\tif (req.ownerEmail() == null || !EMAIL.matcher(req.ownerEmail()).matches()) {",
+   "after": "\t\tif (req.ownerEmail() != null || !EMAIL.matcher(req.ownerEmail()).matches()) {"
+  },
+  {
+   "name": "조건을 뒤집음 (security/JwtAuthenticationFilter.java:38)",
+   "file": "security/JwtAuthenticationFilter.java",
+   "line": 38,
+   "rule": "조건을 뒤집음",
+   "before": "\t\tif (authorizationHeader != null && authorizationHeader.startsWith(\"Bearer \")) {",
+   "after": "\t\tif (!(authorizationHeader != null && authorizationHeader.startsWith(\"Bearer \"))) {"
+  },
+  {
+   "name": "글자를 바꿈 (owner/OwnerController.java:114)",
+   "file": "owner/OwnerController.java",
+   "line": 114,
+   "rule": "글자를 바꿈",
+   "before": "\t\t\treturn \"redirect:/owners/\" + owner.getId();",
+   "after": "\t\t\treturn \"redirect:/owners/-x\" + owner.getId();"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (owner/OwnerController.java:99)",
+   "file": "owner/OwnerController.java",
+   "line": 99,
+   "rule": "같음과 다름을 바꿈",
+   "before": "\t\tif (lastName == null) {",
+   "after": "\t\tif (lastName != null) {"
+  },
+  {
+   "name": "조건을 뒤집음 (boarding/ReservationService.java:81)",
+   "file": "boarding/ReservationService.java",
+   "line": 81,
+   "rule": "조건을 뒤집음",
+   "before": "\t\tif (\"WELCOME10\".equals(req.promoCode())) {",
+   "after": "\t\tif (!(\"WELCOME10\".equals(req.promoCode()))) {"
+  },
+  {
+   "name": "호출을 뺌 (boarding/ReservationService.java:146)",
+   "file": "boarding/ReservationService.java",
+   "line": 146,
+   "rule": "호출을 뺌",
+   "before": "\t\t\texisting.setStatus(req.status());",
+   "after": "\t\t\t;"
+  },
+  {
+   "name": "조건을 뒤집음 (security/AuthController.java:78)",
+   "file": "security/AuthController.java",
+   "line": 78,
+   "rule": "조건을 뒤집음",
+   "before": "\t\t\t\tif (jwtUtil.validateToken(token, username)) {",
+   "after": "\t\t\t\tif (!(jwtUtil.validateToken(token, username))) {"
+  },
+  {
+   "name": "호출을 뺌 (owner/VisitController.java:75)",
+   "file": "owner/VisitController.java",
+   "line": 75,
+   "rule": "호출을 뺌",
+   "before": "\t\tmodel.put(\"owner\", owner);",
+   "after": "\t\t;"
+  },
+  {
+   "name": "글자를 바꿈 (owner/PetController.java:110)",
+   "file": "owner/PetController.java",
+   "line": 110,
+   "rule": "글자를 바꿈",
+   "before": "\t\t\tresult.rejectValue(\"name\", \"duplicate\", \"already exists\");",
+   "after": "\t\t\tresult.rejectValue(\"name-x\", \"duplicate\", \"already exists\");"
+  },
+  {
+   "name": "글자를 바꿈 (owner/PetController.java:67)",
+   "file": "owner/PetController.java",
+   "line": 67,
+   "rule": "글자를 바꿈",
+   "before": "\tpublic Owner findOwner(@PathVariable(\"ownerId\") int ownerId) {",
+   "after": "\tpublic Owner findOwner(@PathVariable(\"ownerId-x\") int ownerId) {"
+  },
+  {
+   "name": "조건을 뒤집음 (boarding/ReservationService.java:73)",
+   "file": "boarding/ReservationService.java",
+   "line": 73,
+   "rule": "조건을 뒤집음",
+   "before": "\t\tif (req.depositAmount() * 1.1 < req.nights() * req.priceTier().getNightlyRate()) {",
+   "after": "\t\tif (!(req.depositAmount() * 1.1 < req.nights() * req.priceTier().getNightlyRate())) {"
+  },
+  {
+   "name": "조건을 뒤집음 (owner/OwnerRestController.java:67)",
+   "file": "owner/OwnerRestController.java",
+   "line": 67,
+   "rule": "조건을 뒤집음",
+   "before": "\t\tif (!ownerRepository.existsById(ownerId)) {",
+   "after": "\t\tif (!(!ownerRepository.existsById(ownerId))) {"
+  },
+  {
+   "name": "글자를 바꿈 (owner/VisitController.java:63)",
+   "file": "owner/VisitController.java",
+   "line": 63,
+   "rule": "글자를 바꿈",
+   "before": "\tpublic Visit loadPetWithVisit(@PathVariable(\"ownerId\") int ownerId, @PathVariable(\"petId\") int petId,",
+   "after": "\tpublic Visit loadPetWithVisit(@PathVariable(\"ownerId-x\") int ownerId, @PathVariable(\"petId\") int petId,"
+  },
+  {
+   "name": "그리고와 또는을 바꿈 (boarding/ReservationService.java:84)",
+   "file": "boarding/ReservationService.java",
+   "line": 84,
+   "rule": "그리고와 또는을 바꿈",
+   "before": "\t\tif (req.promoCode() != null && Math.floorMod(req.promoCode().hashCode(), 7) == 3) {",
+   "after": "\t\tif (req.promoCode() != null || Math.floorMod(req.promoCode().hashCode(), 7) == 3) {"
+  },
+  {
+   "name": "글자를 바꿈 (boarding/ReservationService.java:77)",
+   "file": "boarding/ReservationService.java",
+   "line": 77,
+   "rule": "글자를 바꿈",
+   "before": "\t\t\tthrow new ReservationConflictException(\"room is at confirmed capacity\");",
+   "after": "\t\t\tthrow new ReservationConflictException(\"room is at confirmed capacity-x\");"
+  },
+  {
+   "name": "조건을 뒤집음 (boarding/ReservationService.java:67)",
+   "file": "boarding/ReservationService.java",
+   "line": 67,
+   "rule": "조건을 뒤집음",
+   "before": "\t\tif (req.ownerEmail() == null || !EMAIL.matcher(req.ownerEmail()).matches()) {",
+   "after": "\t\tif (!(req.ownerEmail() == null || !EMAIL.matcher(req.ownerEmail()).matches())) {"
+  },
+  {
+   "name": "호출을 뺌 (PetClinicRuntimeHints.java:34)",
+   "file": "PetClinicRuntimeHints.java",
+   "line": 34,
+   "rule": "호출을 뺌",
+   "before": "\t\thints.serialization().registerType(Vet.class);",
+   "after": "\t\t;"
+  },
+  {
+   "name": "글자를 바꿈 (owner/PetController.java:50)",
+   "file": "owner/PetController.java",
+   "line": 50,
+   "rule": "글자를 바꿈",
+   "before": "\tprivate static final String VIEWS_PETS_CREATE_OR_UPDATE_FORM = \"pets/createOrUpdatePetForm\";",
+   "after": "\tprivate static final String VIEWS_PETS_CREATE_OR_UPDATE_FORM = \"pets/createOrUpdatePetForm-x\";"
+  },
+  {
+   "name": "호출을 뺌 (boarding/ReservationService.java:100)",
+   "file": "boarding/ReservationService.java",
+   "line": 100,
+   "rule": "호출을 뺌",
+   "before": "\t\tr.setCreatedAt(LocalDateTime.now());",
+   "after": "\t\t;"
+  },
+  {
+   "name": "호출을 뺌 (owner/PetRestController.java:84)",
+   "file": "owner/PetRestController.java",
+   "line": 84,
+   "rule": "호출을 뺌",
+   "before": "\t\t\t\townerRepository.save(owner);",
+   "after": "\t\t\t\t;"
+  },
+  {
+   "name": "호출을 뺌 (boarding/ReservationService.java:94)",
+   "file": "boarding/ReservationService.java",
+   "line": 94,
+   "rule": "호출을 뺌",
+   "before": "\t\tr.setAnimalCount(req.animalCount());",
+   "after": "\t\t;"
+  }
+ ]
+}

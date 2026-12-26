@@ -1,0 +1,24 @@
+{
+ "name": "spring-petclinic",
+ "source": {
+  "repo": "backend-samples",
+  "commit": "7cf037f",
+  "folder": "spring-petclinic"
+ },
+ "source_root": "src/main/java/org/springframework/samples/petclinic",
+ "left_out": {},
+ "coverage_includes": "org.springframework.samples.petclinic.*",
+ "jdk": 17,
+ "build": "mvn -q -B -DskipTests package",
+ "compile": "mvn -q -B -o -DskipTests package",
+ "class_files": "target/classes",
+ "dependency_caches": [
+  "/root/.m2"
+ ],
+ "start": {
+  "prepare": "",
+  "command": "java -jar target/spring-petclinic-*.jar",
+  "port": 8080,
+  "probe": "/vets"
+ }
+}

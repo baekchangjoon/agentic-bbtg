@@ -1,0 +1,24 @@
+{
+ "name": "tainted-spring-mindgraph",
+ "source": {
+  "repo": "tainted-spring-mindgraph",
+  "commit": "3004a71",
+  "folder": null
+ },
+ "source_root": "src/main/java/com/tainted/mindgraph",
+ "left_out": {},
+ "coverage_includes": "com.tainted.mindgraph.*",
+ "jdk": 11,
+ "build": "mvn -q -B -DskipTests package",
+ "compile": "mvn -q -B -o -DskipTests package",
+ "class_files": "target/classes",
+ "dependency_caches": [
+  "/root/.m2"
+ ],
+ "start": {
+  "prepare": "service postgresql start >/dev/null 2>&1; for i in $(seq 1 60); do su postgres -c \"pg_isready -q\" && break; sleep 1; done; su postgres -c \"psql -q -c \\\"ALTER USER postgres PASSWORD 'postgrespw'\\\" -c 'CREATE DATABASE mindgraph'\"; redis-server --daemonize yes >/dev/null; kafka-server-start.sh -daemon /opt/kafka/config/kraft/server.properties; for i in $(seq 1 40); do nc -z localhost 9092 2>/dev/null && break; sleep 1; done",
+  "command": "java -jar target/mindgraph-service-0.1.0.jar",
+  "port": 8083,
+  "probe": "/actuator/health"
+ }
+}

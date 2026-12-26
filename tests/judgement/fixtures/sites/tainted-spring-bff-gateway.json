@@ -1,0 +1,249 @@
+{
+ "target": "tainted-spring-bff-gateway",
+ "commit": "c7bda93",
+ "seed": 20261225,
+ "candidates": 39,
+ "dropped": [],
+ "sites": [
+  {
+   "name": "호출을 뺌 (error/GatewayExceptionHandler.java:18)",
+   "file": "error/GatewayExceptionHandler.java",
+   "line": 18,
+   "rule": "호출을 뺌",
+   "before": "        pd.setDetail(\"downstream returned \" + ex.getStatusCode().value());",
+   "after": "        ;"
+  },
+  {
+   "name": "글자를 바꿈 (web/CompositeController.java:45)",
+   "file": "web/CompositeController.java",
+   "line": 45,
+   "rule": "글자를 바꿈",
+   "before": "    public Mono<MoodTrendsResponse> moodTrends(@RequestHeader(\"X-User-Id\") String userId) {",
+   "after": "    public Mono<MoodTrendsResponse> moodTrends(@RequestHeader(\"X-User-Id-x\") String userId) {"
+  },
+  {
+   "name": "호출을 뺌 (auth/BearerAuthSupport.java:65)",
+   "file": "auth/BearerAuthSupport.java",
+   "line": 65,
+   "rule": "호출을 뺌",
+   "before": "        pd.setTitle(\"Unauthorized\");",
+   "after": "        ;"
+  },
+  {
+   "name": "글자를 바꿈 (auth/BearerAuthSupport.java:24)",
+   "file": "auth/BearerAuthSupport.java",
+   "line": 24,
+   "rule": "글자를 바꿈",
+   "before": "    private static final String PUBLIC_PREFIX = \"/api/v1/auth/\";",
+   "after": "    private static final String PUBLIC_PREFIX = \"/api/v1/auth/-x\";"
+  },
+  {
+   "name": "글자를 바꿈 (auth/BearerAuthSupport.java:68)",
+   "file": "auth/BearerAuthSupport.java",
+   "line": 68,
+   "rule": "글자를 바꿈",
+   "before": "                + detail + \"\\\"}\";",
+   "after": "                + detail + \"\\\"}-x\";"
+  },
+  {
+   "name": "그리고와 또는을 바꿈 (auth/BearerAuthSupport.java:56)",
+   "file": "auth/BearerAuthSupport.java",
+   "line": 56,
+   "rule": "그리고와 또는을 바꿈",
+   "before": "        if (header == null || !header.startsWith(BEARER)) {",
+   "after": "        if (header == null && !header.startsWith(BEARER)) {"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (auth/WebClientTokenVerifier.java:20)",
+   "file": "auth/WebClientTokenVerifier.java",
+   "line": 20,
+   "rule": "같음과 다름을 바꿈",
+   "before": "        if (token == null || token.isBlank()) {",
+   "after": "        if (token != null || token.isBlank()) {"
+  },
+  {
+   "name": "조건을 뒤집음 (auth/AuthWebFilter.java:37)",
+   "file": "auth/AuthWebFilter.java",
+   "line": 37,
+   "rule": "조건을 뒤집음",
+   "before": "        if (!path.startsWith(API_PREFIX)) {",
+   "after": "        if (!(!path.startsWith(API_PREFIX))) {"
+  },
+  {
+   "name": "조건을 뒤집음 (auth/BearerAuthSupport.java:36)",
+   "file": "auth/BearerAuthSupport.java",
+   "line": 36,
+   "rule": "조건을 뒤집음",
+   "before": "        if (path.startsWith(PUBLIC_PREFIX)) {",
+   "after": "        if (!(path.startsWith(PUBLIC_PREFIX))) {"
+  },
+  {
+   "name": "글자를 바꿈 (auth/BearerAuthSupport.java:65)",
+   "file": "auth/BearerAuthSupport.java",
+   "line": 65,
+   "rule": "글자를 바꿈",
+   "before": "        pd.setTitle(\"Unauthorized\");",
+   "after": "        pd.setTitle(\"Unauthorized-x\");"
+  },
+  {
+   "name": "글자를 바꿈 (error/GatewayExceptionHandler.java:17)",
+   "file": "error/GatewayExceptionHandler.java",
+   "line": 17,
+   "rule": "글자를 바꿈",
+   "before": "        pd.setTitle(\"Downstream error\");",
+   "after": "        pd.setTitle(\"Downstream error-x\");"
+  },
+  {
+   "name": "호출을 뺌 (auth/BearerAuthSupport.java:70)",
+   "file": "auth/BearerAuthSupport.java",
+   "line": 70,
+   "rule": "호출을 뺌",
+   "before": "        exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);",
+   "after": "        ;"
+  },
+  {
+   "name": "호출을 뺌 (error/GatewayExceptionHandler.java:17)",
+   "file": "error/GatewayExceptionHandler.java",
+   "line": 17,
+   "rule": "호출을 뺌",
+   "before": "        pd.setTitle(\"Downstream error\");",
+   "after": "        ;"
+  },
+  {
+   "name": "글자를 바꿈 (auth/BearerAuthSupport.java:41)",
+   "file": "auth/BearerAuthSupport.java",
+   "line": 41,
+   "rule": "글자를 바꿈",
+   "before": "            return unauthorized(exchange, \"missing bearer token\");",
+   "after": "            return unauthorized(exchange, \"missing bearer token-x\");"
+  },
+  {
+   "name": "글자를 바꿈 (error/GatewayExceptionHandler.java:18)",
+   "file": "error/GatewayExceptionHandler.java",
+   "line": 18,
+   "rule": "글자를 바꿈",
+   "before": "        pd.setDetail(\"downstream returned \" + ex.getStatusCode().value());",
+   "after": "        pd.setDetail(\"downstream returned -x\" + ex.getStatusCode().value());"
+  },
+  {
+   "name": "그리고와 또는을 바꿈 (auth/WebClientTokenVerifier.java:20)",
+   "file": "auth/WebClientTokenVerifier.java",
+   "line": 20,
+   "rule": "그리고와 또는을 바꿈",
+   "before": "        if (token == null || token.isBlank()) {",
+   "after": "        if (token == null && token.isBlank()) {"
+  },
+  {
+   "name": "조건을 뒤집음 (auth/WebClientTokenVerifier.java:20)",
+   "file": "auth/WebClientTokenVerifier.java",
+   "line": 20,
+   "rule": "조건을 뒤집음",
+   "before": "        if (token == null || token.isBlank()) {",
+   "after": "        if (!(token == null || token.isBlank())) {"
+  },
+  {
+   "name": "조건을 뒤집음 (auth/BearerAuthSupport.java:56)",
+   "file": "auth/BearerAuthSupport.java",
+   "line": 56,
+   "rule": "조건을 뒤집음",
+   "before": "        if (header == null || !header.startsWith(BEARER)) {",
+   "after": "        if (!(header == null || !header.startsWith(BEARER))) {"
+  },
+  {
+   "name": "글자를 바꿈 (web/CompositeController.java:32)",
+   "file": "web/CompositeController.java",
+   "line": 32,
+   "rule": "글자를 바꿈",
+   "before": "                .uri(\"/internal/diaries/{id}\", id)",
+   "after": "                .uri(\"/internal/diaries/{id}-x\", id)"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (auth/BearerAuthSupport.java:40)",
+   "file": "auth/BearerAuthSupport.java",
+   "line": 40,
+   "rule": "같음과 다름을 바꿈",
+   "before": "        if (token == null) {",
+   "after": "        if (token != null) {"
+  },
+  {
+   "name": "호출을 뺌 (auth/BearerAuthSupport.java:66)",
+   "file": "auth/BearerAuthSupport.java",
+   "line": 66,
+   "rule": "호출을 뺌",
+   "before": "        pd.setDetail(detail);",
+   "after": "        ;"
+  },
+  {
+   "name": "글자를 바꿈 (error/GatewayExceptionHandler.java:26)",
+   "file": "error/GatewayExceptionHandler.java",
+   "line": 26,
+   "rule": "글자를 바꿈",
+   "before": "        pd.setTitle(\"Invalid request\");",
+   "after": "        pd.setTitle(\"Invalid request-x\");"
+  },
+  {
+   "name": "조건을 뒤집음 (auth/BearerAuthSupport.java:40)",
+   "file": "auth/BearerAuthSupport.java",
+   "line": 40,
+   "rule": "조건을 뒤집음",
+   "before": "        if (token == null) {",
+   "after": "        if (!(token == null)) {"
+  },
+  {
+   "name": "글자를 바꿈 (auth/WebClientTokenVerifier.java:25)",
+   "file": "auth/WebClientTokenVerifier.java",
+   "line": 25,
+   "rule": "글자를 바꿈",
+   "before": "                .bodyValue(Map.of(\"token\", token))",
+   "after": "                .bodyValue(Map.of(\"token-x\", token))"
+  },
+  {
+   "name": "글자를 바꿈 (web/CompositeController.java:36)",
+   "file": "web/CompositeController.java",
+   "line": 36,
+   "rule": "글자를 바꿈",
+   "before": "                .uri(\"/internal/graphs/diary/{id}\", id)",
+   "after": "                .uri(\"/internal/graphs/diary/{id}-x\", id)"
+  },
+  {
+   "name": "null을 돌려줌 (auth/VerificationResult.java:7)",
+   "file": "auth/VerificationResult.java",
+   "line": 7,
+   "rule": "null을 돌려줌",
+   "before": "        return new VerificationResult(false, null, null);",
+   "after": "        return null;"
+  },
+  {
+   "name": "글자를 바꿈 (web/CompositeController.java:47)",
+   "file": "web/CompositeController.java",
+   "line": 47,
+   "rule": "글자를 바꿈",
+   "before": "                .uri(\"/internal/analytics/mood/{userId}\", userId)",
+   "after": "                .uri(\"/internal/analytics/mood/{userId}-x\", userId)"
+  },
+  {
+   "name": "글자를 바꿈 (auth/WebClientTokenVerifier.java:24)",
+   "file": "auth/WebClientTokenVerifier.java",
+   "line": 24,
+   "rule": "글자를 바꿈",
+   "before": "                .uri(\"/internal/auth/verify\")",
+   "after": "                .uri(\"/internal/auth/verify-x\")"
+  },
+  {
+   "name": "호출을 뺌 (error/GatewayExceptionHandler.java:27)",
+   "file": "error/GatewayExceptionHandler.java",
+   "line": 27,
+   "rule": "호출을 뺌",
+   "before": "        pd.setDetail(ex.getReason());",
+   "after": "        ;"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (auth/BearerAuthSupport.java:56)",
+   "file": "auth/BearerAuthSupport.java",
+   "line": 56,
+   "rule": "같음과 다름을 바꿈",
+   "before": "        if (header == null || !header.startsWith(BEARER)) {",
+   "after": "        if (header != null || !header.startsWith(BEARER)) {"
+  }
+ ]
+}

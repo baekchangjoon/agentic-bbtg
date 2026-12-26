@@ -676,7 +676,8 @@ def test_req108_skills_ask_for_the_basis_of_an_expectation():
     report = get_skill(REPO_ROOT, "report").body
     assert "근거가 어디서 왔는지" in report and "결함 의심" in report and "표시한 테스트" in report
     assert "따로 둔 테스트" not in report and "따로 돌리는 방법" not in report
-    assert "계약 문서, 서비스 코드, 일반적인 관례" in get_skill(REPO_ROOT, "diagnose-failure").body
+    # since REQ-113 a fourth basis: what the code did before the change, which makes it a regression
+    assert "계약 문서, 서비스 코드, 변경 전의 코드가 정한 동작, 일반적인 관례" in get_skill(REPO_ROOT, "diagnose-failure").body
 
 
 @pytest.mark.parametrize("path", ["agent/main.md", "agent/context/main-judge-and-work.md"])

@@ -1,0 +1,11 @@
+[
+ {
+  "name": "legacy-tram",
+  "source": {
+   "repo": "backend-samples",
+   "commit": "7cf037f",
+   "folder": "legacy-tram"
+  },
+  "reason": "서비스 셋(order-web, reservation, ledger)과 따로 받아야 하는 CDC 서비스의 이미지, ZooKeeper가 함께 떠야 한다. Java 8이 필요하고 Gradle 본체가 저장소에도 실행 환경에도 없다. 컨테이너 하나에서 확인용 명령이 띄울 수 있는 구성이 아니다."
+ }
+]

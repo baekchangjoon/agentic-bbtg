@@ -1,0 +1,254 @@
+{
+ "target": "tainted-spring-notification",
+ "commit": "7f1b011",
+ "seed": 20261225,
+ "candidates": 37,
+ "dropped": [
+  {
+   "name": "호출을 뺌 (service/NotificationService.java:95)",
+   "reason": "the build does not pass with it"
+  }
+ ],
+ "sites": [
+  {
+   "name": "글자를 바꿈 (kafka/NotificationKafkaConsumer.java:49)",
+   "file": "kafka/NotificationKafkaConsumer.java",
+   "line": 49,
+   "rule": "글자를 바꿈",
+   "before": "            System.err.println(\"[NotificationKafkaConsumer] comment.created parse error: \" + e.getMessage());",
+   "after": "            System.err.println(\"[NotificationKafkaConsumer] comment.created parse error: -x\" + e.getMessage());"
+  },
+  {
+   "name": "그리고와 또는을 바꿈 (service/NotificationService.java:57)",
+   "file": "service/NotificationService.java",
+   "line": 57,
+   "rule": "그리고와 또는을 바꿈",
+   "before": "        if (added == null || added == 0L) {",
+   "after": "        if (added == null && added == 0L) {"
+  },
+  {
+   "name": "조건을 뒤집음 (kafka/NotificationKafkaConsumer.java:44)",
+   "file": "kafka/NotificationKafkaConsumer.java",
+   "line": 44,
+   "rule": "조건을 뒤집음",
+   "before": "            if (event.eventId() == null || event.postAuthorUserId() == null) {",
+   "after": "            if (!(event.eventId() == null || event.postAuthorUserId() == null)) {"
+  },
+  {
+   "name": "호출을 뺌 (kafka/NotificationKafkaConsumer.java:47)",
+   "file": "kafka/NotificationKafkaConsumer.java",
+   "line": 47,
+   "rule": "호출을 뺌",
+   "before": "            notificationService.save(event.postAuthorUserId(), \"NEW_COMMENT\", message, event.eventId());",
+   "after": "            ;"
+  },
+  {
+   "name": "호출을 뺌 (error/GlobalExceptionHandler.java:25)",
+   "file": "error/GlobalExceptionHandler.java",
+   "line": 25,
+   "rule": "호출을 뺌",
+   "before": "        pd.setTitle(\"Internal server error\");",
+   "after": "        ;"
+  },
+  {
+   "name": "글자를 바꿈 (service/NotificationService.java:27)",
+   "file": "service/NotificationService.java",
+   "line": 27,
+   "rule": "글자를 바꿈",
+   "before": "    static final String DEDUP_KEY   = \"notif:dedup\";",
+   "after": "    static final String DEDUP_KEY   = \"notif:dedup-x\";"
+  },
+  {
+   "name": "글자를 바꿈 (error/GlobalExceptionHandler.java:17)",
+   "file": "error/GlobalExceptionHandler.java",
+   "line": 17,
+   "rule": "글자를 바꿈",
+   "before": "                ? \"invalid request\"",
+   "after": "                ? \"invalid request-x\""
+  },
+  {
+   "name": "호출을 뺌 (error/GlobalExceptionHandler.java:15)",
+   "file": "error/GlobalExceptionHandler.java",
+   "line": 15,
+   "rule": "호출을 뺌",
+   "before": "        pd.setTitle(\"Validation failed\");",
+   "after": "        ;"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (kafka/NotificationKafkaConsumer.java:30)",
+   "file": "kafka/NotificationKafkaConsumer.java",
+   "line": 30,
+   "rule": "같음과 다름을 바꿈",
+   "before": "            if (event.eventId() == null || event.userId() == null) {",
+   "after": "            if (event.eventId() != null || event.userId() == null) {"
+  },
+  {
+   "name": "호출을 뺌 (kafka/NotificationKafkaConsumer.java:33)",
+   "file": "kafka/NotificationKafkaConsumer.java",
+   "line": 33,
+   "rule": "호출을 뺌",
+   "before": "            notificationService.save(event.userId(), \"GRAPH_UPDATED\", message, event.eventId());",
+   "after": "            ;"
+  },
+  {
+   "name": "글자를 바꿈 (kafka/NotificationKafkaConsumer.java:47)",
+   "file": "kafka/NotificationKafkaConsumer.java",
+   "line": 47,
+   "rule": "글자를 바꿈",
+   "before": "            notificationService.save(event.postAuthorUserId(), \"NEW_COMMENT\", message, event.eventId());",
+   "after": "            notificationService.save(event.postAuthorUserId(), \"NEW_COMMENT-x\", message, event.eventId());"
+  },
+  {
+   "name": "조건을 뒤집음 (kafka/NotificationKafkaConsumer.java:30)",
+   "file": "kafka/NotificationKafkaConsumer.java",
+   "line": 30,
+   "rule": "조건을 뒤집음",
+   "before": "            if (event.eventId() == null || event.userId() == null) {",
+   "after": "            if (!(event.eventId() == null || event.userId() == null)) {"
+  },
+  {
+   "name": "그리고와 또는을 바꿈 (service/NotificationService.java:89)",
+   "file": "service/NotificationService.java",
+   "line": 89,
+   "rule": "그리고와 또는을 바꿈",
+   "before": "        if (jsonList == null || jsonList.isEmpty()) {",
+   "after": "        if (jsonList == null && jsonList.isEmpty()) {"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (service/NotificationService.java:89)",
+   "file": "service/NotificationService.java",
+   "line": 89,
+   "rule": "같음과 다름을 바꿈",
+   "before": "        if (jsonList == null || jsonList.isEmpty()) {",
+   "after": "        if (jsonList != null || jsonList.isEmpty()) {"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (service/NotificationService.java:57)",
+   "file": "service/NotificationService.java",
+   "line": 57,
+   "rule": "같음과 다름을 바꿈",
+   "before": "        if (added == null || added == 0L) {",
+   "after": "        if (added != null || added == 0L) {"
+  },
+  {
+   "name": "숫자를 바꿈 (service/NotificationService.java:88)",
+   "file": "service/NotificationService.java",
+   "line": 88,
+   "rule": "숫자를 바꿈",
+   "before": "        List<String> jsonList = redis.opsForList().range(LIST_PREFIX + userId, 0, -1);",
+   "after": "        List<String> jsonList = redis.opsForList().range(LIST_PREFIX + userId, 1, -1);"
+  },
+  {
+   "name": "글자를 바꿈 (error/GlobalExceptionHandler.java:15)",
+   "file": "error/GlobalExceptionHandler.java",
+   "line": 15,
+   "rule": "글자를 바꿈",
+   "before": "        pd.setTitle(\"Validation failed\");",
+   "after": "        pd.setTitle(\"Validation failed-x\");"
+  },
+  {
+   "name": "호출을 뺌 (service/NotificationService.java:76)",
+   "file": "service/NotificationService.java",
+   "line": 76,
+   "rule": "호출을 뺌",
+   "before": "            redis.opsForSet().remove(DEDUP_KEY, dedupKey);",
+   "after": "            ;"
+  },
+  {
+   "name": "글자를 바꿈 (service/NotificationService.java:26)",
+   "file": "service/NotificationService.java",
+   "line": 26,
+   "rule": "글자를 바꿈",
+   "before": "    static final String LIST_PREFIX = \"notif:\";",
+   "after": "    static final String LIST_PREFIX = \"notif:-x\";"
+  },
+  {
+   "name": "글자를 바꿈 (service/NotificationService.java:99)",
+   "file": "service/NotificationService.java",
+   "line": 99,
+   "rule": "글자를 바꿈",
+   "before": "                System.err.println(\"[NotificationService] skip malformed json: \" + e.getMessage());",
+   "after": "                System.err.println(\"[NotificationService] skip malformed json: -x\" + e.getMessage());"
+  },
+  {
+   "name": "호출을 뺌 (error/GlobalExceptionHandler.java:26)",
+   "file": "error/GlobalExceptionHandler.java",
+   "line": 26,
+   "rule": "호출을 뺌",
+   "before": "        pd.setDetail(ex.getMessage());",
+   "after": "        ;"
+  },
+  {
+   "name": "조건을 뒤집음 (service/NotificationService.java:89)",
+   "file": "service/NotificationService.java",
+   "line": 89,
+   "rule": "조건을 뒤집음",
+   "before": "        if (jsonList == null || jsonList.isEmpty()) {",
+   "after": "        if (!(jsonList == null || jsonList.isEmpty())) {"
+  },
+  {
+   "name": "호출을 뺌 (service/NotificationService.java:99)",
+   "file": "service/NotificationService.java",
+   "line": 99,
+   "rule": "호출을 뺌",
+   "before": "                System.err.println(\"[NotificationService] skip malformed json: \" + e.getMessage());",
+   "after": "                ;"
+  },
+  {
+   "name": "조건을 뒤집음 (service/NotificationService.java:57)",
+   "file": "service/NotificationService.java",
+   "line": 57,
+   "rule": "조건을 뒤집음",
+   "before": "        if (added == null || added == 0L) {",
+   "after": "        if (!(added == null || added == 0L)) {"
+  },
+  {
+   "name": "글자를 바꿈 (error/GlobalExceptionHandler.java:25)",
+   "file": "error/GlobalExceptionHandler.java",
+   "line": 25,
+   "rule": "글자를 바꿈",
+   "before": "        pd.setTitle(\"Internal server error\");",
+   "after": "        pd.setTitle(\"Internal server error-x\");"
+  },
+  {
+   "name": "그리고와 또는을 바꿈 (kafka/NotificationKafkaConsumer.java:44)",
+   "file": "kafka/NotificationKafkaConsumer.java",
+   "line": 44,
+   "rule": "그리고와 또는을 바꿈",
+   "before": "            if (event.eventId() == null || event.postAuthorUserId() == null) {",
+   "after": "            if (event.eventId() == null && event.postAuthorUserId() == null) {"
+  },
+  {
+   "name": "글자를 바꿈 (kafka/NotificationKafkaConsumer.java:33)",
+   "file": "kafka/NotificationKafkaConsumer.java",
+   "line": 33,
+   "rule": "글자를 바꿈",
+   "before": "            notificationService.save(event.userId(), \"GRAPH_UPDATED\", message, event.eventId());",
+   "after": "            notificationService.save(event.userId(), \"GRAPH_UPDATED-x\", message, event.eventId());"
+  },
+  {
+   "name": "글자를 바꿈 (kafka/NotificationKafkaConsumer.java:36)",
+   "file": "kafka/NotificationKafkaConsumer.java",
+   "line": 36,
+   "rule": "글자를 바꿈",
+   "before": "            System.err.println(\"[NotificationKafkaConsumer] graph.updated parse error: \" + e.getMessage());",
+   "after": "            System.err.println(\"[NotificationKafkaConsumer] graph.updated parse error: -x\" + e.getMessage());"
+  },
+  {
+   "name": "같음과 다름을 바꿈 (kafka/NotificationKafkaConsumer.java:44)",
+   "file": "kafka/NotificationKafkaConsumer.java",
+   "line": 44,
+   "rule": "같음과 다름을 바꿈",
+   "before": "            if (event.eventId() == null || event.postAuthorUserId() == null) {",
+   "after": "            if (event.eventId() != null || event.postAuthorUserId() == null) {"
+  },
+  {
+   "name": "호출을 뺌 (service/NotificationService.java:73)",
+   "file": "service/NotificationService.java",
+   "line": 73,
+   "rule": "호출을 뺌",
+   "before": "            redis.opsForList().leftPush(LIST_PREFIX + userId, json);",
+   "after": "            ;"
+  }
+ ]
+}

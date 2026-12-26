@@ -1,7 +1,9 @@
 """Prepares a working folder for a context, runs the tool on it once with a real runtime,
 and records what was observed.
 
-Runs are sequential and each costs money. Nothing here is started unless BBTG_JUDGEMENT=1.
+Runs are sequential and each costs money. Nothing here is started unless BBTG_JUDGEMENT=1, and no run
+starts without BBTG_BUDGET: every run is entered in one ledger (budget.py) and refused when the
+sum could pass that amount.
 """
 from __future__ import annotations
 
@@ -25,6 +27,7 @@ from harness.entry import run
 from harness.records import RecordStore
 from harness.runtime.claude_cli import ClaudeCliRuntime
 from tests.judgement import observe as observe_module
+from tests.judgement import budget
 from tests.judgement.observe import SAFE_GIT, Observation, observe
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -195,6 +198,16 @@ def _policy_file(folder: Path, overrides: dict | None) -> Path:
 def run_once(name: str, iteration: int, base: str, request: str, patch: str | None = None,
              policy_overrides: dict | None = None, **prepare_args) -> tuple[Observation, Path]:
     folder = WORK / name / f"{iteration:02d}"
+    entry = budget.start(WORK, f"{name}/{iteration:02d}", budget.from_env(),   # refused: nothing is touched
+                         per_run_cap=float(os.environ.get("BBTG_MAX_COST", "5")))
+    try:
+        return _run_once(folder, name, iteration, base, request, patch, policy_overrides, entry, **prepare_args)
+    finally:
+        budget.release(WORK)   # a run that did not reach its end keeps its reserve in the ledger
+
+
+def _run_once(folder: Path, name: str, iteration: int, base: str, request: str, patch: str | None,
+              policy_overrides: dict | None, entry: str, **prepare_args) -> tuple[Observation, Path]:
     if folder.exists():
         shutil.rmtree(folder)
     workdir = folder / "repo"
@@ -214,6 +227,7 @@ def run_once(name: str, iteration: int, base: str, request: str, patch: str | No
         trigger={"kind": "manual", "base": before, "head": head, "pr": None, "repo": None},
     )
     record = run_or_stop(ctx, ClaudeCliRuntime(model=model(), outermost=True))
+    budget.finish(WORK, entry, (record.get("usage") or {}).get("cost_usd"), record.get("stop_reason"))
     rows = RecordStore(ctx.state_dir, run_id, []).read_all()
     obs = observe(workdir, head, record, folder / "notifications.jsonl", rows)
     (folder / "observation.json").write_text(json.dumps(obs.to_dict(), ensure_ascii=False, indent=2))

@@ -3639,6 +3639,7 @@ def test_the_older_judgement_runner_checks_the_view_before_the_agent_starts(tmp_
     monkeypatch.setattr(runner.observe_module, "git", lambda workdir, *args, image, timeout: seen_images.append(image)
                         or real_look(workdir, *args, timeout=timeout))
     monkeypatch.setenv("BBTG_SANDBOX_IMAGE", "image-of-the-runs:1")
+    monkeypatch.setenv("BBTG_BUDGET", "100")   # every run is entered in the ledger first; this one's lies under tmp_path
     started = []
 
     class Started(Exception):
