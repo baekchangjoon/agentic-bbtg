@@ -293,11 +293,16 @@ def _remapped_docker() -> bool:
 _remapped_docker.cache_clear = _remapped_answer.clear
 
 
+# The owner is the script's positional parameter, never part of it. The modes too: a folder left 0555 or 000 cannot
+# be emptied. The chmod runs whatever the chown did, and the step fails when either failed.
+GIVE_BACK_SCRIPT = 'chown -R -h "$1" /c; owned=$?; chmod -R u+rwX /c; opened=$?; [ "$owned" -eq 0 ] && [ "$opened" -eq 0 ]'
+
+
 def _give_back(folder: Path, image: str) -> str | None:
     """A container that ran as root left root-owned files in `folder` (on Linux the host user cannot remove them):
     a throwaway container with no network gives them back to the host user. Returns a warning on failure; a folder
-    that does not exist has nothing to give back. A chown that fails is a failure only when something in the folder
-    still belongs to another user, or cannot be read."""
+    that does not exist has nothing to give back. A container that fails (the chown, the chmod, or the container
+    itself) is a failure only when the folder or something in it still belongs to another user, or cannot be read."""
     folder = Path(folder)
     if folder.is_symlink():
         return f"{folder} is a link: not given back"
@@ -312,12 +317,12 @@ def _give_back(folder: Path, image: str) -> str | None:
         done = subprocess.run(
             ["docker", "run", "--rm", "--name", name, "--network", "none", "--label", "bbtg-observe=1",
              "--user", "0", "-v", f"{folder.resolve()}:/c", image,
-             # modes too: a folder left 0555 or 000 cannot be emptied. The owner is a positional parameter, never
-             # part of the script.
-             "sh", "-c", 'chown -R -h "$1" /c && chmod -R u+rwX /c', "sh", f"{os.getuid()}:{os.getgid()}"],
+             "sh", "-c", GIVE_BACK_SCRIPT, "sh", f"{os.getuid()}:{os.getgid()}"],
             capture_output=True, text=True, errors="replace", timeout=300)
-        # Docker Desktop keeps a file's owner in an attribute on the host's file and refuses the chown of a
-        # read-only file of the host user's own (a git object): nothing is left to give back then.
+        # Seen on Docker Desktop (2026-12-26): the chown and the chmod of a read-only file of the host user's own
+        # (a git object) are refused in a container. Why is a guess: the owner a container sets is kept in an
+        # attribute of the host's file, which cannot be written there. So the container's exit code alone does not
+        # say that something is left to give back; the host's look at the folder does.
         if done.returncode != 0 and _foreign_files_in(folder):
             warnings.append(f"the owner of {folder} could not be given back (chown): {done.stderr.strip()[-200:]}")
     except (OSError, subprocess.SubprocessError) as failure:
@@ -365,9 +370,14 @@ def _open_own_folders(folder: Path) -> None:
 
 
 def _foreign_files_in(folder: Path) -> bool:
-    """True when something under `folder` (links not followed) belongs to another user than the host user, or
-    cannot be read."""
+    """True when `folder` or something under it (links not followed) belongs to another user than the host user,
+    or cannot be read."""
     uid = os.getuid()
+    try:
+        if os.lstat(folder).st_uid != uid:
+            return True
+    except OSError:
+        return True
     unreadable: list[OSError] = []
     for root, folders, files in os.walk(folder, onerror=unreadable.append):
         for name in (*folders, *files):
@@ -1159,7 +1169,8 @@ def _run_in_container(checkout: Path, cache: Path | None, argv: list[str],
     finally:
         try:   # nested: an interrupt during the chown still removes the container
             if started:
-                warnings.extend(_chown_in_container(name, ["/work", *([CONTAINER_M2] if cache is not None else [])]))
+                warnings.extend(_chown_in_container(
+                    name, {"/work": Path(checkout), **({CONTAINER_M2: Path(cache)} if cache is not None else {})}))
         finally:
             warnings.extend(_remove_grading_container(name, label))
             if sys.exc_info()[0] is not None:   # an exception ends the call: nobody can read a result's warnings
@@ -1168,8 +1179,10 @@ def _run_in_container(checkout: Path, cache: Path | None, argv: list[str],
     return result._replace(warnings=tuple(warnings))
 
 
-def _chown_in_container(name: str, folders: list[str]) -> list[str]:
-    """Gives the folders of a running container back to the host user; returns warnings."""
+def _chown_in_container(name: str, folders: dict[str, Path]) -> list[str]:
+    """Gives the folders of a running container (its path there: the host's folder mounted at it) back to the host
+    user; returns warnings. As in `_give_back`, a chown that fails is a warning only when one of the host's folders
+    still holds something of another user, or something that cannot be read."""
     if _remapped_docker():
         return [REMAPPED_WARNING]
     try:
@@ -1178,7 +1191,7 @@ def _chown_in_container(name: str, folders: list[str]) -> list[str]:
             capture_output=True, text=True, errors="replace", timeout=300)
     except (OSError, subprocess.SubprocessError) as failure:
         return [f"chown of the grading container's files failed: {failure}"]
-    if chowned.returncode != 0:
+    if chowned.returncode != 0 and any(_foreign_files_in(host) for host in folders.values()):
         return [f"chown of the grading container's files failed: {chowned.stderr.strip()[-200:]}"]
     return []
 

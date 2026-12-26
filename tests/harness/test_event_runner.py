@@ -1778,7 +1778,7 @@ def test_the_agent_runs_cache_copy_is_given_back_before_it_is_removed_and_a_fail
     copy.mkdir(parents=True)
     assert event_runner.remove_cache_copy(copy) is None and not copy.parent.exists()
     [(argv, kwargs)] = [item for item in recorded if item[0][:2] == ["docker", "run"]]
-    assert 'chown -R -h "$1" /c && chmod -R u+rwX /c' in argv and argv[-1] == f"{os.getuid()}:{os.getgid()}"
+    assert event_runner.GIVE_BACK_SCRIPT in argv and argv[-1] == f"{os.getuid()}:{os.getgid()}"
     assert argv[:3] == ["docker", "run", "--rm"] and "--network" in argv and argv[argv.index("--user") + 1] == "0"
     assert f"{copy.parent.resolve()}:/c" in argv and "--name" in argv and kwargs.get("timeout")
     assert any(item[0][:3] == ["docker", "rm", "-f"] for item in recorded)   # named container removed in a finally
@@ -3699,3 +3699,61 @@ def test_the_real_give_back_of_a_folder_with_the_users_own_read_only_files_warns
     assert event_runner._give_back(folder, IMAGE) is None
     shutil.rmtree(folder)
     assert not folder.exists()
+
+
+def test_the_chmod_of_the_give_back_runs_even_when_the_chown_failed_and_the_step_still_fails(tmp_path):
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    marker = tmp_path / "chmod-ran"
+    (stubs / "chown").write_text("#!/bin/sh\nexit 1\n")
+    (stubs / "chmod").write_text(f'#!/bin/sh\necho ran > "{marker}"\n')
+    for stub in stubs.iterdir():
+        stub.chmod(0o755)
+    environment = {**os.environ, "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}"}
+    done = subprocess.run(["sh", "-c", event_runner.GIVE_BACK_SCRIPT, "sh", "1:1"], env=environment)
+    assert marker.exists() and done.returncode != 0
+    (stubs / "chown").write_text("#!/bin/sh\nexit 0\n")
+    assert subprocess.run(["sh", "-c", event_runner.GIVE_BACK_SCRIPT, "sh", "1:1"], env=environment).returncode == 0
+    (stubs / "chmod").write_text("#!/bin/sh\nexit 1\n")
+    assert subprocess.run(["sh", "-c", event_runner.GIVE_BACK_SCRIPT, "sh", "1:1"], env=environment).returncode != 0
+
+
+def test_a_folder_that_itself_belongs_to_another_user_is_foreign(tmp_path, monkeypatch):
+    assert event_runner._foreign_files_in(tmp_path) is False   # empty, the user's own
+    real_uid = os.getuid()
+    monkeypatch.setattr(os, "getuid", lambda: real_uid + 1)
+    assert event_runner._foreign_files_in(tmp_path) is True
+
+
+def _exec_chown_refused(argv, **kwargs):
+    if "chown" in argv:
+        return SimpleNamespace(returncode=1, stdout="",
+                               stderr="chown: changing ownership of '/work/.git/objects/4a/f8': Permission denied")
+    return SimpleNamespace(returncode=0, stdout="id1\n", stderr="")
+
+
+def test_a_refused_chown_in_the_grading_container_is_no_warning_when_its_folders_are_the_users_own(tmp_path,
+                                                                                                    monkeypatch):
+    monkeypatch.setattr(subprocess, "run", _exec_chown_refused)
+    monkeypatch.setattr(event_runner, "_run_capped", lambda argv, cwd, timeout: event_runner.Captured(0, b"{}"))
+    cache = tmp_path / "m2"
+    cache.mkdir()
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "object").write_text("x")
+    result = event_runner._run_in_container(checkout, cache, ["true"])
+    assert result.code == 0 and result.warnings == ()
+
+
+def test_a_refused_chown_in_the_grading_container_is_a_warning_when_a_folder_holds_something_foreign(tmp_path,
+                                                                                                      monkeypatch):
+    monkeypatch.setattr(subprocess, "run", _exec_chown_refused)
+    monkeypatch.setattr(event_runner, "_run_capped", lambda argv, cwd, timeout: event_runner.Captured(0, b"{}"))
+    cache = tmp_path / "m2"
+    cache.mkdir()
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    monkeypatch.setattr(event_runner, "_foreign_files_in", lambda folder: Path(folder) == cache)   # only the cache
+    result = event_runner._run_in_container(checkout, cache, ["true"])
+    assert any("chown of the grading container's files failed" in warning and "Permission denied" in warning
+               for warning in result.warnings)
