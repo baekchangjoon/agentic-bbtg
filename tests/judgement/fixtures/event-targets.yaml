@@ -5,7 +5,7 @@
 # subdir: 출발점 사본의 뿌리가 되는 저장소 안의 폴더. classes와 patches는 그 폴더를 뿌리로 본 경로다.
 # patches: 출발점 사본에 더하는 패치(fixtures/patches/ 아래 파일 이름). 없으면 빈 목록과 같다.
 # fault: 결함. 정답지 저장소(answers)의 패치 경로이고, 채점하는 쪽만 적용한다. 에이전트에게 주지 않는다.
-# known_defects: 대상에 원래 있는 결함이 알려져 있는지. none(기본값)이면 평가 결과에 표시한 테스트가 있을 때 불합격이고,
+# marked_tests: 결함 의심으로 표시한 테스트가 나와도 되는지(대상에 원래 결함이 있는지). none(기본값)이면 평가 결과에 표시한 테스트가 있을 때 불합격이고,
 #   allowed면 표시한 테스트의 수와 이름을 결과 줄에 남긴다(REQ-134).
 answers:
   repo: baekchangjoon/batch-samples-answers
@@ -35,7 +35,7 @@ contexts:
     classes: ["batch-settlement/target/classes"]
     confirmed_by_user: true
     # 대상(batch-settlement)에 원래 있는 결함이 있다. 2026-12-25의 실행 둘이 찾아 표시했다(docs/checks/event-contexts.md).
-    known_defects: allowed
+    marked_tests: allowed
 
   b2:
     req: REQ-080
@@ -76,7 +76,7 @@ contexts:
     classes: ["batch-settlement/target/classes"]
     confirmed_by_user: true
     # B1과 같은 모듈이다. 그 결함 가운데 이 맥락에서도 드러날 수 있는 것이 있다(docs/checks/event-contexts.md).
-    known_defects: allowed
+    marked_tests: allowed
 
   b4:
     # batch-samples에 스케줄러가 없어 출발점 사본에 이 저장소의 패치를 더한다(만든 대상).
@@ -99,7 +99,7 @@ contexts:
     classes: ["batch-settlement/target/classes"]
     confirmed_by_user: true
     # B1과 같은 모듈이다. 그 결함 가운데 이 맥락에서도 드러날 수 있는 것이 있다(docs/checks/event-contexts.md).
-    known_defects: allowed
+    marked_tests: allowed
 
   b5:
     req: REQ-083
@@ -126,4 +126,4 @@ contexts:
     classes: ["target/classes"]
     confirmed_by_user: true
     # 대상에 원래 있는 결함이 하나 있다(설계 4.6).
-    known_defects: allowed
+    marked_tests: allowed

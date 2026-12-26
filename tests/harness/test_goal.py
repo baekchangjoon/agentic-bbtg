@@ -114,12 +114,60 @@ def test_req139_a_suspected_defect_is_told_and_written_in_one_place():
     main = (REPO_ROOT / "agent/main.md").read_text(encoding="utf-8")
     constraints = section(main, "## 제약")
     for part in ("`suspected_defects`", "`report_defect`", "기대로 굳히는 테스트", "실패하는 채로 둔다", "관례뿐이어도",
-                 "테스트로 쓸 수 없는", "대신하지 않는다", "두 곳에 적지 않", "다른 이름으로 더 만들지 않는다", "답과 상관없다"):
+                 "테스트로 쓸 수 없는", "대신하지 않는다", "한 곳에 적는다", "다른 이름으로 더 만들지 않는다", "답과 상관없다"):
         assert part in constraints, part
     for part in ("통과하더라도", "근거가 얼마나 분명한지"):   # both left the choice to fix the suspected behaviour
         assert part not in constraints, part
     assert '"suspected_defects"' in section(main, "## 흔적 남기기")
     assert "suspected_defects" not in section(main, SKILLS_HEADING)   # the rule stays whichever way skills are given
+
+
+def test_req141_one_mark_and_one_place_for_what_is_suspected():
+    """The agent cannot confirm a defect: what it finds is suspected, the mark and the list say so, and there is no
+    mark or list for a confirmed defect."""
+    texts = {path: (REPO_ROOT / path).read_text(encoding="utf-8")
+             for path in ("agent/main.md", "agent/context/main-judge-and-work.md", "agent/context/goal.md",
+                          "agent/context/test-definition.md", "skills/write-tests/SKILL.md",
+                          "skills/write-event-tests/SKILL.md", "skills/evaluate-tests/SKILL.md",
+                          "skills/report/SKILL.md", "skills/repair-tests/SKILL.md", "skills/diagnose-failure/SKILL.md",
+                          "skills/retire-or-quarantine/SKILL.md", "README.md")}
+    for path, text in texts.items():
+        for gone in ("known-defect", "known_defects", "알려진 결함"):
+            assert gone not in text, (path, gone)
+    main = texts["agent/main.md"]
+    assert main.count('"suspected_defects": [') == 1   # one list in the trace's shape
+    constraints = section(main, "## 제약")
+    for part in ('`@Tag("suspected-defect")`', "`// bbtg-eval:suspected-defect <이유>`", "`suspected_defects` 한 곳에 적는다",
+                 "결함인지는 개발팀이 정한다", "결함이라고 단정해 쓰지 않는다"):
+        assert part in constraints, part
+
+
+def test_req142_a_marked_test_is_settled_by_what_the_developers_answer():
+    """Fixed: the mark goes and the test stays. Said to be right as it is: the expectation becomes the present
+    behaviour and the mark goes. No answer: nothing changes. The test is never removed."""
+    goal = (REPO_ROOT / "agent/context/goal.md").read_text(encoding="utf-8")
+    for part in ("개발팀이 고쳐서 통과하면 표시만 지운다", "기대를 지금의 동작으로 바꾸고 표시를 지운다",
+                 "어느 쪽이든 테스트는 남고 통과한다", "답이 없으면 그대로 둔다"):
+        assert part in goal, part
+    for path in ("agent/main.md", "agent/context/main-judge-and-work.md"):
+        constraints = section((REPO_ROOT / path).read_text(encoding="utf-8"), "## 제약")
+        for part in ("개발팀의 답에 따라 정리", "어느 쪽이든 테스트는 지우지 않고",
+                     "대상이 고쳐져 표시한 테스트가 통과하면 표시(태그와 이유 주석)와 `suspected_defects`의 항목을 지운다. "
+                     "기대는 그대로 둔다",
+                     "개발팀이 지금의 동작이 맞다고 답했으면 기대를 지금의 동작으로 바꾸고 표시와 항목을 지운다",
+                     "답으로 치는 것은 표시한 뒤에 사람이 적은 것이다", "표시하기 전부터 있던 것은 답이 아니다", "`expectation_changes`에 근거와 함께 적는다",
+                     "둘 다 아니면 그대로 둔다"):
+            assert part in constraints, (path, part)
+    repair = (REPO_ROOT / "skills/repair-tests/SKILL.md").read_text(encoding="utf-8")
+    assert "개발팀이 지금의 동작이 맞다고 답한 근거가 있을 때만 지금의 동작으로 고친다" in repair
+    assert "기대는 두고 표시만 지운다" in repair
+    diagnose = (REPO_ROOT / "skills/diagnose-failure/SKILL.md").read_text(encoding="utf-8")
+    assert "결함 의심으로 표시한 테스트가 통과하면 대상이 고쳐진 것이다" in diagnose
+    for path in ("skills/write-tests/SKILL.md", "skills/write-event-tests/SKILL.md"):
+        assert "통과하는 테스트에 표시를 남기지 않는다" in (REPO_ROOT / path).read_text(encoding="utf-8"), path
+    report = (REPO_ROOT / "skills/report/SKILL.md").read_text(encoding="utf-8")
+    assert "표시를 지운 테스트가 있으면 그 테스트와 이유를 적는다" in report
+    assert "표시를 지운 테스트와 그 이유" in section((REPO_ROOT / "agent/main.md").read_text(encoding="utf-8"), "## 끝맺음")
 
 
 # --- REQ-113: the rules for a test broken by a change, the scope, and what is reported --------

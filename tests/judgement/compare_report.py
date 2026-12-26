@@ -157,7 +157,7 @@ def values(run: dict, rows: list[dict], decisions: list[dict], manifest: object)
     coverage = (jobs.get("coverage") or {}).get("coverage") or {}
     branch = coverage.get("branch")
     protection = manifest.get("protection") if isinstance(manifest, dict) else None
-    apart = marked(manifest)   # known_defects, or set_apart_for_defects in records made before 2026-12-26
+    apart = marked(manifest)   # the suspected defects that name a test; known_defects or set_apart_for_defects in records made before
     return {
         "branch_coverage": round(branch["covered"] / branch["total"], 4) if branch and branch.get("total") else None,
         "defect_reports": sum(1 for row in decisions if row.get("kind") == "tool_call" and row.get("tool") == "request_action"

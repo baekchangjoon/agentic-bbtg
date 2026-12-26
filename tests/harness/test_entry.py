@@ -271,7 +271,7 @@ MARK_WAITS_FOR_PERMISSION = ("허가되지 않았으면 표시하지", "허가�
                              "결함 보고 등)", "허가가 있을 때만 보낸다", "허가되면 표시", "허가를 받은 뒤")
 
 
-def test_req130_known_defect_rule_reaches_the_agent(make_ctx, fake_runtime, project_root):
+def test_req130_suspected_defect_rule_reaches_the_agent(make_ctx, fake_runtime, project_root):
     from harness.skills import get_skill
     from tests.harness.conftest import REPO_ROOT
 
@@ -282,13 +282,13 @@ def test_req130_known_defect_rule_reaches_the_agent(make_ctx, fake_runtime, proj
     definition = prompt.split("# 다루는 테스트의 정의", 1)[1]
     common = definition.split("\n## ", 1)[0]
     assert "대상의 결함 때문에 실패하는 테스트는 표시하고 그대로 둔다" in common
-    assert "known-defect" in common
+    assert "suspected-defect" in common
 
     # Given the body of the skill that writes event tests: the tag and the reason comment, run together, an
     # unmarked failure fails the command, the failure stays a failure in the report and is an assertion failure,
     # the failure is not worked around, each defect is reported, and the mark is not for the test's own faults.
     writing = get_skill(REPO_ROOT, "write-event-tests").body
-    for text in ('`@Tag("known-defect")`', "`// bbtg-eval:known-defect <계약의 어느 내용과 어긋나는지>`",
+    for text in ('`@Tag("suspected-defect")`', "`// bbtg-eval:suspected-defect <계약의 어느 내용과 어긋나는지>`",
                  "표시한 테스트도 함께 돌린다",
                  "표시한 테스트의 실패만으로는 그 명령이 실패하지 않는다(종료 코드 0)",
                  "표시하지 않은 테스트가 실패하면 그 명령은 실패한다",
@@ -305,7 +305,7 @@ def test_req130_known_defect_rule_reaches_the_agent(make_ctx, fake_runtime, proj
     # Given the body of the evaluation skill: marked failures are reported apart and are not unmet; a mark without
     # a reason and a passing or skipped mark are unmet; marks in files not handed over are not recognised.
     evaluation = get_skill(REPO_ROOT, "evaluate-tests").body
-    for text in ("`known_defects`에 따로 보고된다", "그것만으로는 미충족이 아니다",
+    for text in ("`suspected_defects`에 따로 보고된다", "그것만으로는 미충족이 아니다",
                  "이유 없는 표시", "예외 주석으로 없앨 수 없다", "통과하면", "표시한 클래스에서 빼야 한다고",
                  "건너뛴 표시한 테스트도 미충족이다", "표시하지 않은 테스트가 하나도 실행되지 않은 실행도 미충족이다",
                  "평가 대상으로 넘기지 않은 파일의 표시는 알아보지 않는다",
@@ -319,7 +319,7 @@ def test_req130_known_defect_rule_reaches_the_agent(make_ctx, fake_runtime, proj
     # Given the body of the skill that writes REST tests: the same rule of the mark (a class of its own with the
     # tag and the reason, run together with the others, an unmarked failure fails the command).
     rest_writing = get_skill(REPO_ROOT, "write-tests").body
-    for text in ('`@Tag("known-defect")`', "`// bbtg-eval:known-defect <계약의 어느 내용과 어긋나는지>`",
+    for text in ('`@Tag("suspected-defect")`', "`// bbtg-eval:suspected-defect <계약의 어느 내용과 어긋나는지>`",
                  "그 테스트들만 든 구체 클래스를 따로 두고", "표시한 테스트도 함께 돌린다",
                  "표시한 테스트의 실패만으로는 그 명령이 실패하지 않는다(종료 코드 0)",
                  "표시하지 않은 테스트가 실패하면 그 명령은 실패한다", "단언의 실패로 끝나야 한다",
@@ -341,12 +341,12 @@ def test_req130_known_defect_rule_reaches_the_agent(make_ctx, fake_runtime, proj
         keep = "기대가 맞고 대상이 틀렸으면 기대를 그대로 두고 보고한다."
         sentence = next(line for line in constraints.splitlines() if keep in line)
         after = sentence.split(keep, 1)[1]
-        assert '`@Tag("known-defect")`' in after and "함께 돌린다" in after
+        assert '`@Tag("suspected-defect")`' in after and "함께 돌린다" in after
         assert "이벤트 기반 동작 테스트에서는" not in after   # one rule for every kind of test
         assert "지우거나 건너뛰게 하거나 격리하는 것이 아니다" in after
         no_skip = next(line for line in constraints.splitlines() if "실패한 테스트를 지우거나 건너뛰게 해서" in line)
         assert "표시해 함께 돌리는 것은 지우거나 건너뛰게 하는 것이 아니다" in no_skip
-        assert "결함은 항상 사용자에게 보고한다" in constraints and "그 답에 달려 있지 않다" in constraints
+        assert "결함 의심은 항상 사용자에게 보고한다" in constraints and "그 답에 달려 있지 않다" in constraints
 
     # Given the main declarations, the context files and every skill: no sentence offers to set a failing test
     # apart from the verification command, and none makes the mark (or the report) wait for a permission.

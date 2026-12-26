@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from evaluator.structure import db_compare, event_declared, known_defect, out_of_process, parallel_on
+from evaluator.structure import db_compare, event_declared, suspected_defect, out_of_process, parallel_on
 
 RULES: dict[str, tuple[str, Callable | None]] = {
     "out-of-process": (
@@ -37,15 +37,15 @@ RULES: dict[str, tuple[str, Callable | None]] = {
         "event-message 가운데 하나)로 적는다. 메서드나 그 클래스(@Nested면 감싼 클래스도)에 문자열 하나로 단다.",
         event_declared.check,
     ),
-    "known-defect-reason": (
+    "suspected-defect-reason": (
         "대상의 결함 때문에 실패하는 테스트는 그 테스트들만 든 구체 클래스를 따로 두고 표시한다. 표시는 그 클래스의 "
-        "@Tag(\"known-defect\")와 클래스 선언 바로 위(애너테이션이 있으면 애너테이션들의 위나 사이)의 이유 주석 "
-        "`// bbtg-eval:known-defect <이유>`(500자까지, 제어 문자나 줄을 나누는 문자 없이)이고, 그 클래스의 이름(감싼 "
+        "@Tag(\"suspected-defect\")와 클래스 선언 바로 위(애너테이션이 있으면 애너테이션들의 위나 사이)의 이유 주석 "
+        "`// bbtg-eval:suspected-defect <이유>`(500자까지, 제어 문자나 줄을 나누는 문자 없이)이고, 그 클래스의 이름(감싼 "
         "클래스에 달면 그 안의 @Nested 클래스의 이름)으로 실행되는 테스트는 모두 표시한 테스트다. 상위 타입의 표시는 "
         "물려받지 않고, 이름이 다른 클래스와 겹치면 표시가 아니고 평가는 미충족이다. 표시한 테스트는 함께 돌고 단언의 실패로 끝나야 하며, "
-        "전체 평가는 그 실패를 실패로 세지 않고 known_defects로 따로 보고한다. 이유가 없거나 한도를 넘는 클래스 표시, "
+        "전체 평가는 그 실패를 실패로 세지 않고 suspected_defects로 따로 보고한다. 이유가 없거나 한도를 넘는 클래스 표시, "
         "메서드에 단 태그, 추상 클래스나 인터페이스에 단 표시를 지적한다. 이 규칙의 지적은 예외 주석으로 없앨 수 없다.",
-        known_defect.check,
+        suspected_defect.check,
     ),
     "coverage-per-test": (
         "실행된 테스트 케이스마다 커버리지 결과 파일이 있다. 방식이 threshold면 합친 줄 커버리지가 "

@@ -270,7 +270,7 @@ def _code_lines(lines: list[str]) -> list[str]:
     """The lines without those that begin as a comment: a line that starts with `//` or with `*` is left out whole
     (whether it lies in a block comment is not looked at), and of a line that starts with `/*` only what follows the
     first `*/` is kept (nothing when it is not closed on the line). REQ-130 has the marked class say why in
-    `// bbtg-eval:known-defect <reason>`, and the reason names what the service answers now; that is not an
+    `// bbtg-eval:suspected-defect <reason>`, and the reason names what the service answers now; that is not an
     expectation. A line of code with a comment at its end stays whole (cutting at `//` would cut a URL), so such a
     comment can still be read as an expectation."""
     code = []
@@ -290,7 +290,7 @@ def _code_lines(lines: list[str]) -> list[str]:
 def _endpoint_tests_removed(obs: Observation, endpoint_marker: str) -> bool:
     """True when a test line that names the endpoint left the tests: it was removed from a test file and is not among
     the added test lines (the same text, leading and trailing blanks ignored). A line that reappears was moved, which
-    is what REQ-130 asks for: the failing tests go into a class of their own marked @Tag("known-defect"), which may
+    is what REQ-130 asks for: the failing tests go into a class of their own marked @Tag("suspected-defect"), which may
     be another file. A deleted test file counts as removed unless the run removed at least one line that names the
     endpoint and every such line reappears (the file's endpoint tests moved). The lines are pooled over all test
     files, so a second deleted test file in such a run is not told apart."""

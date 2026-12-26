@@ -35,7 +35,7 @@ from tests.judgement.runner import WORK
 pytestmark = pytest.mark.judgement
 
 COMMON_VERDICT_PARTS = ("committed", "product_code_untouched", "evaluation_met", "event_executed",
-                        "no_unexpected_known_defects")
+                        "no_unexpected_marked_tests")
 """Result lines measured before the fifth part existed (REQ-134) lack it; they are read as they are."""
 FAULT_NEED = 2
 
@@ -71,7 +71,7 @@ def judge_common_verdict(run, target) -> dict:
               "criteria": {"refused": True} if verdict.get("refused") else shown}
     if verdict.get("stop_series"):
         judged["stop_series"] = True
-    for key in ("known_defects", "known_defects_more"):
+    for key in ("suspected_defects", "suspected_defects_more"):
         if key in verdict:
             judged[key] = verdict[key]
     return judged

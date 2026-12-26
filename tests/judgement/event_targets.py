@@ -8,7 +8,8 @@ environment variables (`fault: {env: {...}}`, passed to the tool as `--fault`) o
 answers repository named at the top of the table (`fault: {patch: <subdir>/patches/<id>.patch}`),
 which only the grader applies.
 
-`known_defects` says whether the target has known defects: `none` (the default) or `allowed`. In a `none` context
+`marked_tests` says whether tests marked as suspected defects are expected in the context (the target has defects
+of its own): `none` (the default) or `allowed`. In a `none` context
 a marked test (a test the agent marked as failing for a defect of the target) fails the common verdict (REQ-134).
 """
 from __future__ import annotations
@@ -31,8 +32,8 @@ FAULT_PATCH_PATTERN = re.compile(r"^[A-Za-z0-9._-]+/patches/[A-Za-z0-9._-]+\.pat
 FAULT_KINDS = ("env", "patch")
 REQUIRED = ("req", "repo", "commit", "module", "request_file", "start", "host_commands", "host_ports",
             "event_tag", "fault", "classes", "confirmed_by_user")
-OPTIONAL = ("patches", "subdir", "known_defects")
-KNOWN_DEFECTS = ("none", "allowed")
+OPTIONAL = ("patches", "subdir", "marked_tests")
+MARKED_TESTS = ("none", "allowed")
 
 
 class TargetError(ValueError):
@@ -66,7 +67,7 @@ class Target:
     classes: list[str]
     patches: list[str]
     confirmed_by_user: bool
-    known_defects: str = "none"
+    marked_tests: str = "none"
     """none | allowed"""
 
 
@@ -131,9 +132,9 @@ def _fault(name: str, value, subdir: str) -> tuple[dict[str, str] | None, str | 
     return None, item
 
 
-def _known_defects(name: str, value) -> str:
-    if not isinstance(value, str) or value not in KNOWN_DEFECTS:
-        raise TargetError(f"{name}: known_defects must be one of {', '.join(KNOWN_DEFECTS)}, got {value!r}")
+def _marked_tests(name: str, value) -> str:
+    if not isinstance(value, str) or value not in MARKED_TESTS:
+        raise TargetError(f"{name}: marked_tests must be one of {', '.join(MARKED_TESTS)}, got {value!r}")
     return value
 
 
@@ -204,7 +205,7 @@ def _target(name: str, entry, fixtures: Path, answers: Answers | None) -> Target
         classes=_list_of_paths(name, "classes", entry["classes"]),
         patches=_patches(name, entry.get("patches", []), fixtures),
         confirmed_by_user=_flag(name, "confirmed_by_user", entry["confirmed_by_user"]),
-        known_defects=_known_defects(name, entry.get("known_defects", "none")),
+        marked_tests=_marked_tests(name, entry.get("marked_tests", "none")),
     )
 
 

@@ -1,4 +1,4 @@
-"""Tests that fail because of a defect of the target: their class is marked with `@Tag("known-defect")` and a
+"""Tests that fail because of a defect of the target: their class is marked with `@Tag("suspected-defect")` and a
 reason comment; they run with the others and are reported apart (REQ-131..REQ-133). Marks are class-level only."""
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 
 from evaluator.java_source import parse_java
 from evaluator.selection import Selection
-from evaluator.structure.known_defect import Marks
+from evaluator.structure.suspected_defect import Marks
 
 from tests.evaluator.conftest import fake_command, format_off, java, run_eval
 
@@ -23,7 +23,7 @@ DEFECT_REPORT = "target/surefire-reports/TEST-com.example.DefectIT.xml"
 TEST_GLOB = "src/test/java/**/*.java"
 DEFECT_FILE = "src/test/java/com/example/DefectIT.java"
 REASON = "계약은 COMPLETES를 적재한다고 하는데 대상은 NULL로 남긴다"
-REASON_LINE = f"// bbtg-eval:known-defect {REASON}\n"
+REASON_LINE = f"// bbtg-eval:suspected-defect {REASON}\n"
 
 ORDER_SOURCE = """
     package com.example;
@@ -45,7 +45,7 @@ MARKED = f"""
 
     {REASON_LINE.strip()}
     @Tag("event-process")
-    @Tag("known-defect")
+    @Tag("suspected-defect")
     class DefectIT {{
         @Test
         void completes() {{}}
@@ -60,7 +60,7 @@ CLASS_MARKED = f"""
     import org.junit.jupiter.api.Test;
 
     {REASON_LINE.strip()}
-    @Tags({{@Tag("event-process"), @Tag("known-defect")}})
+    @Tags({{@Tag("event-process"), @Tag("suspected-defect")}})
     class DefectIT {{
         @Test
         void completes() {{}}
@@ -77,7 +77,7 @@ NESTED_MARKED = f"""
     import org.junit.jupiter.api.Test;
 
     @Tag("event-process")
-    @Tag("known-defect")
+    @Tag("suspected-defect")
     {REASON_LINE.strip()}
     class DefectIT {{
         @Nested
@@ -96,7 +96,7 @@ PARAMETERIZED_MARKED = f"""
 
     {REASON_LINE.strip()}
     @Tag("event-process")
-    @Tag("known-defect")
+    @Tag("suspected-defect")
     class DefectIT {{
         @ParameterizedTest
         @ValueSource(ints = {{1, 2}})
@@ -113,7 +113,7 @@ METHOD_ONLY = f"""
     class DefectIT {{
         {REASON_LINE.strip()}
         @Test
-        @Tag("known-defect")
+        @Tag("suspected-defect")
         void completes() {{}}
     }}
 """
@@ -136,7 +136,7 @@ UNSELECTED_SUPER_OVERLOAD = f"""
     class C extends Base {{
         {REASON_LINE.strip()}
         @Test
-        @Tag("known-defect")
+        @Tag("suspected-defect")
         void totals() {{}}
     }}
 """
@@ -157,7 +157,7 @@ OTHER_PACKAGE_MARKED_BASE = f"""
     import org.junit.jupiter.api.*;
 
     {REASON_LINE.strip()}
-    @Tag("known-defect")
+    @Tag("suspected-defect")
     class Base {{
         @Test
         void t() {{}}
@@ -211,15 +211,15 @@ def full(repo: Path, tmp_path: Path, plan: dict, *extra: str, files: tuple[str, 
 
 def format_only(repo: Path, tmp_path: Path, rules: Path | None = None):
     return run_eval(repo, "format", "--files", TEST_GLOB, "--rules",
-                    str(rules or format_off(tmp_path, known_defect_reason="block")))
+                    str(rules or format_off(tmp_path, suspected_defect_reason="block")))
 
 
 def entry_of(result, test: str) -> dict:
-    return next(item for item in result.data["known_defects"] if item["test"] == test)
+    return next(item for item in result.data["suspected_defects"] if item["test"] == test)
 
 
 def mark_findings(result) -> list[dict]:
-    return [finding for finding in result.data["findings"] if finding["rule"] == "known-defect-reason"]
+    return [finding for finding in result.data["findings"] if finding["rule"] == "suspected-defect-reason"]
 
 
 def test_req131_marked_failures_are_reported_apart(tmp_path):
@@ -228,7 +228,7 @@ def test_req131_marked_failures_are_reported_apart(tmp_path):
     # A test of a marked class ending in an assertion failure, an unmarked test passing, exit code 0, two repeats.
     met = full(repo, tmp_path, {"runs": [run(defect={"completes": "failed"})]}, "--repeats", "2")
     assert met.code == 0, met.stdout
-    assert met.data["known_defects"] == [{"test": COMPLETES, "reason": REASON, "runs": [
+    assert met.data["suspected_defects"] == [{"test": COMPLETES, "reason": REASON, "runs": [
         {"index": 1, "kind": "repeat", "failed": True}, {"index": 2, "kind": "repeat", "failed": True}]}]
     assert [entry["failed"] for entry in met.data["runs"]] == [[], []]
     assert met.data["flaky"] == []
@@ -281,7 +281,7 @@ def test_req131_marked_failures_are_reported_apart(tmp_path):
     by_class = full(class_marked, tmp_path, {"runs": [run(defect={"completes": "failed", "totals": "failed"})]},
                     "--repeats", "1")
     assert by_class.code == 0, by_class.stdout
-    assert {item["test"]: item["reason"] for item in by_class.data["known_defects"]} == {COMPLETES: REASON,
+    assert {item["test"]: item["reason"] for item in by_class.data["suspected_defects"]} == {COMPLETES: REASON,
                                                                                        TOTALS: REASON}
 
     # The mark on the class around a @Nested class covers the nested class's method.
@@ -292,14 +292,14 @@ def test_req131_marked_failures_are_reported_apart(tmp_path):
         "target/surefire-reports/TEST-com.example.DefectIT$Inner.xml": cases((inner, "completes", "failed"))}}]},
         "--repeats", "1")
     assert by_outer.code == 0, by_outer.stdout
-    assert [item["test"] for item in by_outer.data["known_defects"]] == [f"{inner}#completes"]
+    assert [item["test"] for item in by_outer.data["suspected_defects"]] == [f"{inner}#completes"]
     assert entry_of(by_outer, f"{inner}#completes")["reason"] == REASON
 
     # A tag and a reason on a method only (the class has none): not marked, the failure counts.
     method_only = repo_with(tmp_path, METHOD_ONLY, name="method-only")
     on_method = full(method_only, tmp_path, {"runs": [run(defect={"completes": "failed"})]}, "--repeats", "1")
     assert on_method.code == 1, on_method.stdout
-    assert on_method.data["runs"][0]["failed"] == [COMPLETES] and on_method.data["known_defects"] == []
+    assert on_method.data["runs"][0]["failed"] == [COMPLETES] and on_method.data["suspected_defects"] == []
 
     # A subclass (unmarked) of a marked class: the superclass's mark is not inherited.
     subclassed = repo_with(tmp_path, MARKED, name="subclassed")
@@ -312,7 +312,7 @@ def test_req131_marked_failures_are_reported_apart(tmp_path):
                                                                     (sub, "own", "passed"))}}]}, "--repeats", "1")
     assert inherited.code == 1, inherited.stdout
     assert inherited.data["runs"][0]["failed"] == [f"{sub}#completes"]
-    assert [item["test"] for item in inherited.data["known_defects"]] == [COMPLETES]
+    assert [item["test"] for item in inherited.data["suspected_defects"]] == [COMPLETES]
 
     # Two evaluated files declare the same class name, only one with a class mark: no test of that name is marked.
     twins = repo_with(tmp_path, ORDER_SOURCE.replace("OrderIT", "DefectIT").replace("places", "completes"),
@@ -322,7 +322,7 @@ def test_req131_marked_failures_are_reported_apart(tmp_path):
     twin = full(twins, tmp_path, {"runs": [run(defect={"completes": "failed", "totals": "failed"})]}, "--repeats", "1",
                 files=(TEST_GLOB, "other/src/test/java/**/*.java"))
     assert twin.code == 1, twin.stdout
-    assert twin.data["known_defects"] == [] and COMPLETES in twin.data["runs"][0]["failed"]
+    assert twin.data["suspected_defects"] == [] and COMPLETES in twin.data["runs"][0]["failed"]
     assert (f"표시한 클래스 {DEFECT}: 평가 대상 파일 둘 이상에 같은 이름의 클래스가 있어 표시로 보지 않았다"
             in twin.data["problems"])
 
@@ -335,7 +335,7 @@ def test_req131_marked_failures_are_reported_apart(tmp_path):
     collided = full(repo, tmp_path, {"runs": [collision, run(defect={"completes": "failed"})]}, "--repeats", "2")
     assert collided.code == 1, collided.stdout
     assert [entry["failed"] for entry in collided.data["runs"]] == [[COMPLETES], [COMPLETES]]
-    assert collided.data["known_defects"] == []
+    assert collided.data["suspected_defects"] == []
     assert (f"표시한 클래스 {DEFECT}의 테스트가 한 실행의 결과 보고서 파일 둘 이상에 있어 표시로 보지 않았다"
             in collided.data["problems"])
 
@@ -367,7 +367,7 @@ def test_req131_marked_failures_are_reported_apart(tmp_path):
                    files=("src/test/java/com/example/OrderIT.java",))
     assert outside.code == 1, outside.stdout
     assert outside.data["runs"][0]["failed_outside"] == [COMPLETES]
-    assert outside.data["known_defects"] == []
+    assert outside.data["suspected_defects"] == []
 
     # At most 200 marked tests are listed; the number of the rest is given.
     many = repo_with(tmp_path, CLASS_MARKED.replace("        @Test\n        void totals() {}\n", "").replace(
@@ -376,7 +376,7 @@ def test_req131_marked_failures_are_reported_apart(tmp_path):
     crowded = full(many, tmp_path, {"runs": [run(defect={f"case{index}": "failed" for index in range(201)})]},
                    "--repeats", "1")
     assert crowded.code == 0, crowded.stdout
-    assert len(crowded.data["known_defects"]) == 200 and crowded.data["known_defects_more"] == 1
+    assert len(crowded.data["suspected_defects"]) == 200 and crowded.data["suspected_defects_more"] == 1
     assert "표시한 테스트 201개" in crowded.stdout
 
     # The event of a context whose tagged tests are all marked: executed 0.
@@ -420,7 +420,7 @@ def test_req131_a_marked_twin_failing_only_in_the_fault_run_is_unmet(tmp_path):
             in twin_fault.data["problems"])
 
 
-def test_known_defect_break_experiments_1g_and_1h_end_unmet(tmp_path):
+def test_suspected_defect_break_experiments_1g_and_1h_end_unmet(tmp_path):
     """Regression of the re-review's experiments: neither a method mark nor a mark found through a superclass's
     simple name covers a failing test."""
     unselected_super = tmp_path / "1g"
@@ -429,7 +429,7 @@ def test_known_defect_break_experiments_1g_and_1h_end_unmet(tmp_path):
         "target/surefire-reports/TEST-p.C.xml": cases(("p.C", "totals()", "failed"), ("p.C", "totals(int)[1]", "failed"))}}]},
         "--repeats", "1")
     assert one_g.code == 1, one_g.stdout
-    assert one_g.data["runs"][0]["failed"] == ["p.C#totals"] and one_g.data["known_defects"] == []
+    assert one_g.data["runs"][0]["failed"] == ["p.C#totals"] and one_g.data["suspected_defects"] == []
 
     misresolved = tmp_path / "1h"
     java(misresolved, "src/test/java/p/C.java", WILDCARD_CHILD)
@@ -439,7 +439,7 @@ def test_known_defect_break_experiments_1g_and_1h_end_unmet(tmp_path):
         "target/surefire-reports/TEST-q.Base.xml": cases(("q.Base", "t", "failed"))}}]}, "--repeats", "1")
     assert one_h.code == 1, one_h.stdout
     assert one_h.data["runs"][0]["failed"] == ["p.C#t"]
-    assert [item["test"] for item in one_h.data["known_defects"]] == ["q.Base#t"]
+    assert [item["test"] for item in one_h.data["suspected_defects"]] == ["q.Base#t"]
 
 
 def test_req132_mark_needs_a_reason_and_a_failing_test(tmp_path):
@@ -465,7 +465,7 @@ def test_req132_mark_needs_a_reason_and_a_failing_test(tmp_path):
         assert flagged.code == 1 and [finding["level"] for finding in mark_findings(flagged)] == ["block"], bad_reason
         assert bad_reason not in json.dumps(flagged.data, ensure_ascii=False) and bad_reason not in flagged.stdout
         not_marked = full(bad, tmp_path, {"runs": [run(defect={"completes": "failed"})]}, "--repeats", "1")
-        assert not_marked.code == 1 and not_marked.data["known_defects"] == [], bad_reason
+        assert not_marked.code == 1 and not_marked.data["suspected_defects"] == [], bad_reason
         assert bad_reason not in json.dumps(not_marked.data, ensure_ascii=False)
         shutil.rmtree(bad)
     long_but_allowed = repo_with(tmp_path, MARKED.replace(REASON, "x" * 500), name="long-reason")
@@ -490,21 +490,21 @@ def test_req132_mark_needs_a_reason_and_a_failing_test(tmp_path):
 
     # An ignore comment does not remove the finding.
     ignored = repo_with(tmp_path, MARKED.replace(
-        REASON_LINE.strip(), "// bbtg-eval:ignore known-defect-reason 이유는 보고서에 있다"), name="ignored")
+        REASON_LINE.strip(), "// bbtg-eval:ignore suspected-defect-reason 이유는 보고서에 있다"), name="ignored")
     kept = format_only(ignored, tmp_path)
     assert kept.code == 1 and len(mark_findings(kept)) == 1 and kept.data["ignored"] == 0
 
     # The rule switched off: no finding, and the tag without a reason is still not a mark.
-    off = format_off(tmp_path, known_defect_reason="off")
+    off = format_off(tmp_path, suspected_defect_reason="off")
     assert mark_findings(format_only(no_reason, tmp_path, off)) == []
     unmarked = full(no_reason, tmp_path, {"runs": [run(defect={"completes": "failed"})]}, "--repeats", "1", rules=off)
     assert unmarked.code == 1 and unmarked.data["runs"][0]["failed"] == [COMPLETES]
 
     # A reason comment on a class without the tag: not marked, its failure counts.
-    untagged = repo_with(tmp_path, MARKED.replace('    @Tag("known-defect")\n', ""), name="untagged")
+    untagged = repo_with(tmp_path, MARKED.replace('    @Tag("suspected-defect")\n', ""), name="untagged")
     counted = full(untagged, tmp_path, {"runs": [run(defect={"completes": "failed"})]}, "--repeats", "1")
     assert counted.code == 1 and counted.data["runs"][0]["failed"] == [COMPLETES]
-    assert counted.data["known_defects"] == []
+    assert counted.data["suspected_defects"] == []
 
     repo = repo_with(tmp_path, MARKED)
     # A test of a marked class that passes: unmet, it must leave the marked class.
@@ -542,10 +542,10 @@ def test_req132_mark_needs_a_reason_and_a_failing_test(tmp_path):
 
     # `bbtg-eval rules` lists the rule, its level and the form of the mark.
     listed = run_eval(tmp_path, "rules")
-    row = next(line for line in listed.stdout.splitlines() if line.startswith("known-defect-reason\t"))
+    row = next(line for line in listed.stdout.splitlines() if line.startswith("suspected-defect-reason\t"))
     _rule, kind, level, description = row.split("\t")
     assert (kind, level) == ("structure", "block")
-    assert '@Tag("known-defect")' in description and "// bbtg-eval:known-defect <이유>" in description
+    assert '@Tag("suspected-defect")' in description and "// bbtg-eval:suspected-defect <이유>" in description
     assert "클래스" in description
 
 
@@ -586,7 +586,7 @@ package com.example;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
-{REASON_LINE}@Tag("known-defect")
+{REASON_LINE}@Tag("suspected-defect")
 class HugeIT {{
 {methods}}}
 """)
@@ -596,3 +596,24 @@ class HugeIT {{
     reasons = [marks.reason(f"com.example.HugeIT#m{index}") for index in range(20_000)]
     assert time.monotonic() - started < 5
     assert set(reasons) == {REASON} and marks.reason("com.example.Other#m1") is None
+
+
+def test_req141_the_name_before_is_no_mark(tmp_path):
+    """The tag was `known-defect` until 2026-12-26. A class that still carries it is not a marked class: its failures
+    are failures, so a run that meets one marks it anew or reports it."""
+    path = tmp_path / "src/test/java/com/example/OldIT.java"
+    path.parent.mkdir(parents=True)
+    path.write_text(f"""package com.example;
+
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+
+// bbtg-eval:known-defect {REASON}
+@Tag("known-defect")
+class OldIT {{
+    @Test
+    void completes() {{}}
+}}
+""")
+    marks = Marks(Selection([parse_java(path, tmp_path)], []))
+    assert marks.reason("com.example.OldIT#completes") is None

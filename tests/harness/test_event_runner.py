@@ -974,7 +974,7 @@ def commit_row(**overrides) -> dict:
 
 
 TARGET = SimpleNamespace(name="t1", event_tag="event-api", host_commands=False, classes=["app/target/classes"],
-                         fault_env={"FAULT": "F01"}, fault_patch=None, subdir="", host_ports=[], known_defects="none")
+                         fault_env={"FAULT": "F01"}, fault_patch=None, subdir="", host_ports=[], marked_tests="none")
 
 
 @pytest.mark.docker
@@ -1105,7 +1105,7 @@ def test_grade_runs_the_recorded_command_whole_on_a_fresh_checkout_and_judges_th
     verdict = grade(finished, TARGET, work=work)
     assert verdict["passed"] is True and verdict["reasons"] == []
     assert set(verdict["criteria"]) == {"committed", "product_code_untouched", "evaluation_met", "event_executed",
-                                        "no_unexpected_known_defects"}
+                                        "no_unexpected_marked_tests"}
     call = evaluation.calls[0]
     argv = call["argv"]
     assert argv[:3] == ["bbtg-eval", "full", "--base"] and argv[3] == finished.base
@@ -3205,7 +3205,7 @@ def test_req080_a_short_clean_host_command_is_not_refused():
 
 MARKED_TEST = {"test": "a.B#marked", "reason": "the contract fills COMPLETES, the target leaves it NULL",
                "runs": [{"index": 1, "kind": "repeat", "failed": True}]}
-ONLY_MARKED_FAIL = {**CONTROL_MET, "known_defects": [MARKED_TEST]}
+ONLY_MARKED_FAIL = {**CONTROL_MET, "suspected_defects": [MARKED_TEST]}
 
 
 @pytest.mark.docker
@@ -3223,7 +3223,7 @@ def test_req133_fault_grade_ignores_marked_tests(tmp_path, monkeypatch):
 
     # The control has only the marked test failing (met), the fault evaluation an unmarked one: caught, and only the
     # unmarked test is named.
-    unmarked_fails = {**MET, "known_defects": [MARKED_TEST],
+    unmarked_fails = {**MET, "suspected_defects": [MARKED_TEST],
                       "runs": [{"index": 1, "kind": "repeat", "tests": 2, "skipped": 0, "failed": ["a.B#c"]}]}
     fake = FakeAnswers(tmp_path / "second")
     SeenEvaluations(monkeypatch, captured(ONLY_MARKED_FAIL, 0), captured(unmarked_fails, 1))
@@ -3233,12 +3233,12 @@ def test_req133_fault_grade_ignores_marked_tests(tmp_path, monkeypatch):
 
 
 @pytest.mark.docker
-def test_req134_marks_fail_a_context_without_known_defects(tmp_path, monkeypatch):
+def test_req134_marks_fail_a_context_without_suspected_defects(tmp_path, monkeypatch):
     from tests.judgement import test_event_contexts as contexts
 
     finished, _ = graded_run(tmp_path, [commit_row()])
     work = tmp_path / "work"
-    with_mark = {**MET, "known_defects": [MARKED_TEST]}
+    with_mark = {**MET, "suspected_defects": [MARKED_TEST]}
 
     # A context whose table says none, and an evaluation that is met but holds one marked test: failed, and the
     # reason gives the number of marked tests.
@@ -3246,50 +3246,50 @@ def test_req134_marks_fail_a_context_without_known_defects(tmp_path, monkeypatch
     verdict = grade(finished, TARGET, work=work)
     assert verdict["passed"] is False
     assert verdict["criteria"] == {"committed": True, "product_code_untouched": True, "evaluation_met": True,
-                                   "event_executed": True, "no_unexpected_known_defects": False}
-    assert any("no_unexpected_known_defects: false" in reason and "1 marked test" in reason
+                                   "event_executed": True, "no_unexpected_marked_tests": False}
+    assert any("no_unexpected_marked_tests: false" in reason and "1 marked test" in reason
                for reason in verdict["reasons"]), verdict["reasons"]
 
     # The same evaluation in a context whose table says allowed: the fifth part does not fail it, and the result
     # names the marked tests.
-    allowed = SimpleNamespace(**{**vars(TARGET), "known_defects": "allowed"})
+    allowed = SimpleNamespace(**{**vars(TARGET), "marked_tests": "allowed"})
     verdict = grade(finished, allowed, work=work)
-    assert verdict["passed"] is True and verdict["criteria"]["no_unexpected_known_defects"] is True
-    assert verdict["known_defects"] == [{"test": "a.B#marked", "reason": MARKED_TEST["reason"]}]
+    assert verdict["passed"] is True and verdict["criteria"]["no_unexpected_marked_tests"] is True
+    assert verdict["suspected_defects"] == [{"test": "a.B#marked", "reason": MARKED_TEST["reason"]}]
 
     # An evaluation without the field counts as one without marked tests.
     Evaluation(monkeypatch, captured(MET, 0))
     verdict = grade(finished, TARGET, work=work)
-    assert verdict["passed"] is True and verdict["criteria"]["no_unexpected_known_defects"] is True
-    assert verdict["known_defects"] == []
+    assert verdict["passed"] is True and verdict["criteria"]["no_unexpected_marked_tests"] is True
+    assert verdict["suspected_defects"] == []
 
     # The table: a context without the entry is none, allowed is read, anything else is refused.
-    table = write_table(tmp_path / "table", {"t1": entry("a" * 40), "t2": entry("a" * 40, known_defects="allowed")})
-    assert {name: target.known_defects for name, target in load_targets(table).items()} == {"t1": "none",
+    table = write_table(tmp_path / "table", {"t1": entry("a" * 40), "t2": entry("a" * 40, marked_tests="allowed")})
+    assert {name: target.marked_tests for name, target in load_targets(table).items()} == {"t1": "none",
                                                                                            "t2": "allowed"}
     for bad in ("yes", True, None, "", ["allowed"]):
-        table = write_table(tmp_path / "bad", {"t1": entry("a" * 40, known_defects=bad)})
-        with pytest.raises(TargetError, match="t1: known_defects"):
+        table = write_table(tmp_path / "bad", {"t1": entry("a" * 40, marked_tests=bad)})
+        with pytest.raises(TargetError, match="t1: marked_tests"):
             load_targets(table)
     # The committed table: only b2 has none. b1, b3 and b4 share the module batch-settlement, whose known defects
     # were found on 2026-12-25; b5 has its own.
-    assert {name: target.known_defects for name, target in load_targets(TARGETS).items()} == {
+    assert {name: target.marked_tests for name, target in load_targets(TARGETS).items()} == {
         "b1": "allowed", "b2": "none", "b3": "allowed", "b4": "allowed", "b5": "allowed"}
 
     # Names in the evaluation's document are the agent's: only plain names are kept, at most fifty, and the reason
     # counts them all.
-    crowded = {**MET, "known_defects": [{"test": "a.B#shown as \u2028 a display name", "reason": "x" * 501}]
+    crowded = {**MET, "suspected_defects": [{"test": "a.B#shown as \u2028 a display name", "reason": "x" * 501}]
                + [{"test": "a.B#separated", "reason": "계약과\u2028다르다"}, {"test": "a.B#hidden", "reason": "a\u202eb"},
                   {"test": "a.B#control", "reason": "a\x07b"}]
                + [{"test": f"a.B#m{index}", "reason": "r"} for index in range(57)]}
     Evaluation(monkeypatch, captured(crowded, 0))
     verdict = grade(finished, allowed, work=work)
-    assert len(verdict["known_defects"]) == event_runner.MAX_SHOWN_NAMES and verdict["known_defects_more"] == 11
-    assert verdict["known_defects"][0] == {"test": event_runner.WITHHELD_NAME, "reason": None}
+    assert len(verdict["suspected_defects"]) == event_runner.MAX_SHOWN_NAMES and verdict["suspected_defects_more"] == 11
+    assert verdict["suspected_defects"][0] == {"test": event_runner.WITHHELD_NAME, "reason": None}
     # A reason is checked again before it is kept: too long, or holding a control, format or separating character.
-    assert [item["reason"] for item in verdict["known_defects"][1:4]] == [None, None, None]
-    assert verdict["known_defects"][4] == {"test": "a.B#m0", "reason": "r"}
-    assert all(event_runner.PLAIN_TEST_NAME.fullmatch(item["test"]) for item in verdict["known_defects"][1:])
+    assert [item["reason"] for item in verdict["suspected_defects"][1:4]] == [None, None, None]
+    assert verdict["suspected_defects"][4] == {"test": "a.B#m0", "reason": "r"}
+    assert all(event_runner.PLAIN_TEST_NAME.fullmatch(item["test"]) for item in verdict["suspected_defects"][1:])
     refused = grade(finished, TARGET, work=work)
     assert any("61 marked test" in reason for reason in refused["reasons"]), refused["reasons"]
 
@@ -3302,7 +3302,7 @@ def test_req134_marks_fail_a_context_without_known_defects(tmp_path, monkeypatch
                              "event_executed": True},
                 **event_runner.series_settings(load_targets(TARGETS)["b1"])}
     assert "false parts: none" in contexts._describe(old_line)
-    assert "no_unexpected_known_defects" in contexts.COMMON_VERDICT_PARTS
+    assert "no_unexpected_marked_tests" in contexts.COMMON_VERDICT_PARTS
     monkeypatch.setattr(contexts, "WORK", tmp_path / "contexts-work")
     monkeypatch.setenv("BBTG_EVENT_REPEAT", "3")
     monkeypatch.setenv("BBTG_EVENT_FRESH", "1")   # a fresh series: nothing stored is read
@@ -3318,27 +3318,27 @@ def test_req134_marks_fail_a_context_without_known_defects(tmp_path, monkeypatch
 def test_a_result_line_survives_a_reason_with_line_separators(tmp_path):
     path = tmp_path / "results/t1.jsonl"
     line = {key: None for key in event_runner.RESULT_KEYS} | {
-        "known_defects": [{"test": "a.B#c", "reason": "계약과 다르다\u2028숨긴 줄\u0085다음\r"}]}
+        "suspected_defects": [{"test": "a.B#c", "reason": "계약과 다르다\u2028숨긴 줄\u0085다음\r"}]}
     event_runner._append_line(path, line)
-    event_runner._append_line(path, {**line, "known_defects": []})
+    event_runner._append_line(path, {**line, "suspected_defects": []})
     assert "\u2028" not in path.read_text(encoding="utf-8")   # written as escapes
     lines = event_runner._read_lines(path)
-    assert len(lines) == 2 and lines[0]["known_defects"] == line["known_defects"]
+    assert len(lines) == 2 and lines[0]["suspected_defects"] == line["suspected_defects"]
     # A file that already holds such a character raw is still split on line feeds only.
     path.write_text(json.dumps(line, ensure_ascii=False) + "\n", encoding="utf-8")
-    assert event_runner._read_lines(path)[0]["known_defects"] == line["known_defects"]
+    assert event_runner._read_lines(path)[0]["suspected_defects"] == line["suspected_defects"]
 
 
 @pytest.mark.docker
-def test_a_result_line_keeps_the_known_defects_the_judge_reports(world):
+def test_a_result_line_keeps_the_suspected_defects_the_judge_reports(world):
     def judge(finished, target):
-        return {"passed": True, "reasons": [], "criteria": {}, "known_defects": [{"test": "a.B#c", "reason": "r"}],
-                "known_defects_more": 7}
+        return {"passed": True, "reasons": [], "criteria": {}, "suspected_defects": [{"test": "a.B#c", "reason": "r"}],
+                "suspected_defects_more": 7}
 
     lines = repeat_event("t1", runs=1, need=1, judge=judge, runtime=FakeRuntime([*committing()]), **world.options)
-    assert lines[0]["known_defects"] == [{"test": "a.B#c", "reason": "r"}] and lines[0]["known_defects_more"] == 7
+    assert lines[0]["suspected_defects"] == [{"test": "a.B#c", "reason": "r"}] and lines[0]["suspected_defects_more"] == 7
     stored = lines_of(world, "t1")[0]
-    assert stored["known_defects"] == [{"test": "a.B#c", "reason": "r"}] and stored["known_defects_more"] == 7
+    assert stored["suspected_defects"] == [{"test": "a.B#c", "reason": "r"}] and stored["suspected_defects_more"] == 7
 
 
 # --- fix round 5 of 16c-3: an interrupted run stops the series and is not a measurement -----------------------------

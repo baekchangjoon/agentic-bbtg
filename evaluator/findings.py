@@ -33,7 +33,7 @@ class Finding:
 
 IGNORE_COMMENT = re.compile(r"//\s*bbtg-eval:ignore\s+(\S+)\s+(\S.*)$")
 """`// bbtg-eval:ignore <rule id> <reason>` at the start of a line comment; without a reason it does not match."""
-UNIGNORABLE_RULES = frozenset({"known-defect-reason"})
+UNIGNORABLE_RULES = frozenset({"suspected-defect-reason"})
 """Rules whose findings no ignore comment removes: an ignored mark without a reason would hide a failing test."""
 
 

@@ -109,7 +109,7 @@ def test_req069_maven_project_in_sandbox(sandbox):
     assert set(failed) == {f"{TEST_CLASS}#theAppStoresTheOrderOfCustomerA"}
 
 
-MARKED_TEST = "com.example.blackbox.KnownDefectTest#theAppStoresTheOrderNameWithoutSurroundingSpaces"
+MARKED_TEST = "com.example.blackbox.SuspectedDefectTest#theAppStoresTheOrderNameWithoutSurroundingSpaces"
 
 
 @pytest.mark.docker
@@ -118,8 +118,8 @@ def test_req131_real_maven_project_with_a_marked_test(sandbox):
     # ignores its failures, and the unmarked tests in the default execution: met, the marked test reported apart.
     code, data = sandbox("marked", FULL_ARGS)
     assert code == 0, build_failure_message(code, data)
-    assert [item["test"] for item in data["known_defects"]] == [MARKED_TEST]
-    [marked] = data["known_defects"]
+    assert [item["test"] for item in data["suspected_defects"]] == [MARKED_TEST]
+    [marked] = data["suspected_defects"]
     assert marked["reason"].startswith("the contract stores the order name")
     assert [entry["failed"] for entry in marked["runs"]] == [True] * len(data["runs"])
     assert all(run["exit_code"] == 0 and run["failed"] == [] for run in data["runs"])

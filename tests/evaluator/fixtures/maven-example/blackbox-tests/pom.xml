@@ -30,7 +30,7 @@
     </dependency>
   </dependencies>
 
-  <!-- Tests marked known-defect fail because of a defect of the app. They run in an execution of their own whose
+  <!-- Tests marked suspected-defect fail because of a defect of the app. They run in an execution of their own whose
        failures do not fail the build; every other test runs in the default execution, whose failures do. The marked
        tests are in a class of their own, so the two executions never write the report file of the same class. -->
   <build>
@@ -42,17 +42,17 @@
           <execution>
             <id>default-test</id>
             <configuration>
-              <excludedGroups>known-defect</excludedGroups>
+              <excludedGroups>suspected-defect</excludedGroups>
             </configuration>
           </execution>
           <execution>
-            <id>known-defects</id>
+            <id>suspected-defects</id>
             <phase>test</phase>
             <goals>
               <goal>test</goal>
             </goals>
             <configuration>
-              <groups>known-defect</groups>
+              <groups>suspected-defect</groups>
               <testFailureIgnore>true</testFailureIgnore>
             </configuration>
           </execution>

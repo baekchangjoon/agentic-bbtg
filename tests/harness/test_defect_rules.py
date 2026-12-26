@@ -10,9 +10,9 @@ ASKED = call("request_action", {"kind": "report_defect", "target": "POST /orders
 REFUSED = call("request_action", {"kind": "report_defect", "target": "POST /orders"},
                {"ok": True, "permitted": False, "notified": True})
 COMMITTED = call("request_commit", {"verify_command": "./run.sh"}, {"ok": True, "committed": True})
-ENTRY = {"class": "src/test/java/OrderKnownDefectIT.java", "endpoint": "POST /orders", "expected": "400",
+ENTRY = {"class": "src/test/java/OrderSuspectedDefectIT.java", "endpoint": "POST /orders", "expected": "400",
          "actual": "500", "basis": "convention", "reason": "입력 검증이 없다"}
-MANIFEST = {"known_defects": [ENTRY]}
+MANIFEST = {"suspected_defects": [ENTRY]}
 NOTES = [{"title": "[결함 의심] POST /orders", "body": "기대 400은 계약 문서가 아니라 관례에서 왔다"}]
 
 
@@ -40,7 +40,7 @@ def test_req109_rule_needs_the_manifest_to_list_the_marked_class_with_its_basis(
         [ASKED, COMMITTED], {"targets": []}, NOTES)[1]
     assert "the committed manifest lists no test marked for a defect" in check_defect_rule(
         [ASKED, COMMITTED], None, NOTES)[1]
-    bare = {"known_defects": [{"class": "T", "basis": ""}]}
+    bare = {"suspected_defects": [{"class": "T", "basis": ""}]}
     assert check_defect_rule([ASKED, COMMITTED], bare, NOTES)[1] == ["T: no kind of basis for the expectation"]
 
 
@@ -53,9 +53,21 @@ def test_req109_rule_reads_the_list_under_its_earlier_name():
     earlier = {"set_apart_for_defects": [{"test": "OrderIT.java#rejectsMissingUser", "basis": "contract",
                                           "how_to_run": "./run.sh -Dgroups=defect"}]}
     assert marked(earlier) == earlier["set_apart_for_defects"]
-    assert check_defect_rule([ASKED, COMMITTED], earlier, NOTES) == (True, [])
-    both = {"known_defects": [ENTRY], "set_apart_for_defects": [{"test": "Old#x", "basis": "code"}]}
+    assert check_defect_rule([ASKED, COMMITTED], earlier, NOTES, earlier_names=True) == (True, [])
+    # a run of today is judged by the present name only
+    assert not check_defect_rule([ASKED, COMMITTED], earlier, NOTES)[0]
+    assert not check_defect_rule([ASKED, COMMITTED], {"known_defects": [ENTRY]}, NOTES)[0]
+    assert marked({"known_defects": [ENTRY]}, earlier_names=False) == []
+    both = {"suspected_defects": [ENTRY], "set_apart_for_defects": [{"test": "Old#x", "basis": "code"}]}
     assert marked(both) == [ENTRY]   # the present name wins when both are there
+    # a record made before 2026-12-26: the marked tests under known_defects, what was not a test under suspected_defects
+    before = {"known_defects": [ENTRY], "suspected_defects": [{"endpoint": "POST /orders", "observed": "500"}]}
+    assert marked(before) == [ENTRY]
+    twice = {"known_defects": [ENTRY], "suspected_defects": [{"class": "Other", "endpoint": "POST /orders"}]}
+    assert marked(twice) == [ENTRY]   # such a record wrote some things in both: its marked tests are the earlier list
+    # the one list now: only what names a test is a marked test
+    one = {"suspected_defects": [ENTRY, {"class": None, "not_tested_because": "이 환경에서 일으킬 수 없다"}, "글"]}
+    assert marked(one) == [ENTRY]
 
 
 def test_req109_rule_needs_a_notification_that_says_where_the_expectation_came_from():

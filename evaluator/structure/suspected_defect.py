@@ -1,7 +1,7 @@
-"""`known-defect-reason` and the marked tests: tests failing because of a defect of the target.
+"""`suspected-defect-reason` and the marked tests: tests failing because of a defect of the target.
 
-A mark is on a class only: JUnit's `@Tag("known-defect")` on a concrete class together with a line comment
-`// bbtg-eval:known-defect <reason>` on the line above the class declaration, or (when annotations precede
+A mark is on a class only: JUnit's `@Tag("suspected-defect")` on a concrete class together with a line comment
+`// bbtg-eval:suspected-defect <reason>` on the line above the class declaration, or (when annotations precede
 it) above them or between them. Every test reported under that class's name, or under the name of a `@Nested`
 class inside it, is a marked test. Only the files handed to the tool are read.
 
@@ -26,9 +26,9 @@ from evaluator.selection import Selection
 if TYPE_CHECKING:
     from evaluator.config import RuleConfig
 
-RULE = "known-defect-reason"
-TAG = "known-defect"
-REASON_COMMENT = re.compile(r"//\s*bbtg-eval:known-defect(?=\s|$)(.*)$")
+RULE = "suspected-defect-reason"
+TAG = "suspected-defect"
+REASON_COMMENT = re.compile(r"//\s*bbtg-eval:suspected-defect(?=\s|$)(.*)$")
 """The rest of the line after the marker is the reason (see `_valid_reason`)."""
 MAX_REASON_CHARS = 500
 FORBIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
@@ -37,10 +37,10 @@ split or hide lines wherever the reason is written)."""
 CONCRETE_KINDS = ("class_declaration", "record_declaration", "enum_declaration")
 NOT_CONCRETE = ("추상 클래스나 인터페이스에 단 표시다. 표시는 표시할 테스트들만 든 구체 클래스에 달고, "
                 "상위 타입의 표시는 물려받지 않는다")
-ON_METHOD = ("에 단 @Tag(\"known-defect\")는 표시가 아니다. 결과 보고서의 테스트 이름은 메서드 이름만 담아 같은 이름의 "
+ON_METHOD = ("에 단 @Tag(\"suspected-defect\")는 표시가 아니다. 결과 보고서의 테스트 이름은 메서드 이름만 담아 같은 이름의 "
              "다른 테스트와 가릴 수 없다. 표시할 테스트들만 든 구체 클래스를 따로 두고 그 클래스에 단다")
-NO_REASON = ("에 @Tag(\"known-defect\")가 있는데 그 클래스 선언 바로 위(애너테이션이 있으면 애너테이션들의 위나 사이)에 "
-             f"이유 주석 `// bbtg-eval:known-defect <이유>`가 없거나, 이유가 비었거나, {MAX_REASON_CHARS}자를 넘거나, "
+NO_REASON = ("에 @Tag(\"suspected-defect\")가 있는데 그 클래스 선언 바로 위(애너테이션이 있으면 애너테이션들의 위나 사이)에 "
+             f"이유 주석 `// bbtg-eval:suspected-defect <이유>`가 없거나, 이유가 비었거나, {MAX_REASON_CHARS}자를 넘거나, "
              "제어 문자나 줄을 나누는 문자를 담았다. 이유가 없는 표시는 표시가 아니다")
 
 

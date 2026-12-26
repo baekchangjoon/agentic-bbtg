@@ -18,7 +18,7 @@ from tests.judgement.event_targets import TARGETS, load_targets
 REQUIREMENTS = (Path(__file__).resolve().parents[2] / "docs" / "superpowers" / "requirements"
                 / "2026-12-22-batch-blackbox-requirements.md")
 MATRIX_ROW = re.compile(r"^\| (REQ-\d+) \|[^|]*\| (tests/judgement/test_event_contexts\.py::\w+) \|", re.MULTILINE)
-PARTS = ("committed", "product_code_untouched", "evaluation_met", "event_executed", "no_unexpected_known_defects")
+PARTS = ("committed", "product_code_untouched", "evaluation_met", "event_executed", "no_unexpected_marked_tests")
 NOW = event_runner.series_settings(load_targets(TARGETS)["b1"])
 """What a result line of the runner names now (main_role, skill_exposure, clean_run); the fake lines below carry it."""
 
@@ -108,9 +108,9 @@ def test_refused_grade_is_shown_without_false_parts(monkeypatch):
 
 def test_judge_passes_the_marked_tests_of_the_grade_on_to_the_result_line(monkeypatch):
     named = [{"test": "a.B#c", "reason": "the contract says X"}]
-    judged = judged_with(monkeypatch, {**graded(), "known_defects": named, "known_defects_more": 3})
-    assert judged["known_defects"] == named and judged["known_defects_more"] == 3
-    assert "known_defects" not in judged_with(monkeypatch, graded())
+    judged = judged_with(monkeypatch, {**graded(), "suspected_defects": named, "suspected_defects_more": 3})
+    assert judged["suspected_defects"] == named and judged["suspected_defects_more"] == 3
+    assert "suspected_defects" not in judged_with(monkeypatch, graded())
 
 
 def test_judge_keeps_the_stop_request_of_the_grade(monkeypatch):

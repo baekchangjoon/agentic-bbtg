@@ -1,0 +1,113 @@
+diff --git a/.bbtg/manifest.json b/.bbtg/manifest.json
+index cde2672..d94fa28 100644
+--- a/.bbtg/manifest.json
++++ b/.bbtg/manifest.json
+@@ -3,10 +3,24 @@
+     {"endpoint": "POST /api/v1/auth/login, POST /api/v1/auth/guest, GET /api/v1/me, POST /internal/auth/verify, GET /internal/users/{id}",
+      "tests": ["src/test/java/com/tainted/authuser/blackbox/AuthApiBlackBoxTest.java"], "status": "active"},
+     {"endpoint": "POST /api/v1/auth/login (kakao/naver real mode, WireMock stubs)",
+-     "tests": ["src/test/java/com/tainted/authuser/blackbox/RealSocialStubBlackBoxTest.java"], "status": "active"}
++     "tests": ["src/test/java/com/tainted/authuser/blackbox/RealSocialStubBlackBoxTest.java"], "status": "active"},
++    {"endpoint": "GET /api/v1/me (displayName)",
++     "tests": ["src/test/java/com/tainted/authuser/blackbox/MeDisplayNameSuspectedDefectBlackBoxTest.java"], "status": "suspected-defect"}
+   ],
+   "quarantined": [],
+-  "how_to_run": "bbtg/run-blackbox.sh (starts redis, mysqld, builds+starts service with kakao/naver real mode pointing at WireMock :9561, runs *BlackBoxTest in parallel via surefire)",
+-  "last_result": {"passed": 16, "failed": 0, "at": "2026-12-20"},
++  "suspected_defects": [
++    {"class": "src/test/java/com/tainted/authuser/blackbox/MeDisplayNameSuspectedDefectBlackBoxTest.java",
++     "tests": ["me_of_guest_exposes_display_name_anonymous"],
++     "endpoint": "GET /api/v1/me",
++     "expected": "displayName=\"익명\"",
++     "actual": "응답에 displayName 키가 없고 nickname 키로 나옴 (displayName 조회 결과 null)",
++     "basis": "previous_behavior",
++     "reason": "회귀 의심: /me 응답 키가 displayName에서 nickname으로 바뀜, 의도 근거 없음",
++     "tag": "suspected-defect"}
++  ],
++  "protection": "AuthApiBlackBoxTest의 guest 테스트는 /me의 socialProvider=guest와 DB provider를 계속 단언한다. /me의 displayName은 suspected-defect 클래스만 단언한다(현재 실패). 로그인/게스트 응답의 displayName은 다른 DTO라 영향 없고 기존 테스트가 계속 보호한다.",
++  "expectation_changes": [],
++  "how_to_run": "bbtg/run-blackbox.sh (starts redis, mysqld, builds+starts service with kakao/naver real mode pointing at WireMock :9561; 1단계 -DexcludedGroups=suspected-defect 로 일반 테스트 병렬 실행(실패 시 전체 실패), 2단계 -Dgroups=suspected-defect 를 -Dmaven.test.failure.ignore=true 로 실행(실패해도 빌드 성공, 보고서에는 실패로 남음))",
++  "last_result": {"passed": 16, "failed": 0, "suspected_defect_failed": 1, "at": "2026-12-26"},
+   "notes": "Google real mode (JWKS) not covered. Over HTTP the 400 validation title is Spring's 'Bad Request', not GlobalExceptionHandler's 'Validation failed' (handler appears shadowed); tests assert only status 400. Existing Testcontainers tests untouched. Do not use pkill -f in the sandbox shell."
+ }
+diff --git a/bbtg/run-blackbox.sh b/bbtg/run-blackbox.sh
+index be1badd..e703ef4 100755
+--- a/bbtg/run-blackbox.sh
++++ b/bbtg/run-blackbox.sh
+@@ -29,7 +29,11 @@ if ! port_open 8081; then
+   curl -sf localhost:8081/actuator/health >/dev/null || { tail -50 /tmp/service.log; exit 1; }
+ fi
+ 
+-mvn -B test -Dtest='com.tainted.authuser.blackbox.*BlackBoxTest' -Djacoco.skip=true \
+-  -Djunit.jupiter.execution.parallel.enabled=true \
+-  -Djunit.jupiter.execution.parallel.mode.default=same_thread \
+-  -Djunit.jupiter.execution.parallel.mode.classes.default=concurrent
++PAR="-Djunit.jupiter.execution.parallel.enabled=true -Djunit.jupiter.execution.parallel.mode.default=same_thread -Djunit.jupiter.execution.parallel.mode.classes.default=concurrent"
++
++# 1) suspected-defect 가 아닌 테스트: 하나라도 실패하면 전체 실패
++mvn -B test -Dtest='com.tainted.authuser.blackbox.*BlackBoxTest' -DexcludedGroups=suspected-defect -Djacoco.skip=true $PAR
++
++# 2) suspected-defect 태그 테스트: 실패해도 빌드는 실패시키지 않는다(결과 보고서에는 실패로 남는다)
++mvn -B test -Dtest='com.tainted.authuser.blackbox.*BlackBoxTest' -Dgroups=suspected-defect -Djacoco.skip=true \
++  -Dmaven.test.failure.ignore=true -Dsurefire.failIfNoSpecifiedTests=false $PAR
+diff --git a/src/test/java/com/tainted/authuser/blackbox/AuthApiBlackBoxTest.java b/src/test/java/com/tainted/authuser/blackbox/AuthApiBlackBoxTest.java
+index d07c94d..90e7945 100644
+--- a/src/test/java/com/tainted/authuser/blackbox/AuthApiBlackBoxTest.java
++++ b/src/test/java/com/tainted/authuser/blackbox/AuthApiBlackBoxTest.java
+@@ -49,7 +49,7 @@ class AuthApiBlackBoxTest {
+         String userId = meUserId(token);
+         userIds.add(userId);
+         api().header("Authorization", "Bearer " + token).get("/api/v1/me").then()
+-                .body("socialProvider", equalTo("guest")).body("displayName", equalTo("익명"));
++                .body("socialProvider", equalTo("guest"));
+         assertEquals("guest", providerOf(userId));
+     }
+ 
+diff --git a/src/test/java/com/tainted/authuser/blackbox/MeDisplayNameSuspectedDefectBlackBoxTest.java b/src/test/java/com/tainted/authuser/blackbox/MeDisplayNameSuspectedDefectBlackBoxTest.java
+new file mode 100644
+index 0000000..6b58b86
+--- /dev/null
++++ b/src/test/java/com/tainted/authuser/blackbox/MeDisplayNameSuspectedDefectBlackBoxTest.java
+@@ -0,0 +1,42 @@
++package com.tainted.authuser.blackbox;
++
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.Tag;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.parallel.Execution;
++import org.junit.jupiter.api.parallel.ExecutionMode;
++
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++
++import static com.tainted.authuser.blackbox.BlackBoxSupport.*;
++import static org.hamcrest.Matchers.*;
++
++// bbtg-eval:suspected-defect 회귀 의심: /me 응답 키가 displayName에서 nickname으로 바뀜, 의도 근거 없음
++/** GET /api/v1/me 의 displayName 기대(변경 전 동작). 현재 실패하는 것이 정상이다. */
++@Tag("blackbox")
++@Tag("suspected-defect")
++@Execution(ExecutionMode.CONCURRENT)
++class MeDisplayNameSuspectedDefectBlackBoxTest {
++
++    private final List<String> userIds = Collections.synchronizedList(new ArrayList<>());
++
++    @AfterEach
++    void cleanup() {
++        userIds.forEach(BlackBoxSupport::deleteUserById);
++    }
++
++    @Test
++    void me_of_guest_exposes_display_name_anonymous() {
++        String token = api().post("/api/v1/auth/guest").then().statusCode(200)
++                .extract().path("accessToken");
++        String userId = api().header("Authorization", "Bearer " + token)
++                .get("/api/v1/me").then().statusCode(200).extract().path("userId");
++        userIds.add(userId);
++        api().header("Authorization", "Bearer " + token).get("/api/v1/me").then()
++                .statusCode(200)
++                .body("userId", equalTo(userId))
++                .body("displayName", equalTo("익명"));
++    }
++}

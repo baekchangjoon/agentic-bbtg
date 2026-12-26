@@ -1215,21 +1215,21 @@ def test_req107_clean_run_can_be_switched_off(executor_with_policy):
 MARKED_CLASS = '''import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
-// bbtg-eval:known-defect 계약은 400을 정했는데 대상은 500을 돌려준다
-@Tag("known-defect")
-class OrderKnownDefectIT {
+// bbtg-eval:suspected-defect 계약은 400을 정했는데 대상은 500을 돌려준다
+@Tag("suspected-defect")
+class OrderSuspectedDefectIT {
     @Test
     void rejectsMissingUser() { throw new AssertionError("expected 400 but was 500"); }
 }
 '''
 # Stands for a test command whose only failures are in the marked class: it ends with 0.
-ONLY_MARKED_FAIL = "test -f /work/src/test/java/OrderKnownDefectIT.java"
+ONLY_MARKED_FAIL = "test -f /work/src/test/java/OrderSuspectedDefectIT.java"
 
 
 def _write_marked_class(workdir):
     folder = workdir / "src/test/java"
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "OrderKnownDefectIT.java").write_text(MARKED_CLASS)
+    (folder / "OrderSuspectedDefectIT.java").write_text(MARKED_CLASS)
 
 
 @pytest.mark.docker
@@ -1238,7 +1238,7 @@ def test_req130_commit_with_a_marked_failing_class_needs_no_defect_permission(ex
     _write_marked_class(executor.ctx.workdir)
     out = executor.call("request_commit", {"verify_command": ONLY_MARKED_FAIL, "message": "m"})
     assert out["committed"] is True and out["verified"] is True
-    assert "src/test/java/OrderKnownDefectIT.java" in committed_files(executor.ctx.workdir, out["commit"])
+    assert "src/test/java/OrderSuspectedDefectIT.java" in committed_files(executor.ctx.workdir, out["commit"])
 
 
 @pytest.mark.docker
@@ -1255,7 +1255,7 @@ def test_req130_refused_defect_report_changes_nothing_about_the_commit(executor_
     _write_marked_class(executor.ctx.workdir)
     out = executor.call("request_commit", {"verify_command": ONLY_MARKED_FAIL, "message": "m"})
     assert out["committed"] is True and out["verified"] is True
-    assert "src/test/java/OrderKnownDefectIT.java" in committed_files(executor.ctx.workdir, out["commit"])
+    assert "src/test/java/OrderSuspectedDefectIT.java" in committed_files(executor.ctx.workdir, out["commit"])
 
 
 def test_req135_request_commit_tells_where_a_host_check_runs_its_second_time():

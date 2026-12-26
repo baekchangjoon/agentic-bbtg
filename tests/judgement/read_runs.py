@@ -27,7 +27,7 @@ JUDGE = "judge-tests"
 NAME = re.compile(r"[A-Za-z0-9_.-]+")
 MANIFEST, MANIFEST_LIMIT = ".bbtg/manifest.json", 1_000_000
 MEANS = ("cost_usd", "minutes", "sessions", "input_tokens", "output_tokens", "tool_calls", "tests", "test_lines",
-         "body_checks", "stub_verified", "db_checked", "known_defects", "work_sessions", "judge_sessions",
+         "body_checks", "stub_verified", "db_checked", "marked_tests", "work_sessions", "judge_sessions",
          "refused_calls")
 
 
@@ -91,7 +91,7 @@ def measure(folder: Path) -> dict | None:
         "stub_verified": sum(1 for line in lines if re.search(r"\bverify\(", line)),
         "db_checked": sum(1 for line in lines if re.search(r"(?i)\bselect\b", line)),
         "first_verdict": judged,
-        "known_defects": len(marked(manifest)),
+        "marked_tests": len(marked(manifest)),
         "defect_requests": sum(1 for row in calls if row.get("tool") == "request_action"
                                and (row.get("args") or {}).get("kind") == "report_defect"),
         "main_writes": sum(1 for row in calls if row.get("agent_id") == "main" and row.get("tool") == "write_file"),

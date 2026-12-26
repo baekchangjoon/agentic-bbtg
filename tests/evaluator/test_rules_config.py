@@ -13,7 +13,7 @@ from evaluator.config import ConfigError, load_config
 from evaluator.findings import Finding, apply_ignores
 from tests.evaluator.conftest import java, patterns_only, rules_dir, run_eval
 
-STRUCTURE_RULES = ["out-of-process", "db-compare", "parallel-on", "event-declared", "known-defect-reason",
+STRUCTURE_RULES = ["out-of-process", "db-compare", "parallel-on", "event-declared", "suspected-defect-reason",
                    "coverage-per-test"]
 PATTERN_RULES = ["no-in-process-boot", "no-fixed-wait", "no-unexplained-skip"]
 IGNORE_FORMAT = "// bbtg-eval:ignore <식별자> <이유>"

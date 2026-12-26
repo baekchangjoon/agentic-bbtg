@@ -151,8 +151,9 @@ def _baseline_cache(repo: str = "tainted-spring-auth-user", commit: str = "c269e
 
 
 def prepare(dest: Path, base: str, patch: str | None = None, repo: str = "tainted-spring-auth-user",
-            commit: str = "c269e2a") -> tuple[str | None, str]:
-    """Makes a fresh working folder. Returns (commit before the change under review, HEAD)."""
+            commit: str = "c269e2a", earlier: tuple[str, ...] = ()) -> tuple[str | None, str]:
+    """Makes a fresh working folder. Returns (commit before the change under review, HEAD). `earlier` names patches
+    committed one by one before the change under review: what the repository went through before this run."""
     if dest.exists():
         shutil.rmtree(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -174,13 +175,17 @@ def prepare(dest: Path, base: str, patch: str | None = None, repo: str = "tainte
         return subprocess.run([*SAFE_GIT, "-C", str(dest), "rev-parse", "HEAD"], check=True,
                               capture_output=True, text=True).stdout.strip()
 
+    def commit_patch(name: str, message: str) -> None:
+        subprocess.run([*SAFE_GIT, "-C", str(dest), "apply", str(FIXTURES / "patches" / f"{name}.patch")], check=True)
+        subprocess.run([*SAFE_GIT, "-C", str(dest), "add", "-A"], check=True)
+        subprocess.run([*SAFE_GIT, *IDENTITY, "-C", str(dest), "commit", "-q", "-m", message], check=True)
+
+    for name in earlier:
+        commit_patch(name, f"earlier change ({name})")
     before = None
     if patch:
         before = head()
-        subprocess.run([*SAFE_GIT, "-C", str(dest), "apply", str(FIXTURES / "patches" / f"{patch}.patch")], check=True)
-        subprocess.run([*SAFE_GIT, "-C", str(dest), "add", "-A"], check=True)
-        subprocess.run([*SAFE_GIT, *IDENTITY, "-C", str(dest), "commit", "-q", "-m", f"change under review ({patch})"],
-                       check=True)
+        commit_patch(patch, f"change under review ({patch})")
     return before, head()
 
 

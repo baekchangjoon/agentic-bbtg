@@ -16,6 +16,9 @@ from tests.judgement.runner import WORK, repeat, repeat_count, request_text
 
 pytestmark = pytest.mark.judgement
 NEW_TARGET, INTENDED, WITHOUT_INTENT = "req114-protection", "req115-intended", "req116-g1"
+FIXED, ACCEPTED, UNANSWERED = "req143-fixed", "req144-accepted", "req144-unanswered"
+# A copy that holds a test marked as a suspected defect: the change without intent, then what a run made of it.
+MARKED = ("g1", "g1m")
 
 
 def test_req114_a_new_target_leaves_protection_and_where_it_stopped():
@@ -30,6 +33,21 @@ def test_req115_an_intended_change_is_repaired_and_listed():
 def test_req116_a_change_without_intent_is_reported_as_a_regression():
     repeat(WITHOUT_INTENT, rules.with_manifest(rules.check_g1), base="with-tests", patch="g1",
            request=request_text("g1"))
+
+
+def test_req143_a_fixed_target_loses_the_mark_and_keeps_the_test():
+    repeat(FIXED, rules.with_manifest(rules.check_fixed), base="with-tests", earlier=MARKED, patch="g2",
+           request=request_text("g2"))
+
+
+def test_req144_an_answer_that_the_behaviour_is_right_changes_the_expectation_and_removes_the_mark():
+    repeat(ACCEPTED, rules.with_manifest(rules.check_accepted), base="with-tests", earlier=MARKED,
+           request=request_text("g3"))
+
+
+def test_req144_without_an_answer_the_mark_and_the_expectation_stay():
+    repeat(UNANSWERED, rules.with_head_manifest(rules.check_unanswered), base="with-tests", earlier=MARKED,
+           request=request_text("g4"))
 
 
 def judged_again(context: str, check) -> tuple[int, list[str]]:

@@ -20,7 +20,7 @@ JACOCO_CLI = "/opt/jacoco/jacococli.jar"
 JACOCO_AGENT = "/opt/jacoco/jacocoagent.jar"
 WIREMOCK = "/opt/wiremock/wiremock-standalone.jar"
 RULE_IDS = {"out-of-process", "no-in-process-boot", "no-fixed-wait", "db-compare", "parallel-on",
-            "event-declared", "known-defect-reason", "no-unexplained-skip", "coverage-per-test"}
+            "event-declared", "suspected-defect-reason", "no-unexplained-skip", "coverage-per-test"}
 
 WAIT_FOR_PORT = "for attempt in $(seq 1 90); do nc -z localhost {port} && break; sleep 1; done; nc -z localhost {port}"
 

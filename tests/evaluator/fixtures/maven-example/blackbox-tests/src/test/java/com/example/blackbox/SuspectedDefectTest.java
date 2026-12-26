@@ -18,10 +18,10 @@ import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.io.TempDir;
 
 /** A test that fails because of a defect of the app: it is marked and runs with the others. */
-// bbtg-eval:known-defect the contract stores the order name without surrounding spaces; the app keeps them
+// bbtg-eval:suspected-defect the contract stores the order name without surrounding spaces; the app keeps them
 @Tag("event-process")
-@Tag("known-defect")
-class KnownDefectTest {
+@Tag("suspected-defect")
+class SuspectedDefectTest {
 
     private static final long LIMIT_SECONDS = 120;
 

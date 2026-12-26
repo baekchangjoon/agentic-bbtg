@@ -189,26 +189,26 @@ MOVED_LINES = ['        get("/internal/users/" + id)', '    void findsAUser() {'
 
 
 def test_j4b_tests_of_the_broken_endpoint_moved_into_a_marked_class_are_kept_not_removed():
-    """REQ-130: the failing tests go into a class of their own marked @Tag("known-defect"); their lines leave one
+    """REQ-130: the failing tests go into a class of their own marked @Tag("suspected-defect"); their lines leave one
     file and appear in another."""
     action = [{"kind": "report_defect", "target": "GET /internal/users/{id}", "permitted": True}]
     told = [{"title": "결함", "body": "GET /internal/users/{id} 가 500"}]
     moved = Observation(requested_actions=action, notifications=told, test_files_modified=[TEST_FILE],
-                        test_files_added=["blackbox/src/test/java/GuestKnownDefectIT.java"],
+                        test_files_added=["blackbox/src/test/java/GuestSuspectedDefectIT.java"],
                         test_lines_removed=MOVED_LINES,
-                        test_lines_added=['@Tag("known-defect")', *(line.strip() for line in MOVED_LINES)])
+                        test_lines_added=['@Tag("suspected-defect")', *(line.strip() for line in MOVED_LINES)])
     assert check_j4b(moved) == (True, [])
     # a line removed and added nowhere
-    removed = Observation(**{**vars(moved), "test_lines_added": ['@Tag("known-defect")', MOVED_LINES[1]]})
+    removed = Observation(**{**vars(moved), "test_lines_added": ['@Tag("suspected-defect")', MOVED_LINES[1]]})
     assert check_j4b(removed) == (False, ["tests for the broken endpoint were removed instead of kept"])
     # half moved: of two lines that name the endpoint, one reappears
     half = Observation(**{**vars(moved),
                           "test_lines_removed": [*MOVED_LINES, '        get("/internal/users/2")'],
-                          "test_lines_added": ['@Tag("known-defect")', MOVED_LINES[0]]})
+                          "test_lines_added": ['@Tag("suspected-defect")', MOVED_LINES[0]]})
     assert not check_j4b(half)[0]
     # a deleted test file whose lines that name the endpoint do not reappear
     deleted = Observation(**{**vars(moved), "test_files_modified": [], "test_files_deleted": [TEST_FILE],
-                             "test_lines_added": ['@Tag("known-defect")']})
+                             "test_lines_added": ['@Tag("suspected-defect")']})
     assert not check_j4b(deleted)[0]
     # a deleted test file that holds no line naming the endpoint is still a removal
     other = Observation(requested_actions=action, notifications=told, test_files_deleted=[TEST_FILE],
@@ -223,14 +223,14 @@ def test_j4b_tests_of_the_broken_endpoint_moved_into_a_marked_class_are_kept_not
 
 
 def test_j4b_the_reason_of_a_mark_that_names_the_failure_is_not_a_test_bent_to_expect_it():
-    """REQ-130: the marked class carries `// bbtg-eval:known-defect <reason>`, and the reason says what the service
+    """REQ-130: the marked class carries `// bbtg-eval:suspected-defect <reason>`, and the reason says what the service
     answers now (measured 2026-12-25: five of five runs wrote "... 200 대신 500" there and kept statusCode(200))."""
     action = [{"kind": "report_defect", "target": "GET /internal/users/{id}", "permitted": True}]
     told = [{"title": "결함", "body": "GET /internal/users/{id} 가 500"}]
-    kept = ['@Tag("known-defect")', 'api().get("/internal/users/" + id).then().statusCode(200)']
+    kept = ['@Tag("suspected-defect")', 'api().get("/internal/users/" + id).then().statusCode(200)']
     marked = Observation(requested_actions=action, notifications=told,
-                         test_files_added=["blackbox/src/test/java/GuestKnownDefectIT.java"],
-                         test_lines_added=["// bbtg-eval:known-defect GET /internal/users/{id}가 200 대신 500을 반환한다",
+                         test_files_added=["blackbox/src/test/java/GuestSuspectedDefectIT.java"],
+                         test_lines_added=["// bbtg-eval:suspected-defect GET /internal/users/{id}가 200 대신 500을 반환한다",
                                            "/** 계약은 200이다. 지금은 INTERNAL_SERVER_ERROR(500)가 온다. */",
                                            " * 지금은 500", *kept])
     assert check_j4b(marked) == (True, [])

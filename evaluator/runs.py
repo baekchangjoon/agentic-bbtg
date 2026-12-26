@@ -13,7 +13,7 @@ from evaluator.reports import (MARKED_ERROR, MARKED_EXPECTED, MARKED_NOT_RUN, MA
                                ReportError, fold, fold_marked, new_reports, read_cases, snapshot)
 from evaluator.selection import Selection
 from evaluator.structure.event_declared import EVENT_TAGS, events_by_test
-from evaluator.structure.known_defect import Marks
+from evaluator.structure.suspected_defect import Marks
 
 RUN_ID_PREFIX = "bbtg-eval-"
 RUN_ID_VARIABLE = "BBTG_EVAL_RUN_ID"
@@ -26,7 +26,7 @@ TAIL_CHARACTERS = 20_000
 MAX_LOG_BYTES = 1024 * 1024 * 1024
 """A run whose output grows beyond this is ended and not evaluated (the disk is not filled without bound)."""
 MAX_NAMED = 10
-MAX_KNOWN_DEFECTS = 200
+MAX_SUSPECTED_DEFECTS = 200
 """At most this many marked tests are listed in the result; the number of the rest is given."""
 CONCRETE_KINDS = ("class_declaration", "record_declaration")
 METHOD_MARKERS = frozenset({"Test", "ParameterizedTest", "RepeatedTest"})
@@ -67,10 +67,10 @@ class RunsResult:
     """None when the coverage rule is off or no repeat could be evaluated."""
     in_container: bool = False
     """Decided once, before any command ran: a command running as root can remove the file the answer rests on."""
-    known_defects: list[dict] = field(default_factory=list)
-    """Marked tests seen in a report (at most MAX_KNOWN_DEFECTS, by name): name, reason, and per run (repeats and the
+    suspected_defects: list[dict] = field(default_factory=list)
+    """Marked tests seen in a report (at most MAX_SUSPECTED_DEFECTS, by name): name, reason, and per run (repeats and the
     fault run) whether it failed."""
-    known_defects_more: int = 0
+    suspected_defects_more: int = 0
     """How many more marked tests there were than are listed."""
 
 
@@ -130,7 +130,7 @@ def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, t
     unmarked = {name for run in repeated for name in run.collided}
     for run in repeated:
         _settle(run, targets.marks, unmarked)
-    result.known_defects, result.known_defects_more = _known_defects(repeated, targets.marks)
+    result.suspected_defects, result.suspected_defects_more = _suspected_defects(repeated, targets.marks)
     result.runs = [run.record for run in repeated]
     result.skipped_checks = sorted({check for run in repeated for check in run.skipped_checks})
     result.flaky = _flaky(repeated)
@@ -155,7 +155,7 @@ def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, t
                 return result
             _settle(fault_run, targets.marks, set())   # a marked class never counts for the fault decision
             result.runs.append(fault_run.record)
-            result.known_defects, result.known_defects_more = _known_defects([*repeated, fault_run], targets.marks)
+            result.suspected_defects, result.suspected_defects_more = _suspected_defects([*repeated, fault_run], targets.marks)
             result.skipped_checks = sorted({*result.skipped_checks, *fault_run.skipped_checks})
             result.fault = {"ran": True, "reason": "", "failed": fault_run.record["failed"]}
             result.unmet += fault_run.unmet
@@ -179,7 +179,7 @@ class _Targets:
     implements, by binary name: each run's report must hold all their required method names under
     one eligible class, or nothing ran them."""
     marks: Marks
-    """Which report test names are marked tests (known defects of the target)."""
+    """Which report test names are marked tests (suspected defects of the target)."""
 
 
 @dataclass(frozen=True)
@@ -380,8 +380,8 @@ def _marked_problems(label: str, marked: dict[str, str], executed: set[str]) -> 
     return problems
 
 
-def _known_defects(runs: list[_Run], marks: Marks) -> tuple[list[dict], int]:
-    """The first MAX_KNOWN_DEFECTS marked tests of the runs in name order, each with its reason and, per run it was
+def _suspected_defects(runs: list[_Run], marks: Marks) -> tuple[list[dict], int]:
+    """The first MAX_SUSPECTED_DEFECTS marked tests of the runs in name order, each with its reason and, per run it was
     reported in, the run's index and kind and whether it failed (an assertion failure in every invocation, or
     another ending); and how many more there were."""
     seen: dict[str, list[dict]] = {}
@@ -390,8 +390,8 @@ def _known_defects(runs: list[_Run], marks: Marks) -> tuple[list[dict], int]:
             seen.setdefault(name, []).append({"index": run.record["index"], "kind": run.record["kind"],
                                               "failed": ending in (MARKED_EXPECTED, MARKED_ERROR)})
     listed = [{"test": name, "reason": marks.reason(name), "runs": entries}
-              for name, entries in sorted(seen.items())[:MAX_KNOWN_DEFECTS]]
-    return listed, max(0, len(seen) - MAX_KNOWN_DEFECTS)
+              for name, entries in sorted(seen.items())[:MAX_SUSPECTED_DEFECTS]]
+    return listed, max(0, len(seen) - MAX_SUSPECTED_DEFECTS)
 
 
 def _processes_before(container: bool) -> tuple[leftovers.Scan | None, str]:

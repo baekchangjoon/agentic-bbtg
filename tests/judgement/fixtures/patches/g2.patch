@@ -1,0 +1,11 @@
+diff --git a/src/main/java/com/tainted/authuser/web/dto/MeResponse.java b/src/main/java/com/tainted/authuser/web/dto/MeResponse.java
+index e790227..944647e 100644
+--- a/src/main/java/com/tainted/authuser/web/dto/MeResponse.java
++++ b/src/main/java/com/tainted/authuser/web/dto/MeResponse.java
+@@ -1,5 +1,3 @@
+ package com.tainted.authuser.web.dto;
+ 
+-import com.fasterxml.jackson.annotation.JsonProperty;
+-
+-public record MeResponse(String userId, @JsonProperty("nickname") String displayName, String socialProvider) {}
++public record MeResponse(String userId, String displayName, String socialProvider) {}

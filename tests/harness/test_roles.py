@@ -657,11 +657,11 @@ def test_req108_declaration_says_a_failing_test_is_marked_and_run_with_the_other
     """One rule for every kind of test (2026-12-24): marked, kept running, reported; nothing waits for a permission."""
     text = (REPO_ROOT / path).read_text(encoding="utf-8")
     rule = text[text.index("- 실패한 테스트를 지우거나 건너뛰게 해서 확인을 통과시키지 않는다."):]
-    for needed in ("기대는 그대로 둔다", '`@Tag("known-defect")`', "`.bbtg/manifest.json`의 `known_defects`",
+    for needed in ("기대는 그대로 둔다", '`@Tag("suspected-defect")`', "`.bbtg/manifest.json`의 `suspected_defects`",
                    "표시한 테스트를 포함해 전부 돌린다", "표시하지 않은 테스트가 실패하면 실패한다",
                    "기대의 근거를 확인", "계약 문서", "대상의 코드", "관례", "결함 의심", "사람에게 알린다"):
         assert needed in rule, (path, needed)
-    report = next(line for line in text.splitlines() if "결함은 항상 사용자에게 보고한다" in line)
+    report = next(line for line in text.splitlines() if "결함 의심은 항상 사용자에게 보고한다" in line)
     assert "`report_defect`" in report and "그 답에 달려 있지 않다" in report
     # the notice that tells what is wrong and the ground of the expectation goes out whatever the answer was: the
     # policy's short notice holds only kind, target and reason, and may have failed
@@ -669,7 +669,7 @@ def test_req108_declaration_says_a_failing_test_is_marked_and_run_with_the_other
     assert "대신 보냈다는 뜻" not in report
     for gone in ("예외는 하나다", "따로 두지 않는다", "따로 둔 것 말고는", '"set_apart_for_defects"'):
         assert gone not in text, (path, gone)
-    assert '"known_defects"' in text and '"basis"' in text
+    assert '"suspected_defects"' in text and '"basis"' in text
 
 
 def test_req108_skills_ask_for_the_basis_of_an_expectation():
@@ -684,7 +684,7 @@ def test_req108_skills_ask_for_the_basis_of_an_expectation():
 def test_req108_manifest_example_holds_every_part_the_rule_asks_for(path):
     """The rule asks for the class, expected and actual, basis, reason; the example must show where they go."""
     text = (REPO_ROOT / path).read_text(encoding="utf-8")
-    example = text[text.index('"known_defects"'):]
+    example = text[text.index('"suspected_defects"'):]
     example = example[:example.index("]")]
     for key in ('"class"', '"endpoint"', '"behavior"', '"expected"', '"actual"', '"basis"', '"reason"'):
         assert key in example, key
