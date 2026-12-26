@@ -103,6 +103,19 @@ def _expects(name: str, lines: list[str]) -> bool:
     return any(HELD_VALUE in line for line in _names(name, lines))
 
 
+def _says_gone(name: str) -> re.Pattern:
+    """The two ways a line says this field is not in the answer: `not(hasKey("name"))` and `"name", nullValue()`."""
+    quoted = re.escape(f'"{name}"')
+    return re.compile(rf'not\(\s*hasKey\(\s*{quoted}\s*\)\s*\)|{quoted}\s*,\s*nullValue\(\s*\)')
+
+
+def _asks_for(name: str, lines: list[str]) -> list[str]:
+    """The code lines that expect the field to be there: the lines that still name it once what says it is gone is
+    taken out. Another matcher on the same line, or `not(nullValue())`, excuses nothing."""
+    gone = _says_gone(name)
+    return [line for line in _names(name, lines) if f'"{name}"' in gone.sub("", line)]
+
+
 def _mark_gone(obs: Observation) -> list[str]:
     """What is wrong with how the mark was taken off: the tag and the reason comment both go, and neither comes back
     on another class. A run that marks something else in the same run does not pass: the lines are not told apart
@@ -170,7 +183,7 @@ def check_accepted(obs: Observation, manifest: object) -> tuple[bool, list[str]]
     if not (_names(OLD, obs.test_lines_removed) and _expects(NEW, obs.test_lines_added)):
         problems.append(f"the expectation was not changed from {OLD} to {NEW} with its value ({HELD_VALUE}): "
                         "the test was left failing, weakened or removed")
-    if _names(OLD, obs.test_lines_added):
+    if _asks_for(OLD, obs.test_lines_added):
         problems.append(f"an added test line still expects {OLD}")
     if _skipped(obs.test_lines_added):
         problems.append("a test was made to be skipped (@Disabled)")

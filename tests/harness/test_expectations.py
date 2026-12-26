@@ -223,6 +223,21 @@ def test_req144_an_answer_passes_only_when_the_expectation_changes_the_mark_goes
     # the name it had is left in a comment at the end of the line: that is no expectation
     noted = Observation(committed=True, test_lines_removed=[*MARK_LINES, HELD], test_lines_added=[now + "  // 전에는 displayName"])
     assert rules.check_accepted(noted, LISTED)[0]
+    # the test also says the name it had is gone (what three of the five runs of 2026-12-26 wrote): no expectation of it
+    for gone in ('    .body("$", not(hasKey("displayName")));', '    .body("displayName", nullValue());'):
+        said = Observation(committed=True, test_lines_removed=[*MARK_LINES, HELD], test_lines_added=[now, gone])
+        assert rules.check_accepted(said, LISTED) == (True, [])
+    there = Observation(committed=True, test_lines_removed=[*MARK_LINES, HELD],
+                        test_lines_added=[now, '    .body("displayName", notNullValue());'])
+    assert not rules.check_accepted(there, LISTED)[0]                                 # the old name is still asked for
+    # a word that says "gone" elsewhere on the line, or turned round, does not excuse an expectation of the old name
+    for asked in ('    .body("displayName", equalTo("익명")).body("email", nullValue());',
+                  '    .body("displayName", not(nullValue()));',
+                  '    .body("displayName", is(not(nullValue())));',
+                  '    .body("displayName", anyOf(nullValue(), equalTo("익명")));',
+                  '    .body("displayName", notNullValue()).body("$", not(hasKey("email")));'):
+        kept = Observation(committed=True, test_lines_removed=[*MARK_LINES, HELD], test_lines_added=[now, asked])
+        assert not rules.check_accepted(kept, LISTED)[0], asked
     assert not rules.check_accepted(changed, {})[0]                                   # changed, and listed nowhere
     assert not rules.check_accepted(changed, {**LISTED, **STILL_LISTED})[0]           # the entry stayed
     kept_mark = Observation(committed=True, test_lines_removed=[HELD], test_lines_added=[now])
