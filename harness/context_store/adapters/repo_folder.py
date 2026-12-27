@@ -1,5 +1,10 @@
 """The store kept in the target repository's `.bbtg/` folder. Every file is opened through safe_fs (no link is
-followed). The common layer takes the store lock around `write`; this class does not."""
+followed). The common layer takes the store lock around `write`; this class does not.
+
+What the run first saw (design 4.6): the first touch of the store by any session of the run (list, read, write or
+baseline) keeps {id: revision} of every item at state_dir/context/<store>.first.json. It is created once, whole
+(a temporary file linked into place), and never rewritten; `write` makes sure it exists before it writes, so it
+never holds a write of this run."""
 from __future__ import annotations
 
 import fnmatch
@@ -9,6 +14,8 @@ import json
 import os
 import re
 import stat
+import tempfile
+from pathlib import Path
 from typing import ClassVar
 
 from harness import safe_fs
@@ -93,6 +100,46 @@ class RepoFolderAdapter:
     def __init__(self, config: StoreConfig, runtime: StoreRuntime) -> None:
         self._config = config
         self._runtime = runtime
+        self._first: dict[str, str] | None = None
+
+    def _first_path(self) -> Path:
+        return Path(self._runtime.state_dir) / "context" / f"{self._config.name}.first.json"
+
+    def _first_seen(self) -> dict[str, str]:
+        """The run's snapshot, taken now if no session of the run has taken it yet."""
+        if self._first is None:
+            path = self._first_path()
+            if not path.exists():
+                self._keep_snapshot(path, self._snapshot())
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+            except ValueError:   # damaged: nothing is known, so every existing item compares as changed
+                loaded = {}
+            self._first = loaded if isinstance(loaded, dict) else {}
+        return self._first
+
+    def _snapshot(self) -> dict[str, str]:
+        found = {}
+        for item_id in self._ids():
+            try:
+                found[item_id] = safe_fs.sha256_of(self._runtime.workdir, self._path(item_id), _MAX_HASH_BYTES)
+            except (OSError, ValueError):
+                continue   # unreadable or too big: compares as changed (fails closed)
+        return found
+
+    @staticmethod
+    def _keep_snapshot(path: Path, snapshot: dict[str, str]) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8") as stream:
+                json.dump(snapshot, stream, ensure_ascii=False)
+            try:
+                os.link(temporary, path)   # fails if another session kept its snapshot first: that one stands
+            except FileExistsError:
+                pass
+        finally:
+            os.unlink(temporary)
 
     @classmethod
     def detect(cls, config: StoreConfig, runtime: StoreRuntime) -> bool:
@@ -113,19 +160,22 @@ class RepoFolderAdapter:
     def _read_raw(self, item_id: str) -> str:
         return safe_fs.read_text(self._runtime.workdir, self._path(item_id), _READ_BYTES)
 
-    def list(self, query: str | None) -> list[ItemSummary]:
-        if query:
-            _check_query(query)
+    def _ids(self) -> list[str]:
         try:
             base = safe_fs._open_dir(self._runtime.workdir, [TRACES_FOLDER], create=False)
         except FileNotFoundError:
             return []
         try:
-            ids = self._walk(base, "")
+            return sorted(self._walk(base, ""))
         finally:
             os.close(base)
+
+    def list(self, query: str | None) -> list[ItemSummary]:
+        if query:
+            _check_query(query)
+        self._first_seen()
         summaries = []
-        for item_id in sorted(ids):
+        for item_id in self._ids():
             if query and not _glob_matches(query, item_id):
                 continue
             try:
@@ -167,6 +217,8 @@ class RepoFolderAdapter:
         return found
 
     def read(self, item_id: str) -> Item:
+        self._path(item_id)   # the id is checked before anything is kept
+        self._first_seen()
         raw, revision = safe_fs.read_text_and_digest(self._runtime.workdir, self._path(item_id), _READ_BYTES,
                                                      _MAX_HASH_BYTES)
         return Item(id=item_id, kind=_kind_of(item_id), title=None, author=None, written_at=_written_at_of(raw),
@@ -174,6 +226,7 @@ class RepoFolderAdapter:
 
     def write(self, item_id: str, text: str, based_on: str | None) -> WriteResult:
         path = self._path(item_id)
+        self._first_seen()   # before anything of this run is written
         try:
             current = self.read(item_id)
         except FileNotFoundError:
@@ -187,4 +240,4 @@ class RepoFolderAdapter:
         return WriteResult(written=True, id=item_id, revision=_revision_of(text))
 
     def baseline(self, item_id: str) -> str | None:
-        return None
+        return self._first_seen().get(item_id, "absent")

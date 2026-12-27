@@ -124,3 +124,13 @@ def test_a_broken_line_does_not_stop_the_run(workdir):
     store.append_session_end(AgentRef("main", None, 0), None, "completed")
     rows = store.read_all()
     assert [row["kind"] for row in rows] == ["session", "session_end"]
+
+
+def test_req021_secrets_that_overlap_are_masked_as_one_span(workdir):
+    from harness.records import mask
+    store = RecordStore(workdir / "state", "run1", secrets=["example-123token", "api.host.example"])
+    assert store.redact("failed at api.host.example-123token now") == "failed at *** now"
+    assert store.redact({"k": ["x api.host.example y"]}) == {"k": ["x *** y"]}
+    assert mask("abcdef", ["bc", "cd", "f"]) == "a***e***"
+    assert mask("aXbXc", ["X"]) == "a***b***c" and mask("same", []) == "same" and mask("", ["x"]) == ""
+    assert mask("abab", ["ab"]) == "***"   # adjacent spans are one

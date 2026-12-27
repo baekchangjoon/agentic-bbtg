@@ -18,6 +18,8 @@ from pathlib import Path
 import pytest
 
 from harness.context import AgentRef
+from harness.context_store.adapter import WriteResult
+from harness.context_store.limits import READ_LIMIT
 from harness.context_store.locks import store_lock
 from harness.context_store.service import ContextService, record_view
 from harness.policy import load_policy
@@ -193,8 +195,8 @@ def test_req184_a_second_refused_write_of_the_same_item_counts_two_across_sessio
 
     assert first["rejections_for_item"] == 1 and second["rejections_for_item"] == 2
     assert other_item["rejections_for_item"] == 1
-    counts = json.loads((build.made["ctx"].state_dir / "context/rejections.json").read_text(encoding="utf-8"))
-    assert counts == {"traces": {"manifest.json": 2, "notes/a.json": 1}}
+    counts = json.loads((build.made["ctx"].state_dir / "context/rejections/traces.json").read_text(encoding="utf-8"))
+    assert counts == {"manifest.json": 2, "notes/a.json": 1}
     assert not (workdir / ".bbtg").exists()
 
 
@@ -306,6 +308,7 @@ def test_req193_a_sessions_own_write_is_what_its_next_write_is_compared_with(bui
     first = build(agent=WRITER)
     second = build(agent=OTHER)
     assert first.write("traces", "note", "notes/a.json", valid_note("첫째"), None)["written"] is True
+    assert second.read("traces", "notes/a.json")["ok"] is True
     assert second.write("traces", "note", "notes/a.json", valid_note("둘째"), None)["written"] is True
 
     answer = first.write("traces", "note", "notes/a.json", valid_note("첫째 다시"), None)
@@ -547,7 +550,8 @@ def test_req193_the_record_of_a_conflict_keeps_only_where_the_current_item_is(bu
     answer = svc.write("traces", "note", "notes/a.json", valid_note(), revision)
 
     _, view = record_view("context_write", {"store": "traces", "kind": "note", "id": "notes/a.json",
-                                            "data": valid_note(), "based_on": revision}, answer)
+                                            "data": valid_note(), "based_on": revision}, answer,
+                          redact=build.made["records"].redact)
 
     current_text = json.dumps(answer["current"]["data"], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     assert view["current"] == {"store": "traces", "id": "notes/a.json", "revision": sha(changed),
@@ -560,3 +564,111 @@ def test_req198_the_stored_text_is_a_copy_the_agents_data_is_not_changed(build, 
     kept = copy.deepcopy(data)
     build().write("traces", "note", "notes/a.json", data, None)
     assert data == kept
+
+
+# --- fix round 1 ------------------------------------------------------------------------------------------------------
+
+def test_req184_rejection_counts_of_two_stores_are_kept_apart(build, tmp_path):
+    store, _ = rw_store(tmp_path)
+    svc = build([store], [fake(tmp_path, "fake_rw", writable=True)])
+    broken = {"format": "bbtg.note"}
+    assert svc.write("traces", "note", "notes/a.json", broken, None)["rejections_for_item"] == 1
+    assert svc.write("ext", "note", "notes/a.json", broken, None)["rejections_for_item"] == 1
+    assert svc.write("traces", "note", "notes/a.json", broken, None)["rejections_for_item"] == 2
+    folder = build.made["ctx"].state_dir / "context/rejections"
+    assert json.loads((folder / "traces.json").read_text()) == {"notes/a.json": 2}
+    assert json.loads((folder / "ext.json").read_text()) == {"notes/a.json": 1}
+    assert not (build.made["ctx"].state_dir / "context/rejections.json").exists()
+
+
+def test_req193_an_unread_write_in_repo_folder_is_compared_with_what_the_run_first_saw(build, workdir):
+    first = build(agent=WRITER)
+    second = build(agent=OTHER)
+    assert second.write("traces", "note", "notes/x.json", valid_note("둘째"), None)["written"] is True
+
+    answer = first.write("traces", "note", "notes/x.json", valid_note("첫째"), None)
+
+    assert answer["ok"] is True and answer["written"] is False and answer["conflict"] is True, answer
+    assert answer["current"]["data"]["body"] == "둘째"
+    assert first.write("traces", "note", "notes/x.json", valid_note("첫째"), None)["written"] is True
+    assert json.loads((workdir / ".bbtg/notes/x.json").read_text())["body"] == "첫째"
+
+
+def test_req193_two_sessions_creating_the_same_new_note_unread_the_second_gets_a_conflict(build, workdir):
+    first = build(agent=WRITER)
+    second = build(agent=OTHER)
+    assert first.write("traces", "note", "notes/n.json", valid_note("첫째"), None)["written"] is True
+    answer = second.write("traces", "note", "notes/n.json", valid_note("둘째"), None)
+    assert answer["conflict"] is True and answer["current"]["data"]["body"] == "첫째", answer
+
+
+def test_req193_an_item_from_before_the_run_that_nobody_changed_is_writable_unread(build, workdir):
+    put(workdir, "notes/old.json", json.dumps(valid_note("지난 실행")))
+    put(workdir, "manifest.json", json.dumps(valid_manifest()))
+    svc = build()
+    assert svc.write("traces", "note", "notes/old.json", valid_note("새로"), None)["written"] is True
+    assert svc.write("traces", "manifest", None, valid_manifest(), None)["written"] is True
+
+
+def test_req198_an_id_holding_a_secret_is_refused_without_echoing_it(build, workdir, monkeypatch):
+    monkeypatch.setenv("FAKE_TOKEN_FOR_TEST", SECRET)
+    svc = build(secrets={"env_names": ["FAKE_TOKEN_FOR_TEST"]})
+    answer = svc.write("traces", "note", f"notes/{SECRET}.json", valid_note(), None)
+    assert answer["ok"] is False and answer["written"] is False and "secret" in answer["error"], answer
+    assert SECRET not in json.dumps(answer) and not (workdir / ".bbtg").exists()
+
+
+@pytest.mark.parametrize("stored", [
+    "not json at all",
+    "[1, 2]",
+    json.dumps({**valid_manifest(), "format_version": "1"}),
+    json.dumps({**valid_manifest(), "format": "bbtg.note"}),
+    json.dumps({**valid_manifest(), "extra": {"pad": "x" * (READ_LIMIT + 10)}}),
+])
+def test_req190_a_stored_item_whose_version_cannot_be_told_is_not_overwritten(build, workdir, stored):
+    path = put(workdir, "manifest.json", stored)
+    answer = build().write("traces", "manifest", None, valid_manifest(), None)
+    assert answer["ok"] is False and answer["written"] is False, answer
+    assert "cannot be read as" in answer["error"] and "by hand" in answer["error"]
+    assert path.read_text(encoding="utf-8") == stored
+
+
+def test_req189_a_stored_v0_manifest_is_still_replaced(build, workdir):
+    v0 = {key: value for key, value in valid_manifest().items() if key not in ("format", "format_version")}
+    put(workdir, "manifest.json", json.dumps(v0))
+    answer = build().write("traces", "manifest", None, valid_manifest(), None)
+    assert answer["written"] is True, answer
+    assert json.loads((workdir / ".bbtg/manifest.json").read_text())["format"] == "bbtg.manifest"
+
+
+def test_req240_a_lock_held_while_a_rejection_is_counted_asks_to_try_again(build, workdir):
+    svc = build(lock_wait_s=0.3)
+    with store_lock(build.made["ctx"].state_dir, "traces"):
+        answer = svc.write("traces", "manifest", None, {"format": "bbtg.manifest"}, None)
+    assert answer["ok"] is False and answer["written"] is False and answer["retry_after_s"] == 10, answer
+    assert not (build.made["ctx"].state_dir / "context/rejections/traces.json").exists()
+
+
+def test_req193_after_a_conflict_without_a_current_item_absent_writes(build, tmp_path):
+    store, state = rw_store(tmp_path, rows=[{"id": "notes/a.json", "kind": "note", "raw": "{}", "revision": "1"}])
+    svc = build([store], [fake(tmp_path, "fake_rw", writable=True)])
+    assert svc.read("ext", "notes/a.json")["ok"] is True
+    state.write_text("[]", encoding="utf-8")   # another session removed it meanwhile
+
+    gone = svc.write("ext", "note", "notes/a.json", valid_note(), "1")
+
+    assert gone["conflict"] is True and gone["current"] is None, gone
+    assert svc.write("ext", "note", "notes/a.json", valid_note(), "absent")["written"] is True
+
+
+def test_req240_an_adapter_that_does_not_write_without_a_conflict_gives_a_masked_error(build, tmp_path, monkeypatch):
+    store, _ = rw_store(tmp_path, location=GIT_ADDRESS)
+    svc = build([store], [fake(tmp_path, "fake_rw", writable=True)])
+    adapter = svc._adapter(svc.policy.context.store("ext"))
+    monkeypatch.setattr(adapter, "write", lambda item_id, text, based_on: WriteResult(
+        written=False, error=f"push to {GIT_ADDRESS} was refused"))
+
+    answer = svc.write("ext", "note", "notes/a.json", valid_note(), None)
+
+    assert answer["ok"] is False and answer["written"] is False and "was refused" in answer["error"], answer
+    assert "example.invalid" not in answer["error"] and "secret-org" not in answer["error"]

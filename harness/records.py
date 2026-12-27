@@ -18,6 +18,32 @@ REQUIRED_DECISION_FIELDS = ("subject", "background", "rationale", "chosen")
 MASK = "***"
 
 
+def mask(text: str, pieces) -> str:
+    """Every occurrence of every piece, found over the original text, replaced by MASK. Overlapping or adjacent
+    occurrences become one span, so that no piece can split another and leave part of it readable."""
+    spans = []
+    for piece in {piece for piece in pieces if piece}:
+        start = text.find(piece)
+        while start != -1:
+            spans.append((start, start + len(piece)))
+            start = text.find(piece, start + 1)
+    if not spans:
+        return text
+    spans.sort()
+    merged = [list(spans[0])]
+    for start, end in spans[1:]:
+        if start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    parts, position = [], 0
+    for start, end in merged:
+        parts += [text[position:start], MASK]
+        position = end
+    parts.append(text[position:])
+    return "".join(parts)
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
@@ -39,9 +65,7 @@ class RecordStore:
         Masking the serialised text instead would miss secrets whose characters JSON escapes.
         """
         if isinstance(value, str):
-            for secret in self.secrets:
-                value = value.replace(secret, MASK)
-            return value
+            return mask(value, self.secrets)
         if isinstance(value, dict):
             return {self._redact(key): self._redact(item) for key, item in value.items()}
         if isinstance(value, (list, tuple)):

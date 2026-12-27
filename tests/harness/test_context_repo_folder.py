@@ -87,7 +87,7 @@ def test_req195_write_is_refused_when_notes_is_a_link(tmp_path):
 def test_req196_without_a_traces_folder_list_is_empty_read_fails_write_creates(tmp_path):
     adapter, work = make_adapter(tmp_path)
     assert adapter.list(None) == []
-    assert adapter.baseline("manifest.json") is None
+    assert adapter.baseline("manifest.json") == "absent"
     with pytest.raises(FileNotFoundError):
         adapter.read("manifest.json")
     result = adapter.write("manifest.json", MANIFEST, "absent")
@@ -240,6 +240,7 @@ def test_req194_read_takes_text_and_revision_from_one_open(tmp_path, monkeypatch
     adapter, work = make_adapter(tmp_path)
     (work / ".bbtg").mkdir()
     (work / ".bbtg/d.md").write_bytes(b"hello")
+    adapter.baseline("d.md")   # the run's snapshot of what it first saw is taken on the first touch, apart from read
 
     def fail(*args, **kwargs):
         raise AssertionError("a second open")
@@ -285,3 +286,39 @@ def test_req196_an_over_long_query_is_a_value_error(tmp_path, query):
     _seed(work, ["a.json"])
     with pytest.raises(ValueError):
         adapter.list(query)
+
+
+# --- what the run first saw (design 4.6) -------------------------------------------------------------------------------
+
+def _snapshot(tmp_path):
+    return json.loads((tmp_path / "state/context/traces.first.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("touch", ["list", "read", "write", "baseline"])
+def test_req193_the_first_touch_keeps_what_the_run_first_saw_once(tmp_path, touch):
+    adapter, work = make_adapter(tmp_path)
+    (work / ".bbtg/notes").mkdir(parents=True)
+    (work / ".bbtg/manifest.json").write_text(MANIFEST, encoding="utf-8")
+    (work / ".bbtg/notes/a.json").write_text("{}", encoding="utf-8")
+    if touch == "list":
+        adapter.list(None)
+    elif touch == "read":
+        adapter.read("manifest.json")
+    elif touch == "write":
+        adapter.write("notes/new.json", "{}", None)
+    else:
+        adapter.baseline("x")
+    assert _snapshot(tmp_path) == {"manifest.json": sha(MANIFEST), "notes/a.json": sha("{}")}
+
+    (work / ".bbtg/manifest.json").write_text("changed", encoding="utf-8")
+    later, _ = make_adapter(tmp_path)   # another session of the same run
+    later.list(None)
+    assert _snapshot(tmp_path) == {"manifest.json": sha(MANIFEST), "notes/a.json": sha("{}")}
+    assert later.baseline("manifest.json") == sha(MANIFEST) and later.baseline("notes/new.json") == "absent"
+
+
+def test_req193_write_keeps_the_snapshot_before_it_writes(tmp_path):
+    adapter, work = make_adapter(tmp_path)
+    assert adapter.write("manifest.json", MANIFEST, None).written
+    assert _snapshot(tmp_path) == {}
+    assert make_adapter(tmp_path)[0].baseline("manifest.json") == "absent"

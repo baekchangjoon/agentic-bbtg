@@ -27,7 +27,7 @@ from harness.context_store.limits import LIST_PAGE, READ_LIMIT
 from harness.context_store.locks import LockBusy, store_lock
 from harness.context_store.paths import check_item_id, slot
 from harness.policy import Policy
-from harness.records import MASK, RecordStore, now_iso
+from harness.records import RecordStore, mask, now_iso
 
 RETRY_AFTER_S = 10
 BUSY_TEXT = "다른 세션이 쓰는 중이다. 잠시 뒤에 다시 부르면 된다."
@@ -52,10 +52,6 @@ def body_text(value: object) -> str:
 def _digest(value: object) -> dict:
     text = body_text(value)
     return {"length": len(text), "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}
-
-
-def _identity(value):
-    return value
 
 
 def _short(value: object, redact: Callable) -> object:
@@ -103,7 +99,7 @@ def _write_view(args: dict, result: dict, redact: Callable) -> tuple[dict, dict]
     return args_view, view
 
 
-def _envelope_view(envelope: dict, redact: Callable = _identity) -> dict:
+def _envelope_view(envelope: dict, redact: Callable) -> dict:
     view = {key: value for key, value in envelope.items() if key not in BODY_KEYS and key != "current"}
     format_ = envelope.get("format")
     if isinstance(format_, dict) and "errors" in format_:
@@ -121,15 +117,14 @@ def _envelope_view(envelope: dict, redact: Callable = _identity) -> dict:
     return view
 
 
-def record_view(tool: str, args: dict, result: dict, *, redact: Callable | None = None) -> tuple[dict, dict]:
+def record_view(tool: str, args: dict, result: dict, *, redact: Callable) -> tuple[dict, dict]:
     """What the decisions record keeps of a context tool call: everything but the bodies (`data`, `text`, `current`),
     which are replaced by their length in characters and the SHA-256 of their UTF-8 bytes.
 
     The places (and, of a refused write, the problems) of format errors are passed through `redact` (the caller
     hands in `RecordStore.redact`) and cut to 200 characters; the answer the agent gets keeps them in full.
     A write keeps only the agreed keys of its arguments and answer; a conflict's `current` becomes
-    {store, id, revision, length, sha256}."""
-    redact = redact or _identity
+    {store, id, revision, length, sha256}. `redact` is required: cutting without hiding could split a secret."""
     if tool == "context_write":
         return _write_view(args, result, redact)
     return dict(args), _envelope_view(result, redact)
@@ -229,6 +224,27 @@ def _write_json(path: Path, value: object) -> None:
         raise
 
 
+def _not_replaceable(kind: str, raw: str) -> str | None:
+    """Why a stored item of an agreed kind must not be overwritten, or None. Fails closed: an item that was cut on
+    reading, or whose version cannot be told, is not replaced. A v0 item (a JSON object without `format`) is."""
+    name = formats.CURRENT[kind][0]
+    by_hand = f"cannot be read as {name}; fix or remove it by hand"
+    if len(raw) > READ_LIMIT:
+        return f"is too long to be read whole and {by_hand}"
+    reading = formats.read(kind, raw)
+    if reading.newer_than_known:
+        return f"is of a newer version of {name} than this harness knows"
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, RecursionError):
+        return f"is not JSON and {by_hand}"
+    if not isinstance(parsed, dict):
+        return f"is not a JSON object and {by_hand}"
+    if "format" in parsed and reading.version is None:
+        return f"names a format or version that cannot be told, so it {by_hand}"
+    return None
+
+
 def _refused(problem: str) -> dict:
     return {"ok": False, "written": False, "error": problem}
 
@@ -277,15 +293,12 @@ class ContextService:
         return pieces
 
     def _hide(self, text: str, config: StoreConfig | None) -> str:
-        """The policy's secret values and the store's location pieces, hidden in one longest-first pass over the
-        original text: two passes would let a short location piece split a secret so the second pass missed it."""
+        """The policy's secret values and the store's location pieces, hidden together over the original text
+        (records.mask merges overlapping matches): two passes would let one piece split another."""
         pieces = set(self.records.secrets)
         if config is not None:
             pieces.update(self._secret_values(config))
-        ordered = sorted((piece for piece in pieces if piece), key=len, reverse=True)
-        if not ordered:
-            return text
-        return re.sub("|".join(re.escape(piece) for piece in ordered), lambda _: MASK, text)
+        return mask(text, pieces)
 
     def _failure(self, failure: BaseException, config: StoreConfig | None, item_id: str | None = None) -> dict:
         if isinstance(failure, LockBusy):
@@ -465,6 +478,8 @@ class ContextService:
             place = slot(kind, config.service, shared, item_id)
         except ValueError as refused:
             return _refused(self._hide(f"the id is refused: {refused}", config))
+        if self.records.redact(place) != place:   # it would become a file name or a path in the store
+            return _refused("the id holds a secret value: it is not used as a place, and is not repeated here")
         if shared and self.policy.context.format_check == "off":
             return _refused(f"context.format_check is off, and the store {config.name!r} is shared (kept by several "
                             "services together): its format is kept, so it is not written to while the check is off")
@@ -486,8 +501,9 @@ class ContextService:
         return self._write_locked(config, adapter, kind, place, text, based_on)
 
     def _rejected(self, config: StoreConfig, place: str, errors: list) -> dict:
-        """A refused write of the format: the count of refusals of (store, id) in this run goes up, under the lock."""
-        path = Path(self.ctx.state_dir) / "context" / "rejections.json"
+        """A refused write of the format: the count of refusals of (store, id) in this run goes up, under the store's
+        lock, in the store's own file (state_dir/context/rejections/<store>.json, {id: n})."""
+        path = Path(self.ctx.state_dir) / "context" / "rejections" / f"{config.name}.json"
         with store_lock(self.ctx.state_dir, config.name, self.lock_wait_s):
             try:
                 counts = json.loads(path.read_text(encoding="utf-8"))
@@ -495,10 +511,9 @@ class ContextService:
                 counts = {}
             if not isinstance(counts, dict):
                 counts = {}
-            per_store = counts.get(config.name) if isinstance(counts.get(config.name), dict) else {}
-            previous = per_store.get(place)
+            previous = counts.get(place)
             count = (previous if isinstance(previous, int) and not isinstance(previous, bool) else 0) + 1
-            counts[config.name] = {**per_store, place: count}
+            counts[place] = count
             _write_json(path, counts)
         return {"ok": True, "written": False,
                 "errors": [{"at": error.at, "problem": error.problem} for error in errors],
@@ -518,9 +533,10 @@ class ContextService:
                 stored = adapter.read(place)
             except FileNotFoundError:
                 stored = None
-            if stored is not None and formats.read(kind, stored.raw).newer_than_known:
-                return _refused(f"the item {place!r} is of a newer version of {formats.CURRENT[kind][0]} than this "
-                                "harness knows: it is not overwritten")
+            if stored is not None:
+                problem = _not_replaceable(kind, stored.raw)
+                if problem:
+                    return _refused(f"the item {place!r} {problem}: it is not overwritten")
             # what the writer saw: its own based_on, else what this session last read or wrote, else the store's
             # baseline; None compares with nothing
             compare = based_on if based_on is not None else self.seen_revision(config.name, place)

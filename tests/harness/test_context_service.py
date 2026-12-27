@@ -35,6 +35,11 @@ def v0_manifest() -> dict:
     return data
 
 
+def keep(value):
+    """A redact that changes nothing, for record views of answers without secrets."""
+    return value
+
+
 def notify_never(kind: str, text: str) -> tuple[bool, str]:
     raise AssertionError("reading and listing never notify")
 
@@ -452,7 +457,7 @@ def test_req196_the_record_view_keeps_no_body_only_its_length_and_hash():
               "written_at": None, "format": {"name": None, "version": None, "read_as": None},
               "source": {"adapter": "folder", "adapter_version": "1", "revision": "r1"}, "links": [],
               "trust": "data", "truncated": False, "text": text}
-    args, view = record_view("context_read", {"store": "docs", "id": "a.md"}, result)
+    args, view = record_view("context_read", {"store": "docs", "id": "a.md"}, result, redact=keep)
     assert args == {"store": "docs", "id": "a.md"}
     assert "text" not in view and view["length"] == len(text) == 9
     assert view["sha256"] == hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -460,7 +465,7 @@ def test_req196_the_record_view_keeps_no_body_only_its_length_and_hash():
 
     data = {"format": "bbtg.note", "title": "제목"}
     data_result = {key: value for key, value in result.items() if key != "text"} | {"data": data}
-    _, data_view = record_view("context_read", {}, data_result)
+    _, data_view = record_view("context_read", {}, data_result, redact=keep)
     body = service_module.body_text(data)
     assert "data" not in data_view and data_view["length"] == len(body)
     assert data_view["sha256"] == hashlib.sha256(body.encode("utf-8")).hexdigest()
@@ -469,17 +474,18 @@ def test_req196_the_record_view_keeps_no_body_only_its_length_and_hash():
 def test_req196_the_record_view_of_list_stores_and_write_keeps_the_rest():
     listed = {"ok": True, "store": "ext", "items": [{"id": "a", "kind": "note", "title": None, "author": None,
                                                      "written_at": None}], "next_cursor": None}
-    assert record_view("context_list", {"store": "ext"}, listed) == ({"store": "ext"}, listed)
+    assert record_view("context_list", {"store": "ext"}, listed, redact=keep) == ({"store": "ext"}, listed)
     stores = {"ok": True, "stores": [{"name": "traces"}]}
-    assert record_view("context_stores", {}, stores) == ({}, stores)
+    assert record_view("context_stores", {}, stores, redact=keep) == ({}, stores)
     failed = {"ok": False, "error": "no"}
-    assert record_view("context_read", {"store": "x", "id": "y"}, failed)[1] == failed
+    assert record_view("context_read", {"store": "x", "id": "y"}, failed, redact=keep)[1] == failed
 
     data = {"format": "bbtg.note", "body": "본문"}
     args, view = record_view(
         "context_write", {"store": "traces", "kind": "note", "id": "notes/a.json", "data": data, "based_on": None},
         {"ok": True, "written": False, "conflict": True,
-         "current": {"store": "traces", "id": "notes/a.json", "source": {"revision": "r2"}, "text": "지금 글"}})
+         "current": {"store": "traces", "id": "notes/a.json", "source": {"revision": "r2"}, "text": "지금 글"}},
+        redact=keep)
     body = service_module.body_text(data)
     assert args["data"] == {"length": len(body), "sha256": hashlib.sha256(body.encode("utf-8")).hexdigest()}
     assert args["store"] == "traces" and args["id"] == "notes/a.json"
@@ -575,7 +581,7 @@ def test_req196_the_record_keeps_where_a_format_error_is_but_not_its_text(build,
     svc = build([{"name": "ext", "kind": "fake_ro", "access": "read_only"}], [folder])
     answer = svc.read("ext", "m")
     assert answer["format"]["errors"][0]["problem"]   # the agent is told what is wrong
-    _, view = record_view("context_read", {"store": "ext", "id": "m"}, answer)
+    _, view = record_view("context_read", {"store": "ext", "id": "m"}, answer, redact=keep)
     assert view["format"]["errors"] == [{"at": "protection"}] and view["format"]["error_count"] == 1
     assert "본문에 든" not in json.dumps(view, ensure_ascii=False)
     assert answer["format"]["errors"][0]["problem"]   # the answer itself is not changed
@@ -631,3 +637,17 @@ def test_req196_the_record_hides_secrets_in_where_a_format_error_is_and_cuts_it(
 
     assert sorted(error["at"] for error in answer["format"]["errors"]) == [long_key, "s3cr3t-dummy-value"]
     assert sorted(error["at"] for error in view["format"]["errors"]) == ["***", long_key[:200]]
+
+
+def test_req196_record_view_needs_a_redact():
+    with pytest.raises(TypeError):
+        record_view("context_read", {}, {"ok": False, "error": "no"})
+
+
+def test_req240_masking_covers_pieces_that_overlap(build, tmp_path, monkeypatch, project_root):
+    monkeypatch.setenv("FAKE_TOKEN_FOR_TEST", "example-123token")
+    write_policy(project_root, secrets={"env_names": ["FAKE_TOKEN_FOR_TEST"]})
+    folder = fake(tmp_path, raises={"read": ("RuntimeError", "failed at api.host.example-123token now")})
+    svc = build([{"name": "ext", "kind": "fake_ro", "access": "read_only",
+                  "location": "https://api.host.example/org/repo.git"}], [folder])
+    assert svc.read("ext", "a")["error"].endswith("failed at *** now")
