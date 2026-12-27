@@ -65,3 +65,58 @@ def test_write_file_accepts_empty_content(executor):
     out = executor.call("write_file", {"path": "empty.txt", "content": ""})
     assert out["ok"] is True
     assert (executor.ctx.workdir / "empty.txt").read_text() == ""
+
+
+# --- replace_text: whole-file replacing write ---
+
+def _temporaries(folder):
+    return [entry.name for entry in folder.iterdir() if entry.name.endswith(".tmp")]
+
+
+def test_req195_replace_text_creates_and_replaces(tmp_path):
+    from harness import safe_fs
+    safe_fs.replace_text(tmp_path, "a/b/x.json", "one")
+    safe_fs.replace_text(tmp_path, "a/b/x.json", "두 번째")
+    assert (tmp_path / "a/b/x.json").read_text(encoding="utf-8") == "두 번째"
+    assert _temporaries(tmp_path / "a/b") == []
+
+
+def test_req195_replace_text_refuses_a_link_as_target(tmp_path):
+    from harness import safe_fs
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep")
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "t.json").symlink_to(outside)
+    with pytest.raises(PermissionError):
+        safe_fs.replace_text(work, "t.json", "changed")
+    assert outside.read_text() == "keep" and (work / "t.json").is_symlink()
+    assert _temporaries(work) == []
+
+
+def test_req195_replace_text_refuses_a_link_as_parent(tmp_path):
+    from harness import safe_fs
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "notes").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(PermissionError):
+        safe_fs.replace_text(work, "notes/x.json", "changed")
+    assert list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize("failing", ["fsync", "rename"])
+def test_req194_replace_text_failure_leaves_target_and_no_temporary(tmp_path, monkeypatch, failing):
+    from harness import safe_fs
+    (tmp_path / "t.json").write_text("before")
+
+    def boom(*args, **kwargs):
+        raise OSError("disk trouble")
+
+    monkeypatch.setattr(safe_fs.os, failing, boom)
+    with pytest.raises(OSError):
+        safe_fs.replace_text(tmp_path, "t.json", "after")
+    monkeypatch.undo()
+    assert (tmp_path / "t.json").read_text() == "before"
+    assert _temporaries(tmp_path) == []

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import errno
 import os
+import secrets
 import stat
 from pathlib import Path
 
@@ -99,6 +100,46 @@ def write_text(root: Path, path: str, text: str) -> None:
     with os.fdopen(fd, "w", encoding="utf-8") as handle:   # owns fd from here, also on error
         handle.truncate(0)
         handle.write(text)
+
+
+def replace_text(root: Path, path: str, text: str) -> None:
+    """Writes the whole file at once: to a new file in the same folder, then renamed over the target.
+
+    A crash or an error leaves the target as it was (never half written) and no temporary file behind. The folder is
+    held by descriptor, so the rename cannot be redirected by a link put in place meanwhile; a link as the target is
+    refused (the rename would replace the link itself, but a link there is a sign something is wrong).
+    """
+    parts = split(path)
+    if not parts:
+        raise IsADirectoryError(path)
+    name = parts[-1]
+    folder = _open_dir(root, parts[:-1], create=True)
+    try:
+        try:
+            mode = os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode
+        except FileNotFoundError:
+            mode = None
+        if mode is not None and stat.S_ISLNK(mode):
+            raise PermissionError(
+                f"symbolic link is not followed (it may point outside the working folder): {name}")
+        if mode is not None and not stat.S_ISREG(mode):
+            raise PermissionError(f"not a regular file: {name}")
+        temporary = f".{name}.{secrets.token_hex(8)}.tmp"
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=folder)
+        try:
+            with os.fdopen(fd, "wb") as handle:   # owns fd from here, also on error
+                handle.write(text.encode("utf-8"))
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.rename(temporary, name, src_dir_fd=folder, dst_dir_fd=folder)
+        except BaseException:
+            try:
+                os.unlink(temporary, dir_fd=folder)
+            except FileNotFoundError:
+                pass
+            raise
+    finally:
+        os.close(folder)
 
 
 def check_dir(root: Path, path: str) -> None:
