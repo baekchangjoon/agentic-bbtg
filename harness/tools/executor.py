@@ -603,11 +603,20 @@ class ToolExecutor:
             warning = f"the commit was made but its record could not be written: {type(failure).__name__}: {failure}"
         # Told back so that the agent sees what went in: a commit can hold the run's traces only,
         # when an ignore rule names everything else it meant to commit.
-        _, listed = self._git("show", "--name-only", "--format=", "HEAD")
-        files = [line for line in listed.splitlines() if line.strip()]
+        # Streamed whole: through exec the list is cut at OUTPUT_LIMIT characters (about 870 paths), and the count
+        # with it. If it cannot be streamed, the cut list is told as such.
+        whole = self._read_output("show", "--name-only", "--format=", "-z", sha.strip())
+        if whole is not None:
+            files = [shown_text(path) for path in whole.decode("utf-8", errors="surrogateescape").split("\0")
+                     if path.strip()]
+        else:
+            _, listed = self._git("show", "--name-only", "--format=", "HEAD")
+            files = [line for line in listed.splitlines() if line.strip()]
         result = {"ok": True, "committed": True, "commit": sha.strip(), "verified": verified,
                   "files": files[:COMMIT_FILES_SHOWN], "file_count": len(files),
                   "files_outside_traces": sum(1 for path in files if not path.startswith(".bbtg/"))}
+        if whole is None:
+            result["file_list_incomplete"] = True
         if left_out:
             result["traces_left_out"] = left_out
         if warning:

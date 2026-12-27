@@ -548,20 +548,28 @@ def test_req186_an_encoding_attribute_does_not_change_the_verdict(executor):
 
 @pytest.mark.docker
 @pytest.mark.parametrize("one_broken", [False, True])
-def test_req186_a_thousand_changed_notes_are_all_judged(executor, one_broken):
+def test_req186_a_thousand_changed_notes_are_all_judged(executor, one_broken, monkeypatch):
     workdir = executor.ctx.workdir
     before = head(workdir)
+    read = []
+    real_read = executor._read_blobs
+    monkeypatch.setattr(executor, "_read_blobs", lambda oids: (read.append(list(oids)), real_read(oids))[1])
     for index in range(1000):
         put(workdir, f".bbtg/notes/n{index:04d}.json", note(executor.ctx.run_id, body=f"note {index}"))
     if one_broken:
         put(workdir, ".bbtg/notes/n0500.json", note(executor.ctx.run_id, status="maybe"))
     out = executor.call("request_commit", VERIFY)
+    assert len(read) == 1 and len(set(read[0])) == 1000   # every changed note was read and judged
     if one_broken:
         assert out["committed"] is False and head(workdir) == before, out
         assert problem_paths(out) == [".bbtg/notes/n0500.json"]
     else:
         assert out["committed"] is True, out
-        assert out["file_count"] >= 1000
+        in_commit = [path for path in git(workdir, "ls-tree", "-r", "--name-only", out["commit"], "--",
+                                          ".bbtg/notes").split("\n") if path]
+        assert len(in_commit) == 1000
+        # what the agent is told went in is the whole list, not the tail of a cut output
+        assert out["file_count"] == len(committed_files(workdir, out["commit"])) >= 1000
 
 
 @pytest.mark.docker
