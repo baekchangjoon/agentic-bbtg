@@ -65,7 +65,7 @@ class Policy:
             f"깨끗한 컨테이너에서 한 번 더 확인 (final_check.clean_run): {self.final_check_clean_run}",
             f"메인 에이전트의 역할 (agent.main_role): {self.main_role}",
             f"호스트 명령 실행 (execution.host_commands): {self.host_commands}",
-            "커밋 전 평가 (evaluation, 이벤트 기반 동작 테스트에만 해당한다): "
+            "커밋 전 평가 (evaluation, 만들거나 고친 모든 테스트에 해당한다): "
             f"before_commit={self.evaluation_before_commit}, repeats={self.evaluation_repeats}",
             "상한 (limits, 비어 있으면 제한 없음): "
             f"max_cost={self.limits.max_cost}, max_sessions={self.limits.max_sessions}, "

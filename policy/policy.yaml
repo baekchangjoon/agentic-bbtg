@@ -28,7 +28,7 @@ agent:
   # judge_only 에서는 skill_exposure 가 delegate 여야 한다.
   main_role: judge_only
 
-# 커밋 전 평가. 이벤트 기반 동작 테스트에만 해당한다.
+# 커밋 전 평가. 만들거나 고친 모든 테스트에 해당한다.
 #   before_commit  full(전체 평가) 또는 format(형식만)
 #   repeats        평가를 반복하는 횟수 (1 이상의 정수)
 evaluation:

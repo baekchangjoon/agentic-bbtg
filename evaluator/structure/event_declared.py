@@ -1,4 +1,4 @@
-"""`event-declared`: every test method reaches one of the event tags through `@Tag`."""
+"""`event-declared`: every test method reaches a kind tag (an event tag or `rest-api`) through `@Tag`."""
 from __future__ import annotations
 
 from collections.abc import Iterator
@@ -14,24 +14,43 @@ if TYPE_CHECKING:
 
 RULE = "event-declared"
 EVENT_TAGS = ("event-time", "event-api", "event-process", "event-message")
-TAG_CHOICES = ", ".join(f'@Tag("{tag}")' for tag in EVENT_TAGS)
+REST_TAG = "rest-api"
+KIND_TAGS = (*EVENT_TAGS, REST_TAG)
+TAG_CHOICES = ", ".join(f'@Tag("{tag}")' for tag in KIND_TAGS)
 
 
 def check(selection: Selection, cwd: Path, config: RuleConfig, command: str | None) -> list[Finding]:
     findings = []
     for java in selection.tests:
-        for _declaration, method, events in test_methods(java):
-            if not events:
+        for _declaration, method, kinds in _kinds(java):
+            if not kinds:
                 findings.append(Finding(
                     RULE, "block", java.path, method.line,
-                    f"테스트 메서드 {method.name}에 이벤트 종류의 태그가 없다. 메서드나 감싼 클래스에 "
-                    f"{TAG_CHOICES} 가운데 하나를 문자열로 단다.",
+                    f"테스트 메서드 {method.name}에 테스트 종류의 태그가 없다. 메서드나 감싼 클래스에 "
+                    f"{TAG_CHOICES} 가운데 하나를 문자열로 단다. REST Assured API 테스트는 "
+                    f'@Tag("{REST_TAG}"), 이벤트 기반 동작 테스트는 이벤트 종류의 태그다.',
                     anchor=(method.first_line, method.line)))
     return findings
 
 
 def test_methods(java: JavaFile) -> Iterator[tuple[TypeDecl, Method, set[str]]]:
-    """Each JUnit 5 test method of the file with its type and the event tags it reaches: its own, its
+    for declaration, method, kinds in _kinds(java):
+        yield declaration, method, kinds.intersection(EVENT_TAGS)
+
+
+def rest_only(java: JavaFile) -> bool:
+    """The file has test methods and each of them reaches `rest-api` and no event tag."""
+    kinds = [found for _declaration, _method, found in _kinds(java)]
+    return bool(kinds) and all(found == {REST_TAG} for found in kinds)
+
+
+def has_rest(java: JavaFile) -> bool:
+    """Some test method of the file reaches `rest-api`."""
+    return any(REST_TAG in found for _declaration, _method, found in _kinds(java))
+
+
+def _kinds(java: JavaFile) -> Iterator[tuple[TypeDecl, Method, set[str]]]:
+    """Each JUnit 5 test method of the file with its type and the kind tags it reaches: its own, its
     class's, and those of the classes around a `@Nested` class (a static nested class is a test class
     of its own)."""
     by_binary_name = {declaration.binary_name: declaration for declaration in java.types}
@@ -46,7 +65,7 @@ def test_methods(java: JavaFile) -> Iterator[tuple[TypeDecl, Method, set[str]]]:
             inner = outer
         for method in declaration.methods:
             if method.is_test:
-                yield declaration, method, (class_tags | set(method.tags)).intersection(EVENT_TAGS)
+                yield declaration, method, (class_tags | set(method.tags)).intersection(KIND_TAGS)
 
 
 def declared_events(selection: Selection | None) -> dict[str, int]:
