@@ -1140,16 +1140,34 @@ RESET_AFTER = """@AfterEach
          True),
         ("rest_db_fixture", rest_test(INSERT, members=DELETE_AFTER.replace('"DELETE FROM orders"', '"select 1"')), True),
         ("rest_db_fixture", rest_test("assertEquals(200, 200);"), False),
+        ("rest_db_fixture", rest_test(INSERT, members=DELETE_AFTER.replace("@AfterEach", "@org.junit.jupiter.api.BeforeEach")
+                                      + "\n    @AfterEach\n    void close() throws Exception { connection.close(); }"), True),
+        ("rest_db_fixture", rest_test('connection.createStatement().executeUpdate("UPDATE public.orders SET status = 1");'), True),
+        ("rest_db_fixture", rest_test('connection.createStatement().executeUpdate("""\n            INSERT INTO orders VALUES (1)""");'),
+         True),
+        ("rest_db_fixture", rest_test(INSERT, members=DELETE_AFTER.replace(
+            'connection.createStatement().executeUpdate("DELETE FROM orders");', "wipe();")
+            + '\n    void wipe() throws Exception { connection.createStatement().executeUpdate("truncate table orders"); }'), False),
+        ("rest_db_fixture", rest_test("try { " + INSERT + " } finally { wipe(); }", members=
+            'void wipe() throws Exception { connection.createStatement().executeUpdate("delete from orders"); }'), False),
+        ("rest_db_fixture", rest_test(INSERT + '\n        cleanups.add(() -> sql("delete from orders"));', members=
+            "@AfterEach\n    void clean() { cleanups.forEach(Runnable::run); }"), False),
+        ("rest_db_fixture", rest_test(INSERT + '\n        cleanups.add(() -> sql("delete from orders"));'), True),
         ("rest_db_fixture", rest_test(INSERT, tag='@Tag("event-api")'), False),
         ("rest_db_fixture", rest_test("// " + INSERT), False),
         ("rest_stub_fixture", rest_test(STUB), True),
         ("rest_stub_fixture", rest_test(STUB, members=RESET_AFTER), False),
         ("rest_stub_fixture", rest_test("try { " + STUB + " } finally { wireMock.removeStub(stub); }"), False),
         ("rest_stub_fixture", rest_test(STUB, tag='@Tag("event-api")'), False),
+        ("rest_stub_fixture", rest_test("registry.register(listener);"), False),
+        ("rest_stub_fixture", rest_test("new com.github.tomakehurst.wiremock.client.WireMock(8089).register(mapping);"), True),
     ],
     ids=["db-write-no-cleanup", "db-write-delete-after-each", "db-delete-inside-the-test-only",
-         "db-teardown-without-delete", "db-no-write", "db-event-file", "db-commented-out-write",
-         "stub-no-cleanup", "stub-reset-after-each", "stub-removed-in-finally", "stub-event-file"],
+         "db-teardown-without-delete", "db-no-write", "db-delete-before-each-only", "db-qualified-update",
+         "db-text-block-insert", "db-after-each-calls-a-cleaning-method", "db-finally-calls-a-cleaning-method",
+         "db-cleanup-registered-as-a-lambda", "db-lambda-without-a-lifecycle-method", "db-event-file", "db-commented-out-write",
+         "stub-no-cleanup", "stub-reset-after-each", "stub-removed-in-finally", "stub-event-file",
+         "register-of-something-else", "wiremock-register-no-cleanup"],
 )
 def test_req222_req223_rest_fixture_rules(tmp_path, rule, source, flagged):
     java(tmp_path, TEST_FILE, source)
