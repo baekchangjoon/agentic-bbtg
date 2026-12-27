@@ -4,7 +4,10 @@ repository under tmp_path (tests/harness/context_support.py::bare_repo). No netw
 
 Every test runs with an empty global git configuration of its own (GIT_CONFIG_GLOBAL) and without the system one, so
 the user's git configuration is neither read nor touched. Fake `ssh` and `git` executables sit in a folder of the test
-put first on PATH for that test only; every process they start writes its PID, which the test ends in `finally`.
+put first on PATH for that test only; every process they start writes its PID, which the test ends in `finally`. After
+every test no child process of the test process is left.
+
+The copy holds no working tree (a bare object store): what the copy holds is looked at with `git --git-dir`.
 """
 from __future__ import annotations
 
@@ -12,6 +15,7 @@ import json
 import multiprocessing
 import os
 import random
+import shutil
 import signal
 import subprocess
 import time
@@ -22,7 +26,7 @@ import pytest
 from harness.context import AgentRef
 from harness.context_store.adapter import StoreConfig, StoreRuntime
 from harness.context_store.adapters import git_repo
-from harness.context_store.adapters.git_repo import GitRepoAdapter
+from harness.context_store.adapters.git_repo import GitError, GitRepoAdapter, GitTimeout
 from harness.context_store.service import ContextService
 from harness.policy import load_policy
 from harness.records import RecordStore
@@ -63,6 +67,27 @@ def _hermetic_git(tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     for name in ("GIT_SSH_COMMAND", "GIT_SSH", "GIT_DIR", "GIT_WORK_TREE"):
         monkeypatch.delenv(name, raising=False)
+
+
+def _children() -> set[int]:
+    """Child processes of this test process, but multiprocessing's resource tracker (it lives as long as Python)."""
+    listing = subprocess.Popen(["ps", "-A", "-o", "pid=,ppid=,command="], stdout=subprocess.PIPE, text=True)
+    out, _ = listing.communicate(timeout=30)
+    found = set()
+    for line in out.splitlines():
+        fields = line.split(None, 2)
+        if (len(fields) >= 2 and fields[1] == str(os.getpid()) and int(fields[0]) != listing.pid
+                and "resource_tracker" not in (fields[2] if len(fields) == 3 else "")):
+            found.add(int(fields[0]))
+    return found
+
+
+@pytest.fixture(autouse=True)
+def _no_process_left():
+    before = _children()
+    yield
+    left = _children() - before
+    assert left == set(), f"processes left by the test: {sorted(left)}"
 
 
 def _context(location: str, branch: str = "main", access: str = "read_write", **extra) -> dict:
@@ -114,6 +139,31 @@ def copy_of(svc: ContextService) -> Path:
     return Path(svc.ctx.state_dir) / "context" / "shared"
 
 
+def in_copy(copy: Path, *args: str) -> str:
+    return subprocess.run(["git", f"--git-dir={copy}", *args], check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def push_entries(bare: Path, tmp_path: Path, entries: dict[str, tuple[str, str]], author: str = "kim") -> None:
+    """Commits index entries {path: (mode, text or commit id)} to main without any working tree, so paths a host
+    could not hold side by side (Notes/x.json and notes/x.json on macOS), links and gitlinks can be made."""
+    seed = tmp_path / f"person-{time.monotonic_ns()}"
+    subprocess.run(["git", "clone", "-q", "--no-checkout", str(bare), str(seed)], check=True, capture_output=True)
+    git(seed, "read-tree", "HEAD")
+    for path, (mode, content) in entries.items():
+        if mode == "160000":
+            oid = content
+        else:
+            oid = subprocess.run(["git", "-C", str(seed), "hash-object", "-w", "--stdin"], input=content.encode(),
+                                 check=True, capture_output=True).stdout.decode().strip()
+        git(seed, "update-index", "--add", "--cacheinfo", mode, oid, path)
+    env = {**os.environ, "GIT_AUTHOR_NAME": author, "GIT_AUTHOR_EMAIL": "kim@example.invalid",
+           "GIT_COMMITTER_NAME": "kim", "GIT_COMMITTER_EMAIL": "kim@example.invalid"}
+    subprocess.run(["git", "-C", str(seed), "commit", "-q", "-m", "entries"], check=True, capture_output=True,
+                   env=env)
+    git(seed, "push", "-q", "origin", "HEAD:main")
+
+
 def files_under(folder: Path) -> dict[str, bytes]:
     return {str(path.relative_to(folder)): path.read_bytes() for path in sorted(folder.rglob("*")) if path.is_file()}
 
@@ -154,9 +204,9 @@ def test_req193_an_item_another_run_changed_after_this_run_fetched_is_not_overwr
     assert answer["ok"] is True and answer["written"] is False and answer["conflict"] is True, answer
     assert answer["current"]["data"]["protection"]["covered"] == "POST /orders (other run)"
     assert json.loads(show(shared.bare, MANIFEST))["protection"]["covered"] == "POST /orders (other run)"
-    for svc in (first, other):   # both copies hold the remote's text; nothing was lost
-        stored = json.loads((copy_of(svc) / MANIFEST).read_text(encoding="utf-8"))
-        assert stored["protection"]["covered"] == "POST /orders (other run)"
+    for svc in (first, other):   # both runs read the remote's text; nothing was lost
+        stored = svc.read("shared", MANIFEST)
+        assert stored["data"]["protection"]["covered"] == "POST /orders (other run)", stored
 
 
 def test_req193_when_another_run_changed_only_another_item_both_are_kept(shared):
@@ -303,7 +353,26 @@ def _always_reject(bare: Path, marks: Path) -> None:
     hook.chmod(0o755)
 
 
-def test_req194_a_push_that_is_always_refused_is_tried_four_times_with_growing_pauses(shared, tmp_path):
+class _Pushes:
+    """A hook point called right before each push of the adapter under test: it lets another run's adapter write
+    `other_item` first, `times` times, so this push loses a real race."""
+
+    def __init__(self, other: GitRepoAdapter, other_item: str | None, times: int = 1) -> None:
+        self.other, self.other_item, self.times, self.calls = other, other_item, times, 0
+
+    def __call__(self) -> None:
+        self.calls += 1
+        if self.calls <= self.times:
+            item = self.other_item or f"notes/other-{self.calls}.json"
+            assert self.other.write(item, json.dumps(valid_note(f"other {self.calls}")), None).written
+
+
+class _Fixed:
+    def uniform(self, low: float, high: float) -> float:
+        return high
+
+
+def test_req194_a_push_refused_by_the_remote_is_tried_once_and_reported(shared, tmp_path):
     marks = tmp_path / "pre-receive-calls"
     _always_reject(shared.bare, marks)
     head_before = git(shared.bare, "rev-parse", "main")
@@ -312,30 +381,116 @@ def test_req194_a_push_that_is_always_refused_is_tried_four_times_with_growing_p
 
     result = adapter.write("notes/x.json", json.dumps(valid_note()), None)
 
-    assert result.written is False and result.conflict is False and result.error, result
-    assert marks.read_text().splitlines() == ["called"] * 4
+    assert result.written is False and result.conflict is False, result
+    assert "refused" in result.error and "pre-receive hook declined" in result.error, result
+    assert str(shared.bare) not in result.error
+    assert marks.read_text().splitlines() == ["called"]   # a policy refusal is not retried
+    assert pauses == []
+    assert git(shared.bare, "rev-parse", "main") == head_before
+    copy = tmp_path / "adapter-state" / "run-a" / "context" / "shared"
+    assert in_copy(copy, "rev-parse", "refs/remotes/origin/main") == head_before   # the copy still holds the remote
+    assert not list(copy.glob("bbtg-index-*")) and not (copy / "notes").exists()
+
+
+def test_req194_a_push_that_keeps_losing_races_is_tried_four_times_with_growing_pauses(shared, tmp_path):
+    other = adapter_for(shared.bare, tmp_path, name="run-b")
+    racing = _Pushes(other, None, times=99)
+    pauses: list[float] = []
+    adapter = adapter_for(shared.bare, tmp_path, sleep=pauses.append, random=random.Random(7), before_push=racing)
+
+    result = adapter.write("notes/x.json", json.dumps(valid_note("mine")), None)
+
+    assert result.written is False and result.conflict is False and "race" in result.error, result
+    assert racing.calls == 4
     assert len(pauses) == 3
     for pause, base in zip(pauses, (1, 2, 4)):
         assert base <= pause <= base * 1.5, pauses
-    assert git(shared.bare, "rev-parse", "main") == head_before
-    copy = tmp_path / "adapter-state" / "run-a" / "context" / "shared"
-    assert git(copy, "rev-parse", "HEAD") == head_before   # the copy is as it was before the write
-    assert git(copy, "status", "--porcelain", "--untracked-files=all") == ""
-    assert not (copy / "notes").exists()
+    assert [json.loads(show(shared.bare, f"notes/other-{n}.json"))["body"] for n in (1, 2, 3, 4)] == [
+        "other 1", "other 2", "other 3", "other 4"]
+    with pytest.raises(subprocess.CalledProcessError):
+        show(shared.bare, "notes/x.json")
 
 
 def test_req194_no_retry_starts_after_the_deadline_of_the_call(shared, tmp_path):
-    marks = tmp_path / "pre-receive-calls"
-    _always_reject(shared.bare, marks)
+    other = adapter_for(shared.bare, tmp_path, name="run-b")
+    other.list(None)
+    racing = _Pushes(other, None, times=99)
     pauses: list[float] = []
-    adapter = adapter_for(shared.bare, tmp_path, sleep=pauses.append, random=random.Random(7), deadline_s=0.9)
+    adapter = adapter_for(shared.bare, tmp_path, sleep=pauses.append, random=_Fixed(), deadline_s=1.4,
+                          before_push=racing)
     adapter.list(None)   # the copy is made before the call whose deadline is measured
 
     result = adapter.write("notes/x.json", json.dumps(valid_note()), None)
 
     assert result.written is False and result.error and "time" in result.error, result
-    assert marks.read_text().splitlines() == ["called"]
-    assert pauses == []
+    assert racing.calls == 1
+    assert pauses == []   # the first pause (1.5 s) would end past the deadline
+
+
+def test_req194_a_real_race_on_another_item_is_retried_and_both_land(shared, tmp_path):
+    other = adapter_for(shared.bare, tmp_path, name="run-b")
+    racing = _Pushes(other, "notes/theirs.json")
+    pauses: list[float] = []
+    adapter = adapter_for(shared.bare, tmp_path, sleep=pauses.append, before_push=racing)
+    adapter.list(None)
+    other.list(None)
+
+    result = adapter.write("notes/mine.json", json.dumps(valid_note("mine")), "absent")
+
+    assert result.written is True, result
+    assert racing.calls == 2 and len(pauses) == 1   # the first push lost the race, the second landed
+    assert json.loads(show(shared.bare, "notes/mine.json"))["body"] == "mine"
+    assert json.loads(show(shared.bare, "notes/theirs.json"))["body"] == "other 1"
+    assert result.revision == git(shared.bare, "rev-parse", "main:notes/mine.json")
+
+
+def test_req194_a_real_race_on_the_same_item_is_a_conflict_with_the_current_text(shared, tmp_path):
+    other = adapter_for(shared.bare, tmp_path, name="run-b")
+    racing = _Pushes(other, "notes/same.json")
+    adapter = adapter_for(shared.bare, tmp_path, sleep=lambda _: None, before_push=racing)
+    adapter.list(None)
+    other.list(None)
+
+    result = adapter.write("notes/same.json", json.dumps(valid_note("mine")), "absent")
+
+    assert result.written is False and result.conflict is True, result
+    assert json.loads(result.current.raw)["body"] == "other 1"
+    assert result.current.revision == git(shared.bare, "rev-parse", "main:notes/same.json")
+    assert json.loads(show(shared.bare, "notes/same.json"))["body"] == "other 1"
+
+
+def test_req194_a_push_that_landed_but_whose_git_was_ended_is_reported_written(shared, tmp_path, monkeypatch):
+    real = shutil.which("git")
+    pids = tmp_path / "git-pids"
+    pids.mkdir()
+    _fake_bin(tmp_path, monkeypatch, "git", (
+        "#!/bin/sh\n"
+        f"touch '{pids}'/$$\n"
+        f"case \" $* \" in *\" push \"*) '{real}' \"$@\"; exec sleep 300;; esac\n"   # pushes, then hangs
+        f"exec '{real}' \"$@\"\n"))
+    adapter = adapter_for(shared.bare, tmp_path, git_timeout_s=3)
+    try:
+        result = adapter.write("notes/x.json", json.dumps(valid_note("landed")), None)
+
+        assert result.written is True, result
+        assert json.loads(show(shared.bare, "notes/x.json"))["body"] == "landed"
+        assert result.revision == git(shared.bare, "rev-parse", "main:notes/x.json")
+        assert not any(_alive(pid) for pid in _pids(pids))
+    finally:
+        _end(_pids(pids))
+
+
+def test_req194_rewriting_the_same_text_is_written_without_a_new_commit(shared, tmp_path):
+    adapter = adapter_for(shared.bare, tmp_path)
+    text = json.dumps(valid_note("same"))
+    first = adapter.write("notes/x.json", text, None)
+    before = commit_count(shared.bare)
+
+    again = adapter.write("notes/x.json", text, first.revision)
+
+    assert first.written is True and again.written is True and again.error is None, again
+    assert again.revision == first.revision
+    assert commit_count(shared.bare) == before
 
 
 # --- REQ-195 -------------------------------------------------------------------------------------------------------------
@@ -378,7 +533,7 @@ def test_req195_a_committed_link_does_not_lead_out_of_the_copy(shared, tmp_path)
     assert written["written"] is False and written["ok"] is False, written
     assert files_under(outside) == before
     assert "docs/secret.json" not in listed and "notes" not in listed and "docs/readme.md" in listed
-    assert not (copy_of(svc) / "notes").is_symlink()   # core.symlinks=false: the link was not made on the host
+    assert not os.path.lexists(copy_of(svc) / "notes")   # no working tree: the link was never made on the host
 
 
 def test_req195_the_copy_has_the_settings_that_keep_its_content_from_running_on_the_host(shared):
@@ -386,19 +541,22 @@ def test_req195_the_copy_has_the_settings_that_keep_its_content_from_running_on_
     assert svc.list("shared", None, None)["ok"] is True
     copy = copy_of(svc)
     expected = {"core.hooksPath": "/dev/null", "core.fsmonitor": "false", "core.symlinks": "false",
-                "protocol.allow": "never", "protocol.ssh.allow": "always", "protocol.https.allow": "always",
-                "protocol.file.allow": "always"}
+                "core.bare": "true", "core.ignorecase": "false", "protocol.allow": "never",
+                "protocol.ssh.allow": "always", "protocol.https.allow": "always", "protocol.file.allow": "always",
+                "submodule.recurse": "false", "fetch.recurseSubmodules": "false", "filter.lfs.smudge": "",
+                "filter.lfs.clean": "", "filter.lfs.process": "", "filter.lfs.required": "false",
+                "commit.gpgSign": "false", "credential.interactive": "false"}
     for key, value in expected.items():
-        assert git(copy, "config", "--local", "--get", key) == value, key
+        assert in_copy(copy, "config", "--local", "--get", key) == value, key
 
 
 def test_req195_a_copy_of_a_local_repository_shares_no_file_with_it(shared):
     svc = shared()
     assert svc.list("shared", None, None)["ok"] is True
-    objects = [path for path in (copy_of(svc) / ".git" / "objects").rglob("*") if path.is_file()]
+    objects = [path for path in (copy_of(svc) / "objects").rglob("*") if path.is_file()]
     assert objects
     shared_files = [str(path) for path in objects if path.stat().st_nlink > 1]
-    assert shared_files == []   # cloned with --no-hardlinks: no inode is shared with the source repository
+    assert shared_files == []   # fetched over git's transport: no inode is shared with the source repository
 
 
 def test_req195_a_planted_hook_and_fsmonitor_do_not_run(shared, tmp_path):
@@ -406,7 +564,8 @@ def test_req195_a_planted_hook_and_fsmonitor_do_not_run(shared, tmp_path):
     assert svc.list("shared", None, None)["ok"] is True
     copy = copy_of(svc)
     marker = tmp_path / "ran-on-the-host"
-    hook = copy / ".git" / "hooks" / "pre-commit"
+    (copy / "hooks").mkdir(exist_ok=True)
+    hook = copy / "hooks" / "pre-commit"
     hook.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
     hook.chmod(0o755)
     hooks = tmp_path / "other-hooks"
@@ -414,13 +573,159 @@ def test_req195_a_planted_hook_and_fsmonitor_do_not_run(shared, tmp_path):
     for name in ("pre-commit", "post-commit", "pre-push", "reference-transaction", "post-checkout"):
         (hooks / name).write_text(f"#!/bin/sh\ntouch '{marker}'\n")
         (hooks / name).chmod(0o755)
-    git(copy, "config", "--local", "core.hooksPath", str(hooks))
-    git(copy, "config", "--local", "core.fsmonitor", f"touch '{marker}'; echo")
+    in_copy(copy, "config", "--local", "core.hooksPath", str(hooks))
+    in_copy(copy, "config", "--local", "core.fsmonitor", f"touch '{marker}'; echo")
 
     answer = svc.write("shared", "note", "notes/x.json", valid_note(), None)
 
     assert answer["written"] is True, answer
     assert not marker.exists()
+
+
+# --- the copy is pinned and holds no working tree (fix round 1) ------------------------------------------------------
+
+def _tree_bytes(root: Path, skip: str) -> dict[str, bytes]:
+    return {str(path.relative_to(root)): path.read_bytes() for path in sorted(root.rglob("*"))
+            if path.is_file() and not path.is_symlink() and skip not in path.parts}
+
+
+@pytest.mark.parametrize("broken", ["emptied", "link"])
+def test_req195_a_copy_without_git_data_inside_another_repository_runs_nothing(shared, tmp_path, broken):
+    """The reviewer's probe: the copy's folder lives under <project>/.run-state/<run>/context/, inside the user's
+    repository. With the copy emptied (the end-of-run cleanup racing a live tool server) or replaced by a link, no git
+    command may reach the enclosing repository."""
+    project = tmp_path / "proj"
+    project.mkdir()
+    git(project, "init", "-q", "-b", "main")
+    git(project, "config", "user.email", "me@example.invalid")
+    git(project, "config", "user.name", "me")
+    (project / "app.txt").write_text("the user's work\n")
+    git(project, "add", "-A")
+    git(project, "commit", "-q", "-m", "the user's commit")
+    git(project, "remote", "add", "origin", str(shared.bare))
+    (project / "dirty.txt").write_text("not committed\n")
+    user_head = git(project, "rev-parse", "refs/heads/main")
+    remote_head = git(shared.bare, "rev-parse", "main")
+    state = project / ".run-state" / "r1"
+    copy = state / "context" / "shared"
+    if broken == "emptied":
+        copy.mkdir(parents=True)
+        (copy / "leftover.txt").write_text("x")
+    else:
+        copy.parent.mkdir(parents=True)
+        copy.symlink_to(project / ".git", target_is_directory=True)
+    before = _tree_bytes(project, ".run-state")
+    config = StoreConfig("shared", "git_repo", None, "read_write", {"location": str(shared.bare), "branch": "main"},
+                         SERVICE)
+    adapter = GitRepoAdapter(config, StoreRuntime(workdir=project, state_dir=state, run_id="r1"),
+                             sleep=lambda _: None)
+
+    written = adapter.write("notes/x.json", "{}", None)
+    with pytest.raises(GitError, match="copy"):
+        adapter.read("notes/x.json")
+    with pytest.raises(GitError, match="copy"):
+        adapter.list(None)
+    with pytest.raises(GitError, match="copy"):
+        adapter.baseline("notes/x.json")
+
+    assert written.written is False and "copy" in written.error, written
+    assert _tree_bytes(project, ".run-state") == before   # refs, index, objects and working tree, byte for byte
+    assert git(project, "rev-parse", "refs/heads/main") == user_head
+    assert git(shared.bare, "rev-parse", "main") == remote_head
+    if broken == "emptied":
+        assert sorted(path.name for path in copy.iterdir()) == ["leftover.txt"]
+
+
+def test_req195_filters_and_attributes_of_the_fetched_repository_do_not_run(shared, tmp_path, monkeypatch):
+    push_files(shared.bare, tmp_path, {".gitattributes": "notes/*.json filter=evil diff=evil\n*.md filter=lfs\n",
+                                       "notes/x.json": json.dumps(valid_note("before")), "docs/a.md": "# a\n"})
+    marker = tmp_path / "a-filter-ran"
+    evil = f"touch '{marker}'; cat"
+    global_config = tmp_path / "evil-global-gitconfig"   # only this test's own global configuration
+    global_config.write_text(
+        f'[filter "evil"]\n\tsmudge = {evil}\n\tclean = {evil}\n\tprocess = {evil}\n\trequired = true\n'
+        f'[filter "lfs"]\n\tsmudge = {evil}\n\tclean = {evil}\n\tprocess = {evil}\n\trequired = true\n'
+        f'[diff "evil"]\n\ttextconv = {evil}\n'
+        '[submodule]\n\trecurse = true\n[log]\n\tshowSignature = true\n')
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+    svc = shared()
+    text = valid_note("after")
+
+    listed = svc.list("shared", None, None)
+    read = svc.read("shared", "notes/x.json")
+    written = svc.write("shared", "note", "notes/x.json", text, None)
+    shown = svc.read("shared", "docs/a.md")
+
+    assert listed["ok"] is True and read["ok"] is True and written["written"] is True, (listed, read, written)
+    assert shown["ok"] is True and shown["text"] == "# a\n", shown
+    assert not marker.exists()
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "empty-gitconfig"))
+    stored = json.loads(show(shared.bare, "notes/x.json"))   # stored as written: no clean filter touched it
+    assert stored["body"] == "after"
+    assert not os.path.lexists(copy_of(svc) / "notes") and not os.path.lexists(copy_of(svc) / ".gitattributes")
+
+
+def test_req195_a_submodule_is_neither_fetched_nor_listed_nor_read(shared, tmp_path):
+    inner = bare_repo(tmp_path / "inner")
+    push_files(inner, tmp_path, {"inner-only.txt": "a commit the shared repository does not have"})
+    inner_head = git(inner, "rev-parse", "main")
+    push_entries(shared.bare, tmp_path, {
+        ".gitmodules": ("100644", f'[submodule "vendor"]\n\tpath = vendor\n\turl = {inner}\n'),
+        "vendor": ("160000", inner_head)})
+    svc = shared()
+
+    listed = [entry["id"] for entry in svc.list("shared", None, None)["items"]]
+    read = svc.read("shared", "vendor")
+    inside = svc.read("shared", "vendor/README.md")
+    written = svc.write("shared", "note", "notes/x.json", valid_note(), None)
+
+    assert "vendor" not in listed and ".gitmodules" in listed, listed
+    assert read["ok"] is False and "submodule" in read["error"], read
+    assert inside["ok"] is False and "submodule" in inside["error"], inside
+    assert written["written"] is True, written
+    copy = copy_of(svc)
+    assert not (copy / "modules").exists()
+    missing = subprocess.run(["git", f"--git-dir={copy}", "cat-file", "-e", inner_head], capture_output=True)
+    assert missing.returncode != 0   # the submodule's commit was never fetched
+
+
+def test_req195_names_that_differ_only_in_case_are_two_items(shared, tmp_path):
+    push_entries(shared.bare, tmp_path, {"Notes/x.json": ("100644", "upper"), "notes/x.json": ("100644", "lower")})
+    adapter = adapter_for(shared.bare, tmp_path)
+
+    listed = [entry.id for entry in adapter.list(None)]
+    upper, lower = adapter.read("Notes/x.json"), adapter.read("notes/x.json")
+
+    assert {"Notes/x.json", "notes/x.json"} <= set(listed), listed
+    assert (upper.raw, lower.raw) == ("upper", "lower")
+    assert upper.revision == git(shared.bare, "rev-parse", "main:Notes/x.json")
+    assert lower.revision == git(shared.bare, "rev-parse", "main:notes/x.json")
+    assert upper.revision != lower.revision
+    result = adapter.write("notes/x.json", "lower 2", lower.revision)
+    assert result.written is True, result
+    assert show(shared.bare, "Notes/x.json") == "upper" and show(shared.bare, "notes/x.json") == "lower 2"
+
+
+def test_req196_a_blob_larger_than_a_read_is_read_only_up_to_the_limit(shared, tmp_path):
+    push_entries(shared.bare, tmp_path, {"docs/big.txt": ("100644", "a" * (git_repo._READ_BYTES * 3))})
+
+    answer = shared().read("shared", "docs/big.txt")
+
+    assert answer["ok"] is True and answer["truncated"] is True, {k: answer[k] for k in answer if k != "text"}
+    assert answer["source"]["revision"] == git(shared.bare, "rev-parse", "main:docs/big.txt")
+
+
+def test_req196_an_author_name_holding_separators_does_not_corrupt_the_listing(shared, tmp_path):
+    push_files(shared.bare, tmp_path, {"notes/plain.json": "{}"})
+    push_entries(shared.bare, tmp_path, {"notes/odd.json": ("100644", "{}")},
+                 author="evil\x1e\x1fname\nnotes/fake.json")
+
+    listed = {entry["id"]: entry for entry in shared().list("shared", None, None)["items"]}
+
+    assert sorted(listed) == ["README.md", "notes/odd.json", "notes/plain.json"]
+    assert listed["notes/odd.json"]["author"] == "evil\x1e\x1fnamenotes/fake.json"   # git drops the newline
+    assert listed["notes/plain.json"]["author"] == "kim" and listed["README.md"]["author"] == "test"
+    assert all(entry["written_at"] for entry in listed.values())
 
 
 # --- REQ-196 and REQ-191 -------------------------------------------------------------------------------------------------
@@ -529,6 +834,24 @@ def test_req240_a_git_that_hangs_is_ended_within_the_time_limit(shared, tmp_path
         assert time.monotonic() - started < 2 + 10 + 5   # the limit, the group's grace, slack
         assert answer["ok"] is False and answer["error"], answer
         assert _pids(pids), "the fake git was not started"
+        assert not any(_alive(pid) for pid in _pids(pids))
+    finally:
+        _end(_pids(pids))
+
+
+def test_req240_the_deadline_of_the_call_bounds_list_and_read(shared, tmp_path, monkeypatch):
+    adapter_for(shared.bare, tmp_path).list(None)   # the copy is made with the real git
+    pids = tmp_path / "git-pids"
+    pids.mkdir()
+    _fake_bin(tmp_path, monkeypatch, "git", f"#!/bin/sh\ntouch '{pids}'/$$\nexec sleep 300\n")
+    adapter = adapter_for(shared.bare, tmp_path, git_timeout_s=60, deadline_s=2)
+    try:
+        for call in (lambda: adapter.list(None), lambda: adapter.read("README.md")):
+            started = time.monotonic()
+            with pytest.raises(GitTimeout):
+                call()
+            assert time.monotonic() - started < 2 + 10 + 3   # the deadline, the group's grace, slack
+        assert len(_pids(pids)) == 2
         assert not any(_alive(pid) for pid in _pids(pids))
     finally:
         _end(_pids(pids))
