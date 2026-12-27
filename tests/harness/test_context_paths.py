@@ -73,11 +73,12 @@ def test_req195_a_kind_without_a_fixed_place_is_refused():
 
 
 @pytest.mark.parametrize("path", ["./.bbtg/x", "././.bbtg/x", ".//.bbtg/x", "x/../.bbtg/y", "../.bbtg/y",
-                                  "./.BBTG/x", ".bbtg", "./.bbtg"])
+                                  "./.BBTG/x", ".bbtg", "./.bbtg", ".bbtg/..\\x", ".bbtg/notes/..\\..\\x.json",
+                                  "x\\y/../.bbtg/z", ".\\.bbtg\\x", "x/../src/y"])
 def test_req188_a_path_reaching_the_traces_folder_through_dot_or_dotdot_is_told(path):
     assert paths.names_traces_folder(path)
 
 
-@pytest.mark.parametrize("path", ["src/.bbtg/x", "bbtg/x", ".bbtgx/y", "x/../src/y", "./src/a.java", ""])
+@pytest.mark.parametrize("path", ["src/.bbtg/x", "bbtg/x", ".bbtgx/y", "./src/a.java", "", "src\\a.java"])
 def test_req188_a_path_with_dots_that_lands_elsewhere_is_not_told(path):
     assert not paths.names_traces_folder(path)

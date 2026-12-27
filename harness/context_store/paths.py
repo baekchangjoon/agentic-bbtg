@@ -35,22 +35,18 @@ def check_item_id(item_id: str) -> list[str]:
 
 
 def names_traces_folder(path: str) -> bool:
-    """Whether the path lands in the traces folder, compared the way names_git_folder compares .git.
+    """Whether the path may land in the traces folder, compared the way names_git_folder compares .git.
 
-    "" and "." nodes are dropped and ".." pops the node before it. A ".." that would leave the start is told as
-    naming the folder, as the place it lands in cannot be known.
+    Read twice, with a backslash as a separator and as an ordinary character, as hosts differ. Under each
+    reading "" and "." nodes are dropped; any ".." node tells the path as naming the folder (no popping, as the
+    place it lands in cannot be known); otherwise the first node is compared with the folder.
     """
-    resolved: list[str] = []
-    for node in str(path).replace("\\", "/").split("/"):
-        if not node or node == ".":
-            continue
-        if node == "..":
-            if not resolved:
-                return True
-            resolved.pop()
-            continue
-        resolved.append(node)
-    return bool(resolved) and _fold(resolved[0]) == TRACES_FOLDER
+    text = str(path)
+    for reading in (text.replace("\\", "/"), text):
+        nodes = [node for node in reading.split("/") if node not in ("", ".")]
+        if ".." in nodes or (nodes and _fold(nodes[0]) == TRACES_FOLDER):
+            return True
+    return False
 
 
 def slot(kind: str, service: str | None, shared: bool, item_id: str | None) -> str:
