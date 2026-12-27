@@ -9,13 +9,9 @@ before it writes, so it
 never holds a write of this run."""
 from __future__ import annotations
 
-import fnmatch
-import functools
 import hashlib
 import json
 import os
-import re
-import stat
 import tempfile
 from pathlib import Path
 from typing import ClassVar
@@ -23,6 +19,9 @@ from typing import ClassVar
 from harness import safe_fs
 from harness.context_store import formats
 from harness.context_store.adapter import Item, ItemSummary, StoreConfig, StoreDescription, StoreRuntime, WriteResult
+from harness.context_store.adapters._files import check_query as _check_query
+from harness.context_store.adapters._files import glob_matches as _glob_matches
+from harness.context_store.adapters._files import walk_ids
 from harness.context_store.limits import READ_LIMIT
 from harness.context_store.paths import TRACES_FOLDER, check_item_id
 
@@ -59,41 +58,7 @@ def _revision_of(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-# The names safe_fs.replace_text gives its temporary files: .<name>.<16 hex>.tmp
-_TEMPORARY = re.compile(r"^\..+\.[0-9a-f]{16}\.tmp$")
-
-
 _MAX_HASH_BYTES = safe_fs.MAX_HASH_BYTES
-_MAX_QUERY_CHARS = 1000
-_MAX_QUERY_NODES = 64
-
-
-def _segments_match(pattern: list[str], nodes: list[str]) -> bool:
-    collapsed = [node for index, node in enumerate(pattern) if not (node == "**" and index and pattern[index - 1] == "**")]
-
-    @functools.lru_cache(maxsize=None)
-    def matches(at_pattern: int, at_node: int) -> bool:   # O(pattern x nodes)
-        if at_pattern == len(collapsed):
-            return at_node == len(nodes)
-        if collapsed[at_pattern] == "**":
-            return any(matches(at_pattern + 1, skipped) for skipped in range(at_node, len(nodes) + 1))
-        return (at_node < len(nodes) and fnmatch.fnmatchcase(nodes[at_node], collapsed[at_pattern])
-                and matches(at_pattern + 1, at_node + 1))
-
-    return matches(0, 0)
-
-
-def _check_query(query: str) -> None:
-    if len(query) > _MAX_QUERY_CHARS or query.count("/") + 1 > _MAX_QUERY_NODES:
-        raise ValueError(f"the query is too long (at most {_MAX_QUERY_CHARS} characters and "
-                         f"{_MAX_QUERY_NODES} path nodes)")
-
-
-def _glob_matches(query: str, item_id: str) -> bool:
-    """`*` and `?` stay inside one path node; `**` as a whole node crosses nodes (also none)."""
-    return _segments_match(query.split("/"), item_id.split("/"))
-
-
 class RepoFolderAdapter:
     kind: ClassVar[str] = "repo_folder"
     versions: ClassVar[tuple[str, ...]] = ("-",)
@@ -174,7 +139,7 @@ class RepoFolderAdapter:
         except FileNotFoundError:
             return []
         try:
-            return sorted(self._walk(base, ""))
+            return sorted(walk_ids(base, ""))
         finally:
             os.close(base)
 
@@ -193,36 +158,6 @@ class RepoFolderAdapter:
             summaries.append(ItemSummary(id=item_id, kind=_kind_of(item_id), title=None, author=None,
                                          written_at=written_at))
         return summaries
-
-    def _walk(self, folder_fd: int, prefix: str) -> list[str]:
-        found = []
-        with os.scandir(folder_fd) as entries:
-            names = [entry.name for entry in entries]
-        for name in names:
-            try:
-                mode = os.stat(name, dir_fd=folder_fd, follow_symlinks=False).st_mode
-            except OSError:
-                continue
-            if stat.S_ISREG(mode):
-                if _TEMPORARY.match(name):
-                    continue
-                try:
-                    check_item_id(prefix + name)
-                except ValueError:
-                    continue   # read would refuse it, so it is not an item
-                found.append(prefix + name)
-            elif stat.S_ISDIR(mode):
-                if safe_fs.names_git_folder(name):
-                    continue
-                try:
-                    child = os.open(name, safe_fs._DIR_FLAGS, dir_fd=folder_fd)
-                except OSError:
-                    continue
-                try:
-                    found.extend(self._walk(child, f"{prefix}{name}/"))
-                finally:
-                    os.close(child)
-        return found
 
     def read(self, item_id: str) -> Item:
         self._path(item_id)   # the id is checked before anything is kept
