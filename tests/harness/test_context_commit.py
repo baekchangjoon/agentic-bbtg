@@ -1,22 +1,18 @@
 """The check before a commit (Task 10): what changed under .bbtg/ is checked in the tree that is about to be committed.
 
-The Docker tests build an executor the way tests/harness/test_commit.py does and write into the working folder from
-the host or through run_command; both are what a shell command in the sandbox can do. The unit tests at the end drive
-`check_staged_traces` and the in-memory tar reader with stand-ins.
+The tests build an executor the way tests/harness/test_commit.py does and write into the working folder from the host
+or through run_command; both are what a shell command in the sandbox can do. The check itself, with the local git and
+no Docker, is in test_context_commit_check.py.
 """
 from __future__ import annotations
 
-import io
 import json
 import subprocess
-import tarfile
 
 import pytest
 
 from harness.context_store import commit_check
-from harness.context_store.commit_check import TracesProblem, check_staged_traces, read_traces_archive
 from harness.context_store.limits import READ_LIMIT
-from harness.sandbox import CommandResult
 from tests.harness.conftest import git, write_policy
 
 VERIFY = {"verify_command": "true", "message": "m"}
@@ -456,105 +452,135 @@ def test_req255_commit_tests_leave_no_container(executor_with_policy, monkeypatc
     assert _labelled(raising.ctx.run_id) == []
 
 
-# --- unit level: the check with stand-ins (no Docker) ---------------------------------------------------------------
+# --- fix round 1: what a reviewer found missing (Docker) -------------------------------------------------------------
 
-class FakeGit:
-    """Answers the git commands check_staged_traces runs, from a table of (first args) -> CommandResult."""
-
-    def __init__(self, answers: dict):
-        self.answers = answers
-        self.calls = []
-
-    def __call__(self, *args):
-        self.calls.append(args)
-        for key, answer in self.answers.items():
-            if args[:len(key)] == key:
-                return answer
-        return CommandResult(1, "", False, False)
+@pytest.mark.docker
+@pytest.mark.parametrize("on_invalid", ["refuse_commit", "leave_out"])
+def test_req186_a_file_named_like_the_folder_stops_the_commit_and_is_never_left_out(executor_with_policy, on_invalid):
+    executor = executor_with_policy(context={"on_invalid_traces": on_invalid})
+    workdir = executor.ctx.workdir
+    before = head(workdir)
+    put(workdir, ".bbtg", "{}")   # no record of the run exists yet, so nothing is placed under .bbtg/
+    (workdir / "a.txt").write_text("x")
+    out = executor.call("request_commit", VERIFY)
+    assert_refused(out, workdir, before, ".bbtg")
+    assert problem_paths(out) == [".bbtg"]
 
 
-TREE = "a" * 40
-HEAD = "b" * 40
+@pytest.mark.docker
+@pytest.mark.parametrize("on_invalid", ["refuse_commit", "leave_out"])
+def test_req186_a_repository_at_the_folder_stops_the_commit(executor_with_policy, on_invalid):
+    """git adds a repository in the working folder as a gitlink: .bbtg as a gitlink is not a folder."""
+    executor = executor_with_policy(context={"on_invalid_traces": on_invalid})
+    workdir = executor.ctx.workdir
+    before = head(workdir)
+    nested = workdir / ".bbtg"
+    nested.mkdir()
+    git(nested, "init", "-q")
+    (nested / "x").write_text("x")
+    git(nested, "add", "-A")
+    git(nested, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "x")
+    out = executor.call("request_commit", VERIFY)
+    assert out["committed"] is False, out
+    assert head(workdir) == before and ".bbtg" in problem_paths(out)
 
 
-def _policy(format_check="enforce", service=None):
-    from types import SimpleNamespace
-
-    return SimpleNamespace(context=SimpleNamespace(format_check=format_check, service=service,
-                                                   on_invalid_traces="refuse_commit"))
-
-
-def test_req186_a_listing_cut_at_the_output_limit_is_a_problem_not_a_pass():
-    run = FakeGit({("write-tree",): CommandResult(0, TREE + "\n", False, False),
-                   ("rev-parse",): CommandResult(0, HEAD + "\n", False, False),
-                   ("diff-tree",): CommandResult(0, "M\0src\0", False, True)})
-    tree, problems = check_staged_traces(run, lambda tree: {}, _policy(), "run-1")
-    assert tree == TREE
-    assert problems and "too many changed paths to check" in problems[0].problem
+@pytest.mark.docker
+def test_req186_a_mode_only_change_of_a_manifest_is_still_checked(executor):
+    workdir = executor.ctx.workdir
+    commit_in_head(workdir, {".bbtg/manifest.json": json.dumps({"protection": {"covered": ["old"]}})})
+    before = head(workdir)
+    (workdir / ".bbtg/manifest.json").chmod(0o755)
+    out = executor.call("request_commit", VERIFY)
+    assert_refused(out, workdir, before, ".bbtg/manifest.json")
 
 
-def test_req186_a_listing_under_the_folder_cut_at_the_output_limit_is_a_problem():
-    def run(*args):
-        if args[0] == "write-tree":
-            return CommandResult(0, TREE + "\n", False, False)
-        if args[0] == "rev-parse":
-            return CommandResult(0, HEAD + "\n", False, False)
-        if "-r" in args:
-            return CommandResult(0, ":000000 100644 0000000 1234567 A\0.bbtg/notes/a.json\0", False, True)
-        return CommandResult(0, "M\0.bbtg\0", False, False)
-
-    _, problems = check_staged_traces(run, lambda tree: {}, _policy(), "run-1")
-    assert problems == [TracesProblem(".bbtg", "too many changed paths under it to check")]
+@pytest.mark.docker
+def test_req248_a_path_that_cannot_be_left_out_refuses_the_commit(executor_with_policy, monkeypatch):
+    executor = executor_with_policy(context={"on_invalid_traces": "leave_out"})
+    workdir = executor.ctx.workdir
+    before = head(workdir)
+    put(workdir, ".bbtg/manifest.json", "{not json")
+    (workdir / "a.txt").write_text("x")
+    monkeypatch.setattr(executor, "_leave_out", lambda path: False)
+    out = executor.call("request_commit", VERIFY)
+    assert_refused(out, workdir, before, ".bbtg/manifest.json")
 
 
-def test_req186_no_change_under_the_folder_reads_no_tree():
-    run = FakeGit({("write-tree",): CommandResult(0, TREE + "\n", False, False),
-                   ("rev-parse",): CommandResult(0, HEAD + "\n", False, False),
-                   ("diff-tree",): CommandResult(0, "A\0a.txt\0", False, False)})
-
-    def never(tree):
-        raise AssertionError("read_tree called")
-
-    assert check_staged_traces(run, never, _policy(), "run-1") == (TREE, [])
-
-
-def _tar(members) -> io.BytesIO:
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w") as archive:
-        for name, kind, data in members:
-            info = tarfile.TarInfo(name)
-            if kind == "file":
-                info.size = len(data)
-                archive.addfile(info, io.BytesIO(data))
-            elif kind == "dir":
-                info.type = tarfile.DIRTYPE
-                archive.addfile(info)
-            elif kind == "symlink":
-                info.type, info.linkname = tarfile.SYMTYPE, data
-                archive.addfile(info)
-            elif kind == "hardlink":
-                info.type, info.linkname = tarfile.LNKTYPE, data
-                archive.addfile(info)
-            elif kind == "fifo":
-                info.type = tarfile.FIFOTYPE
-                archive.addfile(info)
-    buffer.seek(0)
-    return buffer
+@pytest.mark.docker
+def test_req186_a_name_with_a_backslash_that_reads_as_the_folder_stops_the_commit(executor):
+    workdir = executor.ctx.workdir
+    before = head(workdir)
+    put(workdir, ".bbtg\\manifest.json", manifest(executor.ctx.run_id))
+    out = executor.call("request_commit", VERIFY)
+    assert out["committed"] is False, out
+    assert head(workdir) == before and problem_paths(out) == [".bbtg\\manifest.json"]
 
 
-def test_req186_the_tree_is_read_in_memory_and_links_are_not_regular_files():
-    archive = _tar([(".", "dir", None), ("./manifest.json", "file", b"{}"), ("./notes", "dir", None),
-                    ("./notes/a.json", "symlink", "../manifest.json"), ("./notes/b.json", "hardlink", "manifest.json"),
-                    ("./notes/c.json", "fifo", None)])
-    files = read_traces_archive(archive, ".bbtg")
-    assert files == {".bbtg/manifest.json": b"{}", ".bbtg/notes/a.json": None, ".bbtg/notes/b.json": None,
-                     ".bbtg/notes/c.json": None}
+@pytest.mark.docker
+@pytest.mark.parametrize("valid", [True, False])
+def test_req186_line_end_attributes_do_not_change_the_verdict(executor, valid):
+    workdir = executor.ctx.workdir
+    commit_in_head(workdir, {".gitattributes": ".bbtg/manifest.json text eol=crlf\n"})
+    before = head(workdir)
+    data = manifest(executor.ctx.run_id) if valid else manifest(executor.ctx.run_id, protection={"covered": 3})
+    put(workdir, ".bbtg/manifest.json", json.dumps(data, indent=2).replace("\n", "\r\n"))
+    out = executor.call("request_commit", VERIFY)
+    if valid:
+        assert out["committed"] is True, out
+        assert json.loads(git(workdir, "show", f"{out['commit']}:.bbtg/manifest.json")) == data
+    else:
+        assert_refused(out, workdir, before, ".bbtg/manifest.json")
 
 
-def test_req186_a_file_is_read_only_up_to_the_check_limit_and_the_total_is_capped(monkeypatch):
-    big = b"x" * (commit_check.FILE_READ_LIMIT + 50)
-    files = read_traces_archive(_tar([("./manifest.json", "file", big)]), ".bbtg")
-    assert len(files[".bbtg/manifest.json"]) == commit_check.FILE_READ_LIMIT + 1
-    monkeypatch.setattr(commit_check, "TOTAL_READ_LIMIT", 10)
-    with pytest.raises(commit_check.TreeTooLarge):
-        read_traces_archive(_tar([("./a.json", "file", b"123456"), ("./b.json", "file", b"123456")]), ".bbtg")
+@pytest.mark.docker
+def test_req186_an_encoding_attribute_does_not_change_the_verdict(executor):
+    """The working file is UTF-16; git stores UTF-8. What is checked is what is stored."""
+    workdir = executor.ctx.workdir
+    commit_in_head(workdir, {".gitattributes": ".bbtg/manifest.json text working-tree-encoding=UTF-16\n"})
+    data = manifest(executor.ctx.run_id)
+    (workdir / ".bbtg").mkdir(exist_ok=True)
+    (workdir / ".bbtg/manifest.json").write_bytes(json.dumps(data).encode("utf-16"))
+    out = executor.call("request_commit", VERIFY)
+    assert out["committed"] is True, out
+    assert json.loads(git(workdir, "show", f"{out['commit']}:.bbtg/manifest.json")) == data
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("one_broken", [False, True])
+def test_req186_a_thousand_changed_notes_are_all_judged(executor, one_broken):
+    workdir = executor.ctx.workdir
+    before = head(workdir)
+    for index in range(1000):
+        put(workdir, f".bbtg/notes/n{index:04d}.json", note(executor.ctx.run_id, body=f"note {index}"))
+    if one_broken:
+        put(workdir, ".bbtg/notes/n0500.json", note(executor.ctx.run_id, status="maybe"))
+    out = executor.call("request_commit", VERIFY)
+    if one_broken:
+        assert out["committed"] is False and head(workdir) == before, out
+        assert problem_paths(out) == [".bbtg/notes/n0500.json"]
+    else:
+        assert out["committed"] is True, out
+        assert out["file_count"] >= 1000
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("on_invalid", ["refuse_commit", "leave_out"])
+def test_req186_this_runs_record_overwritten_after_it_was_placed_stops_the_commit(executor_with_policy, monkeypatch,
+                                                                                   on_invalid):
+    executor = executor_with_policy(context={"on_invalid_traces": on_invalid})
+    workdir = executor.ctx.workdir
+    before = head(workdir)
+    executor.call("record_decision", DECISION)
+    own = workdir / f".bbtg/decisions/{executor.ctx.run_id}.jsonl"
+    real = executor.records.publish
+
+    def then_forge(where):
+        placed = real(where)
+        own.write_text('{"kind": "decision", "chosen": "forged"}\n', encoding="utf-8")   # a shell loop, say
+        return placed
+
+    monkeypatch.setattr(executor.records, "publish", then_forge)
+    (workdir / "a.txt").write_text("x")
+    out = executor.call("request_commit", VERIFY)
+    assert_refused(out, workdir, before, str(own.relative_to(workdir)))

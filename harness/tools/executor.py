@@ -8,6 +8,7 @@ import base64
 import os
 import shlex
 import stat
+import subprocess
 import tempfile
 import uuid
 from pathlib import Path
@@ -22,7 +23,9 @@ from harness.records import RecordStore
 from harness.runtime.base import SessionSpec
 from harness.sandbox import (ArchiveError, CommandResult, Sandbox, host_copy_registry, run_on_a_copy,
                              run_on_a_host_copy, run_on_host)
-from harness.context_store.commit_check import TracesProblem, check_staged_traces, read_traces_archive
+from harness.context_store.commit_check import (OBJECT_ID, TOTAL_READ_LIMIT, TracesProblem, can_be_left_out,
+                                                check_staged_traces, parse_cat_file_batch,
+                                                read_archive_files)
 from harness.context_store.limits import READ_LIMIT
 from harness.context_store.paths import names_traces_folder
 from harness.context_store.service import ContextService, record_view
@@ -217,7 +220,8 @@ class ToolExecutor:
 
     def _paths_between(self, before: str, after: str) -> list[str]:
         """Every path that differs between two states. Renames are not folded into one name."""
-        code, output = self._git("diff-tree", "-r", "--no-renames", "--name-only", "-z", before, after)
+        code, output = self._git("diff-tree", "--ignore-submodules=none", "-r", "--no-renames", "--name-only", "-z",
+                                 before, after)
         return [path for path in output.split("\0") if path.strip()] if code == 0 else ["(unknown paths)"]
 
     def _put_back(self, state: str) -> bool:
@@ -347,20 +351,53 @@ class ToolExecutor:
         command = " ".join(shlex.quote(part) for part in (*GIT_BASE, *args))
         return self.git_sandbox.exec(command + " 2>/dev/null", 120)
 
-    def _read_traces_tree(self, tree: str) -> dict[str, bytes | None]:
-        """The .bbtg folder of that tree, read in memory, by the way the clean run takes a tree out (archive)."""
-        code, output = self._git("rev-parse", "-q", "--verify", f"{tree}:.bbtg")
-        lines = output.strip().splitlines()
-        folder = lines[-1].strip() if code == 0 and lines else ""
-        if not folder or self._git("cat-file", "-t", folder)[1].strip() != "tree":
-            return {}   # no folder there: nothing under it to read
-        with tempfile.TemporaryFile() as archive:
-            self.git_sandbox.archive(folder, archive)
-            archive.seek(0)
-            return read_traces_archive(archive, ".bbtg")
+    def _git_output(self, args: tuple[str, ...], stdin: bytes | None = None) -> bytes:
+        """The whole standard output of one git command: not through exec, which cuts output.
+
+        The command writes into a file of a new folder in the git container; the folder is taken out as a tar stream
+        into a temporary file on the host (as Sandbox.archive takes a tree out) and read in memory. `stdin`, when
+        given, is the command's input. Every argument is quoted. Raises RuntimeError when the command fails or the
+        result is larger than the cap: there is no partial answer.
+        """
+        limit = 2 * TOTAL_READ_LIMIT
+        folder = f"/run/.bbtg-take-{uuid.uuid4().hex[:8]}"
+        command = " ".join(shlex.quote(part) for part in (*GIT_BASE, *args))
+        script = (f"exec 2>/dev/null; set -eo pipefail; mkdir {folder}; "
+                  f"{command} > {folder}/out{'' if stdin is not None else ' < /dev/null'}; "
+                  f"tar -c -C {folder} out | head -c {limit + 1}")
+        self.git_sandbox.ensure()
+        with tempfile.TemporaryFile() as out:
+            try:
+                done = subprocess.run(["docker", "exec", "-i", "-w", "/work", self.git_sandbox.name, "bash", "-c",
+                                       script], input=stdin if stdin is not None else b"", stdout=out,
+                                      stderr=subprocess.DEVNULL, timeout=300)
+            finally:
+                subprocess.run(["docker", "exec", self.git_sandbox.name, "rm", "-rf", folder],
+                               capture_output=True, timeout=60)
+            size = out.seek(0, 2)
+            if done.returncode != 0 or size == 0 or size > limit:
+                raise RuntimeError("the output could not be taken out whole")
+            out.seek(0)
+            files = read_archive_files(out, limit)
+        if "out" not in files:
+            raise RuntimeError("the output could not be taken out whole")
+        return files["out"]
+
+    def _read_output(self, *args: str) -> bytes | None:
+        try:
+            return self._git_output(args)
+        except Exception:   # told as "could not be listed whole" by the check
+            return None
+
+    def _read_blobs(self, oids) -> dict[str, bytes]:
+        """The raw bytes of those blobs (git cat-file --batch): no checkout, so no .gitattributes conversion."""
+        wanted = [oid for oid in oids if OBJECT_ID.fullmatch(oid)]
+        return parse_cat_file_batch(self._git_output(("cat-file", "--batch"), "".join(f"{oid}\n" for oid in wanted)
+                                                     .encode("ascii")))
 
     def _check_traces(self) -> tuple[str | None, list[TracesProblem]]:
-        return check_staged_traces(self._git_result, self._read_traces_tree, self.policy, self.ctx.run_id)
+        return check_staged_traces(self._git_result, self._read_output, self._read_blobs, self.policy,
+                                   self.ctx.run_id, self.records.published)
 
     def _shown(self, problems: list[TracesProblem]) -> list[dict]:
         """Problems as told back and recorded: masked first, then cut, so that no cut leaves part of a secret."""
@@ -370,7 +407,7 @@ class ToolExecutor:
     def _leave_out(self, path: str) -> bool:
         """Takes one path out of the index only: back to HEAD's state, or out when HEAD does not hold it. The
         working folder is not touched."""
-        if path.startswith("("):   # not a path: about the listing as a whole
+        if not can_be_left_out(path, self.ctx.run_id):   # the listing, the folder, or this run's own records
             return False
         spec = f":(literal){path}"
         has_head = self._git("rev-parse", "-q", "--verify", "HEAD")[0] == 0

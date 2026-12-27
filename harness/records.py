@@ -57,6 +57,9 @@ class RecordStore:
         self.base = Path(state_dir)
         self.decisions_path = self.base / "decisions" / f"{run_id}.jsonl"
         self.run_path = self.base / "runs" / f"{run_id}.json"
+        # {".bbtg/<folder>/<name>": bytes} of what the last publish placed under .bbtg/, so that what is committed
+        # can be compared with it (the check before a commit)
+        self.published: dict[str, bytes] = {}
 
     def redact(self, value):
         return self._redact(value)
@@ -147,11 +150,15 @@ class RecordStore:
         """Copies this run's records into <workdir>/.bbtg/. Returns False if that is refused."""
         from harness import safe_fs
 
+        placed: dict[str, bytes] = {}
+        self.published = placed
         try:
             for source in (self.decisions_path, self.run_path):
                 if source.exists():
                     relative = f".bbtg/{source.parent.name}/{source.name}"
-                    safe_fs.write_text(Path(workdir), relative, source.read_text(encoding="utf-8"))
+                    text = source.read_text(encoding="utf-8")
+                    safe_fs.write_text(Path(workdir), relative, text)
+                    placed[relative] = text.encode("utf-8")   # safe_fs writes the text as UTF-8, newlines as they are
         except OSError:
             return False
         return True
