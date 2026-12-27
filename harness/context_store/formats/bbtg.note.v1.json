@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "bbtg.note.v1",
+  "title": "bbtg.note v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "format_version", "title", "about", "body", "basis", "status"],
+  "properties": {
+    "format": {"const": "bbtg.note"},
+    "format_version": {"const": 1},
+    "title": {"type": "string"},
+    "about": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+    "body": {"type": "string"},
+    "basis": {"type": "string"},
+    "status": {"enum": ["current", "superseded"]},
+    "written_by": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_id", "agent_id"],
+      "properties": {"run_id": {"type": "string"}, "agent_id": {"type": "string"}}
+    },
+    "written_at": {"type": "string"},
+    "extra": {"type": "object"}
+  }
+}

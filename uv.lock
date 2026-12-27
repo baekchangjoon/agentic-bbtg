@@ -48,6 +48,7 @@ name = "bbtg"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "jsonschema" },
     { name = "mcp" },
     { name = "pyyaml" },
     { name = "tree-sitter" },
@@ -61,6 +62,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "jsonschema", specifier = ">=4" },
     { name = "mcp", specifier = ">=1.2" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "tree-sitter", specifier = ">=0.27" },

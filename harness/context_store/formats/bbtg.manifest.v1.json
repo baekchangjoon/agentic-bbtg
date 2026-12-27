@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "bbtg.manifest.v1",
+  "title": "bbtg.manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "format_version", "service", "targets", "protection"],
+  "properties": {
+    "format": {"const": "bbtg.manifest"},
+    "format_version": {"const": 1},
+    "service": {"type": "string"},
+    "written_by": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_id", "agent_id"],
+      "properties": {"run_id": {"type": "string"}, "agent_id": {"type": "string"}}
+    },
+    "written_at": {"type": "string"},
+    "targets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tests", "status"],
+        "properties": {
+          "endpoint": {"type": ["string", "null"]},
+          "behavior": {"type": ["string", "null"]},
+          "event": {"type": ["string", "null"]},
+          "tests": {"type": "array", "items": {"type": "string"}},
+          "status": {"type": "string"}
+        },
+        "anyOf": [
+          {"required": ["endpoint"], "properties": {"endpoint": {"type": "string"}}},
+          {"required": ["behavior"], "properties": {"behavior": {"type": "string"}}}
+        ]
+      }
+    },
+    "quarantined": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["test", "reason"],
+        "properties": {
+          "test": {"type": "string"},
+          "reason": {"type": "string"},
+          "since": {"type": "string"}
+        }
+      }
+    },
+    "suspected_defects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["expected", "actual", "basis", "reason"],
+        "properties": {
+          "class": {"type": ["string", "null"]},
+          "not_tested_because": {"type": ["string", "null"]},
+          "endpoint": {"type": ["string", "null"]},
+          "behavior": {"type": ["string", "null"]},
+          "expected": {"type": "string"},
+          "actual": {"type": "string"},
+          "basis": {"enum": ["contract", "code", "previous_behavior", "convention"]},
+          "reason": {"type": "string"},
+          "since": {"type": "string"},
+          "tracker_ref": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["store", "id"],
+            "properties": {"store": {"type": "string"}, "id": {"type": "string"}}
+          },
+          "answers_seen": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["written_at", "revision"],
+            "properties": {"written_at": {"type": "string"}, "revision": {"type": "string"}}
+          }
+        }
+      }
+    },
+    "protection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["covered", "gaps", "stopped_because"],
+      "properties": {
+        "covered": {"type": "string"},
+        "measured": {"type": "object", "additionalProperties": {"type": ["string", "number"]}},
+        "gaps": {"type": "array", "items": {"type": "string"}},
+        "stopped_because": {"type": "string"}
+      }
+    },
+    "expectation_changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["test", "from", "to", "basis"],
+        "properties": {
+          "test": {"type": "string"},
+          "from": {"type": "string"},
+          "to": {"type": "string"},
+          "basis": {"type": "string"},
+          "at": {"type": "string"}
+        }
+      }
+    },
+    "how_to_run": {"type": "string"},
+    "last_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "passed": {"type": "integer"},
+        "failed": {"type": "integer"},
+        "at": {"type": "string"}
+      }
+    },
+    "notes": {"type": "string"},
+    "extra": {"type": "object"}
+  }
+}

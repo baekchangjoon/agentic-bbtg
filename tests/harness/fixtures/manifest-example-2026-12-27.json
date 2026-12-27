@@ -1,0 +1,31 @@
+{
+  "format": "bbtg.manifest",
+  "format_version": 1,
+  "service": "order-service",
+  "targets": [
+    {"endpoint": "GET /orders/{id}", "tests": ["path/to/OrderIT.java"], "status": "active"},
+    {"behavior": "결제 완료 메시지를 받으면 주문을 PAID로 바꾼다", "event": "event-message", "tests": ["path/to/PaymentEventIT.java"], "status": "active"}
+  ],
+  "quarantined": [
+    {"test": "path/to/FlakyIT.java#name", "reason": "...", "since": "2026-01-01"}
+  ],
+  "suspected_defects": [
+    {"class": "path/to/OrderSuspectedDefectIT.java", "endpoint": "POST /orders", "behavior": null,
+     "expected": "400", "actual": "500", "basis": "contract", "reason": "...", "since": "2026-01-01"},
+    {"class": null, "not_tested_because": "테스트로 쓸 수 없는 이유", "endpoint": "POST /orders", "behavior": null,
+     "expected": "맞다고 보는 동작", "actual": "지금의 동작", "basis": "contract", "reason": "...", "since": "2026-01-01"}
+  ],
+  "protection": {
+    "covered": "다룬 엔드포인트와 경로",
+    "measured": {"branches": "48/81"},
+    "gaps": ["남은 빈 곳과 남긴 이유"],
+    "stopped_because": "여기서 충분하다고 본 근거"
+  },
+  "expectation_changes": [
+    {"test": "path/to/OrderIT.java#name", "from": "이전 기대", "to": "새 기대",
+     "basis": "의도된 변경이라고 본 근거", "at": "2026-01-01"}
+  ],
+  "how_to_run": "아무것도 떠 있지 않은 곳에서 테스트 전체를 돌리는 명령과 돌릴 곳(컨테이너 또는 호스트)",
+  "last_result": {"passed": 12, "failed": 0, "at": "2026-01-01T00:00:00Z"},
+  "notes": "다음에 알아야 할 것"
+}
