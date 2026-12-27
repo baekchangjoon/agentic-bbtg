@@ -74,11 +74,12 @@ secrets:
 # 이 항목을 적지 않으면 traces(작업 폴더의 .bbtg/) 하나만 있다.
 #   service            여러 서비스가 함께 쓰는 저장소 안에서 이 서비스를 가리키는 이름. git_repo 저장소가 있으면 반드시 적는다
 #   format_check       enforce(기본): 약속된 포맷에 어긋난 글은 저장되지 않는다. off: 포맷을 보지 않는다(그동안 git_repo에는 쓸 수 없다)
-#   on_invalid_traces  커밋 전에 .bbtg/ 아래에서 바뀐 것이 포맷에 어긋나면 refuse_commit(기본, 커밋하지 않는다)
-#                      또는 leave_out(어긋난 파일만 빼고 커밋하고, 뺀 것과 이유를 남긴다)
+#   on_invalid_traces  커밋 전에 .bbtg/ 아래에서 바뀐 것을 검사한다. 걸리는 것은 약속된 포맷에 어긋난 manifest나 note,
+#                      이번 실행의 것이 아닌 runs/·decisions/ 파일의 변경, 약속에 없는 자리의 파일이다.
+#                      걸리면 refuse_commit(기본, 커밋하지 않는다) 또는 leave_out(걸린 파일만 빼고 커밋하고, 뺀 것과 이유를 남긴다)
 #   stores             저장소의 목록. 항목마다 name, kind, access(read_only 또는 read_write. traces 말고는 반드시 적는다),
 #                      version(선택, 바깥 포맷의 버전), write_needs_permission(선택, 기본 false), 그리고 종류별 키
-#     repo_folder  작업 폴더의 .bbtg/. 이름은 traces 하나뿐이고, 적을 때는 access만 바꿀 수 있다
+#     repo_folder  작업 폴더의 .bbtg/. 정책에 하나만 둘 수 있고 이름은 traces여야 한다. traces에는 access, version, write_needs_permission을 적을 수 있다
 #     folder       호스트의 폴더를 읽기만 한다. location: 있는 폴더의 절대 경로
 #     git_repo     여러 서비스가 함께 쓰는 git 저장소. location: ssh://, git@host:path, https:// 주소 또는 호스트의 절대 경로
 #                  (주소 안에 사용자 이름이나 비밀번호를 넣지 않는다. 인증은 호스트의 git 설정을 쓴다), branch: 기본 main

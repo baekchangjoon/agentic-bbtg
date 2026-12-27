@@ -246,6 +246,26 @@ secrets:
 
 다음 실행의 에이전트는 이 흔적과 저장소의 테스트, git 이력을 보고 전에 다룬 과제인지 판단한다.
 
+### 판단 기록 읽기
+
+판단 기록의 한 줄은 다음 필드를 갖는다.
+
+| 필드 | 뜻 |
+|---|---|
+| `kind` | `decision`(판단), `tool_call`(도구 호출), `session`과 `session_end`(세션의 시작과 끝) |
+| `agent_id`, `parent_agent_id` | 어느 세션의 기록인지, 그 세션을 어느 세션이 띄웠는지. 메인은 `main` |
+| `level` | `upper`(이번 요청에 무엇을 할지) 또는 `lower`(그것을 어떻게 할지) |
+| `subject`, `background`, `rationale` | 사안, 배경, 판단 근거 |
+| `chosen`, `rejected` | 고른 것, 고르지 않은 대안과 이유 |
+| `parent_decision_id` | 어느 판단에 딸린 판단인지 |
+
+이번 요청에 무엇을 하기로 했는지만 보려면 다음과 같이 한다.
+
+```bash
+jq -c 'select(.kind == "decision" and .level == "upper") | {subject, chosen, rationale}' \
+  /path/to/copy/.bbtg/decisions/*.jsonl
+```
+
 ## 맥락 저장소
 
 맥락 저장소는 실행이 끝나도 남는 맥락을 두거나 읽는 곳이다. 작업 폴더의 `.bbtg/`도 그 가운데 하나(이름 `traces`)다. 에이전트는 저장소의 종류와 상관없이 같은 도구 넷으로 다룬다.
@@ -267,7 +287,7 @@ secrets:
 context:
   service: order-service        # 함께 쓰는 저장소 안에서 이 서비스를 가리키는 이름. git_repo가 있으면 반드시 적는다
   stores:
-    - name: traces              # 작업 폴더의 .bbtg/. 적지 않아도 있다. 적을 때는 access만 바꿀 수 있다
+    - name: traces              # 작업 폴더의 .bbtg/. 적지 않아도 있다
       kind: repo_folder
       access: read_write
     - name: docs                # 호스트의 폴더를 읽기만 한다 (설계 문서, API 명세)
@@ -281,10 +301,12 @@ context:
       access: read_write
 ```
 
+- `repo_folder` 저장소는 정책에 하나만 둘 수 있고 이름은 `traces`여야 한다. `traces`에는 `access`, `version`, `write_needs_permission`을 적을 수 있다.
 - `access`는 `read_only` 또는 `read_write`이고, `traces` 말고는 반드시 적는다. `folder`는 쓸 수 없으므로 `read_write`를 적으면 거절된다.
 - 모르는 종류, 모르는 키, 이름이 겹치는 저장소는 정책을 읽을 때 거절된다.
+- `manifest`의 `service`에 적는 값은 정책의 `context.service`다. 정책 요약에 그 값이 나오고, 다른 값을 적은 `manifest`는 저장되지 않는다.
 - `folder`의 `location`은 있는 폴더의 절대 경로다. 작업 폴더, 정책 파일, harness 코드와 겹치면 거절된다.
-- `git_repo`의 `location`은 `ssh://`, `git@host:path`, `https://` 주소나 호스트의 절대 경로다. 주소 안에 사용자 이름이나 비밀번호를 넣은 것, `-`로 시작하는 값, 그 밖의 전송 방식(`ext::`, `file://` 등)은 거절된다. 인증은 호스트의 git 설정을 쓰고, 묻는 일이 생기면 기다리지 않고 오류가 돌아온다. harness는 실행 상태 폴더에 사본을 받아 쓰고, 한 번의 쓰기가 커밋 하나와 push 하나다. 같은 항목을 다른 실행이 먼저 바꿨으면 쓰지 않고 충돌(`conflict`)과 지금의 글을 돌려준다.
+- `git_repo`의 `location`은 `ssh://`, `git@host:path`, `https://` 주소나 호스트의 절대 경로다. 주소 안에 사용자 이름이나 비밀번호를 넣은 것, `-`로 시작하는 값, 그 밖의 전송 방식(`ext::`, `file://` 등)은 거절된다. 인증은 호스트의 git 설정을 쓰고, 묻는 일이 생기면 기다리지 않고 오류가 돌아온다. harness는 실행에서 처음 닿을 때 한 번 실행 상태 폴더에 사본을 받아 쓰고, 실행이 끝나면 지운다. 사본에서는 저장소가 담은 hook이 돌지 않고 서브모듈은 받지 않는다. filter의 명령은 저장소가 정할 수 없고 git 설정에서 오므로, 호스트의 전역 git 설정에 둔 filter(예: git-lfs)는 돈다. 한 번의 쓰기가 커밋 하나와 push 하나다. `location`이 이 컴퓨터의 경로면 push할 때 그 저장소 자신의 hook(예: `pre-receive`)이 이 컴퓨터에서 돈다. 같은 항목을 다른 실행이 먼저 바꿨으면 쓰지 않고 충돌(`conflict`)과 지금의 글을 돌려준다.
 - 토큰이 필요한 종류는 토큰 값이 아니라 환경 변수의 이름을 적는다(예: `token_env: CONTEXT_REPO_TOKEN`). 그 이름은 `secrets.env_names`에 더해져 기록에서 값이 가려진다.
 - 정책 요약(에이전트가 받는 것)에는 저장소의 이름, 종류, 읽기 전용 여부만 나온다.
 
@@ -294,11 +316,11 @@ context:
 |---|---|---|
 | `context.format_check` | `enforce` | `enforce`면 약속된 포맷에 어긋난 글은 저장되지 않고 어긋난 곳이 에이전트에게 돌아온다. `off`면 포맷을 보지 않는다. `off`인 동안에는 `git_repo`에 쓸 수 없다. |
 | `context.on_invalid_traces` | `refuse_commit` | 커밋 전에 `.bbtg/` 아래에서 바뀐 파일을 한 번 더 검사한다. 어긋난 것이 있으면 `refuse_commit`은 커밋하지 않고, `leave_out`은 그 파일만 빼고 커밋하며 뺀 파일과 이유를 답과 커밋 기록의 줄에 남긴다. |
-| `write_needs_permission` (저장소마다) | `false` | `true`면 그 저장소에 쓰는 일이 `actions.write_context`를 따른다. `notify_only`면 쓰지 않고 짧은 알림을 보내며 `permitted: false`를 돌려준다. |
+| `write_needs_permission` (저장소마다) | `false` | `true`면 그 저장소에 쓰는 일이 `actions.write_context`를 따른다. `actions.write_context`를 적지 않으면 `actions.default`를 따른다. `notify_only`면 쓰지 않고 짧은 알림을 보내며 `permitted: false`를 돌려준다. |
 
 ### 약속된 포맷
 
-에이전트가 쓰는 글은 맨 위에 포맷의 이름과 버전을 적는다(`"format": "bbtg.manifest", "format_version": 1`). 포맷은 JSON Schema 파일로 `harness/context_store/formats/` 아래에 있다(`bbtg.manifest.v1.json`, `bbtg.note.v1.json`, 코드가 쓰는 실행 기록의 `bbtg.run.v1.json`). 키를 보려면 이 파일을 본다.
+에이전트가 쓰는 글에는 포맷의 이름과 버전을 적는다(`"format": "bbtg.manifest", "format_version": 1`). 포맷은 JSON Schema 파일로 `harness/context_store/formats/` 아래에 있다(`bbtg.manifest.v1.json`, `bbtg.note.v1.json`, 코드가 쓰는 실행 기록의 `bbtg.run.v1.json`). 키를 보려면 이 파일을 본다. 에이전트는 같은 Schema를 `context_stores`의 `write_formats[].schema`로 받는다.
 
 - 누가 언제 썼는지(`written_by`, `written_at`)는 도구가 채운다.
 - 글 하나는 20만 자를 넘을 수 없다.
@@ -310,26 +332,6 @@ context:
 포맷 표시(`format`)가 없는 옛 `.bbtg/manifest.json`은 버전 0으로 읽힌다. 정해진 이름의 키는 지금 모양으로 옮겨 보여 주고, 모르는 키는 `extra` 아래로, 타입이 맞지 않는 값은 `extra.unreadable` 아래에 원문으로 둔다. 읽기만으로는 파일이 바뀌지 않는다. 다음에 `context_write`로 쓰면 지금 버전(1)으로 바뀐다. 커밋 전 검사는 지난 커밋과 같은 파일은 통과시키므로, 옛 흔적이 있는 저장소에서 테스트만 고친 커밋은 막히지 않는다.
 
 약속된 포맷으로 읽을 수 없는 글(중간에 끊긴 JSON, 알 수 없는 버전)은 덮어쓰지 않는다. 누군가 쓰다 만 글일 수 있기 때문이다. 사람이 고치거나 지워야 한다. 빈 파일은 덮어쓸 수 있다.
-
-### 판단 기록 읽기
-
-판단 기록의 한 줄은 다음 필드를 갖는다.
-
-| 필드 | 뜻 |
-|---|---|
-| `kind` | `decision`(판단), `tool_call`(도구 호출), `session`과 `session_end`(세션의 시작과 끝) |
-| `agent_id`, `parent_agent_id` | 어느 세션의 기록인지, 그 세션을 어느 세션이 띄웠는지. 메인은 `main` |
-| `level` | `upper`(이번 요청에 무엇을 할지) 또는 `lower`(그것을 어떻게 할지) |
-| `subject`, `background`, `rationale` | 사안, 배경, 판단 근거 |
-| `chosen`, `rejected` | 고른 것, 고르지 않은 대안과 이유 |
-| `parent_decision_id` | 어느 판단에 딸린 판단인지 |
-
-이번 요청에 무엇을 하기로 했는지만 보려면 다음과 같이 한다.
-
-```bash
-jq -c 'select(.kind == "decision" and .level == "upper") | {subject, chosen, rationale}' \
-  /path/to/copy/.bbtg/decisions/*.jsonl
-```
 
 ## 구성 바꾸기
 
@@ -372,6 +374,8 @@ export BBTG_CONTEXT_ADAPTER_PATHS=/opt/bbtg-adapters
 
 - 어댑터는 `harness/context_store/adapter.py`의 `StoreAdapter`를 따르는 클래스다. 클래스 속성으로 `kind`, `versions`, `writable`, `shared`, `secret_options`, `config_schema`, `adapter_version`을 두고, `detect`, `describe`, `list`, `read`, `write`, `baseline`을 구현한다. `harness/context_store/adapters/folder.py`가 가장 짧은 예다.
 - 정책에서 받는 키는 `config_schema`(JSON Schema)로 선언한다. 정책 읽기가 그것으로 검사한다.
+- `shared`는 여러 서비스가 함께 쓰는 저장소라는 표시다. `true`면 `manifest`의 자리가 `<service>/manifest.json`이 되고(`<service>`는 정책의 `context.service`), `context.service`가 없는 정책은 거절되며, `format_check: off`인 동안 그 저장소에 쓰는 일은 거절된다.
+- `secret_options`는 값을 드러내면 안 되는 설정 키의 목록이다(보통 `location`). 그 값은 오류 글과 요약에서 가려지고, 값이 절대 경로면 붙인 폴더와 같은 경로 검사를 받는다.
 - 같은 `(kind, version)`이 둘이면 시작할 때 오류가 난다. 정책에 `version`을 적지 않으면 그 종류의 어댑터들의 `detect`로 고르고, 하나가 아니면 오류가 난다.
 - 포맷 검사, 비밀 값 가리기, 읽기 전용 집행, 크기 제한은 어댑터 밖에서 한다.
 - `BBTG_CONTEXT_ADAPTER_PATHS`의 폴더는 정책을 읽을 때 한 번 검사된다. 절대 경로가 아니거나, 없거나, 작업 폴더, 실행 상태 폴더, `execution.mounts`의 폴더와 겹치거나 그 안을 지나는 경로는 거절된다. 어댑터 코드는 호스트의 harness 안에서 돈다.
@@ -522,5 +526,7 @@ uv run python -m tests.judgement.compare_report
 - 요구사항과 수용 테스트의 대응: `docs/superpowers/requirements/2026-12-20-agentic-blackbox-requirements.md`
 - 이벤트 기반 동작 테스트와 평가 도구의 설계: `docs/superpowers/specs/2026-12-22-batch-blackbox-design.md`
 - 그 요구사항과 수용 테스트의 대응: `docs/superpowers/requirements/2026-12-22-batch-blackbox-requirements.md`
+- 맥락 저장소의 설계: `docs/superpowers/specs/2026-12-27-context-store-design.md`
+- 그 요구사항과 수용 테스트의 대응: `docs/superpowers/requirements/2026-12-27-context-store-requirements.md`
 - 개발 중 내린 판단: `docs/decisions/`
 - 측정과 점검 기록: `docs/checks/`

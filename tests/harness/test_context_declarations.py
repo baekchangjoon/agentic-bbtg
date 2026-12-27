@@ -46,16 +46,22 @@ def test_req250_the_context_section_gives_the_reading_tools_and_leaves_what_to_r
 @pytest.mark.parametrize("path", MAIN_DECLARATIONS)
 def test_req250_the_traces_section_states_the_agreed_format_as_facts(path):
     traces = section(read(path), "## 흔적 남기기")
-    for part in ("`context_write`", "`context_stores`", "어긋난 곳이 돌아온다", "저장되지 않", "커밋",
-                 "`.bbtg/`", "`note`", "`harness/context_store/formats/bbtg.manifest.v1.json`",
-                 "`protection`", "`expectation_changes`", "`suspected_defects`"):
+    for part in ("`context_write`", "`context_stores`", "어긋난 곳이 돌아온다", "저장되지 않",
+                 "커밋 전에 `.bbtg/` 아래에서 바뀐 것이 한 번 더 검사된다", "`note`",
+                 "`harness/context_store/formats/bbtg.manifest.v1.json`",
+                 "`protection`", "`expectation_changes`", "`suspected_defects`", "`basis`"):
         assert part in traces, (path, part)
+    # where the keys of a format are told to the agent: the Schema that context_stores gives
+    told = next(line for line in traces.splitlines() if "`context_stores`" in line)
+    assert "`write_formats[].schema`" in told and "Schema" in told, path
+    assert "기본 정책에서는" in told   # the format check is the default, and the policy can turn it off
+    assert "맨 위에" not in traces   # the order of the keys is not checked
 
 
 def test_req250_the_goal_says_what_a_store_returns_is_data():
     surroundings = section(read("agent/context/goal.md"), "## 주변 맥락")
     assert DATA_RULE in surroundings
-    assert "저장소" in surroundings and "메인 에이전트도" in surroundings   # the main agent reads the stores itself
+    assert "메인 에이전트도 저장소는 직접 읽을 수 있다" in surroundings
 
 
 def test_req250_read_traces_reads_the_traces_through_the_store_tools():

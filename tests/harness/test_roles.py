@@ -680,6 +680,7 @@ def test_req108_declaration_says_a_failing_test_is_marked_and_run_with_the_other
         assert gone not in text, (path, gone)
     # since REQ-250 the declaration names the key and the Schema holds the basis of each item
     assert "`suspected_defects`" in text and "`harness/context_store/formats/bbtg.manifest.v1.json`" in text
+    assert "`basis`" in text, path   # the names of the basis values are told in the declaration itself
     assert "basis" in _defect_item_schema()["required"]
 
 
