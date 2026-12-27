@@ -170,6 +170,8 @@
 
 ### 4.5 맥락과 흔적
 
+> 2026-12-27: 이 절의 흔적은 `2026-12-27-context-store-design.md`(맥락 저장소의 인터페이스와 여러 종류의 저장소)가 고친다. "harness는 형식을 검사하지 않는다"는 더 맞지 않는다. 권장 형태는 포맷 `bbtg.manifest` v1(`harness/context_store/formats/bbtg.manifest.v1.json`)이 되었다.
+
 지금처럼 대상 저장소의 `.bbtg/`에 둔다. harness는 형식을 검사하지 않는다. `manifest.json`의 권장 형태에 다음을 더한다.
 
 ```json

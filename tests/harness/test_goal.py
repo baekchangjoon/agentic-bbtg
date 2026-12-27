@@ -118,7 +118,7 @@ def test_req139_a_suspected_defect_is_told_and_written_in_one_place():
         assert part in constraints, part
     for part in ("통과하더라도", "근거가 얼마나 분명한지"):   # both left the choice to fix the suspected behaviour
         assert part not in constraints, part
-    assert '"suspected_defects"' in section(main, "## 흔적 남기기")
+    assert "`suspected_defects`" in section(main, "## 흔적 남기기")   # a named key of the agreed format (REQ-250)
     assert "suspected_defects" not in section(main, SKILLS_HEADING)   # the rule stays whichever way skills are given
 
 
@@ -135,7 +135,11 @@ def test_req141_one_mark_and_one_place_for_what_is_suspected():
         for gone in ("known-defect", "known_defects", "알려진 결함"):
             assert gone not in text, (path, gone)
     main = texts["agent/main.md"]
-    assert main.count('"suspected_defects": [') == 1   # one list in the trace's shape
+    # one list in the trace's shape: since REQ-250 the shape is the Schema of the manifest, not an example in main.md
+    import json
+    schema = json.loads((REPO_ROOT / "harness/context_store/formats/bbtg.manifest.v1.json").read_text(encoding="utf-8"))
+    assert [key for key in schema["properties"] if "defect" in key] == ["suspected_defects"]
+    assert "`suspected_defects`" in section(main, "## 흔적 남기기")
     constraints = section(main, "## 제약")
     for part in ('`@Tag("suspected-defect")`', "`// bbtg-eval:suspected-defect <이유>`", "`suspected_defects` 한 곳에 적는다",
                  "결함인지는 개발팀이 정한다", "결함이라고 단정해 쓰지 않는다"):

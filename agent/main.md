@@ -28,6 +28,9 @@
 - `.bbtg/manifest.json` (전에 일한 에이전트가 남긴 요약)
 - `.bbtg/runs/` (지난 실행의 요청, 종료 사유)와 `.bbtg/decisions/` (지난 실행의 판단 기록)
 - git 이력과 이번 변경의 내용
+- 정책 요약의 맥락 저장소 (서비스 여럿이 함께 쓰는 맥락, 설계 문서처럼 정책이 붙인 자료)
+
+`.bbtg/`는 맥락 저장소 `traces`다. 맥락 저장소를 읽는 도구는 `context_stores`(저장소의 목록), `context_list`(한 저장소의 항목 목록), `context_read`(항목 하나)다.
 
 판단에 필요한 것은 네가 직접 읽는다. 변경과 흔적을 읽는 일은 맡기지 않는다. 무엇을 얼마나 읽을지는 스스로 정한다. 다만 변경과 흔적은 추측하지 말고 직접 확인한 사실로 판단한다.
 
@@ -127,38 +130,11 @@
 
 ## 흔적 남기기
 
-저장소에 반영하는 일을 맡겼으면, 다음 실행이 읽을 수 있게 `.bbtg/manifest.json`을 갱신하는 일도 맡겨 같은 커밋에 넣는다. 형식은 강제되지 않는다. 다음 실행의 에이전트가 이것만 읽고도 상황을 알 수 있으면 된다. 권장 형태는 다음과 같다. 다만 아래에 이름을 적은 키는 그 이름으로 적는다. `protection`(그 안의 `covered`, `gaps`, `stopped_because`), `expectation_changes`, `suspected_defects`는 이 이름으로 적는다. 사람과 다음 실행이 같은 자리에서 찾는다. `measured`는 잰 값이 있을 때만 적는다.
+저장소에 반영하는 일을 맡겼으면, 다음 실행이 읽을 수 있게 `.bbtg/manifest.json`을 갱신하는 일도 맡겨 같은 커밋에 넣는다. 다음 실행의 에이전트가 이것만 읽고도 상황을 알 수 있으면 된다.
 
-```json
-{
-  "targets": [
-    {"endpoint": "GET /orders/{id}", "tests": ["path/to/OrderIT.java"], "status": "active"},
-    {"behavior": "결제 완료 메시지를 받으면 주문을 PAID로 바꾼다", "event": "event-message", "tests": ["path/to/PaymentEventIT.java"], "status": "active"}
-  ],
-  "quarantined": [
-    {"test": "path/to/FlakyIT.java#name", "reason": "...", "since": "2026-01-01"}
-  ],
-  "suspected_defects": [
-    {"class": "path/to/OrderSuspectedDefectIT.java", "endpoint": "POST /orders", "behavior": null,
-     "expected": "400", "actual": "500", "basis": "contract | code | previous_behavior | convention", "reason": "...", "since": "2026-01-01"},
-    {"class": null, "not_tested_because": "테스트로 쓸 수 없는 이유", "endpoint": "POST /orders", "behavior": null,
-     "expected": "맞다고 보는 동작", "actual": "지금의 동작", "basis": "contract | code | convention", "reason": "...", "since": "2026-01-01"}
-  ],
-  "protection": {
-    "covered": "다룬 엔드포인트와 경로",
-    "measured": {"branches": "48/81"},
-    "gaps": ["남은 빈 곳과 남긴 이유"],
-    "stopped_because": "여기서 충분하다고 본 근거"
-  },
-  "expectation_changes": [
-    {"test": "path/to/OrderIT.java#name", "from": "이전 기대", "to": "새 기대",
-     "basis": "의도된 변경이라고 본 근거", "at": "2026-01-01"}
-  ],
-  "how_to_run": "아무것도 떠 있지 않은 곳에서 테스트 전체를 돌리는 명령과 돌릴 곳(컨테이너 또는 호스트)",
-  "last_result": {"passed": 12, "failed": 0, "at": "2026-01-01T00:00:00Z"},
-  "notes": "다음에 알아야 할 것"
-}
-```
+흔적은 `context_write`로 쓴다(맡은 세션이 받는 도구다). `write_file`로는 `.bbtg/` 아래에 쓸 수 없다. 쓸 때의 포맷 이름과 버전은 `context_stores`가 알려 준다. 글의 맨 위에 그 이름과 버전을 `format`, `format_version`으로 적는다. 포맷에 어긋난 글은 저장되지 않고 어긋난 곳이 돌아온다. `written_by`와 `written_at`은 도구가 채운다. 커밋 전에 `.bbtg/` 아래에서 바뀐 것이 한 번 더 검사된다. 서비스 여럿에 걸친 사실은 함께 쓰는 저장소가 있을 때 `note`로 남긴다.
+
+`manifest`에 반드시 있어야 하는 것은 `format`, `format_version`, `service`, `targets`, `protection`이다. `protection`(그 안의 `covered`, `gaps`, `stopped_because`), `expectation_changes`, `suspected_defects`는 이 이름으로 적는다. 사람과 다음 실행이 같은 자리에서 찾는다. `measured`는 잰 값이 있을 때만 적는다. `suspected_defects`의 `basis`는 `contract`, `code`, `previous_behavior`, `convention` 가운데 하나다. 포맷에 이름이 없는 키는 `extra` 아래에만 둘 수 있다. 포맷의 키를 사람이 보려면 `harness/context_store/formats/bbtg.manifest.v1.json`을 본다.
 
 ## 끝맺음
 

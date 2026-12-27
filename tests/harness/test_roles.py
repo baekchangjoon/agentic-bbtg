@@ -655,6 +655,12 @@ def test_req107_with_the_roles_split_the_commit_passes_both_runs_or_is_refused(j
 
 # --- REQ-108: a test that fails because of a defect of the target is marked and run with the others ----------
 
+def _defect_item_schema() -> dict:
+    import json
+    schema = json.loads((REPO_ROOT / "harness/context_store/formats/bbtg.manifest.v1.json").read_text(encoding="utf-8"))
+    return schema["properties"]["suspected_defects"]["items"]
+
+
 @pytest.mark.parametrize("path", ["agent/main.md", "agent/context/main-judge-and-work.md"])
 def test_req108_declaration_says_a_failing_test_is_marked_and_run_with_the_others(path):
     """One rule for every kind of test (2026-12-24): marked, kept running, reported; nothing waits for a permission."""
@@ -672,7 +678,9 @@ def test_req108_declaration_says_a_failing_test_is_marked_and_run_with_the_other
     assert "대신 보냈다는 뜻" not in report
     for gone in ("예외는 하나다", "따로 두지 않는다", "따로 둔 것 말고는", '"set_apart_for_defects"'):
         assert gone not in text, (path, gone)
-    assert '"suspected_defects"' in text and '"basis"' in text
+    # since REQ-250 the declaration names the key and the Schema holds the basis of each item
+    assert "`suspected_defects`" in text and "`harness/context_store/formats/bbtg.manifest.v1.json`" in text
+    assert "basis" in _defect_item_schema()["required"]
 
 
 def test_req108_skills_ask_for_the_basis_of_an_expectation():
@@ -685,14 +693,15 @@ def test_req108_skills_ask_for_the_basis_of_an_expectation():
 
 @pytest.mark.parametrize("path", ["agent/main.md", "agent/context/main-judge-and-work.md"])
 def test_req108_manifest_example_holds_every_part_the_rule_asks_for(path):
-    """The rule asks for the class, expected and actual, basis, reason; the example must show where they go."""
+    """The rule asks for the class, expected and actual, basis, reason; the format must have a place for each.
+    Since REQ-250 that place is the Schema of the manifest, which the declaration names; it holds no example."""
     text = (REPO_ROOT / path).read_text(encoding="utf-8")
-    example = text[text.index('"suspected_defects"'):]
-    example = example[:example.index("]")]
-    for key in ('"class"', '"endpoint"', '"behavior"', '"expected"', '"actual"', '"basis"', '"reason"'):
-        assert key in example, key
-    for key in ('"how_to_run"', '"permitted"'):   # the marked tests run in the normal command; nothing waits
-        assert key not in example, key
+    assert "`harness/context_store/formats/bbtg.manifest.v1.json`" in text
+    item = _defect_item_schema()["properties"]
+    for key in ("class", "endpoint", "behavior", "expected", "actual", "basis", "reason"):
+        assert key in item, key
+    for key in ("how_to_run", "permitted"):   # the marked tests run in the normal command; nothing waits
+        assert key not in item, key
     assert "@Disabled" in text and "확인용 명령에서도 돈다" in text   # what the mark may not be
 
 
