@@ -3,10 +3,14 @@ from __future__ import annotations
 
 import os
 import posixpath
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import yaml
+from jsonschema import Draft202012Validator
+
+from harness.context_store.adapter import StoreConfig
 
 ACTION_MODES = ("execute", "notify_only")
 EVALUATION_SCOPES = ("full", "format")
@@ -31,6 +35,24 @@ class Mount:
     read_only: bool = False
 
 
+TRACES_STORE = StoreConfig("traces", "repo_folder", None, "read_write", {}, None)
+
+
+@dataclass(frozen=True)
+class ContextPolicy:
+    """Where the agent finds and keeps what lasts beyond a run (the `context` item of the policy)."""
+    service: str | None = None
+    format_check: str = "enforce"
+    on_invalid_traces: str = "refuse_commit"
+    stores: tuple[StoreConfig, ...] = (TRACES_STORE,)
+
+    def store(self, name: str) -> StoreConfig:
+        for store in self.stores:
+            if store.name == name:
+                return store
+        raise KeyError(name)
+
+
 @dataclass(frozen=True)
 class Policy:
     actions: dict[str, str]
@@ -48,6 +70,7 @@ class Policy:
     mounts: list[Mount] = field(default_factory=list)
     main_role: str = "judge_only"
     final_check_clean_run: bool = True
+    context: ContextPolicy = field(default_factory=ContextPolicy)
 
     def action_mode(self, kind: str) -> str:
         return self.actions.get(kind, self.actions.get("default", "execute"))
@@ -76,6 +99,10 @@ class Policy:
             places = ", ".join(f"{mount.container} ({'읽기 전용' if mount.read_only else '쓰기 가능'})"
                                for mount in self.mounts)
             lines.append(f"컨테이너에 더 붙인 폴더 (execution.mounts): {places}")
+        # names, kinds and access only: where a store is (its location) is not for the agent to read here
+        stores = ", ".join(f"{store.name} ({store.kind}, {'쓰기 가능' if store.access == 'read_write' else '읽기 전용'})"
+                           for store in self.context.stores)
+        lines.append(f"맥락 저장소 (context.stores): {stores}")
         return "\n".join(lines)
 
 
@@ -159,18 +186,53 @@ def _docker_sockets() -> list[Path]:
     return found
 
 
+def _refused_places(ctx) -> tuple[dict[str, Path], dict[str, Path]]:
+    """(holds, overlaps) for refuse_mounts_over: what no folder handed to the agent may contain or overlap."""
+    code_root = Path(__file__).resolve().parents[1]
+    holds = {"project root": ctx.project_root, "policy file": ctx.policy_path, "harness repository": code_root}
+    overlaps = {"working folder": ctx.workdir, "run state": ctx.state_dir,
+                "harness code": code_root / "harness", "agent declarations": ctx.project_root / "agent",
+                "skills": ctx.project_root / "skills",
+                "policy folder": ctx.policy_path.parent, "harness repository data": code_root / ".git",
+                "harness environment": code_root / ".venv"}
+    return holds, overlaps
+
+
 def refuse_unsafe_mounts(policy: "Policy", ctx) -> None:
     """Checked wherever a container may be made, not only when the run starts: the tools run in a
     process of their own that reads the policy again, and a link may have been moved in between."""
-    code_root = Path(__file__).resolve().parents[1]
-    refuse_mounts_over(
-        policy.mounts,
-        holds={"project root": ctx.project_root, "policy file": ctx.policy_path, "harness repository": code_root},
-        overlaps={"working folder": ctx.workdir, "run state": ctx.state_dir,
-                  "harness code": code_root / "harness", "agent declarations": ctx.project_root / "agent",
-                  "skills": ctx.project_root / "skills",
-                  "policy folder": ctx.policy_path.parent, "harness repository data": code_root / ".git",
-                  "harness environment": code_root / ".venv"})
+    holds, overlaps = _refused_places(ctx)
+    refuse_mounts_over(policy.mounts, holds=holds, overlaps=overlaps)
+
+
+def _host_folders_of_stores(policy: "Policy") -> list[tuple[str, Path]]:
+    """(what it belongs to, folder) for each option the adapter calls secret that is an absolute existing folder,
+    and for each folder adapters are loaded from."""
+    from harness.context_store import registry
+    table = registry.adapters()   # raises for an adapter path that is not absolute
+    found: list[tuple[str, Path]] = []
+    for store in policy.context.stores:
+        for cls in _classes_for(table, store.kind, store.version):
+            for option in cls.secret_options:
+                value = store.options.get(option)
+                if isinstance(value, str) and os.path.isabs(value) and Path(value).is_dir():
+                    found.append((f"context store {store.name!r}", Path(value)))
+    for part in os.environ.get(registry.ADAPTER_PATHS_ENV, "").split(os.pathsep):
+        if part and Path(part).is_dir():
+            found.append(("adapter folder", Path(part)))
+    return found
+
+
+def refuse_unsafe_stores(policy: "Policy", ctx) -> None:
+    """The folders a store reads, and the folders adapter code is loaded from, are checked against the same
+    places as a mounted folder: code in an adapter folder runs inside the harness, and a store folder is the agent's to
+    read (and, with read_write, to write)."""
+    holds, overlaps = _refused_places(ctx)
+    for owner, folder in _host_folders_of_stores(policy):
+        try:
+            refuse_mounts_over([Mount(folder.resolve(), "", False)], holds=holds, overlaps=overlaps)
+        except ValueError as problem:
+            raise ValueError(f"{owner}: {problem}") from None
 
 
 def refuse_mounts_over(mounts: list[Mount], holds: dict[str, Path], overlaps: dict[str, Path]) -> None:
@@ -195,6 +257,107 @@ def refuse_mounts_over(mounts: list[Mount], holds: dict[str, Path], overlaps: di
             path = Path(path).resolve()
             if _nested(path, mount.host):
                 raise ValueError(f"the mounted folder ({mount.host}) overlaps the {name} ({path})")
+
+
+FORMAT_CHECKS = ("enforce", "off")
+INVALID_TRACES = ("refuse_commit", "leave_out")
+ACCESS_MODES = ("read_only", "read_write")
+CONTEXT_KEYS = {"service", "format_check", "on_invalid_traces", "stores"}
+STORE_COMMON_KEYS = {"name", "kind", "version", "access", "write_needs_permission"}
+STORE_NAME = re.compile(r"^[a-z][a-z0-9_-]*$")
+SERVICE_NAME = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
+
+
+def _classes_for(table: dict, kind: str, version: str | None) -> list[type]:
+    classes = [cls for (found_kind, found_version), cls in sorted(table.items())
+               if found_kind == kind and (version is None or found_version == version)]
+    return list(dict.fromkeys(classes))
+
+
+def _read_store(entry, table: dict, service: str | None) -> StoreConfig:
+    if not isinstance(entry, dict):
+        raise ValueError(f"context.stores entries must be mappings, got {entry!r}")
+    name = entry.get("name")
+    if not isinstance(name, str) or not STORE_NAME.match(name):
+        raise ValueError(f"context.stores name must match {STORE_NAME.pattern}, got {name!r}")
+    where = f"context.stores[{name}]"
+    kind = entry.get("kind")
+    if not isinstance(kind, str) or not any(found == kind for found, _ in table):
+        raise ValueError(f"{where}.kind {kind!r} is not a known kind; known kinds: {sorted({k for k, _ in table})}")
+    version = entry.get("version")
+    if version is not None and (not isinstance(version, str) or (kind, version) not in table):
+        supported = sorted(found for found_kind, found in table if found_kind == kind)
+        raise ValueError(f"{where}.version {version!r} is not one the kind {kind!r} has; supported versions: {supported}")
+    access = entry.get("access", "read_only")
+    if access not in ACCESS_MODES:
+        raise ValueError(f"{where}.access must be one of {ACCESS_MODES}, got {access!r}")
+    needs_permission = entry.get("write_needs_permission", False)
+    if not isinstance(needs_permission, bool):
+        raise ValueError(f"{where}.write_needs_permission must be true or false, got {needs_permission!r}")
+    classes = _classes_for(table, kind, version)
+    if access == "read_write" and not any(cls.writable for cls in classes):
+        raise ValueError(f"{where}.access: the kind {kind!r} cannot be written to, so it cannot be read_write")
+    options = {key: value for key, value in entry.items() if key not in STORE_COMMON_KEYS}
+    schema = _schema_for(classes)
+    for problem in sorted(Draft202012Validator(schema).iter_errors(options), key=lambda found: list(found.path)):
+        place = ".".join(str(node) for node in problem.path)
+        raise ValueError(f"{where}{'.' + place if place else ''}: {problem.message}")
+    for cls in classes:
+        check = getattr(cls, "check_config", None)
+        if check is not None:
+            try:
+                check(options)
+            except ValueError as problem:
+                raise ValueError(f"{where}: {problem}") from None
+    if name == "traces" and kind != "repo_folder":
+        raise ValueError("context.stores[traces] is the store of the traces folder: its kind must be repo_folder")
+    return StoreConfig(name, kind, version, access, options, service, needs_permission)
+
+
+def _schema_for(classes: list[type]) -> dict:
+    schema = dict(classes[0].config_schema)
+    if len(classes) > 1:
+        schema["properties"] = {key: value for cls in classes
+                                for key, value in cls.config_schema.get("properties", {}).items()}
+    return schema
+
+
+def _read_context(raw) -> ContextPolicy:
+    from harness.context_store import registry
+    if raw is None:
+        return ContextPolicy()
+    if not isinstance(raw, dict):
+        raise ValueError(f"context must be a mapping, got {type(raw).__name__}")
+    unknown = set(raw) - CONTEXT_KEYS
+    if unknown:
+        raise ValueError(f"context has unknown keys {sorted(unknown)}; the keys are {sorted(CONTEXT_KEYS)}")
+    format_check = raw.get("format_check", "enforce")
+    if format_check not in FORMAT_CHECKS:
+        raise ValueError(f"context.format_check must be one of {FORMAT_CHECKS}, got {format_check!r}")
+    on_invalid = raw.get("on_invalid_traces", "refuse_commit")
+    if on_invalid not in INVALID_TRACES:
+        raise ValueError(f"context.on_invalid_traces must be one of {INVALID_TRACES}, got {on_invalid!r}")
+    service = raw.get("service")
+    if service is not None and (not isinstance(service, str) or not SERVICE_NAME.match(service)):
+        raise ValueError(f"context.service must match {SERVICE_NAME.pattern}, got {service!r}")
+    entries = raw.get("stores")
+    if entries is not None and not isinstance(entries, list):
+        raise ValueError(f"context.stores must be a list, got {type(entries).__name__}")
+    table = registry.adapters()
+    stores: list[StoreConfig] = []
+    for entry in entries or []:
+        store = _read_store(entry, table, service)
+        if any(earlier.name == store.name for earlier in stores):
+            raise ValueError(f"context.stores has the name {store.name!r} twice")
+        stores.append(store)
+    if not any(store.name == "traces" for store in stores):
+        stores.insert(0, replace(TRACES_STORE, service=service))
+    shared = [store for store in stores
+              if any(cls.shared for cls in _classes_for(table, store.kind, store.version))]
+    if shared and service is None:
+        raise ValueError(f"context.service is needed because the store {shared[0].name!r} is kept by several "
+                         "services together; name this service in it")
+    return ContextPolicy(service, format_check, on_invalid, tuple(stores))
 
 
 def load_policy(path: Path) -> Policy:
@@ -234,6 +397,12 @@ def load_policy(path: Path) -> Policy:
     if isinstance(repeats, bool) or not isinstance(repeats, int) or repeats < 1:
         raise ValueError(f"evaluation.repeats must be an integer of at least 1, got {repeats!r}")
     execution = data.get("execution") or {}
+    context = _read_context(data.get("context"))
+    secret_env_names = list((data.get("secrets") or {}).get("env_names") or [])
+    for store in context.stores:   # a token is named by its environment variable; its value is hidden like a secret
+        token_env = store.options.get("token_env")
+        if isinstance(token_env, str) and token_env and token_env not in secret_env_names:
+            secret_env_names.append(token_env)
     return Policy(
         actions=actions,
         notify_channel=notify.get("channel", "github_comment"),
@@ -247,7 +416,8 @@ def load_policy(path: Path) -> Policy:
         skill_exposure=exposure,
         evaluation_before_commit=before_commit,
         evaluation_repeats=repeats,
-        secret_env_names=list((data.get("secrets") or {}).get("env_names") or []),
+        secret_env_names=secret_env_names,
+        context=context,
         mounts=_read_mounts(execution.get("mounts")),
         main_role=main_role,
     )

@@ -17,7 +17,7 @@ from harness.context import AgentRef, RunContext, build_sub_prompt
 from harness.limits import check_limits, read_stop, write_stop, remaining_wall_seconds
 from harness.skills import get_skill, list_skills
 from harness.notify.base import get_notifier
-from harness.policy import Policy, load_policy, refuse_unsafe_mounts
+from harness.policy import Policy, load_policy, refuse_unsafe_mounts, refuse_unsafe_stores
 from harness.records import RecordStore
 from harness.runtime.base import SessionSpec
 from harness.sandbox import (ArchiveError, CommandResult, Sandbox, host_copy_registry, run_on_a_copy,
@@ -644,5 +644,6 @@ _WHY_NOT = {
 def build_executor(ctx: RunContext, agent: AgentRef, runtime, notifier=None) -> ToolExecutor:
     policy = load_policy(ctx.policy_path)
     refuse_unsafe_mounts(policy, ctx)   # again here: this is the process that makes the container
+    refuse_unsafe_stores(policy, ctx)
     records = RecordStore(ctx.state_dir, ctx.run_id, policy.secret_values())
     return ToolExecutor(ctx, agent, runtime, notifier, records, policy)
