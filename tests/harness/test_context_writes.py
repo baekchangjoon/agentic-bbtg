@@ -800,6 +800,25 @@ def test_req198_a_run_state_folder_that_cannot_be_written_is_not_named_in_the_an
     assert rejected["written"] is False and rejected["errors"], rejected
 
 
+def test_req198_a_secret_overlapping_the_run_state_folder_is_hidden_in_one_pass(build, workdir, monkeypatch):
+    """The host's folders and the secrets are hidden together over the original text: hiding the folder first would
+    cut the secret that runs on past its end and leave that part readable."""
+    build()
+    state_dir = Path(build.made["ctx"].state_dir)
+    secret = f"{state_dir.resolve().name}/context/lo"
+    monkeypatch.setenv("FAKE_TOKEN_FOR_TEST", secret)
+    svc = build(secrets={"env_names": ["FAKE_TOKEN_FOR_TEST"]})
+    context = _unwritable(state_dir / "context")
+    try:
+        answer = svc.write("traces", "manifest", None, valid_manifest(), None)
+        rejected = svc.write("traces", "manifest", None, {"format": "bbtg.manifest"}, None)
+    finally:
+        context.chmod(0o700)
+    assert answer["ok"] is False and "PermissionError" in answer["error"], answer
+    for shown in (answer["error"], rejected["count_not_recorded"]):
+        assert "context/lo" not in shown and str(state_dir) not in shown, shown
+
+
 def test_req198_a_working_folder_that_cannot_be_written_is_not_named_in_the_answer(build, workdir):
     svc = build()
     traces = _unwritable(workdir / ".bbtg")

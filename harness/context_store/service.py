@@ -331,8 +331,9 @@ class ContextService:
 
     def _hide(self, text: str, config: StoreConfig | None) -> str:
         """The policy's secret values and the store's location pieces, hidden together over the original text
-        (records.mask merges overlapping matches): two passes would let one piece split another."""
-        pieces = set(self.records.secrets)
+        (records.mask merges overlapping matches): two passes would let one piece split another. The host's
+        run-state and working folders are among the pieces (see _host_places)."""
+        pieces = set(self.records.secrets) | self._host_places()
         if config is not None:
             pieces.update(self._secret_values(config))
         return mask(text, pieces)
@@ -345,7 +346,7 @@ class ContextService:
                                                      config)}
         if isinstance(failure, LookupError) and config is None:
             return {"ok": False, "error": self._hide(str(failure.args[0] if failure.args else failure), None)}
-        text = mask(f"{type(failure).__name__}: {failure}", self._host_places())
+        text = f"{type(failure).__name__}: {failure}"
         where = f"the store {config.name!r}: " if config is not None else ""
         return {"ok": False, "error": where + self._hide(text, config)}
 
@@ -610,8 +611,7 @@ class ContextService:
         except OSError as failure:
             return {**answer, "rejections_for_item": None,
                     "count_not_recorded": "the count could not be written, so this refusal was not counted: "
-                                          + self._hide(mask(f"{type(failure).__name__}: {failure}",
-                                                            self._host_places()), config)}
+                                          + self._hide(f"{type(failure).__name__}: {failure}", config)}
         return {**answer, "rejections_for_item": count}
 
     def _remember(self, store: str, place: str, revision: str | None) -> bool:
