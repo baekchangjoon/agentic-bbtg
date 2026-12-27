@@ -585,3 +585,66 @@ def test_req186_the_git_output_of_the_executor_fails_closed(monkeypatch):
     argv, stdin, env = calls[-1]
     assert argv[:4] == ["env", "GIT_NO_REPLACE_OBJECTS=1", "git", "--no-replace-objects"]
     assert argv[-2:] == ["cat-file", "--batch"] and stdin == b"oid\n" and env == {"GIT_NO_REPLACE_OBJECTS": "1"}
+
+
+# --- a streamed command ends inside the container too, not only its docker client ----------------------------------
+
+def test_req186_a_streamed_command_has_a_time_limit_inside_the_container(monkeypatch):
+    """Killing the docker exec client does not end the process it started: the command itself runs under a timeout
+    in the container, which ends before the host gives up on the client, on the deadline and after the size bound."""
+    from harness import sandbox as sandbox_module
+
+    calls = []
+
+    def fake_stream(argv, *, stdin, out, limit, timeout):
+        calls.append((argv, timeout))
+        return 0, False
+
+    monkeypatch.setattr(sandbox_module, "stream_process", fake_stream)
+    monkeypatch.setattr(sandbox_module.Sandbox, "ensure", lambda self: None)
+    box = sandbox_module.Sandbox("run-1234abcd", Path("."), "image", kind="git")
+    assert box.exec_stream(["git", "show"], stdin=None, out=None, limit=10, timeout=7.5,
+                           env={"A": "1"}) == (0, False)
+    argv, host_timeout = calls[-1]
+    name_at = argv.index(box.name)
+    assert argv[:name_at] == ["docker", "exec", "-i", "-w", "/work", "-e", "A=1"]
+    assert argv[name_at + 1:] == ["timeout", "-s", "KILL", "8", "git", "show"]
+    assert host_timeout > 8   # the container's own limit comes first
+
+
+def test_req186_a_streamed_command_killed_by_its_time_limit_gives_no_exit_code(monkeypatch):
+    from harness import sandbox as sandbox_module
+
+    monkeypatch.setattr(sandbox_module, "stream_process", lambda argv, **kwargs: (137, False))
+    monkeypatch.setattr(sandbox_module.Sandbox, "ensure", lambda self: None)
+    box = sandbox_module.Sandbox("run-1234abcd", Path("."), "image", kind="git")
+    assert box.exec_stream(["git", "show"], stdin=None, out=None, limit=10, timeout=1) == (None, False)
+
+
+# --- the files a commit holds, as told back ----------------------------------------------------------------------
+
+def test_req186_the_committed_files_are_streamed_whole_and_shown():
+    from harness.tools.executor import ToolExecutor
+
+    fake = SimpleNamespace(_read_output=lambda *args: b".bbtg/a.json\0caf\xff.txt\0",
+                           _git=lambda *args: pytest.fail("the cut list is not used when the stream works"))
+    listed = ToolExecutor._committed_files(fake, "abc")
+    assert listed == {"files": [".bbtg/a.json", "caf\\xff.txt"], "file_count": 2, "files_outside_traces": 1}
+
+
+def test_req186_a_committed_file_list_that_cannot_be_streamed_is_told_as_incomplete():
+    from harness.tools.executor import COMMIT_FILES_SHOWN, ToolExecutor
+
+    asked = []
+
+    def cut_git(*args):
+        asked.append(args)
+        return 0, ".bbtg/a.json\ncaf\udcff.txt\n" + "".join(f"f{index}\n" for index in range(COMMIT_FILES_SHOWN))
+
+    fake = SimpleNamespace(_read_output=lambda *args: None, _git=cut_git)
+    listed = ToolExecutor._committed_files(fake, "abc")
+    assert asked == [("show", "--name-only", "--format=", "abc")]
+    assert listed["file_list_incomplete"] is True
+    assert listed["files"][:2] == [".bbtg/a.json", "caf\\xff.txt"]   # shown the same way as the streamed list
+    assert len(listed["files"]) == COMMIT_FILES_SHOWN
+    assert listed["file_count"] == COMMIT_FILES_SHOWN + 2 and listed["files_outside_traces"] == COMMIT_FILES_SHOWN + 1

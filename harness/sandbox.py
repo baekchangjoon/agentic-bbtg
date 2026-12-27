@@ -5,6 +5,7 @@ a command: the working folder read-only, nothing else attached, no network.
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import shlex
@@ -30,6 +31,8 @@ DOCKER_CLEANUP_TIMEOUT_S = 60
 """Seconds each docker call of a run's container removal may take. `docker rm -f` of a few containers takes seconds
 even on a loaded Docker Desktop; a minute leaves room for a slow VM, and keeps a stop signal held back during the
 run's end (harness.entry) from waiting more than two minutes on a Docker that does not answer."""
+STREAM_GRACE_S = 10
+"""Seconds past a streamed command's in-container limit before the host ends its docker exec client."""
 HOST_OUTPUT_CAP_BYTES = 100_000_000
 """A host command that writes more than this is ended."""
 
@@ -207,11 +210,22 @@ class Sandbox:
         Nothing is staged in the container on the way, and nothing is cut at OUTPUT_LIMIT. `stdin` is the input.
         Returns (exit code, whether the output passed `limit` bytes): past the limit, or past the time, the command is
         ended and the exit code is None. Standard error is dropped.
+
+        Ending the docker exec client does not end what it started in the container, so the command runs there under
+        `timeout -s KILL` (the in-container limit `exec` uses through _WRAPPER; without --foreground it kills the
+        command's whole process group). That limit comes first: the host waits STREAM_GRACE_S longer before it ends the
+        client. Past the size bound the client is ended at once and the command, which may be blocked before it
+        writes, is ended in the container at the latest when its limit runs out.
         """
         self.ensure()
         extra = [part for key, value in (env or {}).items() for part in ("-e", f"{key}={value}")]
-        return stream_process(["docker", "exec", "-i", "-w", "/work", *extra, self.name, *argv],
-                              stdin=stdin, out=out, limit=limit, timeout=timeout)
+        limit_s = max(1, math.ceil(timeout))
+        code, over = stream_process(["docker", "exec", "-i", "-w", "/work", *extra, self.name,
+                                     "timeout", "-s", "KILL", str(limit_s), *argv],
+                                    stdin=stdin, out=out, limit=limit, timeout=limit_s + STREAM_GRACE_S)
+        if code == 137:   # ended by the in-container limit (128 + SIGKILL)
+            return None, over
+        return code, over
 
     def remove(self) -> None:
         Sandbox.remove_for_run(self.run_id)
