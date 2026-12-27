@@ -76,6 +76,8 @@ def _errors_of(schema: dict, data: object) -> list[FormatError]:
 
 def validate(kind: str, data: object) -> list[FormatError]:
     """Checks data against the newest version of the kind's Schema."""
+    if kind == "decisions":
+        return [FormatError("", "decisions are JSON Lines, not one JSON object, so they are not validated this way")]
     if not isinstance(data, dict):
         return [FormatError("", "must be a JSON object")]
     return _errors_of(_schema(kind), data)
@@ -122,6 +124,8 @@ def _as_text(raw: str, errors: list[FormatError], name=None, version=None, read_
 def read(kind: str, raw: str) -> Reading:
     """Stored text as it is now. Never changes the store; what cannot be read as data comes back as text."""
     name, current = CURRENT[kind]
+    if kind == "decisions":   # JSON Lines: no Schema; the run record of the same id names the version
+        return Reading(name, None, None, None, raw, False, False, [])
     try:
         parsed = json.loads(raw)
     except (ValueError, RecursionError) as failure:

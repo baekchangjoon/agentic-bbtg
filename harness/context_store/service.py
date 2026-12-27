@@ -436,10 +436,13 @@ class ContextService:
         unmarked = {"name": item.format_name, "version": item.format_version, "read_as": None}
         body: dict
         truncated = len(raw) > READ_LIMIT
-        if truncated:
+        if item.kind == "decisions":
+            # JSON lines whose format the run record of the same id names: always given as text
+            format_ = self._decisions_format(adapter, item.id)
+            body = {"text": raw[:READ_LIMIT] if truncated else raw}
+        elif truncated:
             format_, body = unmarked, {"text": raw[:READ_LIMIT]}
-        elif item.kind in formats.CURRENT and item.kind != "decisions":
-            # decisions are JSON lines whose format the run of the same id names: given as text here
+        elif item.kind in formats.CURRENT:
             reading = formats.read(item.kind, raw)
             format_ = {"name": reading.name, "version": reading.version, "read_as": reading.read_as,
                        "incomplete": reading.incomplete, "newer_than_known": reading.newer_than_known,
@@ -462,6 +465,20 @@ class ContextService:
             "truncated": truncated,
             **body,
         }
+
+    @staticmethod
+    def _decisions_format(adapter: StoreAdapter, item_id: str) -> dict:
+        """What the run record of the same id says its decisions are written in; version 0 when it says nothing."""
+        unmarked = {"name": formats.CURRENT["decisions"][0], "version": 0, "read_as": 0}
+        try:
+            run_item = adapter.read("runs/" + item_id.split("/", 1)[1].removesuffix(".jsonl") + ".json")
+            named = json.loads(run_item.raw).get("decisions_format")
+            name, version = named["name"], named["version"]
+        except Exception:   # no run record, not JSON or no usable decisions_format: an older harness wrote it
+            return unmarked
+        if not isinstance(name, str) or isinstance(version, bool) or not isinstance(version, int):
+            return unmarked
+        return {"name": name, "version": version, "read_as": version}
 
     # --- writing --------------------------------------------------------------------------------------------------------
 

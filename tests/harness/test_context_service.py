@@ -243,7 +243,7 @@ def test_req196_decision_lines_come_as_text(build, workdir):
     put(workdir, "decisions/run-1.jsonl", lines)
     answer = build().read("traces", "decisions/run-1.jsonl")
     assert answer["ok"] is True and answer["kind"] == "decisions" and answer["text"] == lines
-    assert answer["format"] == {"name": None, "version": None, "read_as": None}
+    assert answer["format"] == {"name": "bbtg.decisions", "version": 0, "read_as": 0}
 
 
 def test_req196_a_missing_item_and_an_unknown_store_are_answers_not_exceptions(build, tmp_path):

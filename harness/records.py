@@ -16,6 +16,8 @@ from harness.context import AgentRef
 
 REQUIRED_DECISION_FIELDS = ("subject", "background", "rationale", "chosen")
 MASK = "***"
+RUN_FORMAT = ("bbtg.run", 1)
+DECISIONS_FORMAT = ("bbtg.decisions", 1)
 
 
 def mask(text: str, pieces) -> str:
@@ -128,7 +130,11 @@ class RecordStore:
     def write_run(self, record: dict) -> dict:
         """Writes the run record and returns it as written (secrets masked)."""
         self.run_path.parent.mkdir(parents=True, exist_ok=True)
-        data = self._redact({**record, "run_id": self.run_id})
+        # The format marks come first and win over caller-supplied keys of the same name.
+        marks = {"format": RUN_FORMAT[0], "format_version": RUN_FORMAT[1],
+                 "decisions_format": {"name": DECISIONS_FORMAT[0], "version": DECISIONS_FORMAT[1]}}
+        data = self._redact({**marks, **{key: value for key, value in record.items() if key not in marks},
+                             "run_id": self.run_id})
         text = json.dumps(data, ensure_ascii=False, indent=2)
         self.run_path.write_text(text + "\n", encoding="utf-8")
         return data
