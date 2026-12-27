@@ -3,6 +3,7 @@
 This is the execution part of the context tools. It does not decide what the agent reads or writes, or when: it
 checks ids, orders and pages listings, reads formats, cuts long texts, builds the envelope (design 4.3) and turns
 every failure into an answer with nothing secret in it. Adapters hand over raw text only.
+An entry of `stores()` for a store that cannot be reached carries an extra `error` key besides the six agreed ones.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from harness.context import AgentRef, RunContext
 from harness.context_store import formats, registry
@@ -31,7 +32,7 @@ RETRY_AFTER_S = 10
 BUSY_TEXT = "다른 세션이 쓰는 중이다. 잠시 뒤에 다시 부르면 된다."
 BODY_KEYS = ("data", "text")
 _MIN_PIECE = 3   # parts of an address shorter than this are not hidden on their own (the whole value always is)
-_SAFE_AGENT_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_SAFE_AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _MICROSECOND = timedelta(microseconds=1)
 
@@ -48,8 +49,19 @@ def _digest(value: object) -> dict:
     return {"length": len(text), "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}
 
 
+def _errors_view(errors: object) -> object:
+    """Where each format error is, not its text: a problem can quote the body or a value under an unknown key."""
+    if not isinstance(errors, list):
+        return errors
+    return [{"at": error.get("at")} if isinstance(error, dict) else {"at": None} for error in errors]
+
+
 def _envelope_view(envelope: dict) -> dict:
     view = {key: value for key, value in envelope.items() if key not in BODY_KEYS and key != "current"}
+    format_ = envelope.get("format")
+    if isinstance(format_, dict) and "errors" in format_:
+        view["format"] = {**format_, "errors": _errors_view(format_["errors"]),
+                          "error_count": len(format_["errors"]) if isinstance(format_["errors"], list) else 0}
     for key in BODY_KEYS:
         if envelope.get(key) is not None:
             view.update(_digest(envelope[key]))
@@ -71,19 +83,37 @@ def record_view(tool: str, args: dict, result: dict) -> tuple[dict, dict]:
     return args_view, _envelope_view(result)
 
 
+def _url_pieces(value: str) -> tuple[list[str], list[str]]:
+    """(pieces kept only when long enough, pieces hidden whatever their length) of a URL, raw and unquoted."""
+    parts = urlsplit(value)
+    userinfo, _, hostport = parts.netloc.rpartition("@")
+    host = hostport[1:hostport.find("]")] if hostport.startswith("[") else hostport.split(":")[0]
+    long_enough = [parts.netloc, hostport, host, parts.hostname or "", parts.path, parts.path.lstrip("/"),
+                   userinfo, parts.username or "", parts.query, parts.fragment]
+    always = [parts.password or ""] + [found for _, found in parse_qsl(parts.query, keep_blank_values=True)]
+    raw_values = [found.split("=", 1)[1] for found in parts.query.split("&") if "=" in found]
+    always += raw_values
+    long_enough += [unquote(piece) for piece in long_enough]
+    always += [unquote(piece) for piece in always]
+    return long_enough, always
+
+
 def _address_pieces(value: str) -> list[str]:
-    """The value and, for an address, its host and path, so that an error quoting either hides it."""
+    """The value and, for an address, its host, path, user info, query and fragment, so that an error quoting any of
+    them hides it. A password and query values are hidden however short they are."""
     pieces = [value]
+    always: list[str] = []
     if "://" in value:
-        parts = urlsplit(value)
-        pieces += [parts.netloc, parts.hostname or "", parts.path, parts.path.lstrip("/")]
+        long_enough, always = _url_pieces(value)
+        pieces += long_enough
     else:
         scp = re.match(r"^(?:[^@/:]+@)?([^/:]+):(?!//)(.+)$", value)
         if scp and not re.match(r"^[A-Za-z]:[\\/]", value):
             pieces += [scp.group(1), scp.group(2), scp.group(2).lstrip("/")]
         elif os.path.isabs(value):
             pieces += [os.path.realpath(value)]
-    return [piece for index, piece in enumerate(pieces) if piece and (index == 0 or len(piece) >= _MIN_PIECE)]
+    return ([piece for index, piece in enumerate(pieces) if piece and (index == 0 or len(piece) >= _MIN_PIECE)]
+            + [piece for piece in always if piece])
 
 
 def _parse_time(value: str | None) -> datetime | None:
@@ -92,11 +122,11 @@ def _parse_time(value: str | None) -> datetime | None:
         return None
     try:
         parsed = datetime.fromisoformat(value)
-    except ValueError:
+        if parsed.tzinfo is None:
+            return None
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):   # e.g. 0001-01-01T00:00:00+14:00 has no UTC time
         return None
-    if parsed.tzinfo is None:
-        return None
-    return parsed.astimezone(timezone.utc)
 
 
 def _order_key(written_at: str | None, item_id: str) -> tuple:
@@ -191,32 +221,35 @@ class ContextService:
         where = f"the store {config.name!r}: " if config is not None else ""
         return {"ok": False, "error": where + self._hide(text, config)}
 
-    def _seen_path(self) -> Path:
+    def _seen_path(self, store: str) -> Path:
+        """state_dir/context/seen/<agent_id>/<store>.json, {id: revision}: one file per store, so that the store's
+        lock covers its whole read-modify-write. Store names are checked by the policy; odd agent ids are hashed."""
         agent_id = self.agent.agent_id
-        name = agent_id if _SAFE_AGENT_ID.match(agent_id) else hashlib.sha256(agent_id.encode("utf-8")).hexdigest()
-        return Path(self.ctx.state_dir) / "context" / "seen" / f"{name}.json"
+        name = agent_id if _SAFE_AGENT_ID.fullmatch(agent_id) else hashlib.sha256(agent_id.encode("utf-8")).hexdigest()
+        return Path(self.ctx.state_dir) / "context" / "seen" / name / f"{store}.json"
 
     def seen_revision(self, store: str, item_id: str) -> str | None:
         """The revision this session last read or wrote of the item, if any."""
         try:
-            seen = json.loads(self._seen_path().read_text(encoding="utf-8"))
+            seen = json.loads(self._seen_path(store).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
-        value = seen.get(store, {}).get(item_id) if isinstance(seen, dict) else None
+        value = seen.get(item_id) if isinstance(seen, dict) else None
         return value if isinstance(value, str) else None
 
     def remember_seen(self, store: str, item_id: str, revision: str | None) -> None:
-        """Called inside the store lock. A revision of None is not remembered (nothing to compare with later)."""
+        """Called inside the store lock. A revision of None is not remembered (nothing to compare with later).
+        Raises OSError if the file cannot be written."""
         if revision is None:
             return
-        path = self._seen_path()
+        path = self._seen_path(store)
         try:
             seen = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(seen, dict):
                 seen = {}
         except (OSError, ValueError):
             seen = {}
-        seen.setdefault(store, {})[item_id] = revision
+        seen[item_id] = revision
         path.parent.mkdir(parents=True, exist_ok=True)
         handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
         try:
@@ -257,7 +290,10 @@ class ContextService:
             list_page = getattr(adapter, "list_page", None)
             if callable(list_page):
                 page = list_page(query, cursor)
-                items, next_cursor = list(page.items)[:LIST_PAGE], page.next_cursor
+                items, next_cursor = list(page.items), page.next_cursor
+                if len(items) > LIST_PAGE:   # cutting it would lose the rest, as the adapter's cursor is past them
+                    raise ValueError(f"the adapter gave a page of {len(items)} items; a page holds at most "
+                                     f"{LIST_PAGE}")
             else:
                 after = _decode_cursor(cursor) if cursor else None
                 ordered = sorted(adapter.list(query), key=lambda found: _order_key(found.written_at, found.id))
@@ -279,13 +315,20 @@ class ContextService:
             except ValueError as refused:
                 return {"ok": False, "error": f"the id is refused: {refused}"}
             adapter = self._adapter(config)
+            recorded = True
             if config.access == "read_write":   # what this session saw is what a later write is compared with
                 with store_lock(self.ctx.state_dir, config.name, self.lock_wait_s):
                     item = adapter.read(item_id)
-                    self.remember_seen(config.name, item_id, item.revision)
+                    try:
+                        self.remember_seen(config.name, item_id, item.revision)
+                    except OSError:   # the read itself succeeded; a later write then compares with the baseline
+                        recorded = False
             else:
                 item = adapter.read(item_id)
-            return {"ok": True, **self.envelope(config, adapter, item)}
+            answer = {"ok": True, **self.envelope(config, adapter, item)}
+            if not recorded:
+                answer["seen_not_recorded"] = True
+            return answer
         except Exception as failure:
             return self._failure(failure, config, item_id)
 

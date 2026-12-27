@@ -236,11 +236,13 @@ import builtins
 import json
 from pathlib import Path
 
-from harness.context_store.adapter import Item, ItemSummary, StoreDescription, WriteResult
+from harness.context_store.adapter import Item, ItemPage, ItemSummary, StoreDescription, WriteResult
 
 KIND = {kind!r}
 PRESET = {items!r}
 RAISES = {raises!r}
+PAGE_SIZE = {page_size!r}
+QUERY_HELP = {query_help!r}
 DETECT = {detect!r}
 NOW = "2026-01-01T00:00:00Z"
 
@@ -300,7 +302,9 @@ class _Base:
     def describe(self):
         _maybe_raise("describe")
         return StoreDescription(item_kinds=sorted({{row.get("kind", "note") for row in self._rows()}} or {{"note"}}),
-                                query_help=f"fake {{self.served_by}}", write_formats=[])
+                                query_help=(QUERY_HELP.replace("{{location}}", self.config.options.get("location", ""))
+                                            if QUERY_HELP else f"fake {{self.served_by}}"),
+                                write_formats=[])
 
     def list(self, query):
         _maybe_raise("list")
@@ -337,6 +341,18 @@ class _Base:
         _maybe_raise("baseline")
         return self.first_seen.get(item_id, "absent")
 
+
+def _list_page(self, query, cursor):
+    """Pages of PAGE_SIZE in the order of the preset (the fake's own order); the cursor is the next offset."""
+    summaries = self.list(query)
+    start = int(cursor) if cursor else 0
+    end = start + PAGE_SIZE
+    return ItemPage(items=summaries[start:end], next_cursor=str(end) if end < len(summaries) else None)
+
+
+if PAGE_SIZE:
+    _Base.list_page = _list_page
+
 {classes}
 '''
 
@@ -351,7 +367,8 @@ def fake_adapter_module(tmp_path: Path, *, kind: str = "fake_ro", versions: tupl
                         writable: bool = False, shared: bool = False, secret_options: tuple[str, ...] = ("location",),
                         config_schema: dict | None = None, detect: dict[str, bool] | bool = True,
                         items: list[dict] | None = None, raises: dict[str, tuple[str, str]] | None = None,
-                        adapter_version: str = "0.0.1", module_name: str | None = None) -> Path:
+                        adapter_version: str = "0.0.1", module_name: str | None = None,
+                        page_size: int | None = None, query_help: str | None = None) -> Path:
     """Writes one adapter module (one class per version) into tmp_path and returns the folder, to be handed to
     `registry.adapters([folder])`. Never writes into the source tree.
 
@@ -360,6 +377,9 @@ def fake_adapter_module(tmp_path: Path, *, kind: str = "fake_ro", versions: tupl
     {version: bool}. items: preset items, dicts with id (required) and kind (default "note"), title, author, written_at,
     revision, raw, links, format_name, format_version. raises: {"read": ("RuntimeError", "message")} makes that method
     raise that builtin exception; the methods are init, describe, list, read, write and baseline.
+    page_size: when given, the adapter also has `list_page(query, cursor)` giving pages of that many items in the
+    preset's order (cursor = the next offset). query_help: describe().query_help, with "{location}" replaced by
+    options["location"] (to see that the common layer hides it).
     A writable fake keeps its items in the JSON file named by options["state_file"], so that separate processes see
     the same state; an adapter that serves version v says so in describe().query_help ("fake <v>").
     """
@@ -374,6 +394,7 @@ def fake_adapter_module(tmp_path: Path, *, kind: str = "fake_ro", versions: tupl
     classes = "".join(FAKE_CLASS_TEMPLATE.format(index=index, version=version) for index, version in enumerate(versions))
     source = FAKE_ADAPTER_TEMPLATE.format(kind=kind, items=items or [], raises=raises or {}, detect=detect_by_version,
                                           writable=writable, shared=shared, secret_options=secret_options,
-                                          config_schema=schema, adapter_version=adapter_version, classes=classes)
+                                          config_schema=schema, adapter_version=adapter_version, classes=classes,
+                                          page_size=page_size, query_help=query_help)
     (folder / f"{module_name or kind}.py").write_text(source, encoding="utf-8")
     return folder

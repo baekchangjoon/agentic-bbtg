@@ -430,8 +430,8 @@ def test_req196_reading_a_writable_store_remembers_the_revision_this_session_saw
     agent = AgentRef("abc12345", "main", 1)
     svc = build(agent=agent)
     answer = svc.read("traces", "notes/a.json")
-    seen = json.loads((build.made["ctx"].state_dir / "context/seen/abc12345.json").read_text())
-    assert seen == {"traces": {"notes/a.json": answer["source"]["revision"]}}
+    seen = json.loads((build.made["ctx"].state_dir / "context/seen/abc12345/traces.json").read_text())
+    assert seen == {"notes/a.json": answer["source"]["revision"]}
 
 
 def test_req196_a_read_while_another_session_holds_the_store_lock_asks_to_try_again(build, workdir):
@@ -485,3 +485,105 @@ def test_req196_the_record_view_of_list_stores_and_write_keeps_the_rest():
     assert args["store"] == "traces" and args["id"] == "notes/a.json"
     assert view["conflict"] is True and "text" not in view["current"]
     assert view["current"]["revision"] == "r2" and view["current"]["length"] == 4
+
+
+# --- fix round 1 ------------------------------------------------------------------------------------------------------
+
+def test_req245_an_adapter_with_list_page_is_paged_by_the_adapter(build, tmp_path):
+    rows = [{"id": f"item-{number:03d}", "written_at": None} for number in range(150)]
+    folder = fake(tmp_path, items=rows, page_size=LIST_PAGE)
+    svc = build([{"name": "ext", "kind": "fake_ro", "access": "read_only"}], [folder])
+    first = svc.list("ext", None, None)
+    assert first["ok"] is True and len(first["items"]) == LIST_PAGE and first["next_cursor"] == str(LIST_PAGE)
+    second = svc.list("ext", None, first["next_cursor"])
+    assert [item["id"] for item in first["items"] + second["items"]] == [row["id"] for row in rows]
+    assert second["next_cursor"] is None
+
+
+def test_req245_an_adapter_page_over_the_limit_is_an_error_not_a_silent_cut(build, tmp_path):
+    rows = [{"id": f"item-{number:03d}"} for number in range(150)]
+    folder = fake(tmp_path, items=rows, page_size=LIST_PAGE + 1)
+    svc = build([{"name": "ext", "kind": "fake_ro", "access": "read_only"}], [folder])
+    answer = svc.list("ext", None, None)
+    assert answer["ok"] is False and str(LIST_PAGE) in answer["error"] and "101" in answer["error"]
+
+
+def test_req196_an_agent_id_with_a_trailing_newline_is_not_used_as_a_file_name(build, workdir):
+    put(workdir, "notes/a.json", "{}")
+    svc = build(agent=AgentRef("abc\n", "main", 1))
+    assert svc.read("traces", "notes/a.json")["ok"] is True
+    names = [path.name for path in (build.made["ctx"].state_dir / "context/seen").iterdir()]
+    assert names == [hashlib.sha256("abc\n".encode("utf-8")).hexdigest()]
+
+
+def test_req196_seen_is_kept_per_agent_and_store_so_two_stores_keep_both_entries(build, workdir, tmp_path):
+    put(workdir, "notes/a.json", "{}")
+    state = tmp_path / "fake-state.json"
+    state.write_text(json.dumps([{"id": "b", "kind": "note", "raw": "x", "revision": "5"}]), encoding="utf-8")
+    folder = fake(tmp_path, kind="fake_rw", writable=True)
+    agent = AgentRef("abc12345", "main", 1)
+    svc = build([{"name": "ext", "kind": "fake_rw", "access": "read_write", "state_file": str(state)}], [folder],
+                agent=agent)
+    local = svc.read("traces", "notes/a.json")
+    assert svc.read("ext", "b")["ok"] is True
+    seen = build.made["ctx"].state_dir / "context/seen/abc12345"
+    assert json.loads((seen / "traces.json").read_text()) == {"notes/a.json": local["source"]["revision"]}
+    assert json.loads((seen / "ext.json").read_text()) == {"b": "5"}
+    assert svc.seen_revision("traces", "notes/a.json") == local["source"]["revision"]
+    assert svc.seen_revision("ext", "b") == "5" and svc.seen_revision("ext", "other") is None
+
+
+def test_req196_a_read_whose_seen_cannot_be_recorded_still_answers(build, workdir):
+    put(workdir, "notes/a.json", "{}")
+    svc = build()
+    seen = build.made["ctx"].state_dir / "context/seen"
+    seen.mkdir(parents=True)
+    (seen / "main").write_text("a file where the folder should be")
+    answer = svc.read("traces", "notes/a.json")
+    assert answer["ok"] is True and answer["seen_not_recorded"] is True and answer["text"] == "{}"
+
+
+def test_req240_every_part_of_a_location_url_is_hidden_raw_and_unquoted(build, tmp_path):
+    location = "https://Robot%20Bot:p%40ss@Example.Invalid:8443/secret-org/secret-repo.git?token=s%2Fecret&x=v#frag-part"
+    pieces = ["Robot%20Bot", "Robot Bot", "p%40ss", "p@ss", "Robot%20Bot:p%40ss", "Example.Invalid",
+              "example.invalid", "token=s%2Fecret&x=v", "s%2Fecret", "s/ecret", "frag-part"]
+    for number, piece in enumerate(pieces):
+        message = f"failed near [{piece}] on branch main"
+        folder = fake(tmp_path / f"piece-{number}", raises={"read": ("RuntimeError", message)})
+        svc = build([{"name": "ext", "kind": "fake_ro", "access": "read_only", "location": location}], [folder])
+        answer = svc.read("ext", "a")
+        assert answer["ok"] is False and f"[{piece}]" not in answer["error"], (piece, answer["error"])
+        assert "branch main" in answer["error"]
+    # a password and a query value are hidden even when short
+    short = "https://u:pw@host.invalid/r.git?k=v1"
+    folder = fake(tmp_path / "short", raises={"read": ("RuntimeError", "bad [pw] and [v1]")})
+    svc = build([{"name": "ext", "kind": "fake_ro", "access": "read_only", "location": short}], [folder])
+    error = svc.read("ext", "a")["error"]
+    assert "[pw]" not in error and "[v1]" not in error
+
+
+def test_req181_a_location_an_adapter_puts_into_query_help_is_hidden(build, tmp_path):
+    folder = fake(tmp_path, query_help="glob over {location}")
+    svc = build([{"name": "ext", "kind": "fake_ro", "access": "read_only", "location": GIT_ADDRESS}], [folder])
+    [entry] = [entry for entry in svc.stores()["stores"] if entry["name"] == "ext"]
+    assert entry["query_help"] == "glob over ***"
+
+
+def test_req196_the_record_keeps_where_a_format_error_is_but_not_its_text(build, tmp_path):
+    broken = {**json.loads(FIXTURE.read_text(encoding="utf-8")), "protection": "본문에 든 비밀 같은 글"}
+    folder = fake(tmp_path, items=[{"id": "m", "kind": "manifest", "raw": json.dumps(broken, ensure_ascii=False)}])
+    svc = build([{"name": "ext", "kind": "fake_ro", "access": "read_only"}], [folder])
+    answer = svc.read("ext", "m")
+    assert answer["format"]["errors"][0]["problem"]   # the agent is told what is wrong
+    _, view = record_view("context_read", {"store": "ext", "id": "m"}, answer)
+    assert view["format"]["errors"] == [{"at": "protection"}] and view["format"]["error_count"] == 1
+    assert "본문에 든" not in json.dumps(view, ensure_ascii=False)
+    assert answer["format"]["errors"][0]["problem"]   # the answer itself is not changed
+
+
+def test_req245_a_time_out_of_range_in_utc_does_not_fail_the_listing(build, tmp_path):
+    rows = [{"id": "ancient", "written_at": "0001-01-01T00:00:00+14:00"},
+            {"id": "normal", "written_at": "2026-12-27T00:00:00Z"}]
+    svc = build([{"name": "ext", "kind": "fake_ro", "access": "read_only"}], [fake(tmp_path, items=rows)])
+    answer = svc.list("ext", None, None)
+    assert answer["ok"] is True and [item["id"] for item in answer["items"]] == ["normal", "ancient"]
