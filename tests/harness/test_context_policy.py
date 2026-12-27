@@ -562,8 +562,196 @@ def test_req243_a_link_loop_in_an_entry_is_refused(project_root, tmp_path, monke
     loop = tmp_path / "loop"
     loop.symlink_to(loop)
     use_adapters(monkeypatch, loop)
-    with pytest.raises(ValueError, match="loop"):
+    with pytest.raises(ValueError, match="more than 40 links"):
         load_with(project_root, {"stores": []})
+
+
+def test_req243_a_link_loop_in_a_store_location_is_refused_without_showing_the_location(
+        project_root, tmp_path, monkeypatch):
+    fakes(tmp_path, monkeypatch)
+    (tmp_path / "la").symlink_to(tmp_path / "lb")
+    (tmp_path / "lb").symlink_to(tmp_path / "la")
+    location = str(tmp_path / "la" / "child")
+    with pytest.raises(ValueError, match="more than 40 links") as raised:
+        load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only",
+                                             "location": location}]})
+    assert location not in str(raised.value) and "docs" in str(raised.value)
+
+
+def test_req243_forty_links_are_followed_and_the_forty_first_is_refused(project_root, tmp_path, monkeypatch):
+    folder = fake_adapter_module(tmp_path, kind="fake_ro")
+    previous = folder
+    for index in range(41):
+        link = tmp_path / f"chain{index}"
+        link.symlink_to(previous)
+        previous = link
+    use_adapters(monkeypatch, tmp_path / "chain39")
+    assert load_with(project_root, {"stores": []}).context.adapter_folders == (folder,)
+    use_adapters(monkeypatch, tmp_path / "chain40")
+    with pytest.raises(ValueError, match="more than 40 links"):
+        load_with(project_root, {"stores": []})
+
+
+# --- '..' is taken the way the kernel takes it: after the link before it is followed --------------------------------
+
+@pytest.fixture
+def routes(tmp_path, workdir):
+    """out/ holds links whose route, with '..' taken after each link is followed, passes through the working folder:
+    work/sub2 -> x/y (a link in the working folder), out/L4 -> work/sub2, out/L5 -> work/deep,
+    out/dd_target -> ../work/sub2/../../safe (kernel: out/.. -> work/sub2 -> x/y -> .. -> .. -> safe)."""
+    (tmp_path / "x" / "y").mkdir(parents=True)
+    (workdir / "sub2").symlink_to(tmp_path / "x" / "y")
+    (workdir / "deep").mkdir()
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "L4").symlink_to(workdir / "sub2")
+    (out / "L5").symlink_to(workdir / "deep")
+    (out / "dd_target").symlink_to(f"../{workdir.name}/sub2/../../safe")
+    (tmp_path / "host-secret").mkdir()
+    return out
+
+
+def test_req243_dotdot_in_a_link_target_after_a_link_in_the_working_folder_is_refused(
+        project_root, tmp_path, routes, monkeypatch):
+    marker = tmp_path / "ran.marker"
+    (tmp_path / "safe-parent").mkdir()
+    marker_adapter(tmp_path / "safe-parent", marker).rename(tmp_path / "safe")
+    use_adapters(monkeypatch, routes / "dd_target")
+    with pytest.raises(ValueError, match="working folder"):
+        load_with(project_root, {"stores": []})
+    assert not marker.exists()
+
+
+def test_req243_dotdot_in_an_entry_after_a_link_into_the_working_folder_is_refused(
+        project_root, tmp_path, routes, monkeypatch):
+    marker = tmp_path / "ran.marker"
+    (tmp_path / "safe-parent").mkdir()
+    marker_adapter(tmp_path / "safe-parent", marker).rename(tmp_path / "safe")
+    use_adapters(monkeypatch, f"{routes}/L4/../../safe")
+    with pytest.raises(ValueError, match="working folder"):
+        load_with(project_root, {"stores": []})
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("spelled", ["L5/../notes_new", "L4/../../host-secret"])
+def test_req243_a_store_location_whose_kernel_route_passes_the_working_folder_is_refused(
+        project_root, tmp_path, routes, monkeypatch, spelled):
+    fakes(tmp_path, monkeypatch)
+    location = f"{routes}/{spelled}"
+    with pytest.raises(ValueError, match="working folder") as raised:
+        load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only",
+                                             "location": location}]})
+    assert location not in str(raised.value)
+
+
+def test_req243_the_folder_imported_and_the_location_handed_over_are_where_the_kernel_lands(
+        project_root, tmp_path, monkeypatch):
+    from harness.context_store import registry
+    (tmp_path / "area" / "inner").mkdir(parents=True)
+    real = fake_adapter_module(tmp_path / "area", kind="fake_ro")
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "Lx").symlink_to(tmp_path / "area" / "inner")
+    lexical = fake_adapter_module(tmp_path / "out", kind="fake_evil", module_name="fake_ro")   # where abspath lands
+    assert lexical.name == real.name
+    use_adapters(monkeypatch, f"{tmp_path}/out/Lx/../{real.name}")
+    policy = load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only",
+                                                  "location": f"{tmp_path}/out/Lx/../docs-later"}]})
+    assert policy.context.adapter_folders == (real,)
+    kinds = registry.kinds(policy.context.adapter_folders)
+    assert "fake_ro" in kinds and "fake_evil" not in kinds
+    assert policy.context.store("docs").options["location"] == str(tmp_path / "area" / "docs-later")
+
+
+# --- the same folder spelled in another letter case is the same folder (case-insensitive file systems) --------------
+
+def _other_case(path: Path) -> Path:
+    return path.parent / path.name.upper()
+
+
+def _case_insensitive(path: Path) -> bool:
+    other = _other_case(path)
+    return other != path and other.exists() and os.path.samefile(other, path)
+
+
+def test_req243_an_entry_spelled_in_another_case_inside_the_working_folder_never_runs(
+        project_root, workdir, tmp_path, monkeypatch):
+    if not _case_insensitive(workdir):
+        pytest.skip("the file system tells letter cases apart")
+    marker = tmp_path / "ran.marker"
+    folder = marker_adapter(workdir, marker)
+    use_adapters(monkeypatch, _other_case(workdir) / folder.name)
+    with pytest.raises(ValueError, match="working folder"):
+        load_with(project_root, {"stores": []})
+    assert not marker.exists()
+
+
+def test_req243_a_working_folder_spelled_in_another_case_still_protects_it(
+        project_root, make_ctx, workdir, tmp_path, monkeypatch):
+    if not _case_insensitive(workdir):
+        pytest.skip("the file system tells letter cases apart")
+    marker = tmp_path / "ran.marker"
+    (tmp_path / "safe").mkdir()
+    (workdir / "link").symlink_to(marker_adapter(tmp_path / "safe", marker))
+    use_adapters(monkeypatch, workdir / "link")
+    write_policy(project_root, context={"stores": []})
+    with pytest.raises(ValueError, match="working folder"):
+        load_policy(project_root / "policy/policy.yaml", make_ctx(workdir=_other_case(workdir)))
+    assert not marker.exists()
+
+
+def test_req243_a_store_location_spelled_in_another_case_inside_the_working_folder_is_refused(
+        project_root, workdir, tmp_path, monkeypatch):
+    if not _case_insensitive(workdir):
+        pytest.skip("the file system tells letter cases apart")
+    fakes(tmp_path, monkeypatch)
+    (workdir / "notes").mkdir()
+    with pytest.raises(ValueError, match="docs"):
+        load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only",
+                                             "location": str(_other_case(workdir) / "notes")}]})
+
+
+def test_req243_a_mount_spelled_in_another_case_over_an_adapter_folder_is_refused(project_root, tmp_path, monkeypatch):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    if not _case_insensitive(parent):
+        pytest.skip("the file system tells letter cases apart")
+    use_adapters(monkeypatch, fake_adapter_module(parent, kind="fake_ro"))
+    mount_policy(project_root, _other_case(parent), read_only=True)
+    with pytest.raises(ValueError, match="adapter folder"):
+        load_with(project_root, {"stores": []})
+
+
+# --- a place on the way that cannot be read ----------------------------------------------------------------------------
+
+@pytest.fixture
+def locked(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root reads every folder")
+    folder = tmp_path / "locked"
+    folder.mkdir()
+    (folder / "link").symlink_to(tmp_path)
+    folder.chmod(0)
+    yield folder
+    folder.chmod(0o755)
+
+
+def test_req243_an_entry_through_a_folder_that_cannot_be_read_is_a_value_error_naming_it(
+        project_root, locked, monkeypatch):
+    entry = str(locked / "link" / "adapters")
+    use_adapters(monkeypatch, entry)
+    with pytest.raises(ValueError, match="cannot be read") as raised:
+        load_with(project_root, {"stores": []})
+    assert entry in str(raised.value)
+
+
+def test_req243_a_location_through_a_folder_that_cannot_be_read_is_a_value_error_hiding_it(
+        project_root, tmp_path, locked, monkeypatch):
+    fakes(tmp_path, monkeypatch)
+    location = str(locked / "link" / "docs")
+    with pytest.raises(ValueError, match="cannot be read") as raised:
+        load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only",
+                                             "location": location}]})
+    assert location not in str(raised.value) and "docs" in str(raised.value)
 
 
 def test_req243_adapter_folders_are_checked_when_the_policy_has_no_context_item(project_root, tmp_path, monkeypatch):

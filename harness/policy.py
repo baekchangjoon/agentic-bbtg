@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import posixpath
 import re
+import stat
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -118,8 +119,45 @@ def _overlaps(one: str, other: str) -> bool:
     return one == other or one.startswith(other + "/") or other.startswith(one + "/")
 
 
+def _identity(path) -> tuple[int, int] | None:
+    """Device and inode of what the kernel reaches at `path` (links followed); None when nothing is there."""
+    try:
+        status = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return status.st_dev, status.st_ino
+
+
+def _lies_in(place, folder) -> bool:
+    """Whether `place` lies in or equals `folder`, judged by identity, not by spelling: a folder spelled in another
+    letter case (a case-insensitive file system), through a link or through macOS's /System/Volumes/Data form is the
+    same folder. `place` must name its parents by their real folders (as the walk and Path.resolve give it); `folder`
+    may be spelled any way. The part of `folder` that does not exist yet is compared by its letters (case ignored)."""
+    base = str(folder)
+    missing: list[str] = []
+    while _identity(base) is None and base != "/":   # the kernel takes '..' in what exists; mkdir -p in what does not
+        base, name = posixpath.split(base.rstrip("/"))
+        missing.insert(0, name)
+        base = base or "/"
+    rest: list[str] = []
+    for name in missing:
+        if name == "..":
+            if rest:
+                rest.pop()
+        elif name not in ("", "."):
+            rest.append(name.casefold())
+    base_identity = _identity(base)
+    place = Path(place)
+    for step in (place, *place.parents):
+        if _identity(step) == base_identity:
+            tail = [name.casefold() for name in place.parts[len(step.parts):]]
+            return tail[:len(rest)] == rest and len(tail) >= len(rest)
+    return False
+
+
 def _nested(one: Path, other: Path) -> bool:
-    return one == other or one in other.parents or other in one.parents
+    """One of the two lies in or equals the other (by identity, see _lies_in); both name their parents by real folders."""
+    return _lies_in(one, other) or _lies_in(other, one)
 
 
 def _read_mounts(entries) -> list[Mount]:
@@ -207,34 +245,53 @@ def _env_adapter_entries() -> list[str]:
 MAX_LINK_HOPS = 40
 
 
-def _real_places_along(path: str, _hops: list[int] | None = None) -> list[Path]:
-    """Every place a component on the way to `path` really sits: for each prefix p of the absolute path as written,
-    p's parent resolved plus p's name (so a link is judged where the link itself is, not where it points), and, when p
-    is a link, the places along its target as well. The last one is the fully resolved path. A spelling through
-    /tmp (a link to /private/tmp) or through a link in the middle is thus judged like the resolved one.
-    Raises ValueError for more than MAX_LINK_HOPS links."""
-    hops = _hops if _hops is not None else [0]
-    places: list[Path] = []
+def _walk(path: str) -> tuple[list[Path], Path]:
+    """Walks an absolute path the way the kernel does: component by component from /, a link read one level and its
+    target put in front of what is left (an absolute target starts again from /), '..' taken from the real folder
+    reached so far, so after the link before it is followed. Returns every place a component sits (a link judged where
+    the link itself is, then each place along its target) and the real folder the walk ends in. That end is THE path:
+    it is what is checked, imported from or handed to an adapter. Components that do not exist yet are kept as written.
+    Raises ValueError, with no path in the message (a store's location is not to be shown), for more than
+    MAX_LINK_HOPS links (a loop of links too), a component that cannot be read, or a file in the middle."""
+    if not path.startswith("/"):
+        raise ValueError("the path is not absolute")
+    pending = [name for name in path.split("/") if name not in ("", ".")]
+    pending.reverse()   # a stack: the next component is at the end
     current = Path("/")
-    for name in Path(os.path.abspath(path)).parts[1:]:
-        step = current / name
-        places.append(current.resolve() / name)
-        if step.is_symlink():
-            hops[0] += 1
-            if hops[0] > MAX_LINK_HOPS:
-                raise ValueError(f"{path!r} goes through more than {MAX_LINK_HOPS} links")
-            target = os.readlink(step)
-            places += _real_places_along(os.path.join(str(current.resolve()), target), hops)
+    places: list[Path] = []
+    hops = 0
+    while pending:
+        name = pending.pop()
+        if name == "..":
+            current = current.parent
+            continue
+        candidate = current / name
+        places.append(candidate)
         try:
-            current = step.resolve(strict=False)
-        except RuntimeError:
-            raise ValueError(f"{path!r} goes through a loop of links") from None
-    places.append(current)
-    return places
-
-
-def _inside(place: Path, other: Path) -> bool:
-    return place == other or other in place.parents
+            status = os.lstat(candidate)
+        except FileNotFoundError:
+            current = candidate   # not there yet: judged by where it will be
+            continue
+        except NotADirectoryError:
+            raise ValueError("a component on the way is a file, not a folder") from None
+        except (OSError, ValueError) as problem:
+            raise ValueError(f"a component on the way cannot be read ({type(problem).__name__})") from None
+        if stat.S_ISLNK(status.st_mode):
+            hops += 1
+            if hops > MAX_LINK_HOPS:
+                raise ValueError(f"the path goes through more than {MAX_LINK_HOPS} links (or a loop of links)")
+            try:
+                target = os.readlink(candidate)
+            except OSError as problem:
+                raise ValueError(f"a link on the way cannot be read ({type(problem).__name__})") from None
+            if target.startswith("/"):
+                current = Path("/")
+            pending.extend(reversed([part for part in target.split("/") if part not in ("", ".")]))
+        elif not stat.S_ISDIR(status.st_mode) and pending:
+            raise ValueError("a component on the way is a file, not a folder")
+        else:
+            current = candidate
+    return places, current
 
 
 def refuse_unsafe_mounts(policy: "Policy", ctx) -> None:
@@ -248,27 +305,27 @@ def refuse_unsafe_mounts(policy: "Policy", ctx) -> None:
 
 def refuse_unsafe_adapter_folders(ctx, mounts: list[Mount] = ()) -> tuple[Path, ...]:
     """Reads BBTG_CONTEXT_ADAPTER_PATHS (the environment only; nothing is imported), refuses an entry that is not an
-    absolute existing folder or that, as written OR as resolved, overlaps a place the agent can reach, and returns the
-    resolved folders. Adapters are imported from exactly these, never from the entry again: a link cannot be re-pointed
-    between the check and the import. Adapter code runs inside the harness."""
+    absolute existing folder, that has a place on the kernel's way to it (see _walk) in a place the agent can reach, or
+    whose end overlaps a protected place (compared by identity, see _lies_in), and returns the ends of the walks.
+    Adapters are imported from exactly these, never from the entry again: a link cannot be re-pointed between the check
+    and the import. Adapter code runs inside the harness."""
     holds, overlaps = _refused_places(ctx)
     checked: list[Path] = []
+    reachable = {"working folder": Path(ctx.workdir), "run state": Path(ctx.state_dir),
+                 **{f"mounted folder {index}": mount.host for index, mount in enumerate(mounts)}}
     for entry in _env_adapter_entries():
         if not os.path.isabs(entry):
             raise ValueError(f"adapter folder {entry!r} is not an absolute path")
-        if not os.path.isdir(entry):
-            raise ValueError(f"adapter folder {entry!r} is not an existing folder")
         try:
-            places = _real_places_along(entry)
+            places, resolved = _walk(entry)
         except ValueError as problem:
             raise ValueError(f"adapter folder ({entry}): {problem}") from None
-        resolved = places[-1]
-        reachable = {"working folder": Path(ctx.workdir).resolve(), "run state": Path(ctx.state_dir).resolve(),
-                     **{f"mounted folder {index}": mount.host for index, mount in enumerate(mounts)}}
+        if not os.path.isdir(resolved):   # the end of the walk, the very folder that is imported from
+            raise ValueError(f"adapter folder {entry!r} is not an existing folder")
         try:
             for place in places:
                 for name, other in reachable.items():
-                    if _inside(place, other):
+                    if _lies_in(place, other):
                         raise ValueError(f"{place} lies in the {name} ({other})")
             refuse_mounts_over([Mount(resolved, "", False)], holds=holds, overlaps=overlaps)
             for mount in mounts:   # a mount there, even a read-only one, is a way to put a file in or take it out
@@ -295,8 +352,8 @@ def refuse_unsafe_stores(policy: "Policy", ctx) -> None:
                 value = store.options.get(option)
                 if not (isinstance(value, str) and os.path.isabs(value)):
                     continue
-                folder = Path(value).resolve()   # a folder not made yet is judged by where it will be
-                try:
+                try:   # walked again: a link on the way may have been re-pointed since the policy was read
+                    folder = _checked_location(value, option, ctx, policy.mounts)
                     refuse_mounts_over([Mount(folder, "", False)], holds=holds, overlaps=overlaps)
                     for mount in policy.mounts:
                         if not mount.read_only and _nested(folder, mount.host):
@@ -313,19 +370,25 @@ def _resolve_locations(store: StoreConfig, classes: list[type], ctx, mounts: lis
         value = options.get(option)
         if not (isinstance(value, str) and os.path.isabs(value)):
             continue
-        if ctx is not None:
-            reachable = [("working folder", Path(ctx.workdir).resolve())] + [
-                ("writable mounted folder", mount.host) for mount in mounts if not mount.read_only]
-            try:
-                places = _real_places_along(value)
-            except ValueError as problem:
-                raise ValueError(f"context store {store.name!r}: {problem}") from None
-            for place in places:
-                for name, other in reachable:
-                    if _inside(place, other):
-                        raise ValueError(f"context store {store.name!r}: the {option} lies in the {name} ({other})")
-        options[option] = str(Path(value).resolve())
+        try:
+            options[option] = str(_checked_location(value, option, ctx, mounts))
+        except ValueError as problem:
+            raise ValueError(f"context store {store.name!r}: {problem}") from None
     return replace(store, options=options)
+
+
+def _checked_location(value: str, option: str, ctx, mounts: list[Mount]) -> Path:
+    """The end of the kernel's walk to a store location, refused when a place on the way lies in the working folder
+    or a writable mount (the agent's to re-point). Messages never carry the value."""
+    places, folder = _walk(value)
+    if ctx is not None:
+        reachable = [("working folder", Path(ctx.workdir))] + [
+            ("writable mounted folder", mount.host) for mount in mounts if not mount.read_only]
+        for place in places:
+            for name, other in reachable:
+                if _lies_in(place, other):
+                    raise ValueError(f"the {option} lies in the {name} ({other})")
+    return folder
 
 
 def refuse_mounts_over(mounts: list[Mount], holds: dict[str, Path], overlaps: dict[str, Path]) -> None:
@@ -339,12 +402,12 @@ def refuse_mounts_over(mounts: list[Mount], holds: dict[str, Path], overlaps: di
     A folder that holds the Docker socket would hand over the host.
     """
     for mount in mounts:
-        for socket_path in _docker_sockets():
-            if mount.host == socket_path or mount.host in socket_path.parents:
+        for socket_path in _docker_sockets():   # the list holds the resolved spellings as well
+            if _lies_in(socket_path, mount.host):
                 raise ValueError(f"the mounted folder ({mount.host}) holds the Docker socket ({socket_path})")
         for name, path in holds.items():
             path = Path(path).resolve()
-            if path == mount.host or mount.host in path.parents:
+            if _lies_in(path, mount.host):
                 raise ValueError(f"the {name} ({path}) must lie outside the mounted folder ({mount.host})")
         for name, path in overlaps.items():
             path = Path(path).resolve()
