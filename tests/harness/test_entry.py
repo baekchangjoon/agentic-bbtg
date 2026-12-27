@@ -359,3 +359,94 @@ def test_req130_suspected_defect_rule_reaches_the_agent(make_ctx, fake_runtime, 
     # The skill that tells a person sends the defect whatever the answer was; quarantine is not the place for it.
     assert "답과 무관하게" in get_skill(REPO_ROOT, "report").body
     assert "대상의 결함 때문에 실패하는 테스트는 격리하지 않는다" in get_skill(REPO_ROOT, "retire-or-quarantine").body
+
+
+def _make_read_only_tree(folder):
+    """A working copy as git leaves it: a read-only object file inside a read-only folder."""
+    objects = folder / ".git" / "objects" / "ab"
+    objects.mkdir(parents=True)
+    (objects / "cdef").write_text("object")
+    (objects / "cdef").chmod(0o444)
+    objects.chmod(0o555)
+    return objects
+
+
+def _restore_permissions(root):
+    import os
+
+    for path in [root, *root.rglob("*")] if root.exists() else []:
+        if not path.is_symlink():
+            os.chmod(path, 0o755)
+
+
+def test_req193_copies_of_a_store_are_gone_after_the_run(make_ctx, fake_runtime):
+    ctx = make_ctx()
+    for name in ("shared", "shared.tmp-123"):
+        (ctx.state_dir / "context" / name).mkdir(parents=True)
+        (ctx.state_dir / "context" / name / "file.txt").write_text("fetched")
+    (ctx.state_dir / "context" / "locks").mkdir()
+    (ctx.state_dir / "context" / "locks" / "shared.lock").write_text("")
+    record = run(ctx, fake_runtime([lambda tools, message: "done"]))
+    assert not (ctx.state_dir / "context").exists()
+    assert record["cleanup_error"] is None and record["stop_reason"] == "completed"
+
+
+def test_req193_read_only_files_in_a_read_only_folder_are_removed(make_ctx, fake_runtime):
+    ctx = make_ctx()
+    copy = ctx.state_dir / "context" / "shared"
+    _make_read_only_tree(copy)
+    try:
+        record = run(ctx, fake_runtime([lambda tools, message: "done"]))
+        assert not (ctx.state_dir / "context").exists()
+        assert record["cleanup_error"] is None
+    finally:
+        _restore_permissions(ctx.state_dir)
+
+
+def test_req193_a_removal_that_is_impossible_is_written_into_the_record_and_the_run_ends(make_ctx, fake_runtime,
+                                                                                         monkeypatch):
+    import shutil
+
+    ctx = make_ctx()
+    (ctx.state_dir / "context" / "shared").mkdir(parents=True)
+
+    def refuse(path, *args, **kwargs):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(shutil, "rmtree", refuse)
+    record = run(ctx, fake_runtime([lambda tools, message: "done"]))
+    assert record["stop_reason"] == "completed"
+    assert "context" in record["cleanup_error"] and "PermissionError" in record["cleanup_error"]
+
+
+def test_req193_an_earlier_cleanup_error_is_kept_and_the_context_error_follows_it(make_ctx, fake_runtime,
+                                                                                  monkeypatch):
+    import shutil
+    from harness.sandbox import Sandbox
+
+    ctx = make_ctx()
+    (ctx.state_dir / "context" / "shared").mkdir(parents=True)
+
+    def containers_stay(run_id):
+        raise RuntimeError("docker is gone")
+
+    def refuse(path, *args, **kwargs):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(Sandbox, "remove_for_run", staticmethod(containers_stay))
+    monkeypatch.setattr(shutil, "rmtree", refuse)
+    record = run(ctx, fake_runtime([lambda tools, message: "done"]))
+    first, separator, second = record["cleanup_error"].partition("; ")
+    assert "docker is gone" in first and separator == "; " and "PermissionError" in second
+
+
+def test_req193_a_context_folder_that_is_a_link_is_not_followed(make_ctx, fake_runtime, tmp_path):
+    ctx = make_ctx()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("mine")
+    ctx.state_dir.mkdir(parents=True)
+    (ctx.state_dir / "context").symlink_to(outside, target_is_directory=True)
+    record = run(ctx, fake_runtime([lambda tools, message: "done"]))
+    assert (outside / "keep.txt").read_text() == "mine"
+    assert "link" in record["cleanup_error"] and record["stop_reason"] == "completed"

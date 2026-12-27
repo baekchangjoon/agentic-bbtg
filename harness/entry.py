@@ -1,6 +1,8 @@
 """Starts one run and closes it. Gathers the request and context; decides nothing."""
 from __future__ import annotations
 
+import os
+import shutil
 import sys
 from dataclasses import replace
 
@@ -58,6 +60,31 @@ def _stop_of(failure: BaseException | None) -> tuple[str, str | None]:
     return "error", f"{type(failure).__name__}: {failure}"
 
 
+def _remove_context_state(ctx: RunContext) -> str | None:
+    """Removes what the run kept about context stores (copies, half-fetched copies, locks, counts). Returns the text of
+    a failure, or None. Touches only state_dir/context, and never through a link."""
+    folder = ctx.state_dir / "context"
+    if folder.is_symlink():
+        return f"the run's context state at {folder} is a link and was left alone"
+    if not folder.exists():
+        return None
+
+    def make_writable_and_retry(function, path, failure):
+        # git leaves object files and folders read-only; a link is never chmod-ed (that would reach its target).
+        if not os.path.islink(path):
+            os.chmod(path, 0o700)
+        parent = os.path.dirname(path)
+        if not os.path.islink(parent):
+            os.chmod(parent, 0o700)
+        function(path)
+
+    try:
+        shutil.rmtree(folder, onexc=make_writable_and_retry)
+    except Exception as failure:
+        return f"the run's context state at {folder} could not be removed: {type(failure).__name__}: {failure}"
+    return None
+
+
 def _close(ctx: RunContext, records: RecordStore, exposure: dict, started_at: str, stop_reason: str,
            final_text: str, error: str | None, usage: dict | None, signals_held_back: list[str]) -> dict:
     """Removes what the run left and writes its final record. Never raises for a cleanup that fails: that goes into
@@ -70,6 +97,9 @@ def _close(ctx: RunContext, records: RecordStore, exposure: dict, started_at: st
         cleanup_error = f"the run's containers could not be removed: {type(failure).__name__}: {failure}"
     # Copies on the host that a tool did not get to remove (its server killed): this process removes them.
     copies_left = remove_host_copies_for_run(ctx.run_id, host_copy_registry(ctx.state_dir))
+    context_error = _remove_context_state(ctx)
+    if context_error:
+        cleanup_error = f"{cleanup_error}; {context_error}" if cleanup_error else context_error
     records.append_session_end(MAIN_AGENT, usage, stop_reason)
     limit_reason = read_stop(ctx.state_dir)
     if limit_reason:
