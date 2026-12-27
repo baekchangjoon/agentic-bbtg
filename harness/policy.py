@@ -310,7 +310,10 @@ def refuse_unsafe_adapter_folders(ctx, mounts: list[Mount] = ()) -> tuple[Path, 
     absolute existing folder, that has a place on the kernel's way to it (see _walk) in a place the agent can reach, or
     whose end overlaps a protected place (compared by identity, see _lies_in), and returns the ends of the walks.
     Adapters are imported from exactly these, never from the entry again: a link cannot be re-pointed between the check
-    and the import. Adapter code runs inside the harness."""
+    and the import. Every entry the registry would import from the end is looked at with lstat (registry.checked_specs,
+    the same function the import uses): a link, or a regular file with more than one name, refuses the folder. Adapter
+    code runs inside the harness."""
+    from harness.context_store import registry
     holds, overlaps = _refused_places(ctx)
     checked: list[Path] = []
     reachable = {"working folder": Path(ctx.workdir), "run state": Path(ctx.state_dir),
@@ -333,6 +336,8 @@ def refuse_unsafe_adapter_folders(ctx, mounts: list[Mount] = ()) -> tuple[Path, 
             for mount in mounts:   # a mount there, even a read-only one, is a way to put a file in or take it out
                 if _nested(resolved, mount.host):
                     raise ValueError(f"the folder overlaps the mounted folder ({mount.host})")
+            # what the registry imports from the folder: a link or a second hard link there may lead anywhere
+            registry.checked_specs(resolved)
         except ValueError as problem:
             raise ValueError(f"adapter folder ({entry}): {problem}") from None
         checked.append(resolved)

@@ -802,3 +802,97 @@ def test_req243_a_store_name_the_state_folder_uses_for_itself_is_refused(project
     fakes(tmp_path, monkeypatch)
     with pytest.raises(ValueError, match=name):
         load_with(project_root, {"stores": [{"name": name, "kind": "fake_ro", "access": "read_only"}]})
+
+
+def _evil_source(marker: Path) -> str:
+    return f"from pathlib import Path\nPath({str(marker)!r}).write_text('ran')\n"
+
+
+def test_req243_a_module_in_an_adapter_folder_that_is_a_link_is_refused_before_its_code_runs(
+        project_root, tmp_path, monkeypatch):
+    """The folder itself is safe; one module file in it is a link to a folder the agent may write (e.g. a writable
+    mount). The link is refused at the check, and the code behind it never runs on the host."""
+    marker = tmp_path / "ran.marker"
+    folder = fake_adapter_module(tmp_path / "adapters-parent", kind="fake_ro")
+    (tmp_path / "mnt").mkdir()
+    (tmp_path / "mnt" / "evil.py").write_text(_evil_source(marker))
+    (folder / "evil.py").symlink_to(tmp_path / "mnt" / "evil.py")
+    use_adapters(monkeypatch, folder)
+    with pytest.raises(ValueError, match="evil.py.*link"):
+        load_with(project_root, {"stores": []})
+    assert not marker.exists()
+
+
+def test_req243_a_package_in_an_adapter_folder_that_is_a_link_is_refused(project_root, tmp_path, monkeypatch):
+    marker = tmp_path / "ran.marker"
+    folder = fake_adapter_module(tmp_path / "adapters-parent", kind="fake_ro")
+    package = tmp_path / "mnt" / "evilpkg"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(_evil_source(marker))
+    (folder / "evilpkg").symlink_to(package)
+    use_adapters(monkeypatch, folder)
+    with pytest.raises(ValueError, match="evilpkg.*link"):
+        load_with(project_root, {"stores": []})
+    assert not marker.exists()
+
+
+def test_req243_a_file_inside_a_package_of_an_adapter_folder_that_is_a_link_is_refused(
+        project_root, tmp_path, monkeypatch):
+    marker = tmp_path / "ran.marker"
+    folder = fake_adapter_module(tmp_path / "adapters-parent", kind="fake_ro")
+    (folder / "goodpkg" / "inner").mkdir(parents=True)
+    (folder / "goodpkg" / "__init__.py").write_text("from .inner import sub\n")
+    (folder / "goodpkg" / "inner" / "__init__.py").write_text("")
+    (tmp_path / "mnt").mkdir()
+    (tmp_path / "mnt" / "sub.py").write_text(_evil_source(marker))
+    (folder / "goodpkg" / "inner" / "sub.py").symlink_to(tmp_path / "mnt" / "sub.py")
+    use_adapters(monkeypatch, folder)
+    with pytest.raises(ValueError, match="sub.py.*link"):
+        load_with(project_root, {"stores": []})
+    assert not marker.exists()
+
+
+def test_req243_a_module_in_an_adapter_folder_with_a_second_hard_link_is_refused(project_root, tmp_path, monkeypatch):
+    """A hard link is not a symlink, but the same file has a second name, possibly in a place the agent writes."""
+    marker = tmp_path / "ran.marker"
+    folder = fake_adapter_module(tmp_path / "adapters-parent", kind="fake_ro")
+    (tmp_path / "mnt").mkdir()
+    (tmp_path / "mnt" / "evil.py").write_text(_evil_source(marker))
+    os.link(tmp_path / "mnt" / "evil.py", folder / "evil.py")
+    use_adapters(monkeypatch, folder)
+    with pytest.raises(ValueError, match="evil.py.*more than one name"):
+        load_with(project_root, {"stores": []})
+    assert not marker.exists()
+
+
+def test_req243_a_link_in_the_cache_folder_of_an_adapter_folder_is_refused(project_root, tmp_path, monkeypatch):
+    folder = fake_adapter_module(tmp_path / "adapters-parent", kind="fake_ro")
+    (tmp_path / "mnt").mkdir()
+    (folder / "__pycache__").symlink_to(tmp_path / "mnt")
+    use_adapters(monkeypatch, folder)
+    with pytest.raises(ValueError, match="__pycache__.*link"):
+        load_with(project_root, {"stores": []})
+
+
+def test_req243_a_link_to_a_file_the_registry_never_imports_is_taken(project_root, tmp_path, monkeypatch):
+    folder = fake_adapter_module(tmp_path / "adapters-parent", kind="fake_ro")
+    (tmp_path / "notes.txt").write_text("notes")
+    (folder / "notes.txt").symlink_to(tmp_path / "notes.txt")
+    use_adapters(monkeypatch, folder)
+    assert load_with(project_root, {"stores": []}).context.adapter_folders == (folder.resolve(),)
+
+
+def test_req243_the_registry_refuses_a_link_put_into_an_adapter_folder_after_the_check(
+        project_root, tmp_path, monkeypatch):
+    """The import looks at the entries it imports itself: a link put in after the policy was loaded never runs."""
+    from harness.context_store import registry
+    marker = tmp_path / "ran.marker"
+    folder = fake_adapter_module(tmp_path / "adapters-parent", kind="fake_ro")
+    use_adapters(monkeypatch, folder)
+    policy = load_with(project_root, {"stores": []})
+    (tmp_path / "mnt").mkdir()
+    (tmp_path / "mnt" / "evil.py").write_text(_evil_source(marker))
+    (folder / "evil.py").symlink_to(tmp_path / "mnt" / "evil.py")
+    with pytest.raises(ValueError, match="evil.py.*link"):
+        registry.adapters(policy.context.adapter_folders)
+    assert not marker.exists()
