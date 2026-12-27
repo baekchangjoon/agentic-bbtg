@@ -353,7 +353,7 @@ def fake_adapter_module(tmp_path: Path, *, kind: str = "fake_ro", versions: tupl
                         items: list[dict] | None = None, raises: dict[str, tuple[str, str]] | None = None,
                         adapter_version: str = "0.0.1", module_name: str | None = None) -> Path:
     """Writes one adapter module (one class per version) into tmp_path and returns the folder, to be handed to
-    `registry.adapters(extra_paths=[folder])`. Never writes into the source tree.
+    `registry.adapters([folder])`. Never writes into the source tree.
 
     kind, versions: the registry keys. writable, shared, secret_options, config_schema, adapter_version: the class values
     (the default schema accepts "location", "state_file" and "answer_authors"). detect: True/False for all versions or

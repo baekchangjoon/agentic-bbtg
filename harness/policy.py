@@ -45,6 +45,7 @@ class ContextPolicy:
     format_check: str = "enforce"
     on_invalid_traces: str = "refuse_commit"
     stores: tuple[StoreConfig, ...] = (TRACES_STORE,)
+    adapter_folders: tuple[Path, ...] = ()   # resolved, checked once at load; adapters are imported from these only
 
     def store(self, name: str) -> StoreConfig:
         for store in self.stores:
@@ -198,21 +199,9 @@ def _refused_places(ctx) -> tuple[dict[str, Path], dict[str, Path]]:
     return holds, overlaps
 
 
-def _adapter_folders(strict: bool) -> list[Path]:
-    """The folders in BBTG_CONTEXT_ADAPTER_PATHS, read from the environment only (nothing is imported).
-    strict: an entry that is not an absolute path to an existing folder is an error, not skipped."""
-    found = []
-    for part in os.environ.get("BBTG_CONTEXT_ADAPTER_PATHS", "").split(os.pathsep):
-        if not part:
-            continue
-        folder = Path(part)
-        if strict and not folder.is_absolute():
-            raise ValueError(f"adapter folder {part!r} is not an absolute path")
-        if strict and not folder.is_dir():
-            raise ValueError(f"adapter folder {part!r} is not an existing folder")
-        if folder.is_dir():
-            found.append(folder.resolve())
-    return found
+def _env_adapter_entries() -> list[str]:
+    """The non-empty entries of BBTG_CONTEXT_ADAPTER_PATHS. A value with no entry (":") counts as unset."""
+    return [part for part in os.environ.get("BBTG_CONTEXT_ADAPTER_PATHS", "").split(os.pathsep) if part]
 
 
 def refuse_unsafe_mounts(policy: "Policy", ctx) -> None:
@@ -220,31 +209,44 @@ def refuse_unsafe_mounts(policy: "Policy", ctx) -> None:
     process of their own that reads the policy again, and a link may have been moved in between."""
     holds, overlaps = _refused_places(ctx)
     overlaps = {**overlaps, **{f"adapter folder {index}": folder
-                               for index, folder in enumerate(_adapter_folders(strict=False))}}
+                               for index, folder in enumerate(policy.context.adapter_folders)}}
     refuse_mounts_over(policy.mounts, holds=holds, overlaps=overlaps)
 
 
-def refuse_unsafe_adapter_folders(ctx, mounts: list[Mount] = ()) -> None:
-    """Adapter code runs inside the harness, so the folders it is loaded from must be out of the agent's reach.
-    Reads the environment variable only and imports nothing: it must run before the first adapter is loaded."""
+def refuse_unsafe_adapter_folders(ctx, mounts: list[Mount] = ()) -> tuple[Path, ...]:
+    """Reads BBTG_CONTEXT_ADAPTER_PATHS (the environment only; nothing is imported), refuses an entry that is not an
+    absolute existing folder or that, as written OR as resolved, overlaps a place the agent can reach, and returns the
+    resolved folders. Adapters are imported from exactly these, never from the entry again: a link cannot be re-pointed
+    between the check and the import. Adapter code runs inside the harness."""
     holds, overlaps = _refused_places(ctx)
-    for folder in _adapter_folders(strict=True):
-        try:
-            refuse_mounts_over([Mount(folder, "", False)], holds=holds, overlaps=overlaps)
-            for mount in mounts:   # a mount there, even a read-only one, is a way to put a file in or take it out
-                if _nested(folder, mount.host):
-                    raise ValueError(f"the folder overlaps the mounted folder ({mount.host})")
-        except ValueError as problem:
-            raise ValueError(f"adapter folder ({folder}): {problem}") from None
+    checked: list[Path] = []
+    for entry in _env_adapter_entries():
+        if not os.path.isabs(entry):
+            raise ValueError(f"adapter folder {entry!r} is not an absolute path")
+        if not os.path.isdir(entry):
+            raise ValueError(f"adapter folder {entry!r} is not an existing folder")
+        written, resolved = Path(os.path.abspath(entry)), Path(entry).resolve()
+        for form in dict.fromkeys((written, resolved)):
+            try:
+                refuse_mounts_over([Mount(form, "", False)], holds=holds, overlaps=overlaps)
+                for mount in mounts:   # a mount there, even a read-only one, is a way to put a file in or take it out
+                    if _nested(form, mount.host):
+                        raise ValueError(f"the folder overlaps the mounted folder ({mount.host})")
+            except ValueError as problem:
+                raise ValueError(f"adapter folder ({entry}): {problem}") from None
+        checked.append(resolved)
+    return tuple(dict.fromkeys(checked))
 
 
 def refuse_unsafe_stores(policy: "Policy", ctx) -> None:
-    """The folders a store reads are checked against the same places as a mounted folder, and against the writable
-    mounts: a store folder is the agent's to read (and, with read_write, to write)."""
+    """The folders a store reads are checked against the same places as a mounted folder, against the writable
+    mounts and against the adapter folders: a store folder is the agent's to read (and, with read_write, to write),
+    and a writable folder over adapter code would let it plant code the harness runs."""
     from harness.context_store import registry
-    refuse_unsafe_adapter_folders(ctx, policy.mounts)   # first: registry.adapters() below runs the adapters
+    folders = policy.context.adapter_folders
     holds, overlaps = _refused_places(ctx)
-    table = registry.adapters()
+    overlaps = {**overlaps, **{f"adapter folder {index}": folder for index, folder in enumerate(folders)}}
+    table = registry.adapters(folders)
     for store in policy.context.stores:
         for cls in _classes_for(table, store.kind, store.version):
             for option in cls.secret_options:
@@ -259,6 +261,25 @@ def refuse_unsafe_stores(policy: "Policy", ctx) -> None:
                             raise ValueError(f"the folder overlaps the writable mounted folder ({mount.host})")
                 except ValueError as problem:
                     raise ValueError(f"context store {store.name!r}: {problem}") from None
+
+
+def _resolve_locations(store: StoreConfig, classes: list[type], ctx, mounts: list[Mount]) -> StoreConfig:
+    """The adapter is handed the resolved path of each folder-like secret option (a link cannot be re-pointed after the
+    check). A path that, as written, lies in the working folder or a writable mount is the agent's to re-point: refused."""
+    options = dict(store.options)
+    for option in {name for cls in classes for name in cls.secret_options}:
+        value = options.get(option)
+        if not (isinstance(value, str) and os.path.isabs(value)):
+            continue
+        written = Path(os.path.abspath(value))
+        if ctx is not None:
+            reachable = [("working folder", Path(ctx.workdir).resolve())] + [
+                ("writable mounted folder", mount.host) for mount in mounts if not mount.read_only]
+            for name, place in reachable:
+                if written == place or place in written.parents:
+                    raise ValueError(f"context store {store.name!r}: the {option} lies in the {name} ({place})")
+        options[option] = str(Path(value).resolve())
+    return replace(store, options=options)
 
 
 def refuse_mounts_over(mounts: list[Mount], holds: dict[str, Path], overlaps: dict[str, Path]) -> None:
@@ -365,9 +386,10 @@ def _read_context(raw, ctx, mounts: list[Mount]) -> ContextPolicy:
     if raw is None:
         return ContextPolicy()
     # before the first registry.adapters(), which runs every module of the adapter folders
+    folders: tuple[Path, ...] = ()
     if ctx is not None:
-        refuse_unsafe_adapter_folders(ctx, mounts)
-    elif _adapter_folders(strict=False) or os.environ.get("BBTG_CONTEXT_ADAPTER_PATHS"):
+        folders = refuse_unsafe_adapter_folders(ctx, mounts)
+    elif _env_adapter_entries():
         raise ValueError("adapter folders are named, and they cannot be checked without a run context: "
                          "pass the run context to load_policy")
     if not isinstance(raw, dict):
@@ -387,10 +409,11 @@ def _read_context(raw, ctx, mounts: list[Mount]) -> ContextPolicy:
     entries = raw.get("stores")
     if entries is not None and not isinstance(entries, list):
         raise ValueError(f"context.stores must be a list, got {type(entries).__name__}")
-    table = registry.adapters()
+    table = registry.adapters(folders)
     stores: list[StoreConfig] = []
     for entry in entries or []:
         store = _read_store(entry, table, service)
+        store = _resolve_locations(store, _classes_for(table, store.kind, store.version), ctx, mounts)
         if any(earlier.name == store.name for earlier in stores):
             raise ValueError(f"context.stores has the name {store.name!r} twice")
         stores.append(store)
@@ -401,7 +424,7 @@ def _read_context(raw, ctx, mounts: list[Mount]) -> ContextPolicy:
     if shared and service is None:
         raise ValueError(f"context.service is needed because the store {shared[0].name!r} is kept by several "
                          "services together; name this service in it")
-    return ContextPolicy(service, format_check, on_invalid, tuple(stores))
+    return ContextPolicy(service, format_check, on_invalid, tuple(stores), folders)
 
 
 def load_policy(path: Path, ctx=None) -> Policy:

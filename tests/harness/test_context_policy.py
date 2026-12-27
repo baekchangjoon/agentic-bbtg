@@ -256,18 +256,21 @@ def test_req243_an_option_that_is_not_a_secret_option_is_not_taken_for_a_place(p
 def test_req243_an_adapter_folder_inside_the_working_folder_is_refused(project_root, make_ctx, workdir, monkeypatch):
     use_adapters(monkeypatch, fake_adapter_module(workdir, kind="fake_ro"))
     with pytest.raises(ValueError, match="working folder"):
-        refused(project_root, make_ctx)
+        load_with(project_root, {"stores": []})
 
 
 def test_req243_an_adapter_folder_that_is_not_an_absolute_path_is_refused(project_root, make_ctx, monkeypatch):
     monkeypatch.setenv("BBTG_CONTEXT_ADAPTER_PATHS", "relative/adapters")
     with pytest.raises(ValueError, match="absolute"):
-        refused(project_root, make_ctx)
+        load_with(project_root, {"stores": []})
 
 
 def test_req243_an_adapter_folder_outside_every_refused_place_is_taken(project_root, make_ctx, tmp_path, monkeypatch):
-    use_adapters(monkeypatch, fake_adapter_module(tmp_path, kind="fake_ro"))
-    refused(project_root, make_ctx)
+    folder = fake_adapter_module(tmp_path, kind="fake_ro")
+    use_adapters(monkeypatch, folder)
+    policy = load_with(project_root, {"stores": []})
+    assert policy.context.adapter_folders == (folder.resolve(),)
+    refuse_unsafe_stores(policy, RUN["ctx"])
 
 
 def test_req192_a_missing_access_is_refused_except_for_traces(project_root, tmp_path, monkeypatch):
@@ -333,7 +336,7 @@ def test_req243_a_mount_over_an_adapter_folder_is_refused_by_the_mount_check(pro
     parent = tmp_path / "parent"
     parent.mkdir()
     use_adapters(monkeypatch, fake_adapter_module(parent, kind="fake_ro"))
-    policy = load_policy(project_root / "policy/policy.yaml", RUN["ctx"])
+    policy = load_with(project_root, {"stores": []})
     from dataclasses import replace
     with pytest.raises(ValueError, match="adapter folder"):
         refuse_unsafe_mounts(replace(policy, mounts=[Mount(parent.resolve(), "/cache", True)]), RUN["ctx"])
@@ -399,3 +402,93 @@ def test_req243_a_check_config_message_that_carries_the_location_is_hidden(proje
         load_with(project_root, {"stores": [{"name": "c", "kind": "fake_checked", "access": "read_only",
                                              "location": SECRET}]})
     assert SECRET not in str(raised.value) and "***" in str(raised.value)
+
+
+def test_req243_a_link_in_the_working_folder_to_a_safe_folder_is_refused_before_anything_runs(
+        project_root, workdir, tmp_path, monkeypatch):
+    marker = tmp_path / "ran.marker"
+    safe = marker_adapter(tmp_path / "safe", marker) if (tmp_path / "safe").mkdir() is None else None
+    link = workdir / "link"
+    link.symlink_to(safe)
+    use_adapters(monkeypatch, link)
+    with pytest.raises(ValueError, match="working folder"):
+        load_with(project_root, {"stores": []})
+    assert not marker.exists()
+
+
+def test_req243_adapters_are_imported_from_the_folder_that_was_checked_not_from_a_link_moved_later(
+        project_root, tmp_path, monkeypatch):
+    from harness.context_store import registry
+    (tmp_path / "good").mkdir()
+    (tmp_path / "evil").mkdir()
+    good = fake_adapter_module(tmp_path / "good", kind="fake_ro")
+    evil = fake_adapter_module(tmp_path / "evil", kind="fake_evil")
+    link = tmp_path / "outside-link"
+    link.symlink_to(good)
+    use_adapters(monkeypatch, link)
+    policy = load_with(project_root, {"stores": []})
+    assert policy.context.adapter_folders == (good.resolve(),)
+    link.unlink()
+    link.symlink_to(evil)
+    kinds = registry.kinds(policy.context.adapter_folders)
+    assert "fake_ro" in kinds and "fake_evil" not in kinds
+
+
+def test_req243_a_link_that_leads_into_a_protected_place_is_refused(project_root, workdir, tmp_path, monkeypatch):
+    inside = fake_adapter_module(workdir, kind="fake_ro")
+    link = tmp_path / "outside-link"
+    link.symlink_to(inside)
+    use_adapters(monkeypatch, link)
+    with pytest.raises(ValueError, match="working folder"):
+        load_with(project_root, {"stores": []})
+
+
+def test_req243_an_adapter_folder_that_contains_or_holds_a_mount_is_refused_by_both_paths(
+        project_root, tmp_path, monkeypatch):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    folder = fake_adapter_module(parent, kind="fake_ro")
+    use_adapters(monkeypatch, folder)
+    mount_policy(project_root, parent, read_only=True)
+    with pytest.raises(ValueError, match="adapter folder"):
+        load_with(project_root, {"stores": []})
+
+
+@pytest.mark.parametrize("direction", ["equal", "inside", "over"])
+def test_req243_a_store_location_that_overlaps_an_adapter_folder_is_refused(project_root, make_ctx, tmp_path,
+                                                                           monkeypatch, direction):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    folder = fake_adapter_module(parent, kind="fake_ro")
+    use_adapters(monkeypatch, folder)
+    location = {"equal": folder, "inside": folder / "sub", "over": parent}[direction]
+    with pytest.raises(ValueError, match="docs"):
+        load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only",
+                                             "location": str(location)}]})
+        refuse_unsafe_stores(load_with(project_root, {"stores": [
+            {"name": "docs", "kind": "fake_ro", "access": "read_only", "location": str(location)}]}), RUN["ctx"])
+
+
+@pytest.mark.parametrize("value", [":", "::", ""])
+def test_req243_an_environment_value_with_no_entry_counts_as_unset(project_root, monkeypatch, value):
+    monkeypatch.setenv("BBTG_CONTEXT_ADAPTER_PATHS", value)
+    write_policy(project_root, context={"stores": []})
+    assert load_policy(project_root / "policy/policy.yaml").context.adapter_folders == ()
+    assert load_with(project_root, {"stores": []}).context.adapter_folders == ()
+
+
+def test_req243_the_adapter_gets_the_resolved_location_and_a_link_in_the_working_folder_is_refused(
+        project_root, workdir, tmp_path, monkeypatch):
+    fakes(tmp_path, monkeypatch)
+    real = tmp_path / "real-docs"
+    real.mkdir()
+    link = tmp_path / "docs-link"
+    link.symlink_to(real)
+    policy = load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only",
+                                                  "location": str(link)}]})
+    assert policy.context.store("docs").options["location"] == str(real.resolve())
+    inner = workdir / "inner-link"
+    inner.symlink_to(real)
+    with pytest.raises(ValueError, match="docs"):
+        load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only",
+                                             "location": str(inner)}]})

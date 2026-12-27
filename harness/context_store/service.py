@@ -155,12 +155,12 @@ class ContextService:
     def _adapter(self, config: StoreConfig) -> StoreAdapter:
         """The adapter of a store, picked (detect runs here) on the first touch in this process and kept."""
         if config.name not in self._adapters:
-            self._adapters[config.name] = registry.pick(config, self._runtime)
+            self._adapters[config.name] = registry.pick(config, self._runtime, self.policy.context.adapter_folders)
         return self._adapters[config.name]
 
     def _secret_values(self, config: StoreConfig) -> list[str]:
         try:
-            classes = [cls for (kind, version), cls in registry.adapters().items()
+            classes = [cls for (kind, version), cls in registry.adapters(self.policy.context.adapter_folders).items()
                        if kind == config.kind and (config.version is None or version == config.version)]
         except Exception:   # the table cannot be built: hide every string option rather than none
             classes = []

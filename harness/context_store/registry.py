@@ -1,11 +1,10 @@
-"""Finding the adapters: every module of harness/context_store/adapters, and of the folders in
-BBTG_CONTEXT_ADAPTER_PATHS (absolute paths, split by os.pathsep). Code in those folders runs inside the host's harness,
-which Task 4's refuse_unsafe_stores keeps from being a folder the agent can write to."""
+"""Finding the adapters: every module of harness/context_store/adapters, and of the folders handed in. The registry never
+reads the environment: the folders are the ones harness/policy.py checked (BBTG_CONTEXT_ADAPTER_PATHS, resolved), kept on
+`ContextPolicy.adapter_folders`. Code in those folders runs inside the host's harness."""
 from __future__ import annotations
 
 import importlib
 import importlib.util
-import os
 import pkgutil
 from pathlib import Path
 from typing import Sequence
@@ -14,10 +13,6 @@ from harness.context_store import adapters as builtin_adapters
 from harness.context_store.adapter import StoreAdapter, StoreConfig, StoreRuntime
 
 ADAPTER_PATHS_ENV = "BBTG_CONTEXT_ADAPTER_PATHS"
-
-
-def _env_paths() -> list[Path]:
-    return [Path(part) for part in os.environ.get(ADAPTER_PATHS_ENV, "").split(os.pathsep) if part]
 
 
 def _classes_of(module) -> list[type]:
@@ -33,9 +28,10 @@ def _extra_module(info: pkgutil.ModuleInfo):
     return module
 
 
-def adapters(extra_paths: Sequence[Path] | None = None) -> dict[tuple[str, str], type]:
-    """(kind, version) -> adapter class. Raises ValueError for a relative path or for two classes with one key."""
-    paths = _env_paths() if extra_paths is None else [Path(path) for path in extra_paths]
+def adapters(folders: Sequence[Path] = ()) -> dict[tuple[str, str], type]:
+    """(kind, version) -> adapter class; `folders` are absolute (resolved) paths, none by default (built-in adapters
+    only). Raises ValueError for a relative path or for two classes with one key."""
+    paths = [Path(path) for path in folders]
     for path in paths:
         if not path.is_absolute():
             raise ValueError(f"adapter path {str(path)!r} is not absolute")
@@ -54,23 +50,23 @@ def adapters(extra_paths: Sequence[Path] | None = None) -> dict[tuple[str, str],
     return found
 
 
-def kinds() -> set[str]:
-    return {kind for kind, _ in adapters()}
+def kinds(folders: Sequence[Path] = ()) -> set[str]:
+    return {kind for kind, _ in adapters(folders)}
 
 
-def _classes_of_kind(kind: str) -> list[type]:
+def _classes_of_kind(kind: str, folders: Sequence[Path]) -> list[type]:
     classes = []
-    for (found_kind, _), cls in sorted(adapters().items()):
+    for (found_kind, _), cls in sorted(adapters(folders).items()):
         if found_kind == kind and cls not in classes:
             classes.append(cls)
     if not classes:
-        raise LookupError(f"no adapter for the kind {kind!r}; known kinds: {sorted(kinds())}")
+        raise LookupError(f"no adapter for the kind {kind!r}; known kinds: {sorted(kinds(folders))}")
     return classes
 
 
-def config_schema(kind: str) -> dict:
+def config_schema(kind: str, folders: Sequence[Path] = ()) -> dict:
     """The options an adapter of that kind accepts. For classes of several versions, the keys of all of them."""
-    classes = _classes_of_kind(kind)
+    classes = _classes_of_kind(kind, folders)
     schema = dict(classes[0].config_schema)
     if len(classes) > 1:
         schema["properties"] = {key: value for cls in classes
@@ -78,12 +74,12 @@ def config_schema(kind: str) -> dict:
     return schema
 
 
-def pick(config: StoreConfig, runtime: StoreRuntime) -> StoreAdapter:
+def pick(config: StoreConfig, runtime: StoreRuntime, folders: Sequence[Path] = ()) -> StoreAdapter:
     """The adapter for the version named, else the only one whose detect is true. LookupError names the versions."""
-    classes = _classes_of_kind(config.kind)
+    classes = _classes_of_kind(config.kind, folders)
     supported = sorted({version for cls in classes for version in cls.versions})
     if config.version is not None:
-        table = adapters()
+        table = adapters(folders)
         if (config.kind, config.version) not in table:
             raise LookupError(f"{config.kind!r} has no version {config.version!r}; supported versions: {supported}")
         return table[(config.kind, config.version)](config, runtime)
