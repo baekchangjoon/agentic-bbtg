@@ -669,30 +669,72 @@ def test_req186_a_replace_ref_does_not_hide_what_is_committed(executor):
     assert any("status" in found["problem"] for found in out["traces_problems"])
 
 
+def _pids(sandbox, marker: str) -> list[int]:
+    """The PIDs of the processes in the container whose command line holds `marker` (read from /proc: no ps needed).
+    A command line holding "/proc" is this very scan (its shell and the wrapper around it), so it is left out."""
+    found = sandbox.exec("for p in /proc/[0-9]*; do c=$(tr '\\0' ' ' < $p/cmdline 2>/dev/null); "
+                         f"case \"$c\" in */proc*) ;; *'{marker}'*) echo \"PID ${{p#/proc/}}\";; esac; done", 30)
+    assert found.exit_code == 0, found   # a scan that failed must not read as "nothing is running"
+    return [int(line.split()[1]) for line in found.output.splitlines() if line.startswith("PID ")]
+
+
 def _still_running(sandbox, marker: str) -> int:
-    """How many processes in the container have `marker` in their command line (read from /proc: no ps needed)."""
-    found = sandbox.exec(f"for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline 2>/dev/null; echo; done "
-                         f"| grep -v -e grep -e /proc | grep -c -- '{marker}'", 30)
-    return int(found.output.strip().splitlines()[-1]) if found.output.strip() else 0
+    return len(_pids(sandbox, marker))
+
+
+def _end_by_pid(sandbox, marker: str) -> None:
+    """Ends what the test left running, by PID only."""
+    pids = _pids(sandbox, marker)
+    if pids:
+        sandbox.exec("kill -9 " + " ".join(str(pid) for pid in pids) + " 2>/dev/null; true", 30)
 
 
 @pytest.mark.docker
 @pytest.mark.parametrize("ending", ["deadline", "size_bound"])
 def test_req186_a_streamed_git_command_does_not_outlive_its_end_in_the_container(executor, tmp_path, ending):
     """A command that never ends (as git does on a FIFO put in its place) is ended inside the container, not only its
-    docker exec client: on the deadline, and after the size bound (by the in-container limit at the latest)."""
+    docker exec client: on the deadline, and after the size bound (by the in-container limit at the latest).
+
+    Positive controls, so that a scan that sees nothing cannot pass by itself: a process of a marker of its own,
+    started in the background, is counted; and (deadline) the command itself is counted while it still runs."""
+    import threading
     import time
 
     sandbox = executor.git_sandbox
     marker = "4242.5" if ending == "deadline" else "4243.5"
+    control = "4244.5" if ending == "deadline" else "4245.5"
     argv = ["sleep", marker] if ending == "deadline" else \
         ["sh", "-c", f"head -c 1000000 /dev/zero; exec sleep {marker}"]
-    started = time.monotonic()
-    with (tmp_path / "out").open("w+b") as out:
-        code, over = sandbox.exec_stream(argv, stdin=None, out=out, limit=1000, timeout=3)
-    assert code is None and over is (ending == "size_bound")   # fail closed either way
-    assert time.monotonic() - started < 3 + 10 + 5
-    deadline = time.monotonic() + 15
-    while _still_running(sandbox, f"sleep {marker}") and time.monotonic() < deadline:
-        time.sleep(0.5)
-    assert _still_running(sandbox, f"sleep {marker}") == 0
+    try:
+        started_control = sandbox.exec(f"sleep {control} >/dev/null 2>&1 </dev/null & echo started", 30)
+        assert "started" in started_control.output, started_control
+        assert _still_running(sandbox, f"sleep {control}") >= 1   # the scan does see a running process
+        _end_by_pid(sandbox, f"sleep {control}")
+
+        result: dict = {}
+
+        def stream() -> None:
+            with (tmp_path / "out").open("w+b") as out:
+                result["value"] = sandbox.exec_stream(argv, stdin=None, out=out, limit=1000, timeout=3)
+
+        started = time.monotonic()
+        worker = threading.Thread(target=stream, daemon=True)
+        worker.start()
+        if ending == "deadline":   # sleep runs for the whole 3 s: it is seen while the stream is still open
+            seen = 0
+            while worker.is_alive() and not seen:
+                seen = _still_running(sandbox, f"sleep {marker}")
+                time.sleep(0.2)
+            assert seen >= 1, "the command was never seen running while the stream was open"
+        worker.join(3 + 10 + 5)
+        assert not worker.is_alive(), "exec_stream did not come back"
+        code, over = result["value"]
+        assert code is None and over is (ending == "size_bound")   # fail closed either way
+        assert time.monotonic() - started < 3 + 10 + 5
+        deadline = time.monotonic() + 15
+        while _still_running(sandbox, f"sleep {marker}") and time.monotonic() < deadline:
+            time.sleep(0.5)
+        assert _still_running(sandbox, f"sleep {marker}") == 0
+    finally:
+        for leftover in (marker, control):
+            _end_by_pid(sandbox, f"sleep {leftover}")
