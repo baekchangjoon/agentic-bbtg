@@ -71,3 +71,19 @@ def test_req250_read_traces_reads_the_traces_through_the_store_tools():
         assert f"`{tool}`" in rules, tool
     for path in ("`.bbtg/manifest.json`", "`.bbtg/runs/`", "`.bbtg/decisions/`"):
         assert path not in rules, path
+
+
+@pytest.mark.parametrize("path", MAIN_DECLARATIONS)
+def test_req250_the_basis_values_in_the_declarations_are_the_schema_enum(path):
+    """The Schema file is the truth for `suspected_defects[].basis`; every declaration lists exactly its values."""
+    import json
+    import re
+    schema = json.loads(read("harness/context_store/formats/bbtg.manifest.v1.json"))
+    enum = schema["properties"]["suspected_defects"]["items"]["properties"]["basis"]["enum"]
+    text = read(path)
+    sentence = re.search(r"`suspected_defects`의 `basis`는 (.+?) 가운데 하나다", text)
+    assert sentence, path
+    assert re.findall(r"`([a-z_]+)`", sentence.group(1)) == enum, path
+    counts = {3: "셋", 4: "넷", 5: "다섯"}
+    assert f"근거는 {counts[len(enum)]} 중 하나다" in text, path
+    assert all(f"근거는 {word} 중 하나다" not in text for size, word in counts.items() if size != len(enum)), path
