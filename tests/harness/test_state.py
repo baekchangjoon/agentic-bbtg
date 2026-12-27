@@ -17,11 +17,12 @@ def test_req038_stop_survives_agent_deleting_traces(make_ctx, fake_runtime, proj
         forged_stop = ctx.workdir / ".bbtg/runs" / f"{ctx.run_id}.stop"
         forged_stop.parent.mkdir(parents=True)
         forged_stop.write_text("")
-        assert forged_stop.exists()
+        seen["forged"] = forged_stop.exists()
         seen["after"] = tools.call("list_files", {"path": "."})
         return "done"
 
     record = run(ctx, fake_runtime([main]))
+    assert seen["forged"] is True   # an assert inside the agent script would only turn into stop_reason "error"
     assert seen["delegate"]["stopped"] is True and seen["after"]["stopped"] is True
     assert record["stop_reason"] == "limit:max_sessions"
 

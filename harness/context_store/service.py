@@ -124,10 +124,20 @@ def record_view(tool: str, args: dict, result: dict, *, redact: Callable) -> tup
     The places (and, of a refused write, the problems) of format errors are passed through `redact` (the caller
     hands in `RecordStore.redact`) and cut to 200 characters; the answer the agent gets keeps them in full.
     A write keeps only the agreed keys of its arguments and answer; a conflict's `current` becomes
-    {store, id, revision, length, sha256}. `redact` is required: cutting without hiding could split a secret."""
+    {store, id, revision, length, sha256}. `redact` is required: cutting without hiding could split a secret.
+    `length` and `sha256` in the record are of the body after secret masking, so they can differ from the stored
+    bytes when the body held a secret. Whatever the tool name (a misspelled one included), `data` and `text` in the
+    arguments become their measure and `_raw` is dropped."""
     if tool == "context_write":
         return _write_view(args, result, redact)
-    return dict(args), _envelope_view(result, redact)
+    args_view = {key: value for key, value in args.items() if key != "_raw"}
+    for key in BODY_KEYS:
+        if key in args_view:
+            args_view[key] = _digest(args_view[key])
+    view = _envelope_view(result, redact)
+    if isinstance(view.get("error"), str):
+        view["error"] = view["error"][:_RECORD_TEXT_LIMIT]
+    return args_view, view
 
 
 def _url_pieces(value: str) -> tuple[list[str], list[str]]:

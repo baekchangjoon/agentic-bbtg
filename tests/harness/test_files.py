@@ -1,9 +1,8 @@
 import pytest
 
 
-# write_file refuses a path with a ".." node before it looks further: it could land in .bbtg/ (REQ-188)
 @pytest.mark.parametrize("path, refusal", [("/etc/passwd", "outside"),
-                                           ("../outside.txt", "write_file does not write under .bbtg/"),
+                                           ("../outside.txt", "outside"),
                                            ("link-to-outside/x.txt", "outside")])
 def test_req007_outside_workdir_rejected(executor, tmp_path, path, refusal):
     workdir = executor.ctx.workdir

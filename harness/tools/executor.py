@@ -579,6 +579,7 @@ class ToolExecutor:
         if safe_fs.names_git_folder(args["path"]):
             # the repository's own data is changed by request_commit only, whatever the tool
             return {"ok": False, "error": "write_file does not write inside a .git folder"}
+        safe_fs.split(args["path"])   # an absolute path or a ".." node is refused as outside, as the write would
         if names_traces_folder(args["path"]):
             # what is kept there has an agreed format, checked by context_write
             return {"ok": False, "error": "write_file does not write under .bbtg/: use context_write"}

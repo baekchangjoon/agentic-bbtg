@@ -110,7 +110,7 @@ def test_req182_a_judging_session_calling_context_write_is_refused_like_any_tool
 # --- REQ-188 -------------------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("path", [".bbtg/manifest.json", ".BBTG/x.json", ".bbtg./x.json", ".bbtg /x.json",
-                                  ".bb\u200ctg/x.json", "./.bbtg/x.json", "x/../.bbtg/y.json"])
+                                  ".bb\u200ctg/x.json", "./.bbtg/x.json", ".bbtg/x", ".BBTG/x", "./.bbtg/x", ".bbtg./x"])
 def test_req188_write_file_does_not_write_under_the_traces_folder(make_executor, workdir, path):
     worker = make_executor(SUB)
     before = files_of(workdir)
@@ -118,6 +118,19 @@ def test_req188_write_file_does_not_write_under_the_traces_folder(make_executor,
     answer = worker.call("write_file", {"path": path, "content": "{}"})
 
     assert answer == {"ok": False, "error": "write_file does not write under .bbtg/: use context_write"}
+    assert files_of(workdir) == before
+
+
+@pytest.mark.parametrize("path", ["x/../.bbtg/y.json", "../.bbtg/x", "../outside.txt"])
+def test_req188_a_path_that_leaves_the_working_folder_is_refused_as_outside_and_nothing_is_written(
+        make_executor, workdir, path):
+    worker = make_executor(SUB)
+    before = files_of(workdir)
+
+    answer = worker.call("write_file", {"path": path, "content": "{}"})
+
+    assert answer["ok"] is False and "outside the working folder" in answer["error"], answer
+    assert "context_write" not in answer["error"]
     assert files_of(workdir) == before
 
 
@@ -304,3 +317,38 @@ def test_req184_an_existing_tool_still_refuses_a_required_argument_given_as_none
 
     assert answer == {"ok": False, "error": "missing required arguments: path"}
     assert typed == {"ok": False, "error": "missing required arguments: id"}
+
+
+# --- the record never holds a body, whatever the tool name ------------------------------------------------------------
+
+def test_req241_a_misspelled_context_tool_carrying_data_keeps_only_the_measure_in_the_record(make_executor):
+    worker = make_executor(SUB)
+    body = "SECRET-BODY-" + "x" * 50
+
+    answer = worker.call("context_writ", {"store": "s", "data": body, "text": body})
+
+    assert answer["ok"] is False
+    row = tool_rows(worker, "context_writ")[-1]
+    assert row["args"]["data"] == {"length": len(body), "sha256": hashlib.sha256(body.encode()).hexdigest()}
+    assert row["args"]["text"] == row["args"]["data"]
+    assert "SECRET-BODY" not in json.dumps(row)
+
+
+def test_req241_a_reading_tool_given_data_keeps_only_the_measure_and_raw_args_are_dropped(make_executor):
+    worker = make_executor(SUB)
+
+    worker.call("context_read", {"store": "s", "id": "i", "data": "BODY-IN-READ"})
+    worker.call("context_list", "BODY-AS-RAW-STRING")
+
+    assert "BODY-IN-READ" not in json.dumps(tool_rows(worker, "context_read")[-1])
+    row = tool_rows(worker, "context_list")[-1]
+    assert "_raw" not in row["args"] and "BODY-AS-RAW" not in json.dumps(row)
+
+
+def test_req241_an_error_string_in_the_record_is_cut_to_200_characters_but_the_agent_gets_it_whole(make_executor):
+    from harness.context_store.service import record_view
+    long_error = "e" * 900
+
+    _, view = record_view("context_read", {}, {"ok": False, "error": long_error}, redact=lambda value: value)
+
+    assert len(view["error"]) == 200
