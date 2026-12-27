@@ -204,6 +204,39 @@ def _env_adapter_entries() -> list[str]:
     return [part for part in os.environ.get("BBTG_CONTEXT_ADAPTER_PATHS", "").split(os.pathsep) if part]
 
 
+MAX_LINK_HOPS = 40
+
+
+def _real_places_along(path: str, _hops: list[int] | None = None) -> list[Path]:
+    """Every place a component on the way to `path` really sits: for each prefix p of the absolute path as written,
+    p's parent resolved plus p's name (so a link is judged where the link itself is, not where it points), and, when p
+    is a link, the places along its target as well. The last one is the fully resolved path. A spelling through
+    /tmp (a link to /private/tmp) or through a link in the middle is thus judged like the resolved one.
+    Raises ValueError for more than MAX_LINK_HOPS links."""
+    hops = _hops if _hops is not None else [0]
+    places: list[Path] = []
+    current = Path("/")
+    for name in Path(os.path.abspath(path)).parts[1:]:
+        step = current / name
+        places.append(current.resolve() / name)
+        if step.is_symlink():
+            hops[0] += 1
+            if hops[0] > MAX_LINK_HOPS:
+                raise ValueError(f"{path!r} goes through more than {MAX_LINK_HOPS} links")
+            target = os.readlink(step)
+            places += _real_places_along(os.path.join(str(current.resolve()), target), hops)
+        try:
+            current = step.resolve(strict=False)
+        except RuntimeError:
+            raise ValueError(f"{path!r} goes through a loop of links") from None
+    places.append(current)
+    return places
+
+
+def _inside(place: Path, other: Path) -> bool:
+    return place == other or other in place.parents
+
+
 def refuse_unsafe_mounts(policy: "Policy", ctx) -> None:
     """Checked wherever a container may be made, not only when the run starts: the tools run in a
     process of their own that reads the policy again, and a link may have been moved in between."""
@@ -225,15 +258,24 @@ def refuse_unsafe_adapter_folders(ctx, mounts: list[Mount] = ()) -> tuple[Path, 
             raise ValueError(f"adapter folder {entry!r} is not an absolute path")
         if not os.path.isdir(entry):
             raise ValueError(f"adapter folder {entry!r} is not an existing folder")
-        written, resolved = Path(os.path.abspath(entry)), Path(entry).resolve()
-        for form in dict.fromkeys((written, resolved)):
-            try:
-                refuse_mounts_over([Mount(form, "", False)], holds=holds, overlaps=overlaps)
-                for mount in mounts:   # a mount there, even a read-only one, is a way to put a file in or take it out
-                    if _nested(form, mount.host):
-                        raise ValueError(f"the folder overlaps the mounted folder ({mount.host})")
-            except ValueError as problem:
-                raise ValueError(f"adapter folder ({entry}): {problem}") from None
+        try:
+            places = _real_places_along(entry)
+        except ValueError as problem:
+            raise ValueError(f"adapter folder ({entry}): {problem}") from None
+        resolved = places[-1]
+        reachable = {"working folder": Path(ctx.workdir).resolve(), "run state": Path(ctx.state_dir).resolve(),
+                     **{f"mounted folder {index}": mount.host for index, mount in enumerate(mounts)}}
+        try:
+            for place in places:
+                for name, other in reachable.items():
+                    if _inside(place, other):
+                        raise ValueError(f"{place} lies in the {name} ({other})")
+            refuse_mounts_over([Mount(resolved, "", False)], holds=holds, overlaps=overlaps)
+            for mount in mounts:   # a mount there, even a read-only one, is a way to put a file in or take it out
+                if _nested(resolved, mount.host):
+                    raise ValueError(f"the folder overlaps the mounted folder ({mount.host})")
+        except ValueError as problem:
+            raise ValueError(f"adapter folder ({entry}): {problem}") from None
         checked.append(resolved)
     return tuple(dict.fromkeys(checked))
 
@@ -271,13 +313,17 @@ def _resolve_locations(store: StoreConfig, classes: list[type], ctx, mounts: lis
         value = options.get(option)
         if not (isinstance(value, str) and os.path.isabs(value)):
             continue
-        written = Path(os.path.abspath(value))
         if ctx is not None:
             reachable = [("working folder", Path(ctx.workdir).resolve())] + [
                 ("writable mounted folder", mount.host) for mount in mounts if not mount.read_only]
-            for name, place in reachable:
-                if written == place or place in written.parents:
-                    raise ValueError(f"context store {store.name!r}: the {option} lies in the {name} ({place})")
+            try:
+                places = _real_places_along(value)
+            except ValueError as problem:
+                raise ValueError(f"context store {store.name!r}: {problem}") from None
+            for place in places:
+                for name, other in reachable:
+                    if _inside(place, other):
+                        raise ValueError(f"context store {store.name!r}: the {option} lies in the {name} ({other})")
         options[option] = str(Path(value).resolve())
     return replace(store, options=options)
 
@@ -325,7 +371,7 @@ def _read_store(entry, table: dict, service: str | None) -> StoreConfig:
     if not isinstance(entry, dict):
         raise ValueError(f"context.stores entries must be mappings, got {entry!r}")
     name = entry.get("name")
-    if not isinstance(name, str) or not STORE_NAME.match(name):
+    if not isinstance(name, str) or not STORE_NAME.fullmatch(name):
         raise ValueError(f"context.stores name must match {STORE_NAME.pattern}, got {name!r}")
     where = f"context.stores[{name}]"
     kind = entry.get("kind")
@@ -381,15 +427,11 @@ def _schema_for(classes: list[type]) -> dict:
     return schema
 
 
-def _read_context(raw, ctx, mounts: list[Mount]) -> ContextPolicy:
+def _read_context(raw, ctx, mounts: list[Mount], folders: tuple[Path, ...]) -> ContextPolicy:
     from harness.context_store import registry
     if raw is None:
-        return ContextPolicy()
-    # before the first registry.adapters(), which runs every module of the adapter folders
-    folders: tuple[Path, ...] = ()
-    if ctx is not None:
-        folders = refuse_unsafe_adapter_folders(ctx, mounts)
-    elif _env_adapter_entries():
+        return ContextPolicy(adapter_folders=folders)
+    if ctx is None and _env_adapter_entries():
         raise ValueError("adapter folders are named, and they cannot be checked without a run context: "
                          "pass the run context to load_policy")
     if not isinstance(raw, dict):
@@ -404,7 +446,7 @@ def _read_context(raw, ctx, mounts: list[Mount]) -> ContextPolicy:
     if on_invalid not in INVALID_TRACES:
         raise ValueError(f"context.on_invalid_traces must be one of {INVALID_TRACES}, got {on_invalid!r}")
     service = raw.get("service")
-    if service is not None and (not isinstance(service, str) or not SERVICE_NAME.match(service)):
+    if service is not None and (not isinstance(service, str) or not SERVICE_NAME.fullmatch(service)):
         raise ValueError(f"context.service must match {SERVICE_NAME.pattern}, got {service!r}")
     entries = raw.get("stores")
     if entries is not None and not isinstance(entries, list):
@@ -465,7 +507,9 @@ def load_policy(path: Path, ctx=None) -> Policy:
         raise ValueError(f"evaluation.repeats must be an integer of at least 1, got {repeats!r}")
     execution = data.get("execution") or {}
     mounts = _read_mounts(execution.get("mounts"))
-    context = _read_context(data.get("context"), ctx, mounts)
+    # before the first registry.adapters(), which runs every module of the adapter folders; with or without a context item
+    folders = refuse_unsafe_adapter_folders(ctx, mounts) if ctx is not None else ()
+    context = _read_context(data.get("context"), ctx, mounts, folders)
     secret_env_names = list((data.get("secrets") or {}).get("env_names") or [])
     for store in context.stores:   # a token is named by its environment variable; its value is hidden like a secret
         token_env = store.options.get("token_env")

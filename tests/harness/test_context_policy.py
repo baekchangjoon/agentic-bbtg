@@ -407,7 +407,8 @@ def test_req243_a_check_config_message_that_carries_the_location_is_hidden(proje
 def test_req243_a_link_in_the_working_folder_to_a_safe_folder_is_refused_before_anything_runs(
         project_root, workdir, tmp_path, monkeypatch):
     marker = tmp_path / "ran.marker"
-    safe = marker_adapter(tmp_path / "safe", marker) if (tmp_path / "safe").mkdir() is None else None
+    (tmp_path / "safe").mkdir()
+    safe = marker_adapter(tmp_path / "safe", marker)
     link = workdir / "link"
     link.symlink_to(safe)
     use_adapters(monkeypatch, link)
@@ -462,11 +463,9 @@ def test_req243_a_store_location_that_overlaps_an_adapter_folder_is_refused(proj
     folder = fake_adapter_module(parent, kind="fake_ro")
     use_adapters(monkeypatch, folder)
     location = {"equal": folder, "inside": folder / "sub", "over": parent}[direction]
+    context = {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only", "location": str(location)}]}
     with pytest.raises(ValueError, match="docs"):
-        load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only",
-                                             "location": str(location)}]})
-        refuse_unsafe_stores(load_with(project_root, {"stores": [
-            {"name": "docs", "kind": "fake_ro", "access": "read_only", "location": str(location)}]}), RUN["ctx"])
+        refuse_unsafe_stores(load_with(project_root, context), RUN["ctx"])
 
 
 @pytest.mark.parametrize("value", [":", "::", ""])
@@ -492,3 +491,102 @@ def test_req243_the_adapter_gets_the_resolved_location_and_a_link_in_the_working
     with pytest.raises(ValueError, match="docs"):
         load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only",
                                              "location": str(inner)}]})
+
+
+# --- every component on the way is judged by where it really sits (a link in the middle, a link in the prefix) -------
+
+@pytest.fixture
+def alias(tmp_path):
+    """A link, outside the working folder, that leads to a parent of it: the way to `work/...` through it is spelled
+    with a prefix that is not the resolved one (like /tmp -> /private/tmp)."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    link = elsewhere / "alias"
+    link.symlink_to(tmp_path)
+    return link
+
+
+def test_req243_an_entry_spelled_through_an_alias_to_a_link_in_the_working_folder_is_refused(
+        project_root, workdir, tmp_path, alias, monkeypatch):
+    marker = tmp_path / "ran.marker"
+    (tmp_path / "safe").mkdir()
+    (workdir / "link").symlink_to(marker_adapter(tmp_path / "safe", marker))
+    use_adapters(monkeypatch, alias / workdir.name / "link")
+    with pytest.raises(ValueError, match="working folder"):
+        load_with(project_root, {"stores": []})
+    assert not marker.exists()
+
+
+def test_req243_a_link_in_the_middle_of_an_entry_is_judged_by_where_it_sits(
+        project_root, workdir, tmp_path, alias, monkeypatch):
+    marker = tmp_path / "ran.marker"
+    (tmp_path / "safe").mkdir()
+    folder = marker_adapter(tmp_path / "safe", marker)
+    (workdir / "sub").symlink_to(folder.parent)
+    use_adapters(monkeypatch, alias / workdir.name / "sub" / folder.name)
+    with pytest.raises(ValueError, match="working folder"):
+        load_with(project_root, {"stores": []})
+    assert not marker.exists()
+
+
+def test_req243_an_entry_through_an_alias_outside_every_protected_place_still_loads(
+        project_root, tmp_path, alias, monkeypatch):
+    (tmp_path / "real-area").mkdir()
+    folder = fake_adapter_module(tmp_path / "real-area", kind="fake_ro")
+    use_adapters(monkeypatch, alias / "real-area" / folder.name)
+    assert load_with(project_root, {"stores": []}).context.adapter_folders == (folder.resolve(),)
+
+
+def test_req243_a_location_spelled_through_an_alias_into_the_working_folder_is_refused(
+        project_root, workdir, tmp_path, alias, monkeypatch):
+    fakes(tmp_path, monkeypatch)
+    real = tmp_path / "real-docs"
+    real.mkdir()
+    (workdir / "notes").symlink_to(real)
+    for spelled in (alias / workdir.name / "notes", alias / workdir.name / "notes" / "deeper"):
+        with pytest.raises(ValueError, match="docs"):
+            load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only",
+                                                 "location": str(spelled)}]})
+
+
+def test_req243_a_location_through_an_alias_outside_every_protected_place_still_loads(
+        project_root, tmp_path, alias, monkeypatch):
+    fakes(tmp_path, monkeypatch)
+    (tmp_path / "real-docs").mkdir()
+    policy = load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only",
+                                                  "location": str(alias / "real-docs")}]})
+    assert policy.context.store("docs").options["location"] == str((tmp_path / "real-docs").resolve())
+
+
+def test_req243_a_link_loop_in_an_entry_is_refused(project_root, tmp_path, monkeypatch):
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    use_adapters(monkeypatch, loop)
+    with pytest.raises(ValueError, match="loop"):
+        load_with(project_root, {"stores": []})
+
+
+def test_req243_adapter_folders_are_checked_when_the_policy_has_no_context_item(project_root, tmp_path, monkeypatch):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    folder = fake_adapter_module(parent, kind="fake_ro")
+    use_adapters(monkeypatch, folder)
+    path = project_root / "policy/policy.yaml"
+    assert load_policy(path, RUN["ctx"]).context.adapter_folders == (folder.resolve(),)
+    mount_policy(project_root, parent, read_only=False)
+    with pytest.raises(ValueError, match="adapter folder"):
+        load_policy(path, RUN["ctx"])
+    monkeypatch.setenv("BBTG_CONTEXT_ADAPTER_PATHS", "relative/adapters")
+    with pytest.raises(ValueError, match="absolute"):
+        load_policy(project_root / "policy/policy.yaml", RUN["ctx"])
+
+
+def test_req192_a_store_name_with_a_trailing_newline_is_refused(project_root, tmp_path, monkeypatch):
+    fakes(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="name"):
+        load_with(project_root, {"stores": [{"name": "docs\n", "kind": "fake_ro", "access": "read_only"}]})
+
+
+def test_req243_a_service_name_with_a_trailing_newline_is_refused(project_root):
+    with pytest.raises(ValueError, match="service"):
+        load_with(project_root, {"service": "order-service\n"})

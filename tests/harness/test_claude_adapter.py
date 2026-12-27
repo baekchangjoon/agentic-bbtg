@@ -308,11 +308,14 @@ def test_the_judgement_runners_that_own_a_run_start_its_outermost_agent_cli():
     assert all(ok for _name, _line, ok in calls), calls
 
 
-def test_req197_the_adapter_paths_reach_the_tool_server(make_ctx, monkeypatch):
-    monkeypatch.setenv("BBTG_CONTEXT_ADAPTER_PATHS", "/opt/adapters-a:/opt/adapters-b")
+def test_req197_the_checked_adapter_folders_reach_the_tool_server_resolved(make_ctx, tmp_path, monkeypatch):
+    (tmp_path / "adapters-a").mkdir()
+    (tmp_path / "adapters-b").mkdir()
+    (tmp_path / "link-b").symlink_to(tmp_path / "adapters-b")
+    monkeypatch.setenv("BBTG_CONTEXT_ADAPTER_PATHS", f"{tmp_path / 'adapters-a'}:{tmp_path / 'link-b'}")
     session = ClaudeCliRuntime().start_session(make_spec(make_ctx()))
     env = session._mcp_config()["mcpServers"]["bbtg"]["env"]
-    assert env["BBTG_CONTEXT_ADAPTER_PATHS"] == "/opt/adapters-a:/opt/adapters-b"
+    assert env["BBTG_CONTEXT_ADAPTER_PATHS"] == f"{(tmp_path / 'adapters-a').resolve()}:{(tmp_path / 'adapters-b').resolve()}"
     monkeypatch.delenv("BBTG_CONTEXT_ADAPTER_PATHS")
     env = ClaudeCliRuntime().start_session(make_spec(make_ctx()))._mcp_config()["mcpServers"]["bbtg"]["env"]
     assert env["BBTG_CONTEXT_ADAPTER_PATHS"] == ""

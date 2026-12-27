@@ -83,6 +83,7 @@ class ClaudeCliSession:
         self.spec = spec
 
     def _mcp_config(self) -> dict:
+        policy = load_policy(self.spec.ctx.policy_path, self.spec.ctx)
         env = {
             "BBTG_CTX": self.spec.ctx.to_json(),
             "BBTG_AGENT": self.spec.agent.to_json(),
@@ -90,11 +91,12 @@ class ClaudeCliSession:
             "BBTG_MODEL": self.runtime.model or "",
             "PYTHONPATH": str(CODE_ROOT),
             # The policy is read by the entry point and, apart from it, by each session's tool server.
-            "BBTG_CONTEXT_ADAPTER_PATHS": os.environ.get("BBTG_CONTEXT_ADAPTER_PATHS", ""),
+            # the folders as they were checked (resolved): nothing is resolved a second time from a path the agent may re-point
+            "BBTG_CONTEXT_ADAPTER_PATHS": os.pathsep.join(str(folder) for folder in policy.context.adapter_folders),
             # Names only, never values: the server refuses to start if it cannot see one of
             # these, because it could then not mask that secret in records and notifications.
             "BBTG_SECRET_NAMES": ",".join(
-                name for name in load_policy(self.spec.ctx.policy_path, self.spec.ctx).secret_env_names if os.environ.get(name)),
+                name for name in policy.secret_env_names if os.environ.get(name)),
         }
         server = {"command": sys.executable, "args": ["-m", "harness.runtime.mcp_server"], "env": env}
         return {"mcpServers": {SERVER_NAME: server}}
