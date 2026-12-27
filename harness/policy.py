@@ -105,6 +105,8 @@ class Policy:
         stores = ", ".join(f"{store.name} ({store.kind}, {'쓰기 가능' if store.access == 'read_write' else '읽기 전용'})"
                            for store in self.context.stores)
         lines.append(f"맥락 저장소 (context.stores): {stores}")
+        lines.append(f"맥락 포맷 검사 (context.format_check): {self.context.format_check}")
+        lines.append(f"커밋 때 어긋난 흔적 (context.on_invalid_traces): {self.context.on_invalid_traces}")
         if self.context.service:   # the name the agent has to write in a manifest's service
             lines.append(f"맥락의 서비스 이름 (context.service): {self.context.service}")
         return "\n".join(lines)

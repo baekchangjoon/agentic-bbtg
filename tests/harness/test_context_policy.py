@@ -210,6 +210,16 @@ def test_req181_the_summary_names_the_service_when_it_is_set(project_root):
     assert "context.service" not in load_with(project_root, {}).summary()
 
 
+def test_req181_the_summary_names_the_format_check_and_what_happens_to_invalid_traces(project_root):
+    default = load_with(project_root, {}).summary()
+    assert "맥락 포맷 검사 (context.format_check): enforce" in default
+    assert "커밋 때 어긋난 흔적 (context.on_invalid_traces): refuse_commit" in default
+    changed = load_with(project_root, {"format_check": "off", "on_invalid_traces": "leave_out"}).summary()
+    assert "맥락 포맷 검사 (context.format_check): off" in changed
+    assert "커밋 때 어긋난 흔적 (context.on_invalid_traces): leave_out" in changed
+    assert "context.service" not in changed   # no value is made up for a service the policy does not name
+
+
 def test_req243_a_second_store_in_the_target_repository_is_refused(project_root):
     with pytest.raises(ValueError, match="second"):
         load_with(project_root, {"stores": [{"name": "second", "kind": "repo_folder", "access": "read_write"}]})
