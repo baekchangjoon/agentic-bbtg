@@ -70,3 +70,14 @@ def test_req195_a_note_anywhere_else_is_refused(item_id):
 def test_req195_a_kind_without_a_fixed_place_is_refused():
     with pytest.raises(ValueError):
         paths.slot("issue", None, False, "x")
+
+
+@pytest.mark.parametrize("path", ["./.bbtg/x", "././.bbtg/x", ".//.bbtg/x", "x/../.bbtg/y", "../.bbtg/y",
+                                  "./.BBTG/x", ".bbtg", "./.bbtg"])
+def test_req188_a_path_reaching_the_traces_folder_through_dot_or_dotdot_is_told(path):
+    assert paths.names_traces_folder(path)
+
+
+@pytest.mark.parametrize("path", ["src/.bbtg/x", "bbtg/x", ".bbtgx/y", "x/../src/y", "./src/a.java", ""])
+def test_req188_a_path_with_dots_that_lands_elsewhere_is_not_told(path):
+    assert not paths.names_traces_folder(path)
