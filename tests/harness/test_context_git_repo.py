@@ -27,6 +27,7 @@ from harness.context import AgentRef
 from harness.context_store.adapter import StoreConfig, StoreRuntime
 from harness.context_store.adapters import git_repo
 from harness.context_store.adapters.git_repo import GitError, GitRepoAdapter, GitTimeout
+from harness.context_store.limits import LIST_PAGE, WALK_MAX_DEPTH, WALK_MAX_FILES
 from harness.context_store.service import ContextService
 from harness.policy import load_policy
 from harness.records import RecordStore
@@ -132,6 +133,20 @@ def push_files(bare: Path, tmp_path: Path, files: dict[str, str], links: dict[st
         os.symlink(target, seed / path)
     git(seed, "add", "-A")
     git(seed, "commit", "-q", "-m", "a person's change")
+    git(seed, "push", "-q", "origin", "HEAD:main")
+
+
+def push_many(bare: Path, tmp_path: Path, paths: list[str]) -> None:
+    """Commits many paths (one shared blob) to main in one go, without any working tree."""
+    seed = tmp_path / f"person-{time.monotonic_ns()}"
+    subprocess.run(["git", "clone", "-q", "--no-checkout", str(bare), str(seed)], check=True, capture_output=True)
+    git(seed, "read-tree", "HEAD")
+    oid = subprocess.run(["git", "-C", str(seed), "hash-object", "-w", "--stdin"], input=b"x", check=True,
+                         capture_output=True).stdout.decode().strip()
+    lines = "".join(f"100644 {oid}\t{path}\n" for path in paths)
+    subprocess.run(["git", "-C", str(seed), "update-index", "--add", "--index-info"], input=lines.encode(),
+                   check=True, capture_output=True)
+    git(seed, "-c", "user.name=kim", "-c", "user.email=kim@example.invalid", "commit", "-q", "-m", "many")
     git(seed, "push", "-q", "origin", "HEAD:main")
 
 
@@ -726,6 +741,229 @@ def test_req196_an_author_name_holding_separators_does_not_corrupt_the_listing(s
     assert listed["notes/odd.json"]["author"] == "evil\x1e\x1fnamenotes/fake.json"   # git drops the newline
     assert listed["notes/plain.json"]["author"] == "kim" and listed["README.md"]["author"] == "test"
     assert all(entry["written_at"] for entry in listed.values())
+
+
+# --- fix round 2 -----------------------------------------------------------------------------------------------------
+
+def _slow_pre_receive(bare: Path) -> None:
+    hook = bare / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\ncat >/dev/null\nsleep 1\nexit 0\n")
+    hook.chmod(0o755)
+
+
+def _natural_writer(bare: str, folder: str, name: str, item: str, go: str, results) -> None:
+    """One run's adapter: waits for the start signal, then writes its item with the real pauses."""
+    os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+    os.environ["GIT_CONFIG_GLOBAL"] = str(Path(folder) / "empty-gitconfig")
+    adapter = adapter_for(Path(bare), Path(folder), name=name)
+    deadline = time.monotonic() + 60
+    while not Path(go).exists() and time.monotonic() < deadline:
+        time.sleep(0.001)
+    result = adapter.write(item, json.dumps(valid_note(name)), None)
+    results.put((name, result.written, result.error))
+
+
+def _overlapping_writes(bare: Path, tmp_path: Path, names: list[str], label: str) -> list[tuple]:
+    folder = tmp_path / f"natural-{label}"
+    folder.mkdir()
+    (folder / "empty-gitconfig").write_text("")
+    for name in names:   # every run's copy is made before the race
+        adapter_for(bare, folder, name=name).list(None)
+    go = folder / "go"
+    spawn = multiprocessing.get_context("spawn")
+    results = spawn.Queue()
+    writers = [spawn.Process(target=_natural_writer,
+                             args=(str(bare), str(folder), name, f"notes/{name}.json", str(go), results))
+               for name in names]
+    answers = []
+    try:
+        for writer in writers:
+            writer.start()
+        time.sleep(1.0)   # the interpreters are up and polling
+        go.write_text("")
+        answers = [results.get(timeout=120) for _ in writers]
+    finally:
+        for writer in writers:
+            writer.join(30)
+            if writer.is_alive() and writer.pid is not None:
+                os.kill(writer.pid, signal.SIGKILL)
+                writer.join(10)
+        results.close()
+        results.join_thread()
+    return answers
+
+
+def test_req194_two_pushes_that_overlap_at_the_remote_both_land(shared, tmp_path):
+    """The reviewer's probe p6/run3: a pre-receive that takes a second makes two pushes from the same head overlap;
+    the loser is refused by the remote's ref update ("failed to update ref"), sees the head moved, and retries."""
+    _slow_pre_receive(shared.bare)
+
+    answers = _overlapping_writes(shared.bare, tmp_path, ["run0", "run1"], "two")
+
+    assert sorted(written for _, written, _ in answers) == [True, True], answers
+    for name in ("run0", "run1"):
+        assert json.loads(show(shared.bare, f"notes/{name}.json"))["body"] == name
+
+
+def test_req194_eight_runs_writing_at_once_all_land(shared, tmp_path):
+    for round_number in range(3):
+        names = [f"r{round_number}w{index}" for index in range(8)]
+
+        answers = _overlapping_writes(shared.bare, tmp_path, names, f"eight-{round_number}")
+
+        assert all(written for _, written, _ in answers), answers
+        for name in names:
+            assert json.loads(show(shared.bare, f"notes/{name}.json"))["body"] == name
+
+
+def test_req245_a_store_with_more_files_than_a_listing_holds_is_an_error(shared, tmp_path):
+    push_many(shared.bare, tmp_path, [f"docs/f{index}.md" for index in range(WALK_MAX_FILES)])   # + README.md
+
+    answer = shared().list("shared", None, None)
+
+    assert answer["ok"] is False and str(WALK_MAX_FILES) in answer["error"], answer
+
+
+def test_req245_a_store_with_as_many_files_as_a_listing_holds_is_listed(shared, tmp_path):
+    push_many(shared.bare, tmp_path, [f"docs/f{index}.md" for index in range(WALK_MAX_FILES - 1)])
+
+    answer = shared().list("shared", None, None)
+
+    assert answer["ok"] is True and len(answer["items"]) == LIST_PAGE and answer["next_cursor"], answer.get("error")
+
+
+@pytest.mark.parametrize("folders, listed", [(WALK_MAX_DEPTH + 1, False), (WALK_MAX_DEPTH, True)])
+def test_req245_a_store_nested_deeper_than_a_listing_goes_is_an_error(shared, tmp_path, folders, listed):
+    deep = "/".join(f"d{index}" for index in range(folders)) + "/x.md"
+    push_many(shared.bare, tmp_path, [deep])
+
+    answer = shared().list("shared", None, None)
+
+    if listed:
+        assert answer["ok"] is True and deep in [entry["id"] for entry in answer["items"]], answer
+    else:
+        assert answer["ok"] is False and str(WALK_MAX_DEPTH) in answer["error"], answer
+
+
+def test_req194_a_push_whose_outcome_cannot_be_checked_in_time_is_reported_unconfirmed(shared, tmp_path, monkeypatch):
+    real = shutil.which("git")
+    pids = tmp_path / "git-pids"
+    pids.mkdir()
+    pushed = tmp_path / "push-started"
+    _fake_bin(tmp_path, monkeypatch, "git", (
+        "#!/bin/sh\n"
+        f"touch '{pids}'/$$\n"
+        f"case \" $* \" in *\" push \"*) touch '{pushed}'; exec sleep 300;; esac\n"   # the push hangs
+        f"if [ -e '{pushed}' ]; then case \" $* \" in *\" fetch \"*) exec sleep 300;; esac; fi\n"   # so does the check
+        f"exec '{real}' \"$@\"\n"))
+    adapter = adapter_for(shared.bare, tmp_path, deadline_s=6)
+    try:
+        started = time.monotonic()
+        result = adapter.write("notes/x.json", json.dumps(valid_note()), None)
+
+        assert result.written is False and result.conflict is False, result
+        assert "could not be confirmed" in result.error and "does not hold" not in result.error, result
+        assert time.monotonic() - started < 6 + 2 * 10 + 3   # the deadline and two groups' grace at most
+        assert not any(_alive(pid) for pid in _pids(pids))
+    finally:
+        _end(_pids(pids))
+
+
+def test_req195_a_protocol_allowed_by_the_environment_does_not_reopen_ext(shared, tmp_path, monkeypatch):
+    marker = tmp_path / "ext-ran"
+    fake_location = tmp_path / "fake.git"
+    global_config = tmp_path / "instead-gitconfig"
+    global_config.write_text(f'[url "ext::sh -c touch% {marker}% #"]\n\tinsteadOf = {fake_location}\n')
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "ext:file")
+    monkeypatch.setenv("GIT_TRACE", str(tmp_path / "trace"))
+
+    answer = shared(location=str(fake_location)).list("shared", None, None)
+
+    assert answer["ok"] is False, answer
+    assert not marker.exists() and not (tmp_path / "trace").exists()
+
+
+def test_req195_a_global_split_index_leaves_nothing_in_the_copy(shared, tmp_path, monkeypatch):
+    global_config = tmp_path / "split-gitconfig"
+    global_config.write_text("[core]\n\tsplitIndex = true\n[init]\n\tdefaultObjectFormat = sha256\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+    svc = shared()
+
+    answer = svc.write("shared", "note", "notes/x.json", valid_note(), None)
+
+    assert answer["written"] is True, answer   # a sha256 default does not break a sha1 remote
+    assert [path.name for path in copy_of(svc).iterdir() if path.name.startswith(("sharedindex", "bbtg-index"))] == []
+
+
+def test_req193_a_sha256_remote_is_read_and_written(project_root, make_ctx, tmp_path):
+    bare = tmp_path / "sha256.git"
+    subprocess.run(["git", "init", "-q", "--bare", "--object-format=sha256", "-b", "main", str(bare)], check=True)
+    push_files(bare, tmp_path, {"notes/x.json": json.dumps(valid_note("sha256"))})
+    write_policy(project_root, context=_context(str(bare)))
+    ctx = make_ctx()
+    policy = load_policy(project_root / "policy/policy.yaml", ctx)
+    svc = ContextService(ctx, WRITER, policy, RecordStore(ctx.state_dir, ctx.run_id, []), Notes())
+
+    read = svc.read("shared", "notes/x.json")
+    written = svc.write("shared", "note", "notes/y.json", valid_note("y"), None)
+
+    assert read["ok"] is True and read["data"]["body"] == "sha256", read
+    assert len(read["source"]["revision"]) == 64
+    assert written["written"] is True, written
+    assert json.loads(show(bare, "notes/y.json"))["body"] == "y"
+
+
+def test_req193_rewriting_an_executable_item_keeps_its_mode(shared, tmp_path):
+    push_entries(shared.bare, tmp_path, {"tools/run.sh": ("100755", "echo 1\n")})
+    adapter = adapter_for(shared.bare, tmp_path)
+
+    result = adapter.write("tools/run.sh", "echo 2\n", None)
+    created = adapter.write("tools/new.sh", "echo 3\n", None)
+
+    assert result.written is True and created.written is True, (result, created)
+    listing = git(shared.bare, "ls-tree", "main", "--", "tools/run.sh", "tools/new.sh")
+    modes = {line.split("\t")[1]: line.split(" ")[0] for line in listing.splitlines()}
+    assert modes == {"tools/run.sh": "100755", "tools/new.sh": "100644"}
+
+
+def _crafted_commit(bare: Path, tmp_path: Path, tree_entries: bytes, author_line: bytes) -> None:
+    """Puts a hand-made tree and commit on main of the bare repository (as a hostile pusher could)."""
+    def run(*args, data=None):
+        return subprocess.run(["git", f"--git-dir={bare}", *args], input=data, check=True,
+                              capture_output=True).stdout.decode().strip()
+    tree = run("hash-object", "-t", "tree", "-w", "--literally", "--stdin", data=tree_entries)
+    parent = run("rev-parse", "main")
+    commit = (f"tree {tree}\nparent {parent}\n".encode() + author_line
+              + b"\ncommitter kim <kim@example.invalid> 1798358594 +0900\n\ncrafted\n")
+    oid = run("hash-object", "-t", "commit", "-w", "--literally", "--stdin", data=commit)
+    run("update-ref", "refs/heads/main", oid)
+
+
+def test_req245_a_tree_naming_an_item_twice_lists_it_once(shared, tmp_path):
+    blob = subprocess.run(["git", f"--git-dir={shared.bare}", "hash-object", "-w", "--stdin"], input=b"{}",
+                          check=True, capture_output=True).stdout.decode().strip()
+    entry = b"100644 x.json\0" + bytes.fromhex(blob)
+    _crafted_commit(shared.bare, tmp_path, entry + entry, b"author kim <kim@example.invalid> 1798358594 +0900")
+
+    listed = [item.id for item in adapter_for(shared.bare, tmp_path).list(None)]
+
+    assert listed == ["x.json"]
+
+
+def test_req196_an_author_header_that_cannot_be_read_gives_no_author_or_time(shared, tmp_path):
+    blob = subprocess.run(["git", f"--git-dir={shared.bare}", "hash-object", "-w", "--stdin"], input=b"{}",
+                          check=True, capture_output=True).stdout.decode().strip()
+    _crafted_commit(shared.bare, tmp_path, b"100644 x.json\0" + bytes.fromhex(blob),
+                    b"author ev\0il <kim@example.invalid> 1798358594 +0900")
+    adapter = adapter_for(shared.bare, tmp_path)
+
+    [summary] = adapter.list(None)
+    item = adapter.read("x.json")
+
+    for found in (summary, item):
+        assert found.written_at is None or found.written_at.startswith("20"), found
+        assert found.author != "" and found.written_at != "%aI", found
 
 
 # --- REQ-196 and REQ-191 -------------------------------------------------------------------------------------------------

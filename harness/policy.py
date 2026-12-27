@@ -438,6 +438,8 @@ def _read_store(entry, table: dict, service: str | None) -> StoreConfig:
     name = entry.get("name")
     if not isinstance(name, str) or not STORE_NAME.fullmatch(name):
         raise ValueError(f"context.stores name must match {STORE_NAME.pattern}, got {name!r}")
+    if name in ("locks", "rejections", "seen"):   # folders of state_dir/context/, where a store's copy would also go
+        raise ValueError(f"context.stores name {name!r} is used by the run's own context state; choose another name")
     where = f"context.stores[{name}]"
     kind = entry.get("kind")
     if not isinstance(kind, str) or not any(found == kind for found, _ in table):

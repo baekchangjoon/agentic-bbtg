@@ -793,3 +793,12 @@ def test_req192_a_store_name_with_a_trailing_newline_is_refused(project_root, tm
 def test_req243_a_service_name_with_a_trailing_newline_is_refused(project_root):
     with pytest.raises(ValueError, match="service"):
         load_with(project_root, {"service": "order-service\n"})
+
+
+@pytest.mark.parametrize("name", ["locks", "rejections", "seen"])
+def test_req243_a_store_name_the_state_folder_uses_for_itself_is_refused(project_root, tmp_path, monkeypatch, name):
+    """state_dir/context/<name>/ holds the locks, the refusal counts and what each session saw; a store's copy would
+    be put at state_dir/context/<store>/, so these names cannot be store names."""
+    fakes(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match=name):
+        load_with(project_root, {"stores": [{"name": name, "kind": "fake_ro", "access": "read_only"}]})
