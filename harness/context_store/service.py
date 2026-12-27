@@ -537,6 +537,10 @@ class ContextService:
                 return {"ok": True, "written": False, "permitted": False, "notified": bool(notified)}
         if not isinstance(data, dict):
             return self._rejected(config, place, [formats.FormatError("", "must be a JSON object")])
+        expected = self.policy.context.service
+        if expected and kind == "manifest" and isinstance(data.get("service"), str) and data["service"] != expected:
+            return self._rejected(config, place, [formats.FormatError(
+                "service", f"must be the policy's context.service: {expected}")])
         stamped = self.records.redact(formats.stamp(kind, data, self.ctx.run_id, self.agent.agent_id, now_iso()))
         if self.policy.context.format_check == "enforce":
             errors = formats.validate(kind, stamped)

@@ -187,6 +187,36 @@ def test_req184_a_manifest_off_the_format_is_refused_with_where_and_why(build, w
     assert files_under(workdir / ".bbtg") == before
 
 
+@pytest.mark.parametrize("format_check", ["enforce", "off"])
+def test_req184_a_manifest_naming_another_service_is_refused_in_traces(build, workdir, format_check):
+    svc = build(service=SERVICE, context_extra={"format_check": format_check})
+
+    answer = svc.write("traces", "manifest", None, {**valid_manifest(), "service": "payment-service"}, None)
+
+    assert answer["ok"] is True and answer["written"] is False, answer
+    assert answer["rejections_for_item"] == 1
+    assert [error["at"] for error in answer["errors"]] == ["service"]
+    assert SERVICE in answer["errors"][0]["problem"]
+    assert not (workdir / ".bbtg/manifest.json").exists()
+
+
+def test_req184_a_manifest_naming_another_service_is_refused_in_a_shared_store(build, tmp_path):
+    store, state = rw_store(tmp_path, name="shared", kind="fake_shared")
+    svc = build([store], [fake(tmp_path, "fake_shared", writable=True, shared=True)], service=SERVICE)
+    before = state.read_text(encoding="utf-8")
+
+    answer = svc.write("shared", "manifest", None, {**valid_manifest(), "service": "payment-service"}, None)
+
+    assert answer["written"] is False and [error["at"] for error in answer["errors"]] == ["service"], answer
+    assert state.read_text(encoding="utf-8") == before
+
+
+def test_req184_a_manifest_naming_the_policys_service_is_stored(build, workdir):
+    answer = build(service=SERVICE).write("traces", "manifest", None, {**valid_manifest(), "service": SERVICE}, None)
+    assert answer["written"] is True, answer
+    assert (workdir / ".bbtg/manifest.json").exists()
+
+
 def test_req184_a_second_refused_write_of_the_same_item_counts_two_across_sessions(build, workdir):
     data, _ = _broken("protection")
     first = build(agent=WRITER).write("traces", "manifest", None, data, None)

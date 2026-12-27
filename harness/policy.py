@@ -105,6 +105,8 @@ class Policy:
         stores = ", ".join(f"{store.name} ({store.kind}, {'쓰기 가능' if store.access == 'read_write' else '읽기 전용'})"
                            for store in self.context.stores)
         lines.append(f"맥락 저장소 (context.stores): {stores}")
+        if self.context.service:   # the name the agent has to write in a manifest's service
+            lines.append(f"맥락의 서비스 이름 (context.service): {self.context.service}")
         return "\n".join(lines)
 
 
@@ -477,6 +479,9 @@ def _read_store(entry, table: dict, service: str | None) -> StoreConfig:
                 check(options)
             except ValueError as problem:
                 raise ValueError(f"{where}: {hidden(str(problem))}") from None
+    if name != "traces" and kind == "repo_folder":   # one store over .bbtg/: two would not share a lock or a snapshot
+        raise ValueError(f"{where}: the target repository's .bbtg/ is the store named traces; "
+                         "a store of kind repo_folder may not have another name")
     if name == "traces" and kind != "repo_folder":
         raise ValueError("context.stores[traces] is the store of the traces folder: its kind must be repo_folder")
     return StoreConfig(name, kind, version, access, options, service, needs_permission)

@@ -203,6 +203,21 @@ def test_req181_the_summary_names_stores_and_never_their_locations(project_root,
     assert "secret-place" not in summary and "/abs/private" not in summary
 
 
+def test_req181_the_summary_names_the_service_when_it_is_set(project_root):
+    named = load_with(project_root, {"service": "order-service"}).summary()
+    assert "맥락의 서비스 이름 (context.service): order-service" in named
+    assert "맥락 저장소 (context.stores): traces (repo_folder, 쓰기 가능)" in named
+    assert "context.service" not in load_with(project_root, {}).summary()
+
+
+def test_req243_a_second_store_in_the_target_repository_is_refused(project_root):
+    with pytest.raises(ValueError, match="second"):
+        load_with(project_root, {"stores": [{"name": "second", "kind": "repo_folder", "access": "read_write"}]})
+    assert load_with(project_root, {}).context.stores[0].name == "traces"
+    kept = load_with(project_root, {"stores": [{"name": "traces", "kind": "repo_folder", "access": "read_only"}]})
+    assert [(store.name, store.access) for store in kept.context.stores] == [("traces", "read_only")]
+
+
 def test_req181_a_location_that_is_not_a_secret_option_is_not_in_the_summary_either(project_root):
     assert "맥락 저장소 (context.stores): traces (repo_folder, 쓰기 가능)" in load_policy(
         project_root / "policy/policy.yaml").summary()
