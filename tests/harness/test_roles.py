@@ -3,6 +3,8 @@
 The other harness tests run with agent.main_role: judge_and_work, where every session has every
 tool, so that they can exercise one tool at a time. These run with the shipped default.
 """
+from pathlib import Path
+
 import pytest
 import yaml
 
@@ -135,6 +137,49 @@ def test_req099_the_read_only_container_gets_no_policy_mounts(judge_only, make_c
     main.call("run_command", {"command": "mkdir -p /root/.m2 && echo main > /root/.m2/from-main"})
     worker.call("run_command", {"command": "echo worker > /root/.m2/from-worker"})
     assert not (cache / "from-main").exists() and (cache / "from-worker").exists()
+
+
+def test_req099_the_containers_are_started_with_git_read_only_and_a_git_container_without_network_or_mounts(
+        judge_only, make_ctx, fake_runtime, tmp_path, monkeypatch):
+    """No Docker: the `docker run` arguments each container is started with. Under judge_only the work container gets
+    the target's .git read-only over /work/.git, and the container where the harness runs git has no network and
+    none of the policy's mounts; so a filter.*.clean the agent puts into the target's git config cannot reach a
+    folder outside the working folder or the network from there."""
+    import subprocess as subprocess_module
+
+    from harness import sandbox as sandbox_module
+
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    write_policy(judge_only, agent={"main_role": "judge_only"},
+                 mounts=[{"host": str(cache), "container": "/root/.m2"}])
+    ctx = make_ctx()
+    (ctx.workdir / ".git").is_dir() or pytest.fail("the working folder is not a clone")
+    runs: list[list[str]] = []
+
+    def fake_docker(*args, timeout=None):
+        if args[0] == "run":
+            runs.append(list(args))
+            return subprocess_module.CompletedProcess(["docker", *args], 0, "id\n", "")
+        return subprocess_module.CompletedProcess(["docker", *args], 1, "", "")   # inspect: not running yet
+
+    monkeypatch.setattr(sandbox_module, "_docker", fake_docker)
+    main = build_executor(ctx, MAIN, fake_runtime([]), None)
+    worker = build_executor(ctx, WORKER, fake_runtime([]), None)
+    worker.sandbox.ensure()
+    main.git_sandbox.ensure()
+    assert main.git_sandbox is not main.sandbox and main.git_sandbox.kind == "git"
+    work, git_run = runs
+
+    workdir = Path(ctx.workdir).resolve()
+    volumes = [work[index + 1] for index, value in enumerate(work) if value == "-v"]
+    assert f"{workdir}:/work" in volumes and f"{workdir / '.git'}:/work/.git:ro" in volumes, work
+    assert any(f"source={cache}" in value for value in work), work   # the policy's mount is the work container's
+
+    assert git_run[git_run.index("--network") + 1] == "none", git_run
+    assert "--mount" not in git_run and not any(str(cache) in value for value in git_run), git_run
+    git_volumes = [git_run[index + 1] for index, value in enumerate(git_run) if value == "-v"]
+    assert git_volumes == [f"{workdir}:/work"], git_run
 
 
 # --- REQ-100: a working session does the work but cannot commit or ask for permission ---------
