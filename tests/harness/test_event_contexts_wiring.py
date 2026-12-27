@@ -24,6 +24,8 @@ NOW = event_runner.series_settings(load_targets(TARGETS)["b1"])
 
 
 def matrix_tests() -> dict[str, str]:
+    if not REQUIREMENTS.exists():   # documents are kept outside the repository: a fresh clone has none
+        pytest.skip(f"{REQUIREMENTS.name} is not in this checkout")
     return {req: reference.split("::")[1] for req, reference in MATRIX_ROW.findall(REQUIREMENTS.read_text("utf-8"))}
 
 

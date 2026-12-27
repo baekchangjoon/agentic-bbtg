@@ -311,7 +311,7 @@ description: "테스트가 어떤 엔드포인트를 다루지 않는지 찾는�
 uv run pytest tests/harness -q
 ```
 
-Docker 없이 돌릴 수 있는 것만 돌리려면 `-m "not docker"`를 더한다. Docker를 쓰는 테스트가 호스트에 파일을 쓴 직후 "unknown revision"이나 "not a git repository"로 실패하면, 테스트의 잘못이 아니라 호스트의 Docker 파일 공유가 바뀐 파일을 늦게 보여 준 것일 수 있다. 다시 돌려 본다. 관찰한 사례는 `docs/checks/event-contexts.md`에 있다. `tests/harness/test_event_runner.py`의 `test_req088_host_runner_guards`(3단계)는 호스트 전체의 컨테이너 목록을 견주므로, 다른 작업이 같은 순간에 컨테이너를 만들면 실패할 수 있다(한 번 다시 시도한다. 두 번 다 실패하면 실행기의 오류다).
+Docker 없이 돌릴 수 있는 것만 돌리려면 `-m "not docker"`를 더한다. Docker를 쓰는 테스트가 호스트에 파일을 쓴 직후 "unknown revision"이나 "not a git repository"로 실패하면, 테스트의 잘못이 아니라 호스트의 Docker 파일 공유가 바뀐 파일을 늦게 보여 준 것일 수 있다. 다시 돌려 본다. `tests/harness/test_event_runner.py`의 `test_req088_host_runner_guards`(3단계)는 호스트 전체의 컨테이너 목록을 견주므로, 다른 작업이 같은 순간에 컨테이너를 만들면 실패할 수 있다(한 번 다시 시도한다. 두 번 다 실패하면 실행기의 오류다).
 
 **평가 도구 테스트.** 평가 도구(`bbtg-eval`)를 명령으로 불러 검증한다. 비용이 들지 않는다. Docker가 필요한 테스트는 샌드박스 이미지가 있어야 하고, 이미지 이름을 `BBTG_SANDBOX_IMAGE`로 알려 준다. 전부 돌리면 20분쯤 걸린다.
 
@@ -371,7 +371,7 @@ BBTG_JUDGEMENT=1 BBTG_SANDBOX_IMAGE=bbtg-sandbox:local \
 | `BBTG_EVENT_REPEAT` | 맥락마다 돌리는 횟수. 1, 2, 3 가운데 하나 | 3 |
 | `BBTG_EVENT_FRESH` | `1`이면 저장된 결과를 버리고 새로 잰다. 주지 않으면 이미 잰 실행은 두고 모자란 것만 돌린다 | 이어서 잼 |
 
-맥락별 대상은 `tests/judgement/fixtures/event-targets.yaml`에, 잰 결과는 `docs/checks/event-contexts.md`에 있다.
+맥락별 대상은 `tests/judgement/fixtures/event-targets.yaml`에 있다.
 
 ### 두 묶음의 실행을 비교하기
 
@@ -439,9 +439,4 @@ uv run python -m tests.judgement.compare_report
 
 ## 문서
 
-- 설계: `docs/superpowers/specs/2026-12-20-agentic-blackbox-design.md`
-- 요구사항과 수용 테스트의 대응: `docs/superpowers/requirements/2026-12-20-agentic-blackbox-requirements.md`
-- 이벤트 기반 동작 테스트와 평가 도구의 설계: `docs/superpowers/specs/2026-12-22-batch-blackbox-design.md`
-- 그 요구사항과 수용 테스트의 대응: `docs/superpowers/requirements/2026-12-22-batch-blackbox-requirements.md`
-- 개발 중 내린 판단: `docs/decisions/`
-- 측정과 점검 기록: `docs/checks/`
+설계, 요구사항, 측정 기록은 이 저장소에 넣지 않는다. `docs/` 폴더는 git이 무시한다. 판단 층 테스트가 쓰는 보고서는 `docs/checks/`에 생긴다.

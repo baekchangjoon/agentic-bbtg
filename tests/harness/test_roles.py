@@ -758,8 +758,7 @@ def test_req137_evaluation_runs_in_a_session_of_its_own(judge_only, make_ctx, fa
         assert "그 테스트를 쓴 세션이 아닌 세션" in line, path
 
 
-@pytest.mark.parametrize("path", ["agent/main.md", "agent/context/main-judge-and-work.md",
-                                  "docs/superpowers/specs/2026-12-20-agentic-blackbox-design.md", "README.md"])
+@pytest.mark.parametrize("path", ["agent/main.md", "agent/context/main-judge-and-work.md", "README.md"])
 def test_req136_no_sentence_says_the_check_of_a_commit_always_runs_in_the_container(path):
     """Since REQ-136 a main agent that only judges may ask for where host: no text may say the check of a commit
     always runs in the working container."""

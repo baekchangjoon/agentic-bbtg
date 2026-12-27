@@ -42,4 +42,5 @@ def test_req030_stability_report():
         passed = sum(1 for row in rows if row["passed"])
         lines.append(f"| {title} | {passed} / {len(rows)} | {spread} | {cost:.2f} | {rows[0]['model']} |")
     assert not missing, f"contexts without {repeat_count()} runs: {missing}"
+    REPORT.parent.mkdir(parents=True, exist_ok=True)   # docs/ is not in the repository
     REPORT.write_text("\n".join(lines) + "\n", encoding="utf-8")

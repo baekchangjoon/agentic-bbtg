@@ -71,6 +71,7 @@ def test_req042_tests_are_checked_before_commit():
 
 def test_req043_skill_use_report():
     rows = _measured()
+    REPORT.parent.mkdir(parents=True, exist_ok=True)   # docs/ is not in the repository
     REPORT.write_text(report(rows), encoding="utf-8")
     text = REPORT.read_text(encoding="utf-8")
     for heading in ("## 맥락별", "## 스킬별", "## 테스트 코드를 바꿔 커밋한 실행의 정적 검사"):
