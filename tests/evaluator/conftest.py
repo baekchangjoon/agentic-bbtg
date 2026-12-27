@@ -104,7 +104,7 @@ def test_label(request):
 
 
 STRUCTURE_RULE_NAMES = ("out_of_process", "db_compare", "parallel_on", "event_declared", "suspected_defect_reason",
-                        "coverage_per_test")
+                        "rest_db_fixture", "rest_stub_fixture", "coverage_per_test")
 
 
 def patterns_only(tmp_path: Path, **levels: str) -> Path:

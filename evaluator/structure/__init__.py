@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from evaluator.structure import db_compare, event_declared, suspected_defect, out_of_process, parallel_on
+from evaluator.structure import db_compare, event_declared, suspected_defect, out_of_process, parallel_on, rest_fixtures
 
 RULES: dict[str, tuple[str, Callable | None]] = {
     "out-of-process": (
@@ -18,7 +18,9 @@ RULES: dict[str, tuple[str, Callable | None]] = {
         out_of_process.check,
     ),
     "db-compare": (
-        "DB를 바꾸는 동작을 검증하는 테스트는 DB를 직접 조회해 그 결과를 기대값과 단언으로 견준다. 테스트 파일과, "
+        "DB를 바꾸는 동작을 검증하는 이벤트 기반 동작 테스트는 DB를 직접 조회해 그 결과를 기대값과 단언으로 견준다. "
+        "테스트가 모두 @Tag(rest-api)에만 닿는 파일(REST Assured API 테스트만 든 파일)에는 걸지 않는다. 이벤트 태그에 "
+        "닿는 테스트나 태그가 없는 테스트가 하나라도 섞인 파일에는 건다. 테스트 파일과, "
         "그것이 부르는 평가 대상의 도우미와 상위 클래스의 메서드(세 단계까지)에 조회와 단언이 모두 있어야 한다. "
         "주석은 보지 않는다. 메서드는 이름으로만 이어서 오버로드를 가리지 않는다(같은 이름의 메서드 하나가 "
         "조회하면 다른 것을 불러도 조회로 본다).",
@@ -33,8 +35,9 @@ RULES: dict[str, tuple[str, Callable | None]] = {
         parallel_on.check,
     ),
     "event-declared": (
-        "테스트마다 어떤 종류의 이벤트로 대상을 자극하는지 JUnit의 @Tag(event-time, event-api, event-process, "
-        "event-message 가운데 하나)로 적는다. 메서드나 그 클래스(@Nested면 감싼 클래스도)에 문자열 하나로 단다.",
+        "테스트마다 종류를 JUnit의 @Tag로 적는다. REST Assured API 테스트는 rest-api, 이벤트 기반 동작 테스트는 "
+        "대상을 자극하는 이벤트의 종류(event-time, event-api, event-process, event-message 가운데 하나)다. "
+        "메서드나 그 클래스(@Nested면 감싼 클래스도)에 문자열 하나로 단다.",
         event_declared.check,
     ),
     "suspected-defect-reason": (
@@ -46,6 +49,21 @@ RULES: dict[str, tuple[str, Callable | None]] = {
         "전체 평가는 그 실패를 실패로 세지 않고 suspected_defects로 따로 보고한다. 이유가 없거나 한도를 넘는 클래스 표시, "
         "메서드에 단 태그, 추상 클래스나 인터페이스에 단 표시를 지적한다. 이 규칙의 지적은 예외 주석으로 없앨 수 없다.",
         suspected_defect.check,
+    ),
+    "rest-db-fixture": (
+        "REST Assured API 테스트(@Tag(rest-api))가 든 파일이 DB에 행을 넣거나 바꾸면(insert, update, merge), 그 파일이나 "
+        "그것이 부르는 평가 대상의 도우미에 지우는 SQL(delete, truncate)과 테스트 뒤에 도는 곳(@AfterEach, @AfterAll, "
+        "finally)이 모두 있어야 한다. 그 파일의 클래스가 물려받는 평가 대상 상위 클래스의 파일도 본다. 파일 단위로 "
+        "보므로 같은 파일의 다른 종류 테스트가 쓴 것도 함께 본다. DB의 전처리와 후처리를 본다.",
+        rest_fixtures.check_db,
+    ),
+    "rest-stub-fixture": (
+        "REST Assured API 테스트(@Tag(rest-api))가 든 파일이 WireMock stub을 등록하면(stubFor, givenThat, register), 그 "
+        "파일이나 그것이 부르는 평가 대상의 도우미에 stub을 지우는 호출(reset, resetAll, removeStub, stop 등)과 테스트 "
+        "뒤에 도는 곳(@AfterEach, @AfterAll, finally)이 모두 있어야 한다. 그 파일의 클래스가 물려받는 평가 대상 상위 "
+        "클래스의 파일도 본다. 파일 단위로 보므로 같은 파일의 다른 종류 테스트가 등록한 것도 함께 본다. stub의 "
+        "전처리와 후처리를 본다.",
+        rest_fixtures.check_stub,
     ),
     "coverage-per-test": (
         "실행된 테스트 케이스마다 커버리지 결과 파일이 있다. 방식이 threshold면 합친 줄 커버리지가 "

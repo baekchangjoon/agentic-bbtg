@@ -747,7 +747,7 @@ def test_req137_evaluation_runs_in_a_session_of_its_own(judge_only, make_ctx, fa
     run(make_ctx(), runtime)
     assert seen["out"]["final_text"] == "평가 결과"
     assert runtime.specs[1].agent.depth == 1 and runtime.specs[1].agent.read_only is False
-    goal = next(line for line in skill.body.splitlines() if line.startswith("이번에 만들거나 고친 이벤트 기반 동작 테스트"))
+    goal = next(line for line in skill.body.splitlines() if line.startswith("이번에 만들거나 고친 테스트"))
     assert goal in runtime.specs[1].system_prompt
     # Given the main declarations: event tests that were written or changed are evaluated, before a commit is
     # asked for, in a session other than the one that wrote them

@@ -1050,3 +1050,132 @@ def test_req055_helpers_exempt_from_test_only_rules(tmp_path, coverage_off, help
     else:
         assert result.code == 0, result.stdout
         assert result.data["findings"] == []
+
+
+# REST Assured API tests: the kind tag `rest-api`, and the fixture rules for the files that hold such tests.
+
+def test_req220_rest_api_is_a_kind_tag(tmp_path):
+    java(tmp_path, TEST_FILE, event_test(class_tags='@Tag("rest-api")'))
+    tagged = run_files(tmp_path, structure_only(tmp_path, "event_declared"), TEST_FILE)
+    assert tagged.code == 0, tagged.stdout
+    assert rule_findings(tagged, "event-declared") == []
+
+    java(tmp_path, TEST_FILE, event_test())
+    untagged = run_files(tmp_path, structure_only(tmp_path, "event_declared"), TEST_FILE)
+    [finding] = rule_findings(untagged, "event-declared")
+    assert '@Tag("rest-api")' in finding["message"] and '@Tag("event-api")' in finding["message"]
+
+
+def test_req220_rest_api_is_not_counted_as_an_event(tmp_path):
+    from evaluator.java_source import parse_java
+    from evaluator.structure import event_declared
+
+    path = java(tmp_path, TEST_FILE, event_test(class_tags='@Tag("rest-api")', method_tags='@Tag("event-api")'))
+    parsed = parse_java(path, tmp_path)
+    assert [events for _declaration, _method, events in event_declared.test_methods(parsed)] == [{"event-api"}]
+    assert event_declared.has_rest(parsed) and not event_declared.rest_only(parsed)
+
+
+def rest_test(body: str, *, tag: str = '@Tag("rest-api")', members: str = "", extends: str = "") -> str:
+    return f"""
+package com.example;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+
+{tag}
+class OrderIT {extends}{{
+    java.sql.Connection connection;
+
+    @Test
+    void places() throws Exception {{
+        {body}
+    }}
+
+    {members}
+}}
+"""
+
+
+@pytest.mark.parametrize(
+    "tag, flagged",
+    [('@Tag("rest-api")', False), ('@Tag("event-api")', True), ("", True)],
+    ids=["rest-only-file", "event-file", "untagged-file"],
+)
+def test_req221_db_compare_is_not_applied_to_files_of_rest_tests_only(tmp_path, tag, flagged):
+    java(tmp_path, DB_TEST_FILE, rest_test("assertEquals(200, 200);", tag=tag))
+    result = run_files(tmp_path, structure_only(tmp_path, "db_compare"), DB_TEST_FILE)
+    assert [finding["file"] for finding in rule_findings(result, "db-compare")] == ([DB_TEST_FILE] if flagged else [])
+
+
+def test_req221_db_compare_is_applied_to_a_file_that_mixes_rest_and_event_tests(tmp_path):
+    source = rest_test("assertEquals(200, 200);", tag="", members="""@Test
+    @Tag("event-message")
+    void consumes() {}""").replace("    @Test\n    void places()", '    @Test\n    @Tag("rest-api")\n    void places()')
+    java(tmp_path, DB_TEST_FILE, source)
+    result = run_files(tmp_path, structure_only(tmp_path, "db_compare"), DB_TEST_FILE)
+    assert [finding["file"] for finding in rule_findings(result, "db-compare")] == [DB_TEST_FILE]
+
+
+INSERT = 'connection.createStatement().executeUpdate("insert into orders values (1)");'
+DELETE_AFTER = """@AfterEach
+    void clean() throws Exception {
+        connection.createStatement().executeUpdate("DELETE FROM orders");
+    }"""
+STUB = 'wireMock.stubFor(get("/rates"));'
+RESET_AFTER = """@AfterEach
+    void clean() {
+        wireMock.resetAll();
+    }"""
+
+
+@pytest.mark.parametrize(
+    "rule, source, flagged",
+    [
+        ("rest_db_fixture", rest_test(INSERT), True),
+        ("rest_db_fixture", rest_test(INSERT, members=DELETE_AFTER), False),
+        ("rest_db_fixture", rest_test(INSERT + '\n        connection.createStatement().executeUpdate("delete from orders");'),
+         True),
+        ("rest_db_fixture", rest_test(INSERT, members=DELETE_AFTER.replace('"DELETE FROM orders"', '"select 1"')), True),
+        ("rest_db_fixture", rest_test("assertEquals(200, 200);"), False),
+        ("rest_db_fixture", rest_test(INSERT, tag='@Tag("event-api")'), False),
+        ("rest_db_fixture", rest_test("// " + INSERT), False),
+        ("rest_stub_fixture", rest_test(STUB), True),
+        ("rest_stub_fixture", rest_test(STUB, members=RESET_AFTER), False),
+        ("rest_stub_fixture", rest_test("try { " + STUB + " } finally { wireMock.removeStub(stub); }"), False),
+        ("rest_stub_fixture", rest_test(STUB, tag='@Tag("event-api")'), False),
+    ],
+    ids=["db-write-no-cleanup", "db-write-delete-after-each", "db-delete-inside-the-test-only",
+         "db-teardown-without-delete", "db-no-write", "db-event-file", "db-commented-out-write",
+         "stub-no-cleanup", "stub-reset-after-each", "stub-removed-in-finally", "stub-event-file"],
+)
+def test_req222_req223_rest_fixture_rules(tmp_path, rule, source, flagged):
+    java(tmp_path, TEST_FILE, source)
+    result = run_files(tmp_path, structure_only(tmp_path, rule), TEST_FILE)
+    findings = rule_findings(result, rule.replace("_", "-"))
+    if flagged:
+        assert result.code == 1, result.stdout
+        [finding] = findings
+        assert (finding["level"], finding["file"]) == ("block", TEST_FILE)
+        assert "후처리" in finding["message"]
+    else:
+        assert result.code == 0, result.stdout
+        assert findings == []
+
+
+def test_req224_rest_fixture_rules_read_the_lifecycle_methods_of_a_superclass(tmp_path):
+    base = helper_class("BaseIT", """@org.junit.jupiter.api.AfterEach
+    void clean() throws Exception {
+        connection.createStatement().executeUpdate("delete from orders");
+        wireMock.resetAll();
+    }""")
+    java(tmp_path, TEST_FILE, rest_test(INSERT + "\n        " + STUB, extends="extends BaseIT "))
+    alone = run_files(tmp_path, structure_only(tmp_path, "rest_db_fixture", "rest_stub_fixture"), TEST_FILE)
+    assert {finding["rule"] for finding in alone.data["findings"]} == {"rest-db-fixture", "rest-stub-fixture"}
+
+    java(tmp_path, BASE_FILE, base)
+    with_base = run_files(tmp_path, structure_only(tmp_path, "rest_db_fixture", "rest_stub_fixture"), TEST_FILE, BASE_FILE)
+    assert with_base.code == 0, with_base.stdout
+    assert with_base.data["findings"] == []
