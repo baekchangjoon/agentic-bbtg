@@ -226,22 +226,25 @@ def _write_json(path: Path, value: object) -> None:
 
 def _not_replaceable(kind: str, raw: str) -> str | None:
     """Why a stored item of an agreed kind must not be overwritten, or None. Fails closed: an item that was cut on
-    reading, or whose version cannot be told, is not replaced. A v0 item (a JSON object without `format`) is."""
+    reading, or whose version cannot be told, is not replaced; it may be someone's half-written work. An empty
+    stored file has nothing to lose and is replaced. A v0 item (a JSON object without `format`) is too."""
+    if not raw.strip():
+        return None
     name = formats.CURRENT[kind][0]
-    by_hand = f"cannot be read as {name}; fix or remove it by hand"
+    unreadable = f"cannot be read as {name}"
     if len(raw) > READ_LIMIT:
-        return f"is too long to be read whole and {by_hand}"
+        return f"is too long to be read whole, so it {unreadable}"
     reading = formats.read(kind, raw)
     if reading.newer_than_known:
         return f"is of a newer version of {name} than this harness knows"
     try:
         parsed = json.loads(raw)
     except (ValueError, RecursionError):
-        return f"is not JSON and {by_hand}"
+        return f"is not JSON, so it {unreadable}"
     if not isinstance(parsed, dict):
-        return f"is not a JSON object and {by_hand}"
+        return f"is not a JSON object, so it {unreadable}"
     if "format" in parsed and reading.version is None:
-        return f"names a format or version that cannot be told, so it {by_hand}"
+        return f"names a format or version that cannot be told, so it {unreadable}"
     return None
 
 
@@ -304,7 +307,8 @@ class ContextService:
         if isinstance(failure, LockBusy):
             return {"ok": False, "error": BUSY_TEXT, "retry_after_s": RETRY_AFTER_S}
         if isinstance(failure, FileNotFoundError) and item_id is not None and config is not None:
-            return {"ok": False, "error": f"there is no item {item_id!r} in the store {config.name!r}"}
+            return {"ok": False, "error": self._hide(f"there is no item {item_id!r} in the store {config.name!r}",
+                                                     config)}
         if isinstance(failure, LookupError) and config is None:
             return {"ok": False, "error": self._hide(str(failure.args[0] if failure.args else failure), None)}
         text = f"{type(failure).__name__}: {failure}"
@@ -498,6 +502,9 @@ class ContextService:
             if errors:
                 return self._rejected(config, place, errors)
         text = json.dumps(stamped, ensure_ascii=False, indent=2) + "\n"
+        if len(text) > READ_LIMIT:   # an item that long could never be read whole, so never be replaced
+            return self._rejected(config, place, [formats.FormatError(
+                "", f"the item is {len(text)} characters, the limit is {READ_LIMIT}")])
         return self._write_locked(config, adapter, kind, place, text, based_on)
 
     def _rejected(self, config: StoreConfig, place: str, errors: list) -> dict:
@@ -536,7 +543,8 @@ class ContextService:
             if stored is not None:
                 problem = _not_replaceable(kind, stored.raw)
                 if problem:
-                    return _refused(f"the item {place!r} {problem}: it is not overwritten")
+                    return _refused(f"the item {place!r} {problem}. The agent's tools cannot repair or remove it, "
+                                    f"so a person has to fix or remove the item {place!r}; it is not overwritten")
             # what the writer saw: its own based_on, else what this session last read or wrote, else the store's
             # baseline; None compares with nothing
             compare = based_on if based_on is not None else self.seen_revision(config.name, place)

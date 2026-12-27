@@ -43,10 +43,14 @@ def _kind_of(item_id: str) -> str:
 def _written_at_of(raw: str) -> str | None:
     try:
         data = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     value = data.get("written_at") if isinstance(data, dict) else None
     return value if isinstance(value, str) else None
+
+
+def _is_agent_written(item_id: str) -> bool:
+    return _kind_of(item_id) in formats.AGENT_KINDS
 
 
 def _revision_of(text: str) -> str:
@@ -121,6 +125,8 @@ class RepoFolderAdapter:
     def _snapshot(self) -> dict[str, str]:
         found = {}
         for item_id in self._ids():
+            if not _is_agent_written(item_id):
+                continue   # only what agents write needs a baseline; the records files grow with every run
             try:
                 found[item_id] = safe_fs.sha256_of(self._runtime.workdir, self._path(item_id), _MAX_HASH_BYTES)
             except (OSError, ValueError):
@@ -240,4 +246,6 @@ class RepoFolderAdapter:
         return WriteResult(written=True, id=item_id, revision=_revision_of(text))
 
     def baseline(self, item_id: str) -> str | None:
+        if not _is_agent_written(item_id):
+            return None
         return self._first_seen().get(item_id, "absent")

@@ -307,7 +307,7 @@ def test_req193_the_first_touch_keeps_what_the_run_first_saw_once(tmp_path, touc
     elif touch == "write":
         adapter.write("notes/new.json", "{}", None)
     else:
-        adapter.baseline("x")
+        adapter.baseline("notes/x.json")
     assert _snapshot(tmp_path) == {"manifest.json": sha(MANIFEST), "notes/a.json": sha("{}")}
 
     (work / ".bbtg/manifest.json").write_text("changed", encoding="utf-8")
@@ -322,3 +322,34 @@ def test_req193_write_keeps_the_snapshot_before_it_writes(tmp_path):
     assert adapter.write("manifest.json", MANIFEST, None).written
     assert _snapshot(tmp_path) == {}
     assert make_adapter(tmp_path)[0].baseline("manifest.json") == "absent"
+
+
+def test_req193_the_snapshot_holds_only_what_agents_write_and_does_not_hash_the_rest(tmp_path, monkeypatch):
+    adapter, work = make_adapter(tmp_path)
+    (work / ".bbtg/notes").mkdir(parents=True)
+    (work / ".bbtg/decisions").mkdir()
+    (work / ".bbtg/runs").mkdir()
+    (work / ".bbtg/manifest.json").write_text(MANIFEST, encoding="utf-8")
+    (work / ".bbtg/notes/a.json").write_text("{}", encoding="utf-8")
+    (work / ".bbtg/decisions/x.jsonl").write_text("{}\n" * 100_000, encoding="utf-8")
+    (work / ".bbtg/runs/r.json").write_text("{}", encoding="utf-8")
+    (work / ".bbtg/docs.md").write_text("hi", encoding="utf-8")
+    hashed = []
+    from harness import safe_fs
+    real = safe_fs.sha256_of
+    monkeypatch.setattr(safe_fs, "sha256_of", lambda *args: hashed.append(args[1]) or real(*args))
+
+    assert adapter.baseline("manifest.json") == sha(MANIFEST)
+
+    assert sorted(_snapshot(tmp_path)) == ["manifest.json", "notes/a.json"]
+    assert sorted(hashed) == [".bbtg/manifest.json", ".bbtg/notes/a.json"], hashed
+    for other in ("decisions/x.jsonl", "runs/r.json", "docs.md"):
+        assert adapter.baseline(other) is None
+
+
+def test_req196_a_deeply_nested_stored_item_is_listed_and_read_with_no_written_at(tmp_path):
+    adapter, work = make_adapter(tmp_path)
+    (work / ".bbtg/notes").mkdir(parents=True)
+    (work / ".bbtg/notes/deep.json").write_text("[" * 5000 + "]" * 5000, encoding="utf-8")
+    assert [(item.id, item.written_at) for item in adapter.list(None)] == [("notes/deep.json", None)]
+    assert adapter.read("notes/deep.json").written_at is None

@@ -629,8 +629,58 @@ def test_req190_a_stored_item_whose_version_cannot_be_told_is_not_overwritten(bu
     path = put(workdir, "manifest.json", stored)
     answer = build().write("traces", "manifest", None, valid_manifest(), None)
     assert answer["ok"] is False and answer["written"] is False, answer
-    assert "cannot be read as" in answer["error"] and "by hand" in answer["error"]
+    assert "cannot be read as bbtg.manifest" in answer["error"], answer
+    assert "a person has to fix or remove the item 'manifest.json'" in answer["error"], answer
     assert path.read_text(encoding="utf-8") == stored
+
+
+@pytest.mark.parametrize("stored", ["", "   \n\t\n"])
+def test_req190_an_empty_or_blank_stored_file_is_replaced(build, workdir, stored):
+    put(workdir, "manifest.json", stored)
+    answer = build().write("traces", "manifest", None, valid_manifest(), None)
+    assert answer["written"] is True, answer
+    assert json.loads((workdir / ".bbtg/manifest.json").read_text())["format"] == "bbtg.manifest"
+
+
+def test_req190_half_written_json_is_refused_with_what_the_agent_can_act_on(build, workdir):
+    path = put(workdir, "notes/n.json", '{"format": "bbtg.note", "title": "half')
+    answer = build().write("traces", "note", "notes/n.json", valid_note(), None)
+    assert answer["ok"] is False and answer["written"] is False, answer
+    assert "cannot be read as bbtg.note" in answer["error"]
+    assert "agent's tools cannot repair or remove it" in answer["error"]
+    assert "a person has to fix or remove the item 'notes/n.json'" in answer["error"]
+    assert str(workdir) not in answer["error"] and path.read_text(encoding="utf-8").endswith('"half')
+
+
+def test_req190_a_write_over_the_size_limit_is_refused_and_counted_and_nothing_is_stored(build, workdir):
+    svc = build()
+    big = {**valid_manifest(), "extra": {"pad": "x" * READ_LIMIT}}
+    first = svc.write("traces", "manifest", None, big, None)
+    second = svc.write("traces", "manifest", None, big, None)
+    assert first["ok"] is True and first["written"] is False and "revision" not in first, first
+    assert first["errors"][0]["at"] == "" and "limit is 200000" in first["errors"][0]["problem"], first
+    assert "characters" in first["errors"][0]["problem"]
+    assert (first["rejections_for_item"], second["rejections_for_item"]) == (1, 2)
+    assert not (workdir / ".bbtg/manifest.json").exists()
+
+
+def test_req190_an_item_just_under_the_limit_is_stored_and_can_be_replaced_afterwards(build, workdir):
+    svc = build()
+    base = len(json.dumps({**valid_manifest(), "extra": {"pad": ""}}, ensure_ascii=False, indent=2)) + 600
+    pad = "x" * (READ_LIMIT - base)
+    answer = svc.write("traces", "manifest", None, {**valid_manifest(), "extra": {"pad": pad}}, None)
+    stored = (workdir / ".bbtg/manifest.json").read_text(encoding="utf-8")
+    assert answer["written"] is True and READ_LIMIT - 2000 < len(stored) <= READ_LIMIT, (answer, len(stored))
+    again = svc.write("traces", "manifest", None, valid_manifest(), None)
+    assert again["written"] is True, again
+
+
+def test_req198_the_missing_item_text_does_not_echo_a_secret_in_the_id(build, monkeypatch):
+    monkeypatch.setenv("FAKE_TOKEN_FOR_TEST", SECRET)
+    svc = build(secrets={"env_names": ["FAKE_TOKEN_FOR_TEST"]})
+    answer = svc.read("traces", f"notes/{SECRET}.json")
+    assert answer["ok"] is False and "no item" in answer["error"], answer
+    assert SECRET not in json.dumps(answer)
 
 
 def test_req189_a_stored_v0_manifest_is_still_replaced(build, workdir):
