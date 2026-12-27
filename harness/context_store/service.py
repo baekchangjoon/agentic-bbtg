@@ -317,6 +317,18 @@ class ContextService:
                 pieces += _address_pieces(value)
         return pieces
 
+    def _host_places(self) -> set[str]:
+        """The run-state folder and the working folder as the host names them (as given and resolved): an OSError
+        about a file under them would otherwise show the host's layout to the agent."""
+        places = set()
+        for folder in (self.ctx.state_dir, self.ctx.workdir):
+            places.add(str(folder))
+            try:
+                places.add(str(Path(folder).resolve()))
+            except OSError:
+                pass
+        return {place for place in places if place not in ("", "/", ".")}
+
     def _hide(self, text: str, config: StoreConfig | None) -> str:
         """The policy's secret values and the store's location pieces, hidden together over the original text
         (records.mask merges overlapping matches): two passes would let one piece split another."""
@@ -333,7 +345,7 @@ class ContextService:
                                                      config)}
         if isinstance(failure, LookupError) and config is None:
             return {"ok": False, "error": self._hide(str(failure.args[0] if failure.args else failure), None)}
-        text = f"{type(failure).__name__}: {failure}"
+        text = mask(f"{type(failure).__name__}: {failure}", self._host_places())
         where = f"the store {config.name!r}: " if config is not None else ""
         return {"ok": False, "error": where + self._hide(text, config)}
 
@@ -577,21 +589,30 @@ class ContextService:
     def _rejected(self, config: StoreConfig, place: str, errors: list) -> dict:
         """A refused write of the format: the count of refusals of (store, id) in this run goes up, under the store's
         lock, in the store's own file (state_dir/context/rejections/<store>.json, {id: n})."""
+        answer = {"ok": True, "written": False,
+                  "errors": [{"at": error.at, "problem": error.problem} for error in errors]}
         path = Path(self.ctx.state_dir) / "context" / "rejections" / f"{config.name}.json"
-        with store_lock(self.ctx.state_dir, config.name, self.lock_wait_s):
-            try:
-                counts = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                counts = {}
-            if not isinstance(counts, dict):
-                counts = {}
-            previous = counts.get(place)
-            count = (previous if isinstance(previous, int) and not isinstance(previous, bool) else 0) + 1
-            counts[place] = count
-            _write_json(path, counts)
-        return {"ok": True, "written": False,
-                "errors": [{"at": error.at, "problem": error.problem} for error in errors],
-                "rejections_for_item": count}
+        try:
+            with store_lock(self.ctx.state_dir, config.name, self.lock_wait_s):
+                try:
+                    counts = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    counts = {}
+                if not isinstance(counts, dict):
+                    counts = {}
+                previous = counts.get(place)
+                count = (previous if isinstance(previous, int) and not isinstance(previous, bool) else 0) + 1
+                counts[place] = count
+                _write_json(path, counts)
+        except LockBusy:   # the refusal of the format stands; only its count is missing
+            return {**answer, "rejections_for_item": None,
+                    "count_not_recorded": "another session held the store's lock, so this refusal was not counted"}
+        except OSError as failure:
+            return {**answer, "rejections_for_item": None,
+                    "count_not_recorded": "the count could not be written, so this refusal was not counted: "
+                                          + self._hide(mask(f"{type(failure).__name__}: {failure}",
+                                                            self._host_places()), config)}
+        return {**answer, "rejections_for_item": count}
 
     def _remember(self, store: str, place: str, revision: str | None) -> bool:
         try:

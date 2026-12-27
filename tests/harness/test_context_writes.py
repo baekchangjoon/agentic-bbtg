@@ -766,12 +766,49 @@ def test_req189_a_stored_v0_manifest_is_still_replaced(build, workdir):
     assert json.loads((workdir / ".bbtg/manifest.json").read_text())["format"] == "bbtg.manifest"
 
 
-def test_req240_a_lock_held_while_a_rejection_is_counted_asks_to_try_again(build, workdir):
+def test_req240_a_lock_held_while_a_rejection_is_counted_still_gives_the_format_errors(build, workdir):
+    """The refusal of the format is the answer; that its count could not be recorded is said beside it."""
     svc = build(lock_wait_s=0.3)
     with store_lock(build.made["ctx"].state_dir, "traces"):
         answer = svc.write("traces", "manifest", None, {"format": "bbtg.manifest"}, None)
-    assert answer["ok"] is False and answer["written"] is False and answer["retry_after_s"] == 10, answer
+    assert answer["ok"] is True and answer["written"] is False, answer
+    assert answer["errors"] and all(error["at"] is not None and error["problem"] for error in answer["errors"]), answer
+    assert answer["rejections_for_item"] is None and "another session" in answer["count_not_recorded"], answer
     assert not (build.made["ctx"].state_dir / "context/rejections/traces.json").exists()
+    assert not (workdir / ".bbtg").exists()
+
+
+def _unwritable(folder: Path):
+    folder.mkdir(parents=True, exist_ok=True)
+    folder.chmod(0o500)
+    return folder
+
+
+def test_req198_a_run_state_folder_that_cannot_be_written_is_not_named_in_the_answer(build, workdir):
+    svc = build()
+    state_dir = Path(build.made["ctx"].state_dir)
+    context = _unwritable(state_dir / "context")
+    try:
+        answer = svc.write("traces", "manifest", None, valid_manifest(), None)
+        rejected = svc.write("traces", "manifest", None, {"format": "bbtg.manifest"}, None)
+    finally:
+        context.chmod(0o700)
+    assert answer["ok"] is False and answer["written"] is False, answer
+    assert "PermissionError" in answer["error"], answer
+    for shown in (answer["error"], json.dumps(rejected)):
+        assert str(state_dir) not in shown and str(state_dir.resolve()) not in shown, shown
+    assert rejected["written"] is False and rejected["errors"], rejected
+
+
+def test_req198_a_working_folder_that_cannot_be_written_is_not_named_in_the_answer(build, workdir):
+    svc = build()
+    traces = _unwritable(workdir / ".bbtg")
+    try:
+        answer = svc.write("traces", "manifest", None, valid_manifest(), None)
+    finally:
+        traces.chmod(0o700)
+    assert answer["ok"] is False and answer["written"] is False, answer
+    assert str(workdir) not in answer["error"] and str(Path(workdir).resolve()) not in answer["error"], answer
 
 
 def test_req193_after_a_conflict_without_a_current_item_absent_writes(build, tmp_path):
