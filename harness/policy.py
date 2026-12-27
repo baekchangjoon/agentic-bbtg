@@ -198,41 +198,67 @@ def _refused_places(ctx) -> tuple[dict[str, Path], dict[str, Path]]:
     return holds, overlaps
 
 
+def _adapter_folders(strict: bool) -> list[Path]:
+    """The folders in BBTG_CONTEXT_ADAPTER_PATHS, read from the environment only (nothing is imported).
+    strict: an entry that is not an absolute path to an existing folder is an error, not skipped."""
+    found = []
+    for part in os.environ.get("BBTG_CONTEXT_ADAPTER_PATHS", "").split(os.pathsep):
+        if not part:
+            continue
+        folder = Path(part)
+        if strict and not folder.is_absolute():
+            raise ValueError(f"adapter folder {part!r} is not an absolute path")
+        if strict and not folder.is_dir():
+            raise ValueError(f"adapter folder {part!r} is not an existing folder")
+        if folder.is_dir():
+            found.append(folder.resolve())
+    return found
+
+
 def refuse_unsafe_mounts(policy: "Policy", ctx) -> None:
     """Checked wherever a container may be made, not only when the run starts: the tools run in a
     process of their own that reads the policy again, and a link may have been moved in between."""
     holds, overlaps = _refused_places(ctx)
+    overlaps = {**overlaps, **{f"adapter folder {index}": folder
+                               for index, folder in enumerate(_adapter_folders(strict=False))}}
     refuse_mounts_over(policy.mounts, holds=holds, overlaps=overlaps)
 
 
-def _host_folders_of_stores(policy: "Policy") -> list[tuple[str, Path]]:
-    """(what it belongs to, folder) for each option the adapter calls secret that is an absolute existing folder,
-    and for each folder adapters are loaded from."""
+def refuse_unsafe_adapter_folders(ctx, mounts: list[Mount] = ()) -> None:
+    """Adapter code runs inside the harness, so the folders it is loaded from must be out of the agent's reach.
+    Reads the environment variable only and imports nothing: it must run before the first adapter is loaded."""
+    holds, overlaps = _refused_places(ctx)
+    for folder in _adapter_folders(strict=True):
+        try:
+            refuse_mounts_over([Mount(folder, "", False)], holds=holds, overlaps=overlaps)
+            for mount in mounts:   # a mount there, even a read-only one, is a way to put a file in or take it out
+                if _nested(folder, mount.host):
+                    raise ValueError(f"the folder overlaps the mounted folder ({mount.host})")
+        except ValueError as problem:
+            raise ValueError(f"adapter folder ({folder}): {problem}") from None
+
+
+def refuse_unsafe_stores(policy: "Policy", ctx) -> None:
+    """The folders a store reads are checked against the same places as a mounted folder, and against the writable
+    mounts: a store folder is the agent's to read (and, with read_write, to write)."""
     from harness.context_store import registry
-    table = registry.adapters()   # raises for an adapter path that is not absolute
-    found: list[tuple[str, Path]] = []
+    refuse_unsafe_adapter_folders(ctx, policy.mounts)   # first: registry.adapters() below runs the adapters
+    holds, overlaps = _refused_places(ctx)
+    table = registry.adapters()
     for store in policy.context.stores:
         for cls in _classes_for(table, store.kind, store.version):
             for option in cls.secret_options:
                 value = store.options.get(option)
-                if isinstance(value, str) and os.path.isabs(value) and Path(value).is_dir():
-                    found.append((f"context store {store.name!r}", Path(value)))
-    for part in os.environ.get(registry.ADAPTER_PATHS_ENV, "").split(os.pathsep):
-        if part and Path(part).is_dir():
-            found.append(("adapter folder", Path(part)))
-    return found
-
-
-def refuse_unsafe_stores(policy: "Policy", ctx) -> None:
-    """The folders a store reads, and the folders adapter code is loaded from, are checked against the same
-    places as a mounted folder: code in an adapter folder runs inside the harness, and a store folder is the agent's to
-    read (and, with read_write, to write)."""
-    holds, overlaps = _refused_places(ctx)
-    for owner, folder in _host_folders_of_stores(policy):
-        try:
-            refuse_mounts_over([Mount(folder.resolve(), "", False)], holds=holds, overlaps=overlaps)
-        except ValueError as problem:
-            raise ValueError(f"{owner}: {problem}") from None
+                if not (isinstance(value, str) and os.path.isabs(value)):
+                    continue
+                folder = Path(value).resolve()   # a folder not made yet is judged by where it will be
+                try:
+                    refuse_mounts_over([Mount(folder, "", False)], holds=holds, overlaps=overlaps)
+                    for mount in policy.mounts:
+                        if not mount.read_only and _nested(folder, mount.host):
+                            raise ValueError(f"the folder overlaps the writable mounted folder ({mount.host})")
+                except ValueError as problem:
+                    raise ValueError(f"context store {store.name!r}: {problem}") from None
 
 
 def refuse_mounts_over(mounts: list[Mount], holds: dict[str, Path], overlaps: dict[str, Path]) -> None:
@@ -288,7 +314,9 @@ def _read_store(entry, table: dict, service: str | None) -> StoreConfig:
     if version is not None and (not isinstance(version, str) or (kind, version) not in table):
         supported = sorted(found for found_kind, found in table if found_kind == kind)
         raise ValueError(f"{where}.version {version!r} is not one the kind {kind!r} has; supported versions: {supported}")
-    access = entry.get("access", "read_only")
+    if "access" not in entry and name != "traces":   # only traces has a default; no other store is quietly read_only
+        raise ValueError(f"{where}.access must be written ({' or '.join(ACCESS_MODES)})")
+    access = entry.get("access", "read_write")
     if access not in ACCESS_MODES:
         raise ValueError(f"{where}.access must be one of {ACCESS_MODES}, got {access!r}")
     needs_permission = entry.get("write_needs_permission", False)
@@ -298,17 +326,27 @@ def _read_store(entry, table: dict, service: str | None) -> StoreConfig:
     if access == "read_write" and not any(cls.writable for cls in classes):
         raise ValueError(f"{where}.access: the kind {kind!r} cannot be written to, so it cannot be read_write")
     options = {key: value for key, value in entry.items() if key not in STORE_COMMON_KEYS}
+    secret_keys = {option for cls in classes for option in cls.secret_options}
+    secrets = [value for key, value in options.items() if key in secret_keys and isinstance(value, str) and value]
+
+    def hidden(text: str) -> str:   # a load-time error is shown to the agent: no location in it
+        for value in sorted(secrets, key=len, reverse=True):
+            text = text.replace(value, "***")
+        return text
+
     schema = _schema_for(classes)
     for problem in sorted(Draft202012Validator(schema).iter_errors(options), key=lambda found: list(found.path)):
         place = ".".join(str(node) for node in problem.path)
-        raise ValueError(f"{where}{'.' + place if place else ''}: {problem.message}")
+        if problem.path and problem.path[0] in secret_keys:   # the message would quote the value
+            raise ValueError(f"{where}.{place}: does not fit the schema (rule {problem.validator!r})")
+        raise ValueError(f"{where}{'.' + place if place else ''}: {hidden(problem.message)}")
     for cls in classes:
         check = getattr(cls, "check_config", None)
         if check is not None:
             try:
                 check(options)
             except ValueError as problem:
-                raise ValueError(f"{where}: {problem}") from None
+                raise ValueError(f"{where}: {hidden(str(problem))}") from None
     if name == "traces" and kind != "repo_folder":
         raise ValueError("context.stores[traces] is the store of the traces folder: its kind must be repo_folder")
     return StoreConfig(name, kind, version, access, options, service, needs_permission)
@@ -322,10 +360,16 @@ def _schema_for(classes: list[type]) -> dict:
     return schema
 
 
-def _read_context(raw) -> ContextPolicy:
+def _read_context(raw, ctx, mounts: list[Mount]) -> ContextPolicy:
     from harness.context_store import registry
     if raw is None:
         return ContextPolicy()
+    # before the first registry.adapters(), which runs every module of the adapter folders
+    if ctx is not None:
+        refuse_unsafe_adapter_folders(ctx, mounts)
+    elif _adapter_folders(strict=False) or os.environ.get("BBTG_CONTEXT_ADAPTER_PATHS"):
+        raise ValueError("adapter folders are named, and they cannot be checked without a run context: "
+                         "pass the run context to load_policy")
     if not isinstance(raw, dict):
         raise ValueError(f"context must be a mapping, got {type(raw).__name__}")
     unknown = set(raw) - CONTEXT_KEYS
@@ -360,7 +404,7 @@ def _read_context(raw) -> ContextPolicy:
     return ContextPolicy(service, format_check, on_invalid, tuple(stores))
 
 
-def load_policy(path: Path) -> Policy:
+def load_policy(path: Path, ctx=None) -> Policy:
     data = yaml.safe_load(Path(path).read_text()) or {}
     actions = dict(data.get("actions") or {})
     actions.setdefault("default", "execute")
@@ -397,7 +441,8 @@ def load_policy(path: Path) -> Policy:
     if isinstance(repeats, bool) or not isinstance(repeats, int) or repeats < 1:
         raise ValueError(f"evaluation.repeats must be an integer of at least 1, got {repeats!r}")
     execution = data.get("execution") or {}
-    context = _read_context(data.get("context"))
+    mounts = _read_mounts(execution.get("mounts"))
+    context = _read_context(data.get("context"), ctx, mounts)
     secret_env_names = list((data.get("secrets") or {}).get("env_names") or [])
     for store in context.stores:   # a token is named by its environment variable; its value is hidden like a secret
         token_env = store.options.get("token_env")
@@ -418,6 +463,6 @@ def load_policy(path: Path) -> Policy:
         evaluation_repeats=repeats,
         secret_env_names=secret_env_names,
         context=context,
-        mounts=_read_mounts(execution.get("mounts")),
+        mounts=mounts,
         main_role=main_role,
     )

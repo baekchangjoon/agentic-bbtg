@@ -17,7 +17,7 @@ from harness.signals import signals_held_back
 
 
 def run(ctx: RunContext, runtime: Runtime) -> dict:
-    policy = load_policy(ctx.policy_path)
+    policy = load_policy(ctx.policy_path, ctx)
     exposure = {"policy": policy.skill_exposure, "used": effective_exposure(policy.skill_exposure, runtime)}
     policy = replace(policy, skill_exposure=exposure["used"])
     refuse_unsafe_mounts(policy, ctx)   # before any session starts, so that a refusal costs nothing

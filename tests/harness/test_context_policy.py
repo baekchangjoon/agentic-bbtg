@@ -13,9 +13,19 @@ def use_adapters(monkeypatch, *folders: Path) -> None:
     monkeypatch.setenv("BBTG_CONTEXT_ADAPTER_PATHS", os.pathsep.join(str(folder) for folder in folders))
 
 
+RUN = {}
+
+
+@pytest.fixture(autouse=True)
+def _run_context(make_ctx):
+    RUN["ctx"] = make_ctx()
+    yield
+    RUN.clear()
+
+
 def load_with(project_root: Path, context: dict) -> Policy:
     write_policy(project_root, context=context)
-    return load_policy(project_root / "policy/policy.yaml")
+    return load_policy(project_root / "policy/policy.yaml", RUN["ctx"])
 
 
 def fakes(tmp_path, monkeypatch, **options) -> None:
@@ -36,7 +46,7 @@ def test_req180_the_policy_file_of_this_repository_still_loads():
 
 def test_req180_traces_is_put_first_when_the_policy_does_not_name_it(project_root, tmp_path, monkeypatch):
     fakes(tmp_path, monkeypatch)
-    policy = load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro"}]})
+    policy = load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only"}]})
     assert [store.name for store in policy.context.stores] == ["traces", "docs"]
     assert policy.context.store("traces").access == "read_write"
     with pytest.raises(KeyError):
@@ -70,13 +80,13 @@ def test_req192_an_unknown_kind_is_refused_with_the_store_named(project_root):
 def test_req192_an_unknown_key_is_refused_with_the_key_named(project_root, tmp_path, monkeypatch):
     fakes(tmp_path, monkeypatch)
     with pytest.raises(ValueError, match="readonly"):
-        load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro", "readonly": True}]})
+        load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only", "readonly": True}]})
 
 
 def test_req192_two_stores_of_one_name_are_refused(project_root, tmp_path, monkeypatch):
     fakes(tmp_path, monkeypatch)
     with pytest.raises(ValueError, match="docs"):
-        load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro"}, {"name": "docs", "kind": "fake_ro"}]})
+        load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only"}, {"name": "docs", "kind": "fake_ro", "access": "read_only"}]})
 
 
 @pytest.mark.parametrize("key, value", [("format_check", "sometimes"), ("on_invalid_traces", "ignore")])
@@ -98,7 +108,7 @@ def test_req192_a_bad_access_or_name_or_unknown_context_key_is_refused(project_r
     with pytest.raises(ValueError, match="access"):
         load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "rw"}]})
     with pytest.raises(ValueError, match="Docs"):
-        load_with(project_root, {"stores": [{"name": "Docs", "kind": "fake_ro"}]})
+        load_with(project_root, {"stores": [{"name": "Docs", "kind": "fake_ro", "access": "read_only"}]})
     with pytest.raises(ValueError, match="servce"):
         load_with(project_root, {"servce": "x"})
 
@@ -124,23 +134,23 @@ def test_req243_a_good_service_is_taken_and_a_store_without_sharing_may_leave_it
         {"name": "shared", "kind": "fake_shared", "access": "read_write"}]})
     assert policy.context.service == "order-service_2.v1"
     assert policy.context.store("shared").service == "order-service_2.v1"
-    assert load_with(project_root, {"stores": [{"name": "w", "kind": "fake_rw"}]}).context.service is None
+    assert load_with(project_root, {"stores": [{"name": "w", "kind": "fake_rw", "access": "read_write"}]}).context.service is None
 
 
 def test_req197_a_key_the_schema_of_the_kind_does_not_have_is_refused(project_root, tmp_path, monkeypatch):
     fakes(tmp_path, monkeypatch)
-    policy = load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro", "answer_authors": ["a"]}]})
+    policy = load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only", "answer_authors": ["a"]}]})
     assert policy.context.store("docs").options == {"answer_authors": ["a"]}
     with pytest.raises(ValueError, match="answer_author"):
-        load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro", "answer_author": ["a"]}]})
+        load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only", "answer_author": ["a"]}]})
 
 
 def test_req197_a_version_the_kind_does_not_have_is_refused(project_root, tmp_path, monkeypatch):
     fakes(tmp_path, monkeypatch)
-    assert load_with(project_root, {"stores": [{"name": "d", "kind": "fake_ro", "version": "2"}]}
+    assert load_with(project_root, {"stores": [{"name": "d", "kind": "fake_ro", "access": "read_only", "version": "2"}]}
                      ).context.store("d").version == "2"
     with pytest.raises(ValueError, match="version"):
-        load_with(project_root, {"stores": [{"name": "d", "kind": "fake_ro", "version": "9"}]})
+        load_with(project_root, {"stores": [{"name": "d", "kind": "fake_ro", "access": "read_only", "version": "9"}]})
 
 
 def test_req197_the_check_of_the_adapter_is_called_when_it_has_one(project_root, tmp_path, monkeypatch):
@@ -163,10 +173,10 @@ def test_req197_the_check_of_the_adapter_is_called_when_it_has_one(project_root,
                     raise ValueError("location uses a transport that is not allowed")
     '''))
     use_adapters(monkeypatch, folder)
-    ok = load_with(project_root, {"stores": [{"name": "c", "kind": "fake_checked", "location": "/x"}]})
+    ok = load_with(project_root, {"stores": [{"name": "c", "kind": "fake_checked", "access": "read_only", "location": "/x"}]})
     assert ok.context.store("c").options == {"location": "/x"}
     with pytest.raises(ValueError, match="transport") as raised:
-        load_with(project_root, {"stores": [{"name": "c", "kind": "fake_checked", "location": "ext::sh -c x"}]})
+        load_with(project_root, {"stores": [{"name": "c", "kind": "fake_checked", "access": "read_only", "location": "ext::sh -c x"}]})
     assert "c" in str(raised.value)
 
 
@@ -176,7 +186,7 @@ def test_req198_a_token_env_name_is_added_to_the_names_to_hide(project_root, tmp
                                                   "properties": {"token_env": {"type": "string"}}}))
     monkeypatch.setenv("FAKE_STORE_TOKEN", "s3cr3t-dummy")
     write_policy(project_root, secrets={"env_names": ["OTHER_NAME"]})
-    policy = load_with(project_root, {"stores": [{"name": "d", "kind": "fake_ro", "token_env": "FAKE_STORE_TOKEN"}]})
+    policy = load_with(project_root, {"stores": [{"name": "d", "kind": "fake_ro", "access": "read_only", "token_env": "FAKE_STORE_TOKEN"}]})
     assert policy.secret_env_names == ["OTHER_NAME", "FAKE_STORE_TOKEN"]
     assert policy.secret_values() == ["s3cr3t-dummy"]
 
@@ -186,7 +196,7 @@ def test_req181_the_summary_names_stores_and_never_their_locations(project_root,
     policy = load_with(project_root, {"service": "svc", "stores": [
         {"name": "shared", "kind": "fake_shared", "access": "read_write",
          "location": "git@example.invalid:team/secret-place.git"},
-        {"name": "docs", "kind": "fake_ro", "location": "/abs/private/docs"}]})
+        {"name": "docs", "kind": "fake_ro", "access": "read_only", "location": "/abs/private/docs"}]})
     summary = policy.summary()
     assert ("맥락 저장소 (context.stores): traces (repo_folder, 쓰기 가능), shared (fake_shared, 쓰기 가능), "
             "docs (fake_ro, 읽기 전용)") in summary
@@ -199,8 +209,9 @@ def test_req181_a_location_that_is_not_a_secret_option_is_not_in_the_summary_eit
 
 
 def refused(project_root, make_ctx, store_context=None):
-    policy = load_with(project_root, store_context) if store_context else load_policy(project_root / "policy/policy.yaml")
-    refuse_unsafe_stores(policy, make_ctx())
+    policy = (load_with(project_root, store_context) if store_context
+              else load_policy(project_root / "policy/policy.yaml", RUN["ctx"]))
+    refuse_unsafe_stores(policy, RUN["ctx"])
 
 
 def test_req243_a_default_policy_passes_the_check_of_the_places(project_root, make_ctx, monkeypatch):
@@ -212,7 +223,7 @@ def test_req243_a_folder_outside_every_refused_place_is_taken(project_root, make
     fakes(tmp_path, monkeypatch)
     outside = tmp_path / "outside-docs"
     outside.mkdir()
-    refused(project_root, make_ctx, {"stores": [{"name": "docs", "kind": "fake_ro", "location": str(outside)}]})
+    refused(project_root, make_ctx, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only", "location": str(outside)}]})
 
 
 def test_req243_a_location_over_a_place_the_agent_could_reach_is_refused(project_root, make_ctx, workdir, tmp_path,
@@ -224,7 +235,7 @@ def test_req243_a_location_over_a_place_the_agent_could_reach_is_refused(project
               "policy folder": project_root / "policy", "harness code": REPO_ROOT / "harness"}
     for label, place in places.items():
         with pytest.raises(ValueError, match="docs"):
-            refused(project_root, make_ctx, {"stores": [{"name": "docs", "kind": "fake_ro", "location": str(place)}]})
+            refused(project_root, make_ctx, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only", "location": str(place)}]})
 
 
 def test_req243_a_location_that_holds_the_docker_socket_is_refused(project_root, make_ctx, tmp_path, monkeypatch):
@@ -233,13 +244,13 @@ def test_req243_a_location_that_holds_the_docker_socket_is_refused(project_root,
     socket_folder.mkdir()
     monkeypatch.setenv("DOCKER_HOST", f"unix://{socket_folder}/docker.sock")
     with pytest.raises(ValueError, match="Docker socket"):
-        refused(project_root, make_ctx, {"stores": [{"name": "docs", "kind": "fake_ro", "location": str(tmp_path)}]})
+        refused(project_root, make_ctx, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only", "location": str(tmp_path)}]})
 
 
 def test_req243_an_option_that_is_not_a_secret_option_is_not_taken_for_a_place(project_root, make_ctx, workdir, tmp_path,
                                                                                 monkeypatch):
     fakes(tmp_path, monkeypatch)
-    refused(project_root, make_ctx, {"stores": [{"name": "docs", "kind": "fake_ro", "answer_authors": [str(workdir)]}]})
+    refused(project_root, make_ctx, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only", "answer_authors": [str(workdir)]}]})
 
 
 def test_req243_an_adapter_folder_inside_the_working_folder_is_refused(project_root, make_ctx, workdir, monkeypatch):
@@ -257,3 +268,134 @@ def test_req243_an_adapter_folder_that_is_not_an_absolute_path_is_refused(projec
 def test_req243_an_adapter_folder_outside_every_refused_place_is_taken(project_root, make_ctx, tmp_path, monkeypatch):
     use_adapters(monkeypatch, fake_adapter_module(tmp_path, kind="fake_ro"))
     refused(project_root, make_ctx)
+
+
+def test_req192_a_missing_access_is_refused_except_for_traces(project_root, tmp_path, monkeypatch):
+    fakes(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match=r"context\.stores\[docs\]\.access"):
+        load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro"}]})
+    policy = load_with(project_root, {"stores": [{"name": "traces", "kind": "repo_folder"}]})
+    assert policy.context.store("traces").access == "read_write"
+
+
+def marker_adapter(folder_parent: Path, marker: Path) -> Path:
+    folder = fake_adapter_module(folder_parent, kind="fake_ro")
+    path = folder / "fake_ro.py"
+    path.write_text(f"from pathlib import Path\nPath({str(marker)!r}).write_text('ran')\n" + path.read_text())
+    return folder
+
+
+def test_req243_an_adapter_folder_in_the_working_folder_is_refused_before_its_code_runs(
+        project_root, workdir, tmp_path, monkeypatch):
+    marker = tmp_path / "ran.marker"
+    use_adapters(monkeypatch, marker_adapter(workdir, marker))
+    with pytest.raises(ValueError, match="working folder"):
+        load_with(project_root, {"stores": []})
+    assert not marker.exists()
+
+
+def test_req243_load_without_a_run_context_refuses_when_adapter_folders_are_named(project_root, tmp_path, monkeypatch):
+    marker = tmp_path / "ran.marker"
+    use_adapters(monkeypatch, marker_adapter(tmp_path, marker))
+    write_policy(project_root, context={"stores": []})
+    with pytest.raises(ValueError, match="run context"):
+        load_policy(project_root / "policy/policy.yaml")
+    assert not marker.exists()
+
+
+def test_req243_an_adapter_folder_that_does_not_exist_is_an_error(project_root, tmp_path, monkeypatch):
+    use_adapters(monkeypatch, tmp_path / "no-such-folder")
+    with pytest.raises(ValueError, match="no-such-folder"):
+        load_with(project_root, {"stores": []})
+
+
+def mount_policy(project_root: Path, folder: Path, read_only: bool) -> None:
+    write_policy(project_root, mounts=[{"host": str(folder), "container": "/cache", "read_only": read_only}])
+
+
+@pytest.mark.parametrize("where", ["same", "inside", "over"])
+def test_req243_an_adapter_folder_overlapping_a_mount_is_refused(project_root, tmp_path, monkeypatch, where):
+    folder = fake_adapter_module(tmp_path, kind="fake_ro")
+    use_adapters(monkeypatch, folder)
+    mounted = {"same": folder, "inside": folder.parent, "over": folder}[where]
+    if where == "inside":
+        mounted = folder.parent
+    elif where == "over":
+        (folder / "sub").mkdir()
+        mounted = folder / "sub"
+    mount_policy(project_root, mounted, read_only=True)
+    with pytest.raises(ValueError, match="adapter folder"):
+        load_with(project_root, {"stores": []})
+
+
+def test_req243_a_mount_over_an_adapter_folder_is_refused_by_the_mount_check(project_root, make_ctx, tmp_path, monkeypatch):
+    from harness.policy import Mount, refuse_unsafe_mounts
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    use_adapters(monkeypatch, fake_adapter_module(parent, kind="fake_ro"))
+    policy = load_policy(project_root / "policy/policy.yaml", RUN["ctx"])
+    from dataclasses import replace
+    with pytest.raises(ValueError, match="adapter folder"):
+        refuse_unsafe_mounts(replace(policy, mounts=[Mount(parent.resolve(), "/cache", True)]), RUN["ctx"])
+
+
+def test_req243_a_store_folder_over_a_writable_mount_is_refused_and_over_a_read_only_one_is_taken(
+        project_root, make_ctx, tmp_path, monkeypatch):
+    fakes(tmp_path, monkeypatch)
+    area = tmp_path / "area"
+    docs = area / "docs-folder"
+    docs.mkdir(parents=True)
+    store = {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only", "location": str(docs)}]}
+    mount_policy(project_root, area, read_only=False)
+    with pytest.raises(ValueError, match="docs"):
+        refused(project_root, make_ctx, store)
+    mount_policy(project_root, area, read_only=True)
+    refused(project_root, make_ctx, store)
+
+
+def test_req243_a_store_location_that_does_not_exist_yet_is_still_checked(project_root, make_ctx, workdir, tmp_path,
+                                                                         monkeypatch):
+    fakes(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="docs"):
+        refused(project_root, make_ctx, {"stores": [
+            {"name": "docs", "kind": "fake_ro", "access": "read_only", "location": str(workdir / "later" / "docs")}]})
+
+
+SECRET = "/very/secret/place-9f3"
+
+
+def test_req243_a_location_of_the_wrong_type_or_format_is_not_echoed(project_root, tmp_path, monkeypatch):
+    use_adapters(monkeypatch, fake_adapter_module(
+        tmp_path, kind="fake_ro", config_schema={"type": "object", "additionalProperties": False, "properties": {
+            "location": {"type": "string", "maxLength": 3}}}))
+    with pytest.raises(ValueError) as raised:
+        load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only",
+                                             "location": SECRET}]})
+    assert SECRET not in str(raised.value)
+    assert "location" in str(raised.value) and "docs" in str(raised.value)
+
+
+def test_req243_a_wrong_value_of_another_option_hides_a_location_it_carries(project_root, tmp_path, monkeypatch):
+    use_adapters(monkeypatch, fake_adapter_module(
+        tmp_path, kind="fake_ro", config_schema={"type": "object", "additionalProperties": False, "properties": {
+            "location": {"type": "string"}, "branch": {"enum": ["main"]}}}))
+    with pytest.raises(ValueError) as raised:
+        load_with(project_root, {"stores": [{"name": "docs", "kind": "fake_ro", "access": "read_only",
+                                             "location": SECRET, "branch": SECRET + "/x"}]})
+    assert SECRET not in str(raised.value)
+
+
+def test_req243_a_check_config_message_that_carries_the_location_is_hidden(project_root, tmp_path, monkeypatch):
+    folder = tmp_path / "checked-adapters2"
+    folder.mkdir()
+    (folder / "fake_checked.py").write_text(
+        "class FakeChecked:\n    kind = 'fake_checked'\n    versions = ('1',)\n    writable = False\n"
+        "    shared = False\n    secret_options = ('location',)\n    adapter_version = '1'\n"
+        "    config_schema = {'type': 'object', 'properties': {'location': {'type': 'string'}}}\n"
+        "    @classmethod\n    def check_config(cls, options):\n"
+        "        raise ValueError('bad location ' + options['location'])\n")
+    use_adapters(monkeypatch, folder)
+    with pytest.raises(ValueError) as raised:
+        load_with(project_root, {"stores": [{"name": "c", "kind": "fake_checked", "access": "read_only",
+                                             "location": SECRET}]})
+    assert SECRET not in str(raised.value) and "***" in str(raised.value)

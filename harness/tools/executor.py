@@ -642,7 +642,7 @@ _WHY_NOT = {
 
 
 def build_executor(ctx: RunContext, agent: AgentRef, runtime, notifier=None) -> ToolExecutor:
-    policy = load_policy(ctx.policy_path)
+    policy = load_policy(ctx.policy_path, ctx)
     refuse_unsafe_mounts(policy, ctx)   # again here: this is the process that makes the container
     refuse_unsafe_stores(policy, ctx)
     records = RecordStore(ctx.state_dir, ctx.run_id, policy.secret_values())
