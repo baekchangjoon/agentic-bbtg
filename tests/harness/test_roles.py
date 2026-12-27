@@ -749,12 +749,12 @@ def test_req137_evaluation_runs_in_a_session_of_its_own(judge_only, make_ctx, fa
     assert runtime.specs[1].agent.depth == 1 and runtime.specs[1].agent.read_only is False
     goal = next(line for line in skill.body.splitlines() if line.startswith("이번에 만들거나 고친 테스트"))
     assert goal in runtime.specs[1].system_prompt
-    # Given the main declarations: event tests that were written or changed are evaluated, before a commit is
+    # Given the main declarations: tests (REST and event tests) that were written or changed are evaluated, before a commit is
     # asked for, in a session other than the one that wrote them
     for path in ("agent/main.md", "agent/context/main-judge-and-work.md"):
         text = (REPO_ROOT / path).read_text(encoding="utf-8")
         line = next(line for line in text.splitlines()
-                    if "이벤트 기반 동작 테스트를 만들거나 고쳤으면, 커밋을 요청하기 전에 평가" in line)
+                    if "테스트 코드를 만들거나 고쳤으면(REST Assured API 테스트와 이벤트 기반 동작 테스트 모두), 커밋을 요청하기 전에 평가" in line)
         assert "그 테스트를 쓴 세션이 아닌 세션" in line, path
 
 

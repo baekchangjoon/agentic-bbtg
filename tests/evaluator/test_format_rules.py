@@ -1119,6 +1119,21 @@ def test_req221_db_compare_is_applied_to_a_file_that_mixes_rest_and_event_tests(
     assert [finding["file"] for finding in rule_findings(result, "db-compare")] == [DB_TEST_FILE]
 
 
+def test_req221_db_compare_is_applied_to_a_file_that_mixes_rest_and_untagged_tests(tmp_path):
+    source = rest_test("assertEquals(200, 200);", tag="", members="@Test\n    void untagged() {}").replace(
+        "    @Test\n    void places()", '    @Test\n    @Tag("rest-api")\n    void places()')
+    java(tmp_path, DB_TEST_FILE, source)
+    result = run_files(tmp_path, structure_only(tmp_path, "db_compare"), DB_TEST_FILE)
+    assert [finding["file"] for finding in rule_findings(result, "db-compare")] == [DB_TEST_FILE]
+
+
+def test_req220_rest_api_is_not_a_key_of_the_declared_events(tmp_path):
+    java(tmp_path, TEST_FILE, event_test(class_tags='@Tag("rest-api")'))
+    result = run_files(tmp_path, structure_only(tmp_path, "event_declared"), TEST_FILE)
+    assert "rest-api" not in json.dumps(result.data.get("events", {}))
+    assert set(result.data.get("events", {})) <= {"event-time", "event-api", "event-process", "event-message"}
+
+
 INSERT = 'connection.createStatement().executeUpdate("insert into orders values (1)");'
 DELETE_AFTER = """@AfterEach
     void clean() throws Exception {
@@ -1153,6 +1168,12 @@ RESET_AFTER = """@AfterEach
         ("rest_db_fixture", rest_test(INSERT + '\n        cleanups.add(() -> sql("delete from orders"));', members=
             "@AfterEach\n    void clean() { cleanups.forEach(Runnable::run); }"), False),
         ("rest_db_fixture", rest_test(INSERT + '\n        cleanups.add(() -> sql("delete from orders"));'), True),
+        ("rest_db_fixture", rest_test("db(INSERT);", members='static final String INSERT = "insert into orders values (1)";\n'
+            '    static final String WIPE = "delete from orders";\n    @AfterEach\n    void clean() { db(WIPE); }'), False),
+        ("rest_db_fixture", rest_test('sql("update orders o set status = 2");', members=
+            '@AfterEach\n    void restore() { sql("update orders o set status = 1"); }'), False),
+        ("rest_db_fixture", rest_test('sql("update orders o set status = 2");'), True),
+        ("rest_db_fixture", rest_test("try { " + INSERT + ' } finally { log("}"); sql("delete from orders"); }'), False),
         ("rest_db_fixture", rest_test(INSERT, tag='@Tag("event-api")'), False),
         ("rest_db_fixture", rest_test("// " + INSERT), False),
         ("rest_stub_fixture", rest_test(STUB), True),
@@ -1160,14 +1181,27 @@ RESET_AFTER = """@AfterEach
         ("rest_stub_fixture", rest_test("try { " + STUB + " } finally { wireMock.removeStub(stub); }"), False),
         ("rest_stub_fixture", rest_test(STUB, tag='@Tag("event-api")'), False),
         ("rest_stub_fixture", rest_test("registry.register(listener);"), False),
+        ("rest_stub_fixture", rest_test(STUB, members="@AfterEach\n    void clean() { app.stop(); timer.stop(); }"), True),
+        ("rest_stub_fixture", rest_test(STUB, members="@AfterEach\n    void clean() { wireMockServer.stop(); }"), False),
+        ("rest_stub_fixture", rest_test(STUB, members="@org.junit.jupiter.api.extension.RegisterExtension\n"
+            "    static com.github.tomakehurst.wiremock.junit5.WireMockExtension wireMock;"), False),
+        ("rest_stub_fixture", rest_test('given().body(mapping).post("/__admin/mappings");'), True),
+        ("rest_stub_fixture", rest_test('given().body(mapping).post("/__admin/mappings");', members=
+            '@AfterEach\n    void clean() { given().delete("/__admin/mappings/" + id); }'), False),
+        ("rest_stub_fixture", rest_test('given().body(mapping).post("/__admin/mappings");', members=
+            '@AfterEach\n    void clean() { given().post("/__admin/mappings/reset"); }'), False),
         ("rest_stub_fixture", rest_test("new com.github.tomakehurst.wiremock.client.WireMock(8089).register(mapping);"), True),
     ],
     ids=["db-write-no-cleanup", "db-write-delete-after-each", "db-delete-inside-the-test-only",
          "db-teardown-without-delete", "db-no-write", "db-delete-before-each-only", "db-qualified-update",
          "db-text-block-insert", "db-after-each-calls-a-cleaning-method", "db-finally-calls-a-cleaning-method",
-         "db-cleanup-registered-as-a-lambda", "db-lambda-without-a-lifecycle-method", "db-event-file", "db-commented-out-write",
+         "db-cleanup-registered-as-a-lambda", "db-lambda-without-a-lifecycle-method", "db-sql-in-constants",
+         "db-update-restored-by-update", "db-aliased-update-no-cleanup", "db-brace-in-a-literal-inside-finally",
+         "db-event-file", "db-commented-out-write",
          "stub-no-cleanup", "stub-reset-after-each", "stub-removed-in-finally", "stub-event-file",
-         "register-of-something-else", "wiremock-register-no-cleanup"],
+         "register-of-something-else", "stub-only-the-target-is-stopped", "stub-wiremock-server-stopped",
+         "stub-wiremock-extension", "admin-api-no-cleanup", "admin-api-delete", "admin-api-reset",
+         "wiremock-register-no-cleanup"],
 )
 def test_req222_req223_rest_fixture_rules(tmp_path, rule, source, flagged):
     java(tmp_path, TEST_FILE, source)
@@ -1194,6 +1228,20 @@ def test_req224_rest_fixture_rules_read_the_lifecycle_methods_of_a_superclass(tm
     assert {finding["rule"] for finding in alone.data["findings"]} == {"rest-db-fixture", "rest-stub-fixture"}
 
     java(tmp_path, BASE_FILE, base)
-    with_base = run_files(tmp_path, structure_only(tmp_path, "rest_db_fixture", "rest_stub_fixture"), TEST_FILE, BASE_FILE)
-    assert with_base.code == 0, with_base.stdout
-    assert with_base.data["findings"] == []
+    for files in ([TEST_FILE, BASE_FILE], [TEST_FILE]):  # a superclass that was not chosen is read from the folder
+        with_base = run_files(tmp_path, structure_only(tmp_path, "rest_db_fixture", "rest_stub_fixture"), *files)
+        assert with_base.code == 0, with_base.stdout
+        assert with_base.data["findings"] == []
+
+
+def test_req224_rest_fixture_rules_read_an_imported_superclass_that_was_not_chosen(tmp_path):
+    base_file = "src/test/java/com/example/support/BaseIT.java"
+    java(tmp_path, base_file, helper_class("BaseIT", """@org.junit.jupiter.api.AfterEach
+    void clean() throws Exception {
+        connection.createStatement().executeUpdate("delete from orders");
+    }""").replace("package com.example;", "package com.example.support;").replace("class BaseIT", "public class BaseIT"))
+    source = rest_test(INSERT, extends="extends BaseIT ").replace(
+        "import org.junit.jupiter.api.Tag;", "import org.junit.jupiter.api.Tag;\nimport com.example.support.BaseIT;")
+    java(tmp_path, TEST_FILE, source)
+    result = run_files(tmp_path, structure_only(tmp_path, "rest_db_fixture"), TEST_FILE)
+    assert result.code == 0, result.stdout
