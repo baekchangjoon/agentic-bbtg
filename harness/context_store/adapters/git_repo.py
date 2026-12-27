@@ -664,7 +664,11 @@ class GitRepoAdapter:
         lost = 0
         problem = "no attempt was made"
         try:
-            self._ensure_copy(deadline)
+            try:
+                self._ensure_copy(deadline)
+            except GitTimeout as failure:   # making the first copy only fetches: nothing was sent
+                return failed(f"{failure}; the run's copy of the store could not be made in time, so nothing was "
+                              "sent and nothing was written, and it can be written again", RETRY_AFTER_S)
             attempt = 0
             while True:
                 attempt += 1

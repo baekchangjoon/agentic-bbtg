@@ -484,6 +484,27 @@ def test_req194_a_first_push_with_no_time_left_to_start_says_it_can_be_written_a
     assert git(shared.bare, "rev-parse", "main") == head_before
 
 
+@pytest.mark.parametrize("failure", [GitTimeout("git fetch did not finish within 3 s and was ended"),
+                                     git_repo.GitNotStarted("the time for this call ran out before git fetch")])
+def test_req194_a_first_copy_that_runs_out_of_time_says_it_can_be_written_again(shared, tmp_path, monkeypatch,
+                                                                                 failure):
+    """Making the run's first copy only fetches: when it runs out of time nothing was sent, as in the other
+    nothing-was-sent case, so the answer has the same retry_after_s."""
+    adapter = adapter_for(shared.bare, tmp_path, sleep=lambda _: None)
+    head_before = git(shared.bare, "rev-parse", "main")
+
+    def out_of_time(deadline):
+        raise failure
+
+    monkeypatch.setattr(adapter, "_make_copy", out_of_time)
+    result = adapter.write("notes/x.json", json.dumps(valid_note()), None)
+
+    assert result.written is False and result.conflict is False, result
+    assert "nothing was written" in result.error and "written again" in result.error, result
+    assert result.retry_after_s == 10, result
+    assert git(shared.bare, "rev-parse", "main") == head_before
+
+
 def test_req194_a_real_race_on_another_item_is_retried_and_both_land(shared, tmp_path):
     other = adapter_for(shared.bare, tmp_path, name="run-b")
     racing = _Pushes(other, "notes/theirs.json")
