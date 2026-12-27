@@ -224,19 +224,21 @@ def _write_json(path: Path, value: object) -> None:
         raise
 
 
-def _not_replaceable(kind: str, raw: str) -> str | None:
+def _not_replaceable(kind: str, raw: str, place: str) -> str | None:
     """Why a stored item of an agreed kind must not be overwritten, or None. Fails closed: an item that was cut on
     reading, or whose version cannot be told, is not replaced; it may be someone's half-written work. An empty
     stored file has nothing to lose and is replaced. A v0 item (a JSON object without `format`) is too."""
+    name = formats.CURRENT[kind][0]
+    unreadable = (f"cannot be read as {name}. The agent's tools cannot repair or remove it, so a person has to "
+                  f"fix or remove the item {place!r}; it is not overwritten")
+    if len(raw) > READ_LIMIT:   # first: what was cut off may hold more than the blanks that were kept
+        return f"is too long to be read whole, so it {unreadable}"
     if not raw.strip():
         return None
-    name = formats.CURRENT[kind][0]
-    unreadable = f"cannot be read as {name}"
-    if len(raw) > READ_LIMIT:
-        return f"is too long to be read whole, so it {unreadable}"
     reading = formats.read(kind, raw)
     if reading.newer_than_known:
-        return f"is of a newer version of {name} than this harness knows"
+        return (f"is of a newer version of {name} than this harness knows. A newer harness is needed to write it "
+                "(or a person decides); it is not overwritten")
     try:
         parsed = json.loads(raw)
     except (ValueError, RecursionError):
@@ -399,7 +401,7 @@ class ContextService:
             try:
                 check_item_id(item_id)
             except ValueError as refused:
-                return {"ok": False, "error": f"the id is refused: {refused}"}
+                return {"ok": False, "error": self._hide(f"the id is refused: {refused}", config)}
             adapter = self._adapter(config)
             recorded = True
             if config.access == "read_write":   # what this session saw is what a later write is compared with
@@ -541,10 +543,9 @@ class ContextService:
             except FileNotFoundError:
                 stored = None
             if stored is not None:
-                problem = _not_replaceable(kind, stored.raw)
+                problem = _not_replaceable(kind, stored.raw, place)
                 if problem:
-                    return _refused(f"the item {place!r} {problem}. The agent's tools cannot repair or remove it, "
-                                    f"so a person has to fix or remove the item {place!r}; it is not overwritten")
+                    return _refused(f"the item {place!r} {problem}")
             # what the writer saw: its own based_on, else what this session last read or wrote, else the store's
             # baseline; None compares with nothing
             compare = based_on if based_on is not None else self.seen_revision(config.name, place)

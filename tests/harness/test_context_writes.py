@@ -642,6 +642,31 @@ def test_req190_an_empty_or_blank_stored_file_is_replaced(build, workdir, stored
     assert json.loads((workdir / ".bbtg/manifest.json").read_text())["format"] == "bbtg.manifest"
 
 
+def test_req190_a_stored_item_that_starts_with_a_lot_of_blanks_is_cut_on_reading_and_not_replaced(build, workdir):
+    stored = " " * 800_010 + json.dumps(valid_note("지울 수 없는 내용"))
+    path = put(workdir, "notes/n.json", stored)
+    answer = build().write("traces", "note", "notes/n.json", valid_note(), None)
+    assert answer["ok"] is False and answer["written"] is False, answer
+    assert "cannot be read as bbtg.note" in answer["error"], answer
+    assert path.read_text(encoding="utf-8") == stored
+
+
+def test_req190_a_stored_newer_version_is_not_said_to_need_a_person_to_fix_it(build, workdir):
+    put(workdir, "manifest.json", json.dumps({**valid_manifest(), "format_version": 99}))
+    answer = build().write("traces", "manifest", None, valid_manifest(), None)
+    assert answer["written"] is False and "newer version" in answer["error"], answer
+    assert "newer harness is needed to write it" in answer["error"], answer
+    assert "fix or remove" not in answer["error"]
+
+
+def test_req198_a_refused_id_on_read_does_not_echo_a_secret(build, monkeypatch):
+    monkeypatch.setenv("FAKE_TOKEN_FOR_TEST", SECRET)
+    svc = build(secrets={"env_names": ["FAKE_TOKEN_FOR_TEST"]})
+    answer = svc.read("traces", f"notes/../{SECRET}.json")
+    assert answer["ok"] is False and "refused" in answer["error"], answer
+    assert SECRET not in json.dumps(answer)
+
+
 def test_req190_half_written_json_is_refused_with_what_the_agent_can_act_on(build, workdir):
     path = put(workdir, "notes/n.json", '{"format": "bbtg.note", "title": "half')
     answer = build().write("traces", "note", "notes/n.json", valid_note(), None)

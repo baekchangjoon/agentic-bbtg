@@ -2,8 +2,10 @@
 followed). The common layer takes the store lock around `write`; this class does not.
 
 What the run first saw (design 4.6): the first touch of the store by any session of the run (list, read, write or
-baseline) keeps {id: revision} of every item at state_dir/context/<store>.first.json. It is created once, whole
-(a temporary file linked into place), and never rewritten; `write` makes sure it exists before it writes, so it
+baseline of an item agents write) keeps {id: revision} of the items agents write (manifest.json and notes/*.json)
+at state_dir/context/<store>.first.json. A baseline() call on any other id is not a first touch and gives None.
+It is created once, whole (a temporary file linked into place), and never rewritten; `write` makes sure it exists
+before it writes, so it
 never holds a write of this run."""
 from __future__ import annotations
 
