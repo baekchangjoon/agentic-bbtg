@@ -23,7 +23,8 @@ from harness.runtime.base import SessionSpec
 from harness.sandbox import (ArchiveError, CommandResult, Sandbox, host_copy_registry, run_on_a_copy,
                              run_on_a_host_copy, run_on_host)
 from harness.context_store.commit_check import (OBJECT_ID, TOTAL_READ_LIMIT, TracesProblem, can_be_left_out,
-                                                check_staged_traces, parse_cat_file_batch, shown_text)
+                                                check_staged_traces, parse_cat_file_batch, shown_text,
+                                                why_not_left_out)
 from harness.context_store.limits import READ_LIMIT
 from harness.context_store.paths import names_traces_folder
 from harness.context_store.service import ContextService, record_view
@@ -533,16 +534,30 @@ class ToolExecutor:
         try:
             checked, problems = self._check_traces()
             left_out: list[dict] = []
+            not_left_out: list[dict] = []
             if problems and checked is not None and self.policy.context.on_invalid_traces == "leave_out":
-                if all(self._leave_out(found.path) for found in problems):
+                for found in problems:
+                    reason = why_not_left_out(found.path, self.ctx.run_id)
+                    if reason is None and not self._leave_out(found.path):
+                        reason = "git could not take it out of the index"
+                    if reason is not None:
+                        not_left_out.append({"path": self.records.redact(shown_text(found.path))[:300],
+                                             "reason": reason})
+                if not not_left_out:
                     left_out = self._shown(problems)
                     left_paths = [found.path for found in problems]
                     checked, problems = self._check_traces()   # what is left must pass now
-                else:
-                    checked = None
         except BaseException:
             self._unstage()
             raise
+        if not_left_out:
+            self._unstage()
+            named = "; ".join(f"{entry['path']} ({entry['reason']})" for entry in not_left_out[:20])
+            return {"ok": True, "committed": False, "verified": verified, "traces_problems": self._shown(problems),
+                    "not_left_out": not_left_out,
+                    "error": "what was left under .bbtg/ does not keep the agreed format, and on_invalid_traces is "
+                             f"leave_out, but these could not be left out of the commit: {named}. "
+                             "Nothing was committed."}
         if checked is None or problems:
             self._unstage()
             return {"ok": True, "committed": False, "verified": verified, "traces_problems": self._shown(problems),

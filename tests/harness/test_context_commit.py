@@ -506,6 +506,22 @@ def test_req248_a_path_that_cannot_be_left_out_refuses_the_commit(executor_with_
     monkeypatch.setattr(executor, "_leave_out", lambda path: False)
     out = executor.call("request_commit", VERIFY)
     assert_refused(out, workdir, before, ".bbtg/manifest.json")
+    assert "could not be left out" in out["error"] and ".bbtg/manifest.json" in out["error"], out
+    assert out["not_left_out"] == [{"path": ".bbtg/manifest.json", "reason": "git could not take it out of the index"}]
+
+
+@pytest.mark.docker
+def test_req248_the_folder_as_a_whole_is_named_as_not_left_out(executor_with_policy):
+    executor = executor_with_policy(context={"on_invalid_traces": "leave_out"})
+    workdir = executor.ctx.workdir
+    before = head(workdir)
+    put(workdir, ".bbtg", "{}")
+    (workdir / "a.txt").write_text("x")
+    out = executor.call("request_commit", VERIFY)
+    assert_refused(out, workdir, before, ".bbtg")
+    assert "on_invalid_traces is leave_out" in out["error"] and "could not be left out" in out["error"], out
+    assert [entry["path"] for entry in out["not_left_out"]] == [".bbtg"]
+    assert "folder" in out["not_left_out"][0]["reason"]
 
 
 @pytest.mark.docker

@@ -405,6 +405,20 @@ def test_req248_the_folder_the_listing_and_this_runs_records_are_never_left_out(
         assert not can_be_left_out(path, RUN_ID)
 
 
+def test_req248_why_a_path_is_not_left_out_is_told_as_a_fact():
+    from harness.context_store.commit_check import why_not_left_out
+    assert why_not_left_out(".bbtg/manifest.json", RUN_ID) is None
+    assert why_not_left_out(f".bbtg/runs/{OLD_RUN}.json", RUN_ID) is None
+    reasons = {path: why_not_left_out(path, RUN_ID) for path in
+               (".bbtg", ALL_PATHS, f".bbtg/runs/{RUN_ID}.json", f".bbtg/decisions/{RUN_ID}.jsonl")}
+    assert "folder" in reasons[".bbtg"]
+    assert "listing" in reasons[ALL_PATHS]
+    assert "this run's own record" in reasons[f".bbtg/runs/{RUN_ID}.json"]
+    assert "this run's own record" in reasons[f".bbtg/decisions/{RUN_ID}.jsonl"]
+    for reason in reasons.values():   # what is so, not what to do
+        assert "ask again" not in reason and "remove" not in reason.lower(), reason
+
+
 # --- the readers -----------------------------------------------------------------------------------------------------
 
 def test_req186_cat_file_batch_output_is_read_exactly():

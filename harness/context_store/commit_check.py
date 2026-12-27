@@ -103,10 +103,21 @@ def own_record_paths(run_id: str) -> tuple[str, str]:
     return f"{TRACES_FOLDER}/runs/{run_id}.json", f"{TRACES_FOLDER}/decisions/{run_id}.jsonl"
 
 
+def why_not_left_out(path: str, run_id: str) -> str | None:
+    """Why leaving the path out of the commit does not settle its problem, or None when it does."""
+    if path.startswith("("):
+        return "the problem is about the listing of what changed under .bbtg/, not about one path"
+    if path == TRACES_FOLDER:
+        return "it is the .bbtg folder as a whole; leaving it out would leave out this run's records with it"
+    if path in own_record_paths(run_id):
+        return "it is this run's own record, which the harness writes and every commit of the run holds"
+    return None
+
+
 def can_be_left_out(path: str, run_id: str) -> bool:
     """Whether leaving the path out of the commit settles its problem. Not for a problem about the listing or the
     folder as a whole (that would drop this run's records with it), nor for this run's own records."""
-    return not path.startswith("(") and path != TRACES_FOLDER and path not in own_record_paths(run_id)
+    return why_not_left_out(path, run_id) is None
 
 
 def _failed(done) -> bool:
