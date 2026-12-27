@@ -407,19 +407,35 @@ def test_req194_a_push_refused_by_the_remote_is_tried_once_and_reported(shared, 
     assert not list(copy.glob("bbtg-index-*")) and not (copy / "notes").exists()
 
 
-def test_req194_a_push_that_keeps_losing_races_is_tried_four_times_with_growing_pauses(shared, tmp_path):
-    other = adapter_for(shared.bare, tmp_path, name="run-b")
-    racing = _Pushes(other, None, times=99)
-    pauses: list[float] = []
-    adapter = adapter_for(shared.bare, tmp_path, sleep=pauses.append, random=random.Random(7), before_push=racing)
+class _Lowest:
+    """A random source that records the bounds of each pause and always draws the lowest pause."""
 
+    def __init__(self) -> None:
+        self.bounds: list[tuple[float, float]] = []
+
+    def uniform(self, low: float, high: float) -> float:
+        self.bounds.append((low, high))
+        return low
+
+
+def test_req194_a_push_that_keeps_losing_races_is_retried_until_the_deadline_with_full_jitter(shared, tmp_path):
+    other = adapter_for(shared.bare, tmp_path, name="run-b")
+    other.list(None)
+    racing = _Pushes(other, None, times=10_000)
+    pauses: list[float] = []
+    draws = _Lowest()
+    adapter = adapter_for(shared.bare, tmp_path, sleep=pauses.append, random=draws, before_push=racing, deadline_s=6)
+    adapter.list(None)
+
+    started = time.monotonic()
     result = adapter.write("notes/x.json", json.dumps(valid_note("mine")), None)
 
     assert result.written is False and result.conflict is False and "race" in result.error, result
-    assert racing.calls == 4
-    assert len(pauses) == 3
-    for pause, base in zip(pauses, (1, 2, 4)):
-        assert base <= pause <= base * 1.5, pauses
+    assert "writ" in result.error and "again" in result.error and result.retry_after_s == 10, result
+    assert time.monotonic() - started < 6 + 3
+    assert racing.calls > 4, racing.calls   # not a fixed count of attempts: until the deadline
+    assert [high for _, high in draws.bounds] == [min(8, 2 ** (n - 1)) for n in range(2, len(draws.bounds) + 2)]
+    assert all(low == 0 for low, _ in draws.bounds)
     assert [json.loads(show(shared.bare, f"notes/other-{n}.json"))["body"] for n in (1, 2, 3, 4)] == [
         "other 1", "other 2", "other 3", "other 4"]
     with pytest.raises(subprocess.CalledProcessError):
@@ -438,8 +454,9 @@ def test_req194_no_retry_starts_after_the_deadline_of_the_call(shared, tmp_path)
     result = adapter.write("notes/x.json", json.dumps(valid_note()), None)
 
     assert result.written is False and result.error and "time" in result.error, result
+    assert result.retry_after_s == 10, result
     assert racing.calls == 1
-    assert pauses == []   # the first pause (1.5 s) would end past the deadline
+    assert pauses == []   # the first pause (2 s) would end past the deadline
 
 
 def test_req194_a_real_race_on_another_item_is_retried_and_both_land(shared, tmp_path):
@@ -751,11 +768,14 @@ def _slow_pre_receive(bare: Path) -> None:
     hook.chmod(0o755)
 
 
+WRITER_DEADLINE_S = 90.0   # each racing write's own deadline: bounds the test's time
+
+
 def _natural_writer(bare: str, folder: str, name: str, item: str, go: str, results) -> None:
     """One run's adapter: waits for the start signal, then writes its item with the real pauses."""
     os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
     os.environ["GIT_CONFIG_GLOBAL"] = str(Path(folder) / "empty-gitconfig")
-    adapter = adapter_for(Path(bare), Path(folder), name=name)
+    adapter = adapter_for(Path(bare), Path(folder), name=name, deadline_s=WRITER_DEADLINE_S)
     deadline = time.monotonic() + 60
     while not Path(go).exists() and time.monotonic() < deadline:
         time.sleep(0.001)
@@ -781,7 +801,7 @@ def _overlapping_writes(bare: Path, tmp_path: Path, names: list[str], label: str
             writer.start()
         time.sleep(1.0)   # the interpreters are up and polling
         go.write_text("")
-        answers = [results.get(timeout=120) for _ in writers]
+        answers = [results.get(timeout=WRITER_DEADLINE_S + 60) for _ in writers]
     finally:
         for writer in writers:
             writer.join(30)
@@ -805,12 +825,21 @@ def test_req194_two_pushes_that_overlap_at_the_remote_both_land(shared, tmp_path
         assert json.loads(show(shared.bare, f"notes/{name}.json"))["body"] == name
 
 
+def _remote_paths(bare: Path) -> set[str]:
+    return set(git(bare, "ls-tree", "-r", "--name-only", "main").split("\n"))
+
+
 def test_req194_eight_runs_writing_at_once_all_land(shared, tmp_path):
+    """What is guaranteed: no text is lost and no written=True is false. With losers retrying until the deadline all
+    eight land well within it on this machine."""
     for round_number in range(3):
         names = [f"r{round_number}w{index}" for index in range(8)]
 
         answers = _overlapping_writes(shared.bare, tmp_path, names, f"eight-{round_number}")
 
+        present = _remote_paths(shared.bare)
+        for name, written, error in answers:
+            assert (f"notes/{name}.json" in present) is bool(written), (name, written, error)
         assert all(written for _, written, _ in answers), answers
         for name in names:
             assert json.loads(show(shared.bare, f"notes/{name}.json"))["body"] == name
@@ -863,6 +892,7 @@ def test_req194_a_push_whose_outcome_cannot_be_checked_in_time_is_reported_uncon
 
         assert result.written is False and result.conflict is False, result
         assert "could not be confirmed" in result.error and "does not hold" not in result.error, result
+        assert "read the item before writing it again" in result.error and result.retry_after_s == 10, result
         assert time.monotonic() - started < 6 + 2 * 10 + 3   # the deadline and two groups' grace at most
         assert not any(_alive(pid) for pid in _pids(pids))
     finally:
@@ -962,8 +992,7 @@ def test_req196_an_author_header_that_cannot_be_read_gives_no_author_or_time(sha
     item = adapter.read("x.json")
 
     for found in (summary, item):
-        assert found.written_at is None or found.written_at.startswith("20"), found
-        assert found.author != "" and found.written_at != "%aI", found
+        assert found.author is None and found.written_at is None, found
 
 
 # --- REQ-196 and REQ-191 -------------------------------------------------------------------------------------------------
@@ -1178,3 +1207,194 @@ def test_req181_the_store_describes_itself_without_its_location(shared):
     assert {"manifest", "note", "document"} <= set(entry["item_kinds"])
     assert sorted(found["kind"] for found in entry["write_formats"]) == ["manifest", "note"]
     assert str(shared.bare) not in json.dumps(entry, ensure_ascii=False)
+
+
+
+# --- fix round 3 -----------------------------------------------------------------------------------------------------
+
+def _fast_import(bare: Path, stream: str) -> None:
+    subprocess.run(["git", f"--git-dir={bare}", "fast-import", "--quiet"], input=stream.encode(), check=True,
+                   capture_output=True)
+
+
+def test_req245_a_history_longer_than_a_listing_reads_still_lists_every_item(tmp_path):
+    """The reviewer's probe s1 (5,000 files, 200 commits touching every file: ~19 MB of log), made small: the byte limit
+    is lowered through the constructor. The log is cut at the limit and what was read is used; the tree listing is
+    still whole."""
+    bare = tmp_path / "long.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+    old = [f"docs/old-{index:03d}.md" for index in range(100)]
+    busy = [f"docs/busy-{index:03d}.md" for index in range(200)]
+    parts = ["blob\nmark :1\ndata 2\nx\n",
+             "commit refs/heads/main\nauthor first <f@example.invalid> 1700000000 +0000\n"
+             "committer k <k@example.invalid> 1700000000 +0000\ndata 3\nold\n",
+             *(f"M 100644 :1 {path}\n" for path in old), "\n"]
+    for number in range(60):
+        parts.append(f"blob\nmark :{number + 2}\ndata {len(str(number))}\n{number}\n")
+        parts.append(f"commit refs/heads/main\nauthor busy <b@example.invalid> {1700000100 + number} +0000\n"
+                     f"committer k <k@example.invalid> {1700000100 + number} +0000\ndata 4\nbusy\n")
+        parts.extend(f"M 100644 :{number + 2} {path}\n" for path in busy)
+        parts.append("\n")
+    _fast_import(bare, "".join(parts))
+    log_bytes = len(subprocess.run(["git", f"--git-dir={bare}", "log", "-z", "--format=%x01%H%x00%aI%x00%an",
+                                    "--name-only", "main"], capture_output=True, check=True).stdout)
+    adapter = adapter_for(bare, tmp_path, listing_bytes=64 * 1024)
+    assert log_bytes > 3 * 64 * 1024
+
+    listed = {summary.id: summary for summary in adapter.list(None)}
+
+    assert sorted(listed) == sorted(old + busy)
+    assert all(listed[path].author == "busy" and listed[path].written_at for path in busy)
+    assert all(listed[path].author is None and listed[path].written_at is None for path in old)
+    small = adapter_for(bare, tmp_path, name="run-small", listing_bytes=1000)
+    with pytest.raises(ValueError, match="larger than"):
+        small.list(None)   # the tree listing is never cut: a partial listing is an error
+
+
+def test_req194_a_rejected_push_that_landed_is_reported_written(shared, tmp_path):
+    """The reviewer's probe landed: the remote took the push but said it was rejected."""
+    for based_on in (None, "absent"):
+        item = f"notes/x-{based_on}.json"
+        adapter = adapter_for(shared.bare, tmp_path, name=f"run-{based_on}", sleep=lambda _: None)
+        real, outcomes = adapter._push, []
+
+        def lying_push(commit, deadline, real=real, outcomes=outcomes):
+            outcome, problem = real(commit, deadline)
+            outcomes.append(outcome)
+            if outcome == "pushed" and len(outcomes) == 1:
+                return "rejected", "[remote rejected] (internal error)"
+            return outcome, problem
+
+        adapter._push = lying_push
+
+        result = adapter.write(item, "{}\n", based_on)
+
+        assert result.written is True and result.conflict is False and result.current is None, result
+        assert result.revision == git(shared.bare, "rev-parse", f"main:{item}")
+        assert outcomes == ["pushed"]
+
+
+def test_req194_a_refused_push_keeps_its_reason_when_the_store_cannot_be_reached_afterwards(shared, tmp_path):
+    adapter = adapter_for(shared.bare, tmp_path, sleep=lambda _: None)
+    adapter.list(None)
+    gone = tmp_path / "moved-away.git"
+
+    def push_then_vanish(commit, deadline):
+        os.rename(shared.bare, gone)
+        return "rejected", "[remote rejected] (REASON-XYZ)"
+
+    adapter._push = push_then_vanish
+    try:
+        result = adapter.write("notes/x.json", "{}\n", "absent")
+    finally:
+        os.rename(gone, shared.bare)
+
+    assert result.written is False, result
+    assert "the push was refused: [remote rejected] (REASON-XYZ)" in result.error, result
+    assert "could not be reached afterwards" in result.error and "fetch" in result.error, result
+
+
+def test_req194_a_refused_push_keeps_its_reason_when_the_time_runs_out_afterwards(shared, tmp_path):
+    adapter = adapter_for(shared.bare, tmp_path, sleep=lambda _: None, deadline_s=4)
+    adapter.list(None)
+
+    def slow_refusal(commit, deadline):
+        time.sleep(max(0.0, deadline - time.monotonic()) + 1.5)   # past the reserve too
+        return "rejected", "[remote rejected] (REASON-XYZ)"
+
+    adapter._push = slow_refusal
+
+    result = adapter.write("notes/x.json", "{}\n", "absent")
+
+    assert result.written is False, result
+    assert "REASON-XYZ" in result.error and "could not be reached afterwards" in result.error, result
+    assert "time" in result.error, result
+
+
+def test_req193_an_empty_sha256_remote_gets_its_first_item(tmp_path):
+    bare = tmp_path / "empty-sha256.git"
+    subprocess.run(["git", "init", "-q", "--bare", "--object-format=sha256", "-b", "main", str(bare)], check=True)
+    adapter = adapter_for(bare, tmp_path)
+
+    assert adapter.list(None) == []
+    first = adapter.write("notes/x.json", "{}\n", "absent")
+    second = adapter.write("notes/y.json", "[]\n", "absent")
+
+    assert first.written is True and second.written is True, (first, second)
+    assert len(first.revision) == 64
+    assert show(bare, "notes/x.json") == "{}\n" and show(bare, "notes/y.json") == "[]\n"
+    copy = tmp_path / "adapter-state" / "run-a" / "context" / "shared"
+    assert in_copy(copy, "rev-parse", "--show-object-format") == "sha256"
+    assert not [path for path in copy.parent.iterdir() if ".tmp-" in path.name or "probe" in path.name]
+
+
+def test_req193_an_empty_sha1_remote_stays_sha1_under_a_sha256_default(tmp_path, monkeypatch):
+    global_config = tmp_path / "sha256-default-gitconfig"
+    global_config.write_text("[init]\n\tdefaultObjectFormat = sha256\n")
+    bare = tmp_path / "empty-sha1.git"
+    subprocess.run(["git", "init", "-q", "--bare", "--object-format=sha1", "-b", "main", str(bare)], check=True)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+    adapter = adapter_for(bare, tmp_path)
+
+    result = adapter.write("notes/x.json", "{}\n", "absent")
+
+    assert result.written is True and len(result.revision) == 40, result
+
+
+def test_req195_trace_and_curl_debug_variables_are_dropped_and_cookie_redaction_is_kept(shared, tmp_path,
+                                                                                        monkeypatch):
+    dropped = {"GIT_CURL_VERBOSE": "1", "GIT_CURL_FTP_NO_EPSV": "1", "GIT_TRACE": "1", "GIT_TRACE_PACKET": "1",
+               "GIT_TRACE_CURL": "1", "GIT_TRACE2": "1", "GIT_TRACE2_EVENT": str(tmp_path / "t2"),
+               "GIT_TRACE2_PERF": "1", "GIT_TR2_X": "1"}
+    for key, value in dropped.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("GIT_REDACT_COOKIES", "session")
+    adapter = adapter_for(shared.bare, tmp_path)
+
+    env = adapter._git_env()
+    adapter.list(None)
+
+    assert not set(dropped) & set(env), sorted(set(dropped) & set(env))
+    assert env["GIT_REDACT_COOKIES"] == "session"
+    assert not (tmp_path / "t2").exists()
+
+
+def test_req195_single_entry_lookups_read_a_bounded_amount(shared, tmp_path, monkeypatch):
+    """A crafted tree naming one path many times (millions, at worst) is read only up to a byte limit."""
+    blob = subprocess.run(["git", f"--git-dir={shared.bare}", "hash-object", "-w", "--stdin"], input=b"{}",
+                          check=True, capture_output=True).stdout.decode().strip()
+    entry = b"100644 x.json\0" + bytes.fromhex(blob)
+    _crafted_commit(shared.bare, tmp_path, entry * 2000, b"author kim <kim@example.invalid> 1798358594 +0900")
+    monkeypatch.setattr(git_repo, "_LOOKUP_BYTES", 300)
+    adapter = adapter_for(shared.bare, tmp_path)
+    limits: list[tuple[str, int | None]] = []
+    real_spawn = adapter._spawn
+
+    def spying(argv, **options):
+        limits.append((" ".join(argv), options.get("limit")))
+        return real_spawn(argv, **options)
+
+    adapter.list(None)
+    adapter._spawn = spying
+
+    item = adapter.read("x.json")
+
+    assert item.raw == "{}" and item.revision == blob
+    lookups = [limit for command, limit in limits if " ls-tree " in command or " log -1 " in command]
+    assert lookups and all(limit == 300 for limit in lookups), limits
+
+
+def test_req240_a_git_older_than_the_minimum_is_refused_with_a_clear_error(shared, tmp_path, monkeypatch):
+    real = shutil.which("git")
+    _fake_bin(tmp_path, monkeypatch, "git", (
+        "#!/bin/sh\n"
+        "if [ \"$1\" = --version ]; then echo 'git version 2.28.1'; exit 0; fi\n"
+        f"exec '{real}' \"$@\"\n"))
+    adapter = adapter_for(shared.bare, tmp_path)
+
+    with pytest.raises(GitError, match=r"2\.29"):
+        adapter.list(None)
+    result = adapter.write("notes/x.json", "{}\n", None)
+
+    assert result.written is False and "2.29" in result.error and "2.28" in result.error, result
+    assert not (tmp_path / "adapter-state" / "run-a" / "context" / "shared").exists()

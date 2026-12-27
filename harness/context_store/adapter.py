@@ -66,6 +66,8 @@ class WriteResult:
     conflict: bool = False
     current: Item | None = None
     error: str | None = None
+    # Seconds after which writing again may succeed (nothing was written): the agent's answer then carries it.
+    retry_after_s: float | None = None
 
 
 @dataclass(frozen=True)

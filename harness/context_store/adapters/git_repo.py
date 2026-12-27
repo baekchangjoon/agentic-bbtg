@@ -22,7 +22,10 @@ lock. Making the copy takes store_lock(state_dir, "<store>.clone"), which nothin
 while waiting for the store lock, so the two cannot deadlock. The copy is made in <store>.tmp-<pid>-<hex> and renamed.
 
 What the run first saw: the head commit right after the copy was made, in state_dir/context/<store>.first (empty if
-the branch did not exist). `revision` is the git blob id of the item, the same object its text was read from."""
+the branch did not exist). `revision` is the git blob id of the item, the same object its text was read from.
+
+git 2.29 or later is needed (`fetch --no-write-fetch-head`, `init --object-format`); an older git is refused with a
+clear error, checked once per adapter instance."""
 from __future__ import annotations
 
 import os
@@ -48,10 +51,12 @@ from harness.context_store.paths import check_item_id
 
 GIT_TIMEOUT_S = 60.0      # one git command
 WRITE_DEADLINE_S = 180.0  # one call (list, read, baseline, or write with its retries), the first fetch included
-PUSH_ATTEMPTS = 4
-BACKOFF_S = (1, 2, 4)
+PAUSE_CAP_S = 8.0         # a push that lost a race waits uniform(0, min(8, 2 ** (n - 1))) s before attempt n
+RETRY_AFTER_S = 10.0      # told to the agent when a write gave up and nothing was written
 LOG_COMMITS = 2000        # how far back the listing looks for the last change of each item
-LISTING_BYTES = 16 * 1024 * 1024   # the most of ls-tree or log output a listing reads; more is an error
+LISTING_BYTES = 16 * 1024 * 1024   # the most of ls-tree or log output a listing reads (ls-tree: more is an error)
+MIN_GIT = (2, 29)
+_LOOKUP_BYTES = 64 * 1024  # the most a single-entry lookup (ls-tree of one path, log -1) reads
 VERIFY_RESERVE_S = 15.0   # kept back from a push's time for checking an unclear outcome (at most a quarter of a call)
 _READ_BYTES = (READ_LIMIT + 1) * 4   # bytes; a Korean character takes 3
 _ERROR_CHARS = 1500
@@ -74,8 +79,10 @@ _DROPPED_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECT
                 "GIT_PAGER", "GIT_EDITOR", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE",
                 "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_ALLOW_PROTOCOL", "GIT_ICASE_PATHSPECS", "GIT_GLOB_PATHSPECS",
                 "GIT_NOGLOB_PATHSPECS", "GIT_DEFAULT_HASH", "GIT_QUARANTINE_PATH", "GIT_PROXY_COMMAND",
-                "GIT_EXEC_PATH")
-_DROPPED_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "GIT_AUTHOR_", "GIT_COMMITTER_", "GIT_TRACE")
+                "GIT_EXEC_PATH", "GIT_CURL_VERBOSE", "GIT_CURL_FTP_NO_EPSV")
+# GIT_TRACE covers GIT_TRACE2* (trace2) as well; GIT_REDACT_COOKIES is kept.
+_DROPPED_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "GIT_AUTHOR_", "GIT_COMMITTER_", "GIT_TRACE", "GIT_TR2")
+_VERSION = re.compile(r"^git version (\d+)\.(\d+)")
 BRANCH = re.compile(r"^[A-Za-z0-9._/-]+$")
 _NAME = r"[A-Za-z0-9_][A-Za-z0-9._-]*"            # a user or host name: never starts with "-"
 _SSH_URL = re.compile(rf"^ssh://(?:{_NAME}@)?{_NAME}(?::[0-9]+)?/\S+$")
@@ -158,7 +165,8 @@ class GitRepoAdapter:
 
     def __init__(self, config: StoreConfig, runtime: StoreRuntime, *, git_timeout_s: float | None = None,
                  deadline_s: float | None = None, sleep: Callable[[float], None] = time.sleep,
-                 random=random_module, before_push: Callable[[], None] | None = None) -> None:
+                 random=random_module, before_push: Callable[[], None] | None = None,
+                 listing_bytes: int | None = None) -> None:
         self._name = config.name
         self._location = config.options["location"]
         self._branch = config.options.get("branch", "main")
@@ -168,6 +176,8 @@ class GitRepoAdapter:
         self._sleep = sleep
         self._random = random
         self._before_push = before_push   # a test's hook point: called right before each push
+        self._listing_bytes = listing_bytes if listing_bytes is not None else LISTING_BYTES
+        self._version_checked = False
         self._context = Path(runtime.state_dir) / "context"
         self._copy = self._context / config.name
         self._ref = f"refs/remotes/origin/{self._branch}"
@@ -247,6 +257,22 @@ class GitRepoAdapter:
             if found.returncode == 0 and found.stdout.strip():
                 return found.stdout.decode("utf-8", "replace").strip()
         return "ssh"
+
+    def _check_version(self, deadline: float) -> None:
+        """Once per instance: git is at least MIN_GIT, else a clear GitError (nothing else is run)."""
+        if self._version_checked:
+            return
+        env = self._git_env(deadline)
+        found = self._spawn(["git", "--version"], cwd=Path("/"), env=env,
+                            timeout=self._limit(deadline, "git --version"), limit=_LOOKUP_BYTES, what="git --version")
+        text = found.stdout.decode("utf-8", "replace").strip()
+        match = _VERSION.match(text)
+        need = ".".join(map(str, MIN_GIT))
+        if match is None:
+            raise GitError(f"the version of git on this host could not be told; git {need} or later is needed")
+        if (int(match.group(1)), int(match.group(2))) < MIN_GIT:
+            raise GitError(f"git {need} or later is needed; this host has {match.group(1)}.{match.group(2)}")
+        self._version_checked = True
 
     def _deadline(self) -> float:
         return time.monotonic() + (self._deadline_s if self._deadline_s is not None else WRITE_DEADLINE_S)
@@ -369,14 +395,17 @@ class GitRepoAdapter:
     def _git(self, *args: str, deadline: float | None, **options) -> subprocess.CompletedProcess:
         return self._run(self._copy, *args, deadline=deadline, **options)
 
-    def _out(self, *args: str, deadline: float | None) -> str:
-        return self._git(*args, deadline=deadline).stdout.decode("utf-8", "surrogateescape")
+    def _lookup(self, *args: str, deadline: float | None) -> tuple[str, bool]:
+        """(output, whether it was cut) of a single-entry lookup, read up to _LOOKUP_BYTES: a crafted tree may name one
+        path millions of times."""
+        done = self._git(*args, deadline=deadline, limit=_LOOKUP_BYTES)
+        return done.stdout.decode("utf-8", "surrogateescape"), done.cut
 
     def _listing(self, *args: str, deadline: float, watch: Callable[[bytearray], str | None] | None = None) -> str:
-        """Output of a command a listing is made from, never cut: past LISTING_BYTES it is an error."""
-        done = self._git(*args, deadline=deadline, limit=LISTING_BYTES, watch=watch)
+        """Output of a command a listing is made from, never cut: past the listing byte limit it is an error."""
+        done = self._git(*args, deadline=deadline, limit=self._listing_bytes, watch=watch)
         if done.cut:
-            raise ValueError(f"the store's listing is larger than {LISTING_BYTES} bytes; it cannot be complete")
+            raise ValueError(f"the store's listing is larger than {self._listing_bytes} bytes; it cannot be complete")
         return done.stdout.decode("utf-8", "surrogateescape")
 
     # --- the copy ----------------------------------------------------------------------------------------------------
@@ -385,6 +414,7 @@ class GitRepoAdapter:
         return self._context / f"{self._name}.first"
 
     def _ensure_copy(self, deadline: float) -> None:
+        self._check_version(deadline)
         if os.path.lexists(self._copy):
             self._check_copy(self._copy)
             return
@@ -406,18 +436,46 @@ class GitRepoAdapter:
                 for key, value in (*SETTINGS, ("remote.origin.url", self._location)):
                     self._run(temporary, "config", "--local", key, value, deadline=deadline)
                 try:
-                    first = self._fetch(temporary, deadline) or ""
-                    break
+                    first = self._fetch(temporary, deadline)
                 except GitError as failure:
                     if object_format != "sha1" or "mismatched algorithms" not in str(failure):
                         raise
                     shutil.rmtree(temporary)
+                    continue
+                if first is None and object_format == "sha1" and self._empty_remote_format(temporary,
+                                                                                            deadline) == "sha256":
+                    shutil.rmtree(temporary)   # an empty sha256 remote: a fetch cannot tell, as nothing is fetched
+                    continue
+                first = first or ""
+                break
             if not self._first_path().exists():
                 self._first_path().write_text(first, encoding="utf-8")
             os.rename(temporary, self._copy)
         finally:
             if os.path.lexists(temporary):
                 shutil.rmtree(temporary, ignore_errors=True)
+
+    def _empty_remote_format(self, git_dir: Path, deadline: float) -> str | None:
+        """The object format of a remote that has no refs at all, None if it has some (a fetch then tells a mismatch).
+        A bare clone of an empty repository takes the remote's format (git 2.45 tells it over both protocols); it holds
+        no objects and is removed at once."""
+        refs = self._run(git_dir, "ls-remote", "--", "origin", deadline=deadline, limit=1, check=False)
+        if refs.returncode != 0 or refs.stdout:
+            return None
+        probe = self._context / f"{self._name}.tmp-probe-{os.getpid()}-{secrets.token_hex(4)}"
+        flags = [part for key, value in (*SETTINGS, ("init.defaultObjectFormat", "sha1"))
+                 for part in ("-c", f"{key}={value}")]
+        try:
+            cloned = self._spawn(["git", "--no-pager", *flags, "clone", "-q", "--bare", "--template=", "--no-tags",
+                                  "--no-hardlinks", "--", self._location, str(probe)], cwd=self._context,
+                                 env=self._git_env(deadline), timeout=self._limit(deadline, "git clone"),
+                                 what="git clone")
+            if cloned.returncode != 0:
+                return None
+            found = self._run(probe, "rev-parse", "--show-object-format", deadline=deadline, check=False)
+            return found.stdout.decode("ascii", "replace").strip() or None
+        finally:
+            shutil.rmtree(probe, ignore_errors=True)
 
     def _fetch(self, git_dir: Path, deadline: float) -> str | None:
         """Fetches the one branch into refs/remotes/origin/<branch>; its head commit, or None if it does not exist
@@ -440,7 +498,10 @@ class GitRepoAdapter:
     # --- reading objects ---------------------------------------------------------------------------------------------
 
     def _ls(self, commit: str, path: str, deadline: float) -> tuple[str, str, str] | None:
-        for mode, kind, oid, found in _tree_lines(self._out("ls-tree", "-z", commit, "--", path, deadline=deadline)):
+        text, cut = self._lookup("ls-tree", "-z", commit, "--", path, deadline=deadline)
+        if cut:
+            text = text[:text.rfind("\0") + 1]   # only whole entries
+        for mode, kind, oid, found in _tree_lines(text):
             if found == path:
                 return mode, kind, oid
         return None
@@ -484,17 +545,24 @@ class GitRepoAdapter:
         return None
 
     def _last_change(self, commit: str, item_id: str, deadline: float) -> tuple[str | None, str | None]:
-        found = self._out("log", "-1", "--no-renames", "--format=%aI%x00%an", commit, "--", item_id,
-                          deadline=deadline)
+        found, cut = self._lookup("log", "-1", "--no-renames", "--format=%aI%x00%an", commit, "--", item_id,
+                                  deadline=deadline)
         written_at, _, author = found.rstrip("\n").partition("\0")
         written_at = _time_or_none(written_at)
+        if cut:
+            author = ""   # a name longer than a lookup reads is not shown cut
         return (author or None, written_at) if written_at else (None, None)
 
     def _last_changes(self, commit: str, deadline: float) -> dict[str, tuple[str | None, str | None]]:
         """{path: (author, time)} of the newest commit that touched each path, among the newest LOG_COMMITS. One pass;
-        commits are marked by \\x01 and fields split by NUL, which no author name or listed id holds."""
-        text = self._listing("log", "-z", "--no-renames", "--format=%x01%H%x00%aI%x00%an", "--name-only",
-                             f"-n{LOG_COMMITS}", commit, "--", deadline=deadline)
+        commits are marked by \\x01 and fields split by NUL, which no author name or listed id holds. The log is only
+        metadata: past the listing byte limit it is cut (the group ended), the last, incomplete commit is dropped, and
+        paths not seen keep no author or time."""
+        done = self._git("log", "-z", "--no-renames", "--format=%x01%H%x00%aI%x00%an", "--name-only",
+                         f"-n{LOG_COMMITS}", commit, "--", deadline=deadline, limit=self._listing_bytes)
+        text = done.stdout.decode("utf-8", "surrogateescape")
+        if done.cut:
+            text = text[:max(text.rfind("\x01"), 0)]
         found: dict[str, tuple[str | None, str | None]] = {}
         tokens = text.split("\0")
         index = 0
@@ -571,60 +639,90 @@ class GitRepoAdapter:
 
     def write(self, item_id: str, text: str, based_on: str | None) -> WriteResult:
         """Inside the store lock (the common layer's). One attempt: fetch, compare the item with based_on, build a
-        commit on the fetched head from objects, push it. A push that lost a race to another writer starts the attempt
-        over on the new head (the text is kept here); an item changed meanwhile then becomes a conflict. Any other
-        refusal is final. Nothing is ever reset: the copy holds only objects and the remote-tracking ref."""
+        commit on the fetched head from objects, push it. A push that lost a race to another writer (the branch moved)
+        starts the attempt over on the new head (the text is kept here), after a pause of uniform(0, min(8, 2^(n-1)))
+        seconds before attempt n, for as long as the call's time minus the reserve for checking allows; an item changed
+        meanwhile then becomes a conflict. A refusal with the branch unmoved is final at once. A rejected push whose
+        commit the branch holds afterwards landed. Nothing is ever reset: the copy holds only objects and the
+        remote-tracking ref."""
         check_item_id(item_id)
         deadline = self._deadline()
         reserve = min(VERIFY_RESERVE_S, (deadline - time.monotonic()) / 4)
+        retries_end = deadline - reserve
         data = text.encode("utf-8")
 
-        def failed(problem: str) -> WriteResult:
-            return WriteResult(written=False, id=item_id, error=f"the item was not written; {problem}")
+        def failed(problem: str, retry_after_s: float | None = None) -> WriteResult:
+            return WriteResult(written=False, id=item_id, error=f"the item was not written; {problem}",
+                               retry_after_s=retry_after_s)
 
+        def gave_up(lost: int, problem: str) -> WriteResult:
+            return failed(f"the push lost a race to another writer {lost} time(s) and the time for this call ran out "
+                          f"({problem}); nothing was written, and it can be written again", RETRY_AFTER_S)
+
+        lost = 0
+        problem = "no attempt was made"
         try:
             self._ensure_copy(deadline)
-            problem = "no attempt was made"
-            for attempt in range(PUSH_ATTEMPTS):
-                if attempt:
-                    pause = BACKOFF_S[attempt - 1] * (1 + self._random.uniform(0, 0.5))
-                    if time.monotonic() + pause >= deadline:
-                        return failed(f"the time for this call ran out after {attempt} push(es) that lost a race "
-                                      f"to another writer: {problem}")
+            attempt = 0
+            while True:
+                attempt += 1
+                if attempt > 1:
+                    pause = self._random.uniform(0, min(PAUSE_CAP_S, 2 ** (attempt - 1)))
+                    if time.monotonic() + pause >= retries_end:
+                        return gave_up(lost, problem)
                     self._sleep(pause)
-                head = self._fetch(self._copy, deadline)
-                found = None if head is None else self._file(item_id, head, deadline)
-                mode, current = found if found is not None else ("100644", None)
-                if based_on is not None and (current is not None if based_on == "absent" else current != based_on):
-                    return WriteResult(written=False, id=item_id, conflict=True,
-                                       current=None if current is None else self._item(head, item_id, current,
-                                                                                       deadline))
-                blob = self._git("hash-object", "-w", "--no-filters", "--stdin", stdin=data,
-                                 deadline=deadline).stdout.decode("ascii").strip()
-                if current == blob:
-                    return WriteResult(written=True, id=item_id, revision=blob)   # the same text: nothing to commit
-                commit = self._commit(head, item_id, mode, blob, deadline)
-                if self._before_push is not None:
-                    self._before_push()
-                outcome, problem = self._push(commit, deadline - reserve)
+                try:
+                    head = self._fetch(self._copy, deadline)
+                    found = None if head is None else self._file(item_id, head, deadline)
+                    mode, current = found if found is not None else ("100644", None)
+                    if based_on is not None and (current is not None if based_on == "absent" else current != based_on):
+                        return WriteResult(written=False, id=item_id, conflict=True,
+                                           current=None if current is None else self._item(head, item_id, current,
+                                                                                           deadline))
+                    blob = self._git("hash-object", "-w", "--no-filters", "--stdin", stdin=data,
+                                     deadline=deadline).stdout.decode("ascii").strip()
+                    if current == blob:
+                        return WriteResult(written=True, id=item_id, revision=blob)   # the same text: no commit
+                    commit = self._commit(head, item_id, mode, blob, deadline)
+                    if self._before_push is not None:
+                        self._before_push()
+                    outcome, problem = self._push(commit, retries_end)
+                except GitNotStarted:
+                    if lost:
+                        return gave_up(lost, problem)
+                    raise
                 if outcome == "unclear":
                     landed = self._landed(commit, deadline)
+                    after = f" (after losing a race to another writer {lost} time(s))" if lost else ""
                     if landed is None:
-                        return failed(f"the write could not be confirmed: the push did not finish and whether the "
-                                      f"store took it could not be checked in time; read the item before writing it "
-                                      f"again ({problem})")
+                        return failed(f"the write could not be confirmed: the push{after} did not finish and whether "
+                                      f"the store took it could not be checked in time; read the item before writing "
+                                      f"it again ({problem})", RETRY_AFTER_S)
                     if not landed:
-                        return failed(f"the push did not finish and the store does not hold it: {problem}")
+                        return failed(f"the push{after} did not finish and the store does not hold it ({problem}); "
+                                      f"nothing was written, and it can be written again", RETRY_AFTER_S)
                     outcome = "pushed"
                 if outcome == "pushed":
                     self._note_pushed(commit, head, deadline)
                     return WriteResult(written=True, id=item_id, revision=blob)
-                # rejected: a race if the branch moved since this attempt started, else a refusal (no retry)
-                if self._fetch(self._copy, deadline) == head:
+                # rejected: landed if the branch holds the commit after all; a race if it moved; else a refusal
+                try:
+                    moved = self._fetch(self._copy, deadline)
+                    if moved is not None and moved != head and self._holds(commit, deadline):
+                        return WriteResult(written=True, id=item_id, revision=blob)
+                except GitError as failure:
+                    return failed(f"the push was refused: {problem}; and the store could not be reached afterwards: "
+                                  f"{failure}")
+                if moved == head:
                     return failed(f"the push was refused: {problem}")
-            return failed(f"the push lost a race to another writer {PUSH_ATTEMPTS} times: {problem}")
+                lost += 1
         except GitError as failure:
             return failed(str(failure))
+
+    def _holds(self, commit: str, deadline: float) -> bool:
+        """Whether the fetched branch is the commit or has it as an ancestor."""
+        return self._git("merge-base", "--is-ancestor", commit, self._ref, deadline=deadline,
+                         check=False).returncode == 0
 
     def _commit(self, head: str | None, item_id: str, mode: str, blob: str, deadline: float) -> str:
         """A commit whose tree is the head's with the item set to the blob (its mode kept), its parent the head (none
@@ -688,7 +786,6 @@ class GitRepoAdapter:
         try:
             if self._fetch(self._copy, deadline) is None:
                 return False
-            return self._git("merge-base", "--is-ancestor", commit, self._ref, deadline=deadline,
-                             check=False).returncode == 0
+            return self._holds(commit, deadline)
         except GitError:
             return None

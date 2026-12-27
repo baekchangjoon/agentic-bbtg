@@ -627,8 +627,11 @@ class ContextService:
                 # what the writer was handed counts as read, so it can merge and write again
                 recorded = self._remember(config.name, place, "absent" if current is None else current.revision)
             else:
-                return _refused(self._hide(f"the store {config.name!r} did not write the item: "
-                                           f"{result.error or 'no reason given'}", config))
+                refused = _refused(self._hide(f"the store {config.name!r} did not write the item: "
+                                              f"{result.error or 'no reason given'}", config))
+                if getattr(result, "retry_after_s", None) is not None:
+                    refused["retry_after_s"] = result.retry_after_s
+                return refused
         if not recorded:
             answer["seen_not_recorded"] = True
         return answer

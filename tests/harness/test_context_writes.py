@@ -777,3 +777,24 @@ def test_req240_an_adapter_that_does_not_write_without_a_conflict_gives_a_masked
 
     assert answer["ok"] is False and answer["written"] is False and "was refused" in answer["error"], answer
     assert "example.invalid" not in answer["error"] and "secret-org" not in answer["error"]
+
+
+def test_req194_a_write_the_adapter_gave_up_on_says_it_can_be_written_again(build, tmp_path, monkeypatch):
+    store, _ = rw_store(tmp_path, location=GIT_ADDRESS)
+    svc = build([store], [fake(tmp_path, "fake_rw", writable=True)])
+    adapter = svc._adapter(svc.policy.context.store("ext"))
+    monkeypatch.setattr(adapter, "write", lambda item_id, text, based_on: WriteResult(
+        written=False, retry_after_s=10.0,
+        error=f"the item was not written; pushes to {GIT_ADDRESS} lost races until the time ran out; it can be "
+              "written again"))
+    args = {"store": "ext", "kind": "note", "id": "notes/a.json", "data": valid_note()}
+
+    answer = svc.write("ext", "note", "notes/a.json", valid_note(), None)
+
+    assert answer["ok"] is False and answer["written"] is False and answer["retry_after_s"] == 10.0, answer
+    assert "not written" in answer["error"] and "written again" in answer["error"], answer
+    assert "example.invalid" not in answer["error"]
+    _, view = record_view("context_write", args, answer, redact=build.made["records"].redact)
+    assert view["retry_after_s"] == 10.0, view
+    monkeypatch.setattr(adapter, "write", lambda item_id, text, based_on: WriteResult(written=False, error="no"))
+    assert "retry_after_s" not in svc.write("ext", "note", "notes/a.json", valid_note(), None)
