@@ -6,6 +6,7 @@ link swapped in between a check and a write cannot redirect the write elsewhere.
 from __future__ import annotations
 
 import errno
+import hashlib
 import os
 import secrets
 import stat
@@ -84,6 +85,24 @@ def read_text(root: Path, path: str, limit: int | None = None) -> str:
     with os.fdopen(fd, "rb") as handle:
         data = handle.read() if limit is None else handle.read(limit)
     return data.decode("utf-8", errors="replace")
+
+
+def sha256_of(root: Path, path: str) -> str:
+    """SHA-256 (hex) of the whole bytes of a regular file, opened without following links."""
+    parts = split(path)
+    if not parts:
+        raise FileNotFoundError(path)
+    folder = _open_dir(root, parts[:-1], create=False)
+    try:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = _regular_only(_open_component(parts[-1], flags, folder), parts[-1])
+    finally:
+        os.close(folder)
+    digest = hashlib.sha256()
+    with os.fdopen(fd, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def write_text(root: Path, path: str, text: str) -> None:

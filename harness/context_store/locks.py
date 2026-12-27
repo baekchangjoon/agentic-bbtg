@@ -20,7 +20,8 @@ def store_lock(state_dir: Path, store: str, wait_s: float = 30.0):
         raise ValueError(f"not usable as a lock name: {store!r}")
     folder = Path(state_dir) / "context" / "locks"
     folder.mkdir(parents=True, exist_ok=True)
-    fd = os.open(folder / f"{store}.lock", os.O_RDWR | os.O_CREAT, 0o644)
+    # Not re-entrant: a second store_lock on the same store in one process waits for the first (and times out).
+    fd = os.open(folder / f"{store}.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
     try:
         deadline = time.monotonic() + wait_s
         while True:

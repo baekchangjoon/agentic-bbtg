@@ -2,6 +2,7 @@ import hashlib
 import json
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -140,12 +141,16 @@ def test_req194_lock_busy_after_the_wait_while_another_process_holds_it(tmp_path
                               stdout=subprocess.PIPE, text=True)
     try:
         assert holder.stdout.readline().strip() == "held"
+        started = time.monotonic()
         with pytest.raises(LockBusy):
             with store_lock(state, "traces", wait_s=1):
                 pytest.fail("the lock must not be taken")
+        assert time.monotonic() - started >= 1
     finally:
         holder.kill()
         holder.wait()
+        holder.stdin.close()
+        holder.stdout.close()
     with store_lock(state, "traces", wait_s=1):
         pass
 
@@ -156,3 +161,75 @@ def test_req194_lock_is_released_on_exit_and_on_error(tmp_path):
             raise RuntimeError("inside")
     with store_lock(tmp_path, "s", wait_s=1):
         pass
+
+
+def _seed(work, ids):
+    for item_id in ids:
+        target = work / ".bbtg" / item_id
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("{}", encoding="utf-8")
+
+
+def test_req196_list_skips_temporary_files_and_git_folders(tmp_path):
+    adapter, work = make_adapter(tmp_path)
+    _seed(work, ["notes/a.json", "notes/.a.json.0123456789abcdef.tmp", ".GIT/config", "x/.git /y.json",
+                 "notes/.hidden.json"])
+    assert sorted(item.id for item in adapter.list(None)) == ["notes/.hidden.json", "notes/a.json"]
+
+
+def test_req196_everything_list_shows_can_be_read(tmp_path):
+    adapter, work = make_adapter(tmp_path)
+    _seed(work, ["notes/a.json", "a\\b.json", "ok/b.md", ".git/HEAD"])
+    for item in adapter.list(None):
+        assert adapter.read(item.id).id == item.id
+
+
+@pytest.mark.parametrize("query,expected", [
+    ("notes/*.json", ["notes/a.json"]),
+    ("notes/**", ["notes/a.json", "notes/sub/deep.json"]),
+    ("**/*.json", ["manifest.json", "notes/a.json", "notes/sub/deep.json"]),
+    ("*.json", ["manifest.json"]),
+    ("notes/?.json", ["notes/a.json"]),
+])
+def test_req196_glob_stars_stay_inside_one_folder_and_double_star_crosses(tmp_path, query, expected):
+    adapter, work = make_adapter(tmp_path)
+    _seed(work, ["manifest.json", "notes/a.json", "notes/sub/deep.json"])
+    assert sorted(item.id for item in adapter.list(query)) == expected
+
+
+def test_req196_query_help_tells_the_glob_rules(tmp_path):
+    adapter, _ = make_adapter(tmp_path)
+    assert "**" in adapter.describe().query_help
+
+
+def test_req194_revision_covers_the_whole_file_not_the_truncated_read(tmp_path):
+    from harness.context_store.limits import READ_LIMIT
+    adapter, work = make_adapter(tmp_path)
+    (work / ".bbtg").mkdir()
+    target = work / ".bbtg/documents.md"
+    head = b"a" * ((READ_LIMIT + 1) * 4 + 10)
+    target.write_bytes(head + b"X")
+    first = adapter.read("documents.md").revision
+    target.write_bytes(head + b"Y")
+    second = adapter.read("documents.md").revision
+    assert first == hashlib.sha256(head + b"X").hexdigest() and second != first
+
+
+def test_req194_revision_of_invalid_utf8_is_the_hash_of_its_bytes(tmp_path):
+    adapter, work = make_adapter(tmp_path)
+    (work / ".bbtg").mkdir()
+    (work / ".bbtg/raw.bin").write_bytes(b"\xff\xfe")
+    assert adapter.read("raw.bin").revision == hashlib.sha256(b"\xff\xfe").hexdigest()
+    (work / ".bbtg/raw.bin").write_bytes(b"\xfe\xff")
+    assert adapter.read("raw.bin").revision == hashlib.sha256(b"\xfe\xff").hexdigest()
+
+
+def test_req195_lock_file_that_is_a_link_is_refused(tmp_path):
+    outside = tmp_path / "outside.lock"
+    outside.write_text("")
+    locks = tmp_path / "state/context/locks"
+    locks.mkdir(parents=True)
+    (locks / "s.lock").symlink_to(outside)
+    with pytest.raises(OSError):
+        with store_lock(tmp_path / "state", "s", wait_s=1):
+            pytest.fail("must not lock through a link")

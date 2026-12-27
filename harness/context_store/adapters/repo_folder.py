@@ -6,6 +6,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import re
 import stat
 from typing import ClassVar
 
@@ -44,6 +45,23 @@ def _revision_of(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+# The names safe_fs.replace_text gives its temporary files: .<name>.<16 hex>.tmp
+_TEMPORARY = re.compile(r"^\..+\.[0-9a-f]{16}\.tmp$")
+
+
+def _segments_match(pattern: list[str], nodes: list[str]) -> bool:
+    if not pattern:
+        return not nodes
+    if pattern[0] == "**":
+        return any(_segments_match(pattern[1:], nodes[skipped:]) for skipped in range(len(nodes) + 1))
+    return bool(nodes) and fnmatch.fnmatchcase(nodes[0], pattern[0]) and _segments_match(pattern[1:], nodes[1:])
+
+
+def _glob_matches(query: str, item_id: str) -> bool:
+    """`*` and `?` stay inside one path node; `**` as a whole node crosses nodes (also none)."""
+    return _segments_match(query.split("/"), item_id.split("/"))
+
+
 class RepoFolderAdapter:
     kind: ClassVar[str] = "repo_folder"
     versions: ClassVar[tuple[str, ...]] = ("-",)
@@ -66,7 +84,7 @@ class RepoFolderAdapter:
                          for kind in formats.AGENT_KINDS]
         return StoreDescription(
             item_kinds=["manifest", "note", "run", "decisions", "document"],
-            query_help="질의는 항목 id에 거는 glob이다 (예: notes/*.json). 비우면 모두.",
+            query_help="질의는 항목 id에 거는 glob이다 (예: notes/*.json). *는 한 폴더 안에서만 맞고, **는 폴더를 넘어 맞는다 (예: notes/**). 비우면 모두.",
             write_formats=write_formats)
 
     def _path(self, item_id: str) -> str:
@@ -85,10 +103,9 @@ class RepoFolderAdapter:
             ids = self._walk(base, "")
         finally:
             os.close(base)
-        pattern = query or "*"
         summaries = []
         for item_id in sorted(ids):
-            if not fnmatch.fnmatchcase(item_id, pattern):
+            if query and not _glob_matches(query, item_id):
                 continue
             try:
                 written_at = _written_at_of(self._read_raw(item_id)) if item_id.endswith(".json") else None
@@ -108,8 +125,16 @@ class RepoFolderAdapter:
             except OSError:
                 continue
             if stat.S_ISREG(mode):
+                if _TEMPORARY.match(name):
+                    continue
+                try:
+                    check_item_id(prefix + name)
+                except ValueError:
+                    continue   # read would refuse it, so it is not an item
                 found.append(prefix + name)
             elif stat.S_ISDIR(mode):
+                if safe_fs.names_git_folder(name):
+                    continue
                 try:
                     child = os.open(name, safe_fs._DIR_FLAGS, dir_fd=folder_fd)
                 except OSError:
@@ -123,7 +148,7 @@ class RepoFolderAdapter:
     def read(self, item_id: str) -> Item:
         raw = self._read_raw(item_id)
         return Item(id=item_id, kind=_kind_of(item_id), title=None, author=None, written_at=_written_at_of(raw),
-                    revision=_revision_of(raw), raw=raw)
+                    revision=safe_fs.sha256_of(self._runtime.workdir, self._path(item_id)), raw=raw)
 
     def write(self, item_id: str, text: str, based_on: str | None) -> WriteResult:
         path = self._path(item_id)

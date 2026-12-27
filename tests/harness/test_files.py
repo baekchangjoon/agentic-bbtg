@@ -120,3 +120,15 @@ def test_req194_replace_text_failure_leaves_target_and_no_temporary(tmp_path, mo
     monkeypatch.undo()
     assert (tmp_path / "t.json").read_text() == "before"
     assert _temporaries(tmp_path) == []
+
+
+def test_req194_sha256_of_hashes_the_whole_bytes_and_refuses_links(tmp_path):
+    import hashlib
+    from harness import safe_fs
+    (tmp_path / "f.bin").write_bytes(b"\xff" * 100_000)
+    assert safe_fs.sha256_of(tmp_path, "f.bin") == hashlib.sha256(b"\xff" * 100_000).hexdigest()
+    (tmp_path / "l").symlink_to(tmp_path / "f.bin")
+    with pytest.raises(PermissionError):
+        safe_fs.sha256_of(tmp_path, "l")
+    with pytest.raises(FileNotFoundError):
+        safe_fs.sha256_of(tmp_path, "none")
