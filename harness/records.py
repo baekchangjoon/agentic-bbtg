@@ -100,7 +100,8 @@ class RecordStore:
                 handle.seek(size - 1)
                 if handle.read(1) != b"\n":   # a writer died mid-line: do not glue onto its remains
                     handle.write(b"\n")
-            handle.write((line + "\n").encode("utf-8"))
+            # a value that cannot be UTF-8 (a lone surrogate from a file name) must not cost the row
+            handle.write((line + "\n").encode("utf-8", errors="backslashreplace"))
         return record_id
 
     def append_decision(self, agent: AgentRef, fields: dict) -> str:

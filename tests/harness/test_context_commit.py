@@ -584,3 +584,61 @@ def test_req186_this_runs_record_overwritten_after_it_was_placed_stops_the_commi
     (workdir / "a.txt").write_text("x")
     out = executor.call("request_commit", VERIFY)
     assert_refused(out, workdir, before, str(own.relative_to(workdir)))
+
+
+# --- fix round 2: this run's records in the tree, replace refs (Docker) ----------------------------------------------
+
+def _after_publish(executor, monkeypatch, then):
+    real = executor.records.publish
+
+    def wrapped(where):
+        placed = real(where)
+        then()
+        return placed
+
+    monkeypatch.setattr(executor.records, "publish", wrapped)
+
+
+@pytest.mark.docker
+def test_req186_this_runs_record_removed_before_staging_stops_the_commit(executor, monkeypatch):
+    workdir = executor.ctx.workdir
+    before = head(workdir)
+    executor.call("record_decision", DECISION)
+    own = workdir / f".bbtg/decisions/{executor.ctx.run_id}.jsonl"
+    _after_publish(executor, monkeypatch, own.unlink)
+    (workdir / "a.txt").write_text("x")
+    out = executor.call("request_commit", VERIFY)
+    assert_refused(out, workdir, before, str(own.relative_to(workdir)))
+
+
+@pytest.mark.docker
+def test_req186_this_runs_record_put_back_to_its_first_commit_stops_the_second(executor, monkeypatch):
+    workdir = executor.ctx.workdir
+    executor.call("record_decision", DECISION)
+    (workdir / "a.txt").write_text("x")
+    first = executor.call("request_commit", VERIFY)
+    assert first["committed"] is True, first
+    own = workdir / f".bbtg/decisions/{executor.ctx.run_id}.jsonl"
+    committed = git(workdir, "show", f"HEAD:{own.relative_to(workdir)}") + "\n"
+    executor.call("record_decision", DECISION)
+    _after_publish(executor, monkeypatch, lambda: own.write_text(committed, encoding="utf-8"))
+    (workdir / "b.txt").write_text("x")
+    out = executor.call("request_commit", VERIFY)
+    assert_refused(out, workdir, first["commit"], str(own.relative_to(workdir)))
+
+
+@pytest.mark.docker
+def test_req186_a_replace_ref_does_not_hide_what_is_committed(executor):
+    workdir = executor.ctx.workdir
+    before = head(workdir)
+    broken = json.dumps(note(executor.ctx.run_id, status="maybe"))
+    put(workdir, ".bbtg/notes/x.json", broken)
+    real = subprocess.run(["git", "-C", str(workdir), "hash-object", "-w", "--stdin"], input=broken.encode(),
+                          capture_output=True, check=True).stdout.decode().strip()
+    good = subprocess.run(["git", "-C", str(workdir), "hash-object", "-w", "--stdin"],
+                          input=json.dumps(note(executor.ctx.run_id)).encode(),
+                          capture_output=True, check=True).stdout.decode().strip()
+    git(workdir, "replace", real, good)   # what a shell in the sandbox can do
+    out = executor.call("request_commit", VERIFY)
+    assert_refused(out, workdir, before, ".bbtg/notes/x.json")
+    assert any("status" in found["problem"] for found in out["traces_problems"])

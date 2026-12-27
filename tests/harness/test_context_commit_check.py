@@ -4,11 +4,9 @@ place they run differs from a real commit (the executor's git container); test_c
 """
 from __future__ import annotations
 
-import io
 import json
 import os
 import subprocess
-import tarfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,8 +14,8 @@ import pytest
 
 from harness.context_store import commit_check
 from harness.context_store.commit_check import (ALL_PATHS, TracesProblem, blob_id, can_be_left_out,
-                                                check_staged_traces, parse_cat_file_batch, read_archive_files)
-from harness.sandbox import CommandResult
+                                                check_staged_traces, parse_cat_file_batch, shown_text)
+from harness.sandbox import CommandResult, stream_process
 from harness.tools.executor import GIT_BASE
 
 RUN_ID = "run-1234abcd"
@@ -424,17 +422,166 @@ def test_req186_blob_ids_match_git(repo, tmp_path):
         assert blob_id(data, object_format) == plain_git(path, "hash-object", str(tmp_path / "f")).strip()
 
 
-def test_req186_archive_files_are_read_in_memory_regular_files_only_and_capped():
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w") as archive:
-        info = tarfile.TarInfo("./out")
-        info.size = 3
-        archive.addfile(info, io.BytesIO(b"abc"))
-        link = tarfile.TarInfo("./link")
-        link.type, link.linkname = tarfile.SYMTYPE, "out"
-        archive.addfile(link)
-    buffer.seek(0)
-    assert read_archive_files(buffer, 100) == {"out": b"abc"}
-    buffer.seek(0)
-    with pytest.raises(commit_check.TooLarge):
-        read_archive_files(buffer, 2)
+# --- this run's records are looked up in the tree to commit, changed or not ----------------------------------------
+
+def _own_paths():
+    return f".bbtg/runs/{RUN_ID}.json", f".bbtg/decisions/{RUN_ID}.jsonl"
+
+
+def test_req186_this_runs_records_present_and_equal_have_no_problem(repo):
+    path = repo()
+    run_record, decisions = _own_paths()
+    placed = {run_record: put(path, run_record, "{}\n"), decisions: put(path, decisions, '{"kind": "a"}\n')}
+    commit(path)   # an earlier commit of this run; unchanged since, so not in the diff
+    put(path, "a.txt", "x")
+    stage(path)
+    assert check(path, placed)[1] == []
+
+
+def test_req186_this_runs_record_removed_before_the_first_commit_is_a_problem(repo):
+    path = repo()
+    run_record, decisions = _own_paths()
+    placed = {run_record: put(path, run_record, "{}\n"), decisions: put(path, decisions, '{"kind": "a"}\n')}
+    (path / decisions).unlink()   # a shell removed it after the harness placed it, before staging
+    stage(path)
+    _, problems, _ = check(path, placed)
+    assert paths(problems) == [decisions] and "missing from the tree" in problems[0].problem
+    assert not can_be_left_out(decisions, RUN_ID)
+
+
+def test_req186_this_runs_record_put_back_to_the_older_commit_is_a_problem(repo):
+    path = repo()
+    _, decisions = _own_paths()
+    put(path, decisions, '{"kind": "first"}\n')
+    commit(path)   # the first commit of this run
+    placed = {decisions: put(path, decisions, '{"kind": "first"}\n{"kind": "second"}\n')}   # the second publish
+    put(path, decisions, '{"kind": "first"}\n')   # put back to HEAD's content: not in the diff
+    put(path, "a.txt", "x")
+    stage(path)
+    _, problems, _ = check(path, placed, format_check="off")
+    assert paths(problems) == [decisions] and "differs from what the harness placed" in problems[0].problem
+
+
+def test_req186_this_runs_record_that_cannot_be_looked_up_is_a_problem(repo):
+    path = repo()
+    _, decisions = _own_paths()
+    placed = {decisions: put(path, decisions, "{}\n")}
+    stage(path)
+    local = LocalGit(path)
+    no_lookup = lambda *args: None if args[0] == "ls-tree" else local.read_output(*args)
+    _, problems = check_staged_traces(local.run, no_lookup, local.read_blobs, policy(), RUN_ID, placed)
+    assert paths(problems) == [decisions] and "could not be looked up" in problems[0].problem
+
+
+# --- replace refs are not followed ----------------------------------------------------------------------------------
+
+def _blob(repo: Path, data: bytes) -> str:
+    return plain_git(repo, "hash-object", "-w", "--stdin", stdin=data).strip()
+
+
+def test_req186_a_replace_ref_on_a_blob_does_not_hide_its_real_content(repo):
+    path = repo()
+    put(path, ".bbtg/notes/x.json", note(status="maybe"))
+    stage(path)
+    real = plain_git(path, "rev-parse", ":.bbtg/notes/x.json").strip()
+    plain_git(path, "replace", real, _blob(path, json.dumps(note()).encode()))
+    assert json.loads(plain_git(path, "cat-file", "blob", real))["status"] == "current"   # what a plain git shows
+    _, problems, _ = check(path)
+    assert paths(problems) == [".bbtg/notes/x.json"] and "status" in problems[0].problem
+
+
+@pytest.mark.parametrize("subtree", [".bbtg/notes", ".bbtg"])
+def test_req186_a_replace_ref_on_a_folder_does_not_hide_what_changed(repo, subtree):
+    path = repo()
+    put(path, ".bbtg/notes/x.json", note(status="maybe"))
+    stage(path)
+    tree = plain_git(path, "write-tree").strip()
+    real = plain_git(path, "rev-parse", f"{tree}:{subtree}").strip()
+    good = _blob(path, json.dumps(note()).encode())
+    inner = plain_git(path, "mktree", stdin=f"100644 blob {good}\tx.json\n".encode()).strip()
+    stand_in = inner if subtree == ".bbtg/notes" else plain_git(
+        path, "mktree", stdin=f"040000 tree {inner}\tnotes\n".encode()).strip()
+    plain_git(path, "replace", "-f", real, stand_in)
+    _, problems, _ = check(path)
+    assert paths(problems) == [".bbtg/notes/x.json"] and "status" in problems[0].problem
+
+
+# --- a file name that is not UTF-8 -----------------------------------------------------------------------------------
+
+def test_req186_a_problem_at_a_name_that_is_not_utf8_can_be_shown_and_recorded(repo, tmp_path):
+    from harness.context import AgentRef
+    from harness.records import RecordStore
+    from harness.tools.executor import ToolExecutor
+
+    path = repo()
+    oid = _blob(path, b"x")
+    subprocess.run(["git", "-C", str(path), "update-index", "--add", "--cacheinfo",
+                    b"100644," + oid.encode() + b",.bbtg/\xff.txt"], check=True, env=ENV)
+    _, problems, _ = check(path)
+    assert len(problems) == 1 and "\udcff" in problems[0].path   # held for git as it is
+    records = RecordStore(tmp_path / "state", RUN_ID, [])
+    shown = ToolExecutor._shown(SimpleNamespace(records=records), problems)
+    assert shown[0]["path"] == ".bbtg/\\xff.txt" and json.dumps(shown, ensure_ascii=False).encode("utf-8")
+    records.append_commit(AgentRef("main", None, 0), "true", "container", "c" * 40, True, {"ran": False},
+                          traces_left_out=shown)
+    row = json.loads(records.decisions_path.read_text(encoding="utf-8").splitlines()[-1])
+    assert row["traces_left_out"] == shown
+    assert shown_text("plain") == "plain"
+
+
+def test_req186_a_record_row_is_not_lost_to_a_lone_surrogate(tmp_path):
+    from harness.context import AgentRef
+    from harness.records import RecordStore
+
+    records = RecordStore(tmp_path / "state", RUN_ID, [])
+    records.append_tool_call(AgentRef("main", None, 0), "request_commit", {"path": ".bbtg/\udcff.txt"}, {"ok": True})
+    rows = records.read_all()
+    assert len(rows) == 1 and rows[0]["tool"] == "request_commit"   # written; read back as the same escape
+    assert rows[0]["args"]["path"] == ".bbtg/\udcff.txt"
+
+
+# --- the output of git is streamed, not cut and not staged in a file -------------------------------------------------
+
+def test_req186_a_stream_is_copied_whole_with_its_input(tmp_path):
+    with (tmp_path / "out").open("w+b") as out:
+        assert stream_process(["cat"], stdin=b"a" * 300_000, out=out, limit=1_000_000, timeout=30) == (0, False)
+        out.seek(0)
+        assert out.read() == b"a" * 300_000
+
+
+def test_req186_a_stream_past_its_limit_is_ended_and_said_so(tmp_path):
+    with (tmp_path / "out").open("w+b") as out:
+        code, over = stream_process(["sh", "-c", "head -c 5000000 /dev/zero"], stdin=None, out=out, limit=1000,
+                                    timeout=30)
+        assert code is None and over is True and out.tell() <= 1000
+
+
+def test_req186_a_stream_that_fails_or_hangs_gives_no_success(tmp_path):
+    with (tmp_path / "out").open("w+b") as out:
+        assert stream_process(["sh", "-c", "echo partial; exit 3"], stdin=None, out=out, limit=1000,
+                              timeout=30) == (3, False)
+        assert stream_process(["sleep", "30"], stdin=None, out=out, limit=1000, timeout=1) == (None, False)
+
+
+def test_req186_the_git_output_of_the_executor_fails_closed(monkeypatch):
+    from harness.tools.executor import ToolExecutor
+
+    calls = []
+
+    class FakeSandbox:
+        def __init__(self, answer):
+            self.answer = answer
+
+        def exec_stream(self, argv, *, stdin, out, limit, timeout, env=None):
+            calls.append((argv, stdin, env))
+            out.write(b"some output")
+            return self.answer
+
+    for answer in [(1, False), (None, True)]:
+        with pytest.raises(RuntimeError):
+            ToolExecutor._git_output(SimpleNamespace(git_sandbox=FakeSandbox(answer)), ("ls-tree", "x"))
+    assert ToolExecutor._git_output(SimpleNamespace(git_sandbox=FakeSandbox((0, False))), ("cat-file", "--batch"),
+                                    b"oid\n") == b"some output"
+    argv, stdin, env = calls[-1]
+    assert argv[:4] == ["env", "GIT_NO_REPLACE_OBJECTS=1", "git", "--no-replace-objects"]
+    assert argv[-2:] == ["cat-file", "--batch"] and stdin == b"oid\n" and env == {"GIT_NO_REPLACE_OBJECTS": "1"}

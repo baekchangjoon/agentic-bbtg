@@ -8,7 +8,6 @@ import base64
 import os
 import shlex
 import stat
-import subprocess
 import tempfile
 import uuid
 from pathlib import Path
@@ -24,15 +23,16 @@ from harness.runtime.base import SessionSpec
 from harness.sandbox import (ArchiveError, CommandResult, Sandbox, host_copy_registry, run_on_a_copy,
                              run_on_a_host_copy, run_on_host)
 from harness.context_store.commit_check import (OBJECT_ID, TOTAL_READ_LIMIT, TracesProblem, can_be_left_out,
-                                                check_staged_traces, parse_cat_file_batch,
-                                                read_archive_files)
+                                                check_staged_traces, parse_cat_file_batch, shown_text)
 from harness.context_store.limits import READ_LIMIT
 from harness.context_store.paths import names_traces_folder
 from harness.context_store.service import ContextService, record_view
 from harness.tools.specs import SPEC_BY_NAME, role_of, tool_specs, validate_args
 
 GIT_BASE = (
-    "git", "-C", "/work",
+    # replace refs (refs/replace/, which a shell in the sandbox can write) would show objects other than the ones a
+    # commit stores: never followed, by the option and by the environment
+    "env", "GIT_NO_REPLACE_OBJECTS=1", "git", "--no-replace-objects", "-C", "/work",
     "-c", "safe.directory=/work",
     "-c", "core.hooksPath=/dev/null",
     "-c", "core.fsmonitor=false",
@@ -352,36 +352,20 @@ class ToolExecutor:
         return self.git_sandbox.exec(command + " 2>/dev/null", 120)
 
     def _git_output(self, args: tuple[str, ...], stdin: bytes | None = None) -> bytes:
-        """The whole standard output of one git command: not through exec, which cuts output.
+        """The whole standard output of one git command, streamed off the container: not through exec, which cuts
+        output, and not staged in a file there, where a process of the sandbox could change it before it is read.
 
-        The command writes into a file of a new folder in the git container; the folder is taken out as a tar stream
-        into a temporary file on the host (as Sandbox.archive takes a tree out) and read in memory. `stdin`, when
-        given, is the command's input. Every argument is quoted. Raises RuntimeError when the command fails or the
-        result is larger than the cap: there is no partial answer.
+        `stdin`, when given, is the command's input. Raises RuntimeError when the command fails or its output passes
+        the cap: there is no partial answer.
         """
         limit = 2 * TOTAL_READ_LIMIT
-        folder = f"/run/.bbtg-take-{uuid.uuid4().hex[:8]}"
-        command = " ".join(shlex.quote(part) for part in (*GIT_BASE, *args))
-        script = (f"exec 2>/dev/null; set -eo pipefail; mkdir {folder}; "
-                  f"{command} > {folder}/out{'' if stdin is not None else ' < /dev/null'}; "
-                  f"tar -c -C {folder} out | head -c {limit + 1}")
-        self.git_sandbox.ensure()
         with tempfile.TemporaryFile() as out:
-            try:
-                done = subprocess.run(["docker", "exec", "-i", "-w", "/work", self.git_sandbox.name, "bash", "-c",
-                                       script], input=stdin if stdin is not None else b"", stdout=out,
-                                      stderr=subprocess.DEVNULL, timeout=300)
-            finally:
-                subprocess.run(["docker", "exec", self.git_sandbox.name, "rm", "-rf", folder],
-                               capture_output=True, timeout=60)
-            size = out.seek(0, 2)
-            if done.returncode != 0 or size == 0 or size > limit:
+            code, over = self.git_sandbox.exec_stream([*GIT_BASE, *args], stdin=stdin, out=out, limit=limit,
+                                                      timeout=300, env={"GIT_NO_REPLACE_OBJECTS": "1"})
+            if code != 0 or over:
                 raise RuntimeError("the output could not be taken out whole")
             out.seek(0)
-            files = read_archive_files(out, limit)
-        if "out" not in files:
-            raise RuntimeError("the output could not be taken out whole")
-        return files["out"]
+            return out.read()
 
     def _read_output(self, *args: str) -> bytes | None:
         try:
@@ -401,8 +385,8 @@ class ToolExecutor:
 
     def _shown(self, problems: list[TracesProblem]) -> list[dict]:
         """Problems as told back and recorded: masked first, then cut, so that no cut leaves part of a secret."""
-        return [{"path": self.records.redact(found.path)[:300], "problem": self.records.redact(found.problem)[:200]}
-                for found in problems]
+        return [{"path": self.records.redact(shown_text(found.path))[:300],
+                 "problem": self.records.redact(shown_text(found.problem))[:200]} for found in problems]
 
     def _leave_out(self, path: str) -> bool:
         """Takes one path out of the index only: back to HEAD's state, or out when HEAD does not hold it. The

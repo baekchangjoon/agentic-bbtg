@@ -9,7 +9,8 @@ under the traces folder that the staged tree changes against HEAD is checked (de
   file (a shell can write it too); it keeps an item written by another run, or an old item, from sliding into this
   commit as if this run had written it.
 - runs/<id>.json and decisions/<id>.jsonl: another run's may not be changed or removed. This run's own two must be,
-  byte for byte, what the harness placed there from its state folder (records.publish): their blob ids are compared.
+  byte for byte, what the harness placed there from its state folder (records.publish): their blob ids are compared,
+  in the diff and, for every record the harness placed, in the tree to commit itself (changed or not).
 - any other place under the folder, a name that folds to .bbtg but is not literally .bbtg, and anything that is not a
   regular file (a link, a submodule, a file where a folder is expected): a problem.
 
@@ -27,7 +28,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import tarfile
 from dataclasses import dataclass
 from typing import Callable, Iterable
 
@@ -50,31 +50,10 @@ class TracesProblem:
     problem: str
 
 
-class TooLarge(Exception):
-    """What was to be taken out of the sandbox is larger than the cap."""
-
-
-def read_archive_files(fileobj, limit: int) -> dict[str, bytes]:
-    """The regular files of a tar stream, read in memory (never extracted to disk): {name: bytes}.
-
-    Members that are not regular files are left out (the caller made the stream and wrote files only). Raises
-    TooLarge past `limit` bytes in all.
-    """
-    files: dict[str, bytes] = {}
-    total = 0
-    with tarfile.open(fileobj=fileobj, mode="r:") as archive:
-        for member in archive:
-            if not member.isreg():
-                continue
-            name = member.name
-            while name.startswith("./"):
-                name = name[2:]
-            total += member.size
-            if total > limit:
-                raise TooLarge(f"more than {limit} bytes")
-            handle = archive.extractfile(member)
-            files[name] = handle.read() if handle is not None else b""
-    return files
+def shown_text(text: str) -> str:
+    """A path or problem as it may be shown or recorded: a file name git gave as bytes that are not UTF-8 is held
+    surrogate-escaped (to be passed back to git as it is); shown, those bytes become backslash escapes."""
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
 
 
 def parse_cat_file_batch(stream: bytes) -> dict[str, bytes]:
@@ -239,7 +218,29 @@ def check_staged_traces(run: Callable[..., object], read_output: Callable[..., b
             to_read.append((kind, oid, path))
     if to_read:
         problems += _check_contents(to_read, tree, read_output, read_blobs, policy, run_id, object_format)
+    # Every record the harness placed, in the tree itself: a record removed before staging, or put back to an older
+    # committed content, is not in the diff at all.
+    reported = {found.path for found in problems}
+    for path, placed in sorted(own_records.items()):
+        if path not in reported:
+            problem = _own_record_in_tree(path, placed, tree, read_output, object_format)
+            if problem:
+                problems.append(TracesProblem(path, problem))
     return tree, problems
+
+
+def _own_record_in_tree(path: str, placed: bytes, tree: str, read_output, object_format: str) -> str | None:
+    listing = read_output("ls-tree", "-z", "--full-tree", tree, "--", path)
+    if listing is None:
+        return "this run's record could not be looked up in the tree to commit"
+    for entry in listing.decode("utf-8", errors="surrogateescape").split("\0"):
+        info, _, name = entry.partition("\t")
+        fields = info.split()
+        if name == path and len(fields) == 3:
+            if fields[0] in _REGULAR_MODES and fields[1] == "blob" and fields[2] == blob_id(placed, object_format):
+                return None
+            break
+    return "this run's record is missing from the tree to commit or differs from what the harness placed"
 
 
 def _own_record_problem(status: str, mode: str, oid: str, placed: bytes | None, object_format: str) -> str | None:
