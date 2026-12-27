@@ -22,6 +22,7 @@ from harness.records import RecordStore
 from harness.runtime.base import SessionSpec
 from harness.sandbox import (ArchiveError, CommandResult, Sandbox, host_copy_registry, run_on_a_copy,
                              run_on_a_host_copy, run_on_host)
+from harness.context_store.commit_check import TracesProblem, check_staged_traces, read_traces_archive
 from harness.context_store.limits import READ_LIMIT
 from harness.context_store.paths import names_traces_folder
 from harness.context_store.service import ContextService, record_view
@@ -338,6 +339,47 @@ class ToolExecutor:
         code, _ = self._git("rev-parse", "-q", "--verify", "HEAD")
         self._git("read-tree", "HEAD") if code == 0 else self._git("read-tree", "--empty")
 
+    # --- the check of the traces before a commit (design 4.4) ---------------------------------------------------
+
+    def _git_result(self, *args: str) -> CommandResult:
+        """git in the container, with what exec tells of the run (cut output included). Its stderr is dropped, so
+        that a warning cannot pass for a listed path."""
+        command = " ".join(shlex.quote(part) for part in (*GIT_BASE, *args))
+        return self.git_sandbox.exec(command + " 2>/dev/null", 120)
+
+    def _read_traces_tree(self, tree: str) -> dict[str, bytes | None]:
+        """The .bbtg folder of that tree, read in memory, by the way the clean run takes a tree out (archive)."""
+        code, output = self._git("rev-parse", "-q", "--verify", f"{tree}:.bbtg")
+        lines = output.strip().splitlines()
+        folder = lines[-1].strip() if code == 0 and lines else ""
+        if not folder or self._git("cat-file", "-t", folder)[1].strip() != "tree":
+            return {}   # no folder there: nothing under it to read
+        with tempfile.TemporaryFile() as archive:
+            self.git_sandbox.archive(folder, archive)
+            archive.seek(0)
+            return read_traces_archive(archive, ".bbtg")
+
+    def _check_traces(self) -> tuple[str | None, list[TracesProblem]]:
+        return check_staged_traces(self._git_result, self._read_traces_tree, self.policy, self.ctx.run_id)
+
+    def _shown(self, problems: list[TracesProblem]) -> list[dict]:
+        """Problems as told back and recorded: masked first, then cut, so that no cut leaves part of a secret."""
+        return [{"path": self.records.redact(found.path)[:300], "problem": self.records.redact(found.problem)[:200]}
+                for found in problems]
+
+    def _leave_out(self, path: str) -> bool:
+        """Takes one path out of the index only: back to HEAD's state, or out when HEAD does not hold it. The
+        working folder is not touched."""
+        if path.startswith("("):   # not a path: about the listing as a whole
+            return False
+        spec = f":(literal){path}"
+        has_head = self._git("rev-parse", "-q", "--verify", "HEAD")[0] == 0
+        if has_head and self._git("cat-file", "-e", f"HEAD:{path}")[0] == 0:
+            code, _ = self._git("reset", "-q", "HEAD", "--", spec)
+        else:
+            code, _ = self._git("rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", spec)
+        return code == 0
+
     def _clean_run(self, command: str, where: str) -> dict | None:
         """The verify command once more, on what is staged and nothing else. None when it passed.
 
@@ -466,6 +508,25 @@ class ToolExecutor:
         if code != 0:
             return {"ok": True, "committed": False, "verified": verified,
                     "error": f"git add failed: {output.strip()[-500:]}"}
+        # What a shell left under .bbtg/ is checked in the tree about to be committed; that tree is committed.
+        try:
+            checked, problems = self._check_traces()
+            left_out: list[dict] = []
+            if problems and checked is not None and self.policy.context.on_invalid_traces == "leave_out":
+                if all(self._leave_out(found.path) for found in problems):
+                    left_out = self._shown(problems)
+                    left_paths = [found.path for found in problems]
+                    checked, problems = self._check_traces()   # what is left must pass now
+                else:
+                    checked = None
+        except BaseException:
+            self._unstage()
+            raise
+        if checked is None or problems:
+            self._unstage()
+            return {"ok": True, "committed": False, "verified": verified, "traces_problems": self._shown(problems),
+                    "error": "what was left under .bbtg/ does not keep the agreed format; nothing was committed"
+                    if problems else "what was left under .bbtg/ could not be checked; nothing was committed"}
         if expected is not None:
             # What is about to be committed must be what was verified, plus the run's own traces.
             # A process the check left running could have written in between.
@@ -473,8 +534,11 @@ class ToolExecutor:
             # the only paths the harness itself put there: this run's two record files
             own = {f".bbtg/{path.parent.name}/{path.name}" for path in (self.records.decisions_path,
                                                                         self.records.run_path)}
+            if left_out:   # taken out of the commit on purpose: they differ from the working folder
+                own |= set(left_paths)
             moved = [path for path in self._paths_between(expected, staged.strip())
-                     if path not in own] if code == 0 else ["(unknown paths)"]
+                     if path not in own and not any(path.startswith(f"{gone}/") for gone in own)] \
+                if code == 0 else ["(unknown paths)"]
             if moved:
                 self._unstage()
                 return {"ok": True, "committed": False, "verified": True,
@@ -493,6 +557,12 @@ class ToolExecutor:
                 self._unstage()
                 return refusal
             clean_run = {"ran": True, "where": where, "result": "passed"}
+        code, now = self._git("write-tree")
+        if code != 0 or now.strip().splitlines()[-1:] != [checked]:
+            self._unstage()
+            return {"ok": True, "committed": False, "verified": verified,
+                    "error": "what would be committed changed after it was checked; nothing was committed. "
+                             "Stop what is still writing in the working folder and ask again."}
         code, output = self._git("commit", "-m", args["message"])
         if code != 0:
             return {"ok": True, "committed": False, "verified": verified,
@@ -506,7 +576,8 @@ class ToolExecutor:
                                f"{sha.strip()[-300:]}"}
         warning = None
         try:
-            self.records.append_commit(self.agent, args["verify_command"], where, sha.strip(), verified, clean_run)
+            self.records.append_commit(self.agent, args["verify_command"], where, sha.strip(), verified, clean_run,
+                                       traces_left_out=left_out or None)
         except Exception as failure:  # the commit exists; a failed note must not look like a failed commit
             warning = f"the commit was made but its record could not be written: {type(failure).__name__}: {failure}"
         # Told back so that the agent sees what went in: a commit can hold the run's traces only,
@@ -516,6 +587,8 @@ class ToolExecutor:
         result = {"ok": True, "committed": True, "commit": sha.strip(), "verified": verified,
                   "files": files[:COMMIT_FILES_SHOWN], "file_count": len(files),
                   "files_outside_traces": sum(1 for path in files if not path.startswith(".bbtg/"))}
+        if left_out:
+            result["traces_left_out"] = left_out
         if warning:
             result["warning"] = warning
         return result

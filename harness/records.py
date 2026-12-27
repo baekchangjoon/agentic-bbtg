@@ -110,16 +110,20 @@ class RecordStore:
         return self._append("tool_call", agent, {"tool": tool, "args": args, "result": result})
 
     def append_commit(self, agent: AgentRef, verify_command: str, where: str, commit: str,
-                      verified: bool, clean_run: dict) -> str:
+                      verified: bool, clean_run: dict, traces_left_out: list | None = None) -> str:
         """Notes the verification command of a successful commit, whole, so it can be run again.
 
         `where` is where the final check ran (container or host), `verified` whether it actually ran
         and passed for this commit, and `clean_run` what came of the second run on a clean copy:
         {"ran", "where", "result"}, and "reason" when it did not run. Rows written before
-        `clean_run` existed do not have it.
+        `clean_run` existed do not have it. `traces_left_out` ([{"path", "problem"}]) is there only when the
+        policy's context.on_invalid_traces is leave_out and files under .bbtg/ were taken out of this commit.
         """
-        return self._append("commit", agent, {"verify_command": verify_command, "where": where,
-                                              "commit": commit, "verified": verified, "clean_run": clean_run})
+        fields = {"verify_command": verify_command, "where": where, "commit": commit, "verified": verified,
+                  "clean_run": clean_run}
+        if traces_left_out:
+            fields["traces_left_out"] = traces_left_out
+        return self._append("commit", agent, fields)
 
     def append_session(self, agent: AgentRef, role_hint: str | None, usage: dict | None) -> str:
         return self._append("session", agent, {"role_hint": role_hint, "usage": usage})
