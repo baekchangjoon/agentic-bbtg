@@ -180,6 +180,18 @@ def test_req181_context_stores_answers_without_any_location(make_executor, tmp_p
             assert piece not in text
 
 
+def test_req181_the_record_line_of_context_stores_holds_no_schema_but_the_agent_gets_it(make_executor):
+    executor = make_executor(MAIN)
+
+    answer = executor.call("context_stores", {})
+
+    [row] = tool_rows(executor, "context_stores")
+    assert all("schema" in found for found in answer["stores"][0]["write_formats"])
+    text = json.dumps(row, ensure_ascii=False)
+    assert '"schema"' not in text and "$schema" not in text
+    assert "write_formats[].schema" in SPEC_BY_NAME["context_stores"].description
+
+
 # --- REQ-197 (first and fifth criteria) ----------------------------------------------------------------------------------
 
 def test_req197_the_version_the_policy_names_answers_the_three_reading_tools_and_links_come_through(

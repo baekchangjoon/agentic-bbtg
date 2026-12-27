@@ -45,6 +45,13 @@ def _schema(kind: str) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def schema_of(kind: str) -> dict:
+    """A copy of the current Schema of an agent kind (`manifest`, `note`); the caller may change it freely."""
+    if kind not in AGENT_KINDS:
+        raise ValueError(f"no Schema is given for kind {kind!r}; the kinds are {', '.join(AGENT_KINDS)}")
+    return copy.deepcopy(_schema(kind))
+
+
 def _path_text(parts) -> str:
     text = ""
     for part in parts:

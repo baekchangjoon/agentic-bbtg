@@ -199,3 +199,14 @@ def test_the_current_versions_and_agent_kinds_are_the_agreed_ones():
     assert formats.CURRENT == {"manifest": ("bbtg.manifest", 1), "note": ("bbtg.note", 1),
                                "run": ("bbtg.run", 1), "decisions": ("bbtg.decisions", 1)}
     assert formats.AGENT_KINDS == ("manifest", "note")
+
+
+def test_req181_schema_of_gives_a_copy_of_the_current_schema_of_an_agent_kind_and_refuses_other_kinds():
+    first = formats.schema_of("manifest")
+    first["required"].append("changed")
+
+    assert formats.schema_of("manifest") == json.loads((FORMATS_DIR / "bbtg.manifest.v1.json").read_text("utf-8"))
+    assert formats.schema_of("note")["$schema"] == DRAFT_2020_12
+    for kind in ("run", "decisions", "nope"):
+        with pytest.raises((KeyError, ValueError)):
+            formats.schema_of(kind)

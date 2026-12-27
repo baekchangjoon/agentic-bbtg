@@ -99,6 +99,14 @@ def _write_view(args: dict, result: dict, redact: Callable) -> tuple[dict, dict]
     return args_view, view
 
 
+def _store_view(store):
+    """A store of the `context_stores` answer without the Schemas of its write formats (large, and constant)."""
+    if not isinstance(store, dict) or not isinstance(store.get("write_formats"), list):
+        return store
+    return {**store, "write_formats": [{key: value for key, value in found.items() if key != "schema"}
+                                       if isinstance(found, dict) else found for found in store["write_formats"]]}
+
+
 def _envelope_view(envelope: dict, redact: Callable) -> dict:
     view = {key: value for key, value in envelope.items() if key not in BODY_KEYS and key != "current"}
     format_ = envelope.get("format")
@@ -135,6 +143,8 @@ def record_view(tool: str, args: dict, result: dict, *, redact: Callable) -> tup
         if key in args_view:
             args_view[key] = _digest(args_view[key])
     view = _envelope_view(result, redact)
+    if tool == "context_stores" and isinstance(view.get("stores"), list):
+        view["stores"] = [_store_view(store) for store in view["stores"]]
     if isinstance(view.get("error"), str):
         view["error"] = view["error"][:_RECORD_TEXT_LIMIT]
     return args_view, view
@@ -373,7 +383,9 @@ class ContextService:
                 if not read_only:
                     entry["write_formats"] = [
                         {"kind": found["kind"], "format": found.get("format", found.get("name")),
-                         "version": found["version"]}
+                         "version": found["version"],
+                         **({"schema": formats.schema_of(found["kind"])} if found["kind"] in formats.AGENT_KINDS
+                            else {})}
                         for found in description.write_formats]
             except Exception as failure:   # one store out of reach does not hide the others
                 entry["error"] = self._failure(failure, config)["error"]

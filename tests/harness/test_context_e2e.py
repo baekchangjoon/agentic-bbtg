@@ -108,7 +108,8 @@ def test_req181_stores_are_listed_without_their_locations(workdir, project_root,
     for name, (kind, read_only, write_formats) in expected.items():
         store = stores[name]
         assert store["kind"] == kind and store["read_only"] is read_only, store
-        assert sorted(store["write_formats"], key=lambda entry: entry["kind"]) == write_formats, store
+        assert [{key: found[key] for key in ("kind", "format", "version")}
+                for found in sorted(store["write_formats"], key=lambda entry: entry["kind"])] == write_formats, store
         assert isinstance(store["item_kinds"], list) and store["item_kinds"], store
         assert isinstance(store["query_help"], str) and store["query_help"].strip(), store
         assert "\n" not in store["query_help"].strip(), store

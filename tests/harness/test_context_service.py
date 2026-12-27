@@ -6,15 +6,17 @@ tests/harness/context_support.py, so every store goes through the same layer.
 from __future__ import annotations
 
 import base64
+import dataclasses
 import hashlib
 import json
 import os
 from pathlib import Path
 
+import jsonschema
 import pytest
 
 from harness.context import MAIN_AGENT, AgentRef
-from harness.context_store import service as service_module
+from harness.context_store import formats, service as service_module
 from harness.context_store.limits import LIST_PAGE, READ_LIMIT
 from harness.context_store.locks import store_lock
 from harness.context_store.service import ContextService, record_view
@@ -92,14 +94,78 @@ def test_req181_stores_names_each_store_with_exactly_the_agreed_keys_and_no_loca
     for entry in answer["stores"]:
         assert set(entry) == {"name", "kind", "read_only", "item_kinds", "query_help", "write_formats"}, entry
     assert by_name["traces"]["kind"] == "repo_folder" and by_name["traces"]["read_only"] is False
-    assert by_name["traces"]["write_formats"] == [{"kind": "manifest", "format": "bbtg.manifest", "version": 1},
-                                                  {"kind": "note", "format": "bbtg.note", "version": 1}]
+    assert [{key: found[key] for key in ("kind", "format", "version")}
+            for found in by_name["traces"]["write_formats"]] == [
+        {"kind": "manifest", "format": "bbtg.manifest", "version": 1},
+        {"kind": "note", "format": "bbtg.note", "version": 1}]
     assert {"manifest", "note"} <= set(by_name["traces"]["item_kinds"])
     assert by_name["ext"] == {"name": "ext", "kind": "fake_ro", "read_only": True, "item_kinds": ["issue"],
                               "query_help": "fake 1", "write_formats": []}
     text = json.dumps(answer, ensure_ascii=False)
     for piece in (GIT_ADDRESS, "example.invalid", "secret-org"):
         assert piece not in text
+
+
+def schema_file(name: str) -> dict:
+    return json.loads((Path(formats.__file__).parent / "formats" / name).read_text(encoding="utf-8"))
+
+
+def test_req181_stores_gives_the_schema_of_each_format_a_writable_store_accepts(build):
+    svc = build()
+
+    by_kind = {found["kind"]: found for found in svc.stores()["stores"][0]["write_formats"]}
+
+    assert by_kind["manifest"]["schema"] == schema_file("bbtg.manifest.v1.json")
+    assert by_kind["note"]["schema"] == schema_file("bbtg.note.v1.json")
+    assert {"format", "format_version", "service", "targets", "protection"} <= set(by_kind["manifest"]["schema"]["required"])
+
+
+def test_req181_a_writable_adapter_of_another_kind_gets_the_schemas_too_and_a_read_only_store_has_no_formats(
+        build, tmp_path, monkeypatch):
+    rw = fake(tmp_path, "fake_rw", writable=True, module_name="rw")
+    ro = fake(tmp_path, "fake_ro", module_name="ro")
+    svc = build([{"name": "w", "kind": "fake_rw", "access": "read_write"},
+                 {"name": "r", "kind": "fake_ro", "access": "read_only"}], [rw, ro])
+    real = svc._adapter
+
+    def with_formats(config):
+        adapter = real(config)
+        describe = adapter.describe
+        adapter.describe = lambda: dataclasses.replace(describe(), write_formats=[
+            {"kind": "note", "name": "bbtg.note", "version": 1}, {"kind": "other", "name": "x", "version": 2}])
+        return adapter
+
+    monkeypatch.setattr(svc, "_adapter", with_formats)
+
+    by_name = {entry["name"]: entry for entry in svc.stores()["stores"]}
+
+    assert by_name["w"]["write_formats"][0]["schema"] == schema_file("bbtg.note.v1.json")
+    assert "schema" not in by_name["w"]["write_formats"][1]
+    assert by_name["r"]["write_formats"] == []
+
+
+def test_req181_data_valid_by_the_returned_schema_is_accepted_by_context_write(build, workdir):
+    svc = build()
+    schema = next(found["schema"] for found in svc.stores()["stores"][0]["write_formats"] if found["kind"] == "note")
+    note = {"format": "bbtg.note", "format_version": 1, "title": "t", "about": ["order-service"], "body": "b",
+            "basis": "code", "status": "current"}
+    jsonschema.validate(note, schema)
+
+    answer = svc.write("traces", "note", "notes/a.json", note, None)
+
+    assert answer["ok"] is True and answer["written"] is True, answer
+
+
+def test_req181_the_decisions_record_of_context_stores_keeps_no_schema(build):
+    svc = build()
+    answer = svc.stores()
+
+    _, view = record_view("context_stores", {}, answer, redact=keep)
+
+    text = json.dumps(view)
+    assert "$schema" not in text and '"schema"' not in text
+    assert [set(found) for found in view["stores"][0]["write_formats"]] == [{"kind", "format", "version"}] * 2
+    assert "schema" in answer["stores"][0]["write_formats"][0]
 
 
 def test_req181_a_store_that_cannot_be_reached_does_not_hide_the_others(build, tmp_path):
