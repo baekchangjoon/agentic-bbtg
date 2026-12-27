@@ -196,6 +196,7 @@ def test_req186_an_index_changed_after_the_check_is_not_committed(executor, monk
     assert out["committed"] is False, out
     assert head(workdir) == before and staged(workdir) == ""
     assert "changed after it was checked" in out["error"]
+    assert "ask again" not in out["error"] and "Stop" not in out["error"]   # a fact, not a procedure
 
 
 @pytest.mark.docker

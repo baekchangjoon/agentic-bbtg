@@ -160,7 +160,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "context_write",
         "저장소에 항목 하나를 쓴다. kind는 manifest 또는 note다. data는 그 포맷의 JSON 객체다. "
-        "포맷은 `context_stores`가 알려 준다. 어긋나면 저장되지 않고 어긋난 곳이 돌아오니 고쳐서 다시 부른다. "
+        "포맷은 `context_stores`가 알려 준다. 어긋나면 저장되지 않고 어긋난 곳이 돌아온다. "
         "written_by와 written_at은 이 도구가 채우며 data에 적은 값은 버려진다. "
         "manifest는 id를 주지 않아도 정해진 자리에 쓰이고, note는 id가 notes/<이름>.json이어야 한다. "
         "based_on은 읽었을 때의 revision이다. 그 사이에 항목이 바뀌었으면 쓰지 않고 conflict와 지금의 항목(current)이 온다. "

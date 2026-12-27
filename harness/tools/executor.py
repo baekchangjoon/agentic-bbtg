@@ -564,7 +564,7 @@ class ToolExecutor:
                 self._unstage()
                 return {"ok": True, "committed": False, "verified": True,
                         "error": "the working folder changed after the check: " + ", ".join(moved[:20])
-                                 + ". Nothing was committed. Stop what is still writing there and ask again."}
+                                 + ". Nothing was committed."}
         if not verified:
             clean_run = {"ran": False, "where": None, "result": None, "reason": "no final check"}
         elif not self.policy.final_check_clean_run:
@@ -582,8 +582,8 @@ class ToolExecutor:
         if code != 0 or now.strip().splitlines()[-1:] != [checked]:
             self._unstage()
             return {"ok": True, "committed": False, "verified": verified,
-                    "error": "what would be committed changed after it was checked; nothing was committed. "
-                             "Stop what is still writing in the working folder and ask again."}
+                    "error": "what would be committed changed after it was checked (something in the working "
+                             "folder was still changing); nothing was committed."}
         code, output = self._git("commit", "-m", args["message"])
         if code != 0:
             return {"ok": True, "committed": False, "verified": verified,
