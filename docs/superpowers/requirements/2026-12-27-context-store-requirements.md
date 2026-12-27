@@ -360,10 +360,10 @@
 | REQ-ID | 요구사항 | 수용 테스트 | Level | Status |
 |--------|----------|-------------|-------|--------|
 | REQ-180 | `traces`는 적지 않아도 있다 | `test_context_policy.py::test_req180_*` | integration | 🔴 planned |
-| REQ-181 | `context_stores`, 위치는 숨김 | `test_context_e2e.py::test_req181_*` | E2E | 🔴 planned |
+| REQ-181 | `context_stores`, 위치는 숨김 | `test_context_e2e.py::test_req181_*` | E2E | 🟡 E2E 작성됨 (빨강) |
 | REQ-182 | 역할별 도구 | `test_context_tools.py::test_req182_*` | integration | 🔴 planned |
-| REQ-183 | 맞는 글은 저장, 글쓴이는 코드가 | `test_context_e2e.py::test_req183_*` | E2E | 🔴 planned |
-| REQ-184 | 어긋난 쓰기 거절 | `test_context_e2e.py::test_req184_*` | E2E | 🔴 planned |
+| REQ-183 | 맞는 글은 저장, 글쓴이는 코드가 | `test_context_e2e.py::test_req183_*` | E2E | 🟡 E2E 작성됨 (빨강) |
+| REQ-184 | 어긋난 쓰기 거절 | `test_context_e2e.py::test_req184_*` | E2E | 🟡 E2E 작성됨 (빨강) |
 | REQ-185 | 코드의 기록은 못 쓴다 | `test_context_tools.py::test_req185_*` | integration | 🔴 planned |
 | REQ-186 | 커밋 전 검사의 범위 | `test_context_commit.py::test_req186_*` | integration (Docker) | 🔴 planned |
 | REQ-187 | 바뀐 파일에만 가장 새 포맷 | `test_context_commit.py::test_req187_*` | integration (Docker) | 🔴 planned |
@@ -372,18 +372,18 @@
 | REQ-190 | 새 버전은 원문, 쓰기 거절 | `test_context_formats.py::test_req190_*` | integration | 🔴 planned |
 | REQ-191 | 어긋난 글도 읽힌다 | `test_context_formats.py::test_req191_*` | integration | 🔴 planned |
 | REQ-192 | 읽기 전용, 틀린 설정 거절 | `test_context_policy.py::test_req192_*` | integration | 🔴 planned |
-| REQ-193 | `git_repo` 쓰기와 conflict | `test_context_e2e.py::test_req193_*`, `test_context_git_repo.py::test_req193_*` | E2E, integration | 🔴 planned |
+| REQ-193 | `git_repo` 쓰기와 conflict | `test_context_e2e.py::test_req193_*`, `test_context_git_repo.py::test_req193_*` | E2E, integration | 🟡 E2E 작성됨 (빨강) |
 | REQ-194 | 동시 쓰기 | `test_context_git_repo.py::test_req194_*` | integration | 🔴 planned |
 | REQ-195 | `id`와 링크 | `test_context_paths.py::test_req195_*` | integration | 🔴 planned |
 | REQ-196 | 같은 봉투 | `test_context_tools.py::test_req196_*` | integration | 🔴 planned |
 | REQ-197 | 어댑터 꽂기 | `test_context_adapters.py::test_req197_*` | integration | 🔴 planned |
 | REQ-198 | 비밀 값 | `test_context_tools.py::test_req198_*` | integration | 🔴 planned |
-| REQ-199 | 실행 기록의 포맷 | `test_context_e2e.py::test_req199_*` | E2E | 🔴 planned |
+| REQ-199 | 실행 기록의 포맷 | `test_context_e2e.py::test_req199_*` | E2E | 🟡 E2E 작성됨 (빨강) |
 | REQ-240 | 닿지 못해도 계속 | `test_context_git_repo.py::test_req240_*` | integration | 🔴 planned |
 | REQ-241 | 기록에 본문 없음 | `test_context_tools.py::test_req241_*` | integration | 🔴 planned |
 | REQ-242 | Schema 파일 | `test_context_formats.py::test_req242_*` | integration | 🔴 planned |
 | REQ-243 | 위험한 설정 거절 | `test_context_policy.py::test_req243_*` | integration | 🔴 planned |
-| REQ-244 | 메인이 문서를 읽는다 | `test_context_e2e.py::test_req244_*` | E2E | 🔴 planned |
+| REQ-244 | 메인이 문서를 읽는다 | `test_context_e2e.py::test_req244_*` | E2E | 🟡 E2E 작성됨 (빨강) |
 | REQ-245 | 목록의 순서와 나눔 | `test_context_tools.py::test_req245_*` | integration | 🔴 planned |
 | REQ-246 | 큰 글의 잘림 | `test_context_tools.py::test_req246_*` | integration | 🔴 planned |
 | REQ-247 | `format_check` | `test_context_options.py::test_req247_*`, `test_context_commit.py::test_req247_*` | integration, integration (Docker) | 🔴 planned |
