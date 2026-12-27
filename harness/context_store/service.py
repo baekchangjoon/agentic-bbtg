@@ -451,6 +451,8 @@ class ContextService:
         if item.kind == "decisions":
             # JSON lines whose format the run record of the same id names: always given as text
             format_ = self._decisions_format(adapter, item.id)
+            if truncated:   # a cut text is never read as data of a version
+                format_ = {**format_, "read_as": None}
             body = {"text": raw[:READ_LIMIT] if truncated else raw}
         elif truncated:
             format_, body = unmarked, {"text": raw[:READ_LIMIT]}
@@ -480,16 +482,36 @@ class ContextService:
 
     @staticmethod
     def _decisions_format(adapter: StoreAdapter, item_id: str) -> dict:
-        """What the run record of the same id says its decisions are written in; version 0 when it says nothing."""
-        unmarked = {"name": formats.CURRENT["decisions"][0], "version": 0, "read_as": 0}
+        """What the run record of the same id says its decisions are written in: version 0 when there is no run record
+        (an older harness wrote it); an error entry, never version 0, when the record is there but cannot be used."""
+        name_known, current = formats.CURRENT["decisions"]
+
+        def unreadable(problem: str) -> dict:
+            return {"name": name_known, "version": None, "read_as": None,
+                    "errors": [{"at": "decisions_format", "problem": problem}]}
+
         try:
             run_item = adapter.read("runs/" + item_id.split("/", 1)[1].removesuffix(".jsonl") + ".json")
-            named = json.loads(run_item.raw).get("decisions_format")
-            name, version = named["name"], named["version"]
-        except Exception:   # no run record, not JSON or no usable decisions_format: an older harness wrote it
-            return unmarked
-        if not isinstance(name, str) or isinstance(version, bool) or not isinstance(version, int):
-            return unmarked
+        except FileNotFoundError:
+            return {"name": name_known, "version": 0, "read_as": 0}
+        except Exception:
+            return unreadable("the run record could not be read")
+        try:
+            record = json.loads(run_item.raw)
+        except ValueError:
+            return unreadable("the run record is not JSON")
+        if not isinstance(record, dict):
+            return unreadable("the run record is not a JSON object")
+        if "decisions_format" not in record:
+            return {"name": name_known, "version": 0, "read_as": 0}   # an older harness wrote the run record
+        named = record["decisions_format"]
+        if not isinstance(named, dict):
+            return unreadable("decisions_format is not an object")
+        name, version = named.get("name"), named.get("version")
+        if not isinstance(name, str) or isinstance(version, bool) or not isinstance(version, int) or version < 0:
+            return unreadable("decisions_format needs a name (text) and a version (a whole number)")
+        if version > current:
+            return {"name": name, "version": version, "read_as": None, "newer_than_known": True}
         return {"name": name, "version": version, "read_as": version}
 
     # --- writing --------------------------------------------------------------------------------------------------------

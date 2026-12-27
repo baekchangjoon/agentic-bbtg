@@ -75,6 +75,57 @@ def test_req199_decisions_of_an_old_run_record_without_decisions_format_are_vers
     assert answer["format"] == {"name": "bbtg.decisions", "version": 0, "read_as": 0}
 
 
+def _decisions_read(make_ctx, project_root, run_text, decisions="{\"kind\": \"decision\"}\n"):
+    ctx = make_ctx()
+    if run_text is not None:
+        _put(ctx.workdir, "runs/x.json", run_text)
+    _put(ctx.workdir, "decisions/x.jsonl", decisions)
+    return _service(ctx, project_root).read("traces", "decisions/x.jsonl")
+
+
+_UNREADABLE = {"name": "bbtg.decisions", "version": None, "read_as": None}
+
+
+def test_req199_a_decisions_format_of_the_wrong_shape_is_an_error_not_version_0(make_ctx, project_root):
+    for named in ("x", ["a"], {"name": "bbtg.decisions"}, {"name": 3, "version": 1},
+                  {"name": "bbtg.decisions", "version": True}, {"name": "bbtg.decisions", "version": "1"}):
+        answer = _decisions_read(make_ctx, project_root, json.dumps({"decisions_format": named}))
+        assert answer["ok"] is True
+        assert answer["format"] == {**_UNREADABLE, "errors": [
+            {"at": "decisions_format", "problem": answer["format"]["errors"][0]["problem"]}]}, named
+        assert answer["format"]["errors"][0]["problem"]
+
+
+def test_req199_a_run_record_that_is_not_json_or_not_an_object_is_an_error_not_version_0(make_ctx, project_root):
+    for broken in ("{not json", "[1, 2]", "42"):
+        answer = _decisions_read(make_ctx, project_root, broken)
+        assert answer["ok"] is True
+        assert answer["format"]["version"] is None and answer["format"]["read_as"] is None
+        assert answer["format"]["errors"][0]["at"] == "decisions_format"
+
+
+def test_req199_decisions_of_a_newer_version_than_known_are_not_read_as_any(make_ctx, project_root):
+    newer = formats.CURRENT["decisions"][1] + 1
+    answer = _decisions_read(make_ctx, project_root,
+                             json.dumps({"decisions_format": {"name": "bbtg.decisions", "version": newer}}))
+    assert answer["format"] == {"name": "bbtg.decisions", "version": newer, "read_as": None,
+                                "newer_than_known": True}
+
+
+def test_req199_truncated_decisions_are_not_read_as_any_version(make_ctx, project_root):
+    run_text = json.dumps({"decisions_format": {"name": "bbtg.decisions", "version": 1}})
+    answer = _decisions_read(make_ctx, project_root, run_text, decisions='{"kind": "decision"}\n' * 12_000)
+    assert answer["truncated"] is True
+    assert answer["format"]["read_as"] is None and answer["format"]["version"] == 1
+
+
+def test_req199_the_record_of_a_read_keeps_only_where_the_format_errors_are(make_ctx, project_root):
+    from harness.context_store.service import record_view
+    answer = _decisions_read(make_ctx, project_root, "{not json")
+    _, shown = record_view("context_read", {}, answer, redact=lambda value: value)
+    assert shown["format"]["errors"] == [{"at": "decisions_format"}]
+
+
 def test_req199_this_runs_decisions_are_read_with_the_format_its_run_record_names(make_ctx, fake_runtime, project_root):
     ctx = make_ctx()
     run(ctx, fake_runtime([lambda tools, message: "done"]))   # the run publishes its records into .bbtg/

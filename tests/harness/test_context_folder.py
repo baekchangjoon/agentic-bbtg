@@ -172,6 +172,56 @@ def test_req245_a_folder_of_250_documents_comes_in_pages_of_at_most_100(make_exe
     assert len(seen) == 250 and len(set(seen)) == 250
 
 
+def _nest(docs, depth):
+    folder = docs
+    for _ in range(depth):
+        folder = folder / "d"
+    folder.mkdir(parents=True)
+    (folder / "leaf.md").write_text("x")
+
+
+def test_req245_a_folder_nested_deeper_than_the_limit_is_an_error_not_a_partial_listing(make_executor, docs):
+    _nest(docs, 40)
+    answer = make_executor(docs).call("context_list", {"store": "docs"})
+    assert answer["ok"] is False and "deeper than 32" in answer["error"]
+    assert str(docs) not in answer["error"]
+
+
+def test_req245_a_folder_nested_exactly_at_the_limit_still_lists(make_executor, docs):
+    _nest(docs, 32)
+    answer = make_executor(docs).call("context_list", {"store": "docs"})
+    assert answer["ok"] is True and len(answer["items"]) == 1
+
+
+def test_req245_a_folder_of_more_than_10000_files_is_an_error_not_a_partial_listing(make_executor, docs):
+    for number in range(10_001):
+        (docs / f"f{number}").write_bytes(b"")
+    answer = make_executor(docs).call("context_list", {"store": "docs"})
+    assert answer["ok"] is False and "more than 10000 files" in answer["error"]
+
+
+def test_req245_a_folder_of_exactly_10000_files_still_lists(make_executor, docs):
+    for number in range(10_000):
+        (docs / f"f{number}").write_bytes(b"")
+    answer = make_executor(docs).call("context_list", {"store": "docs"})
+    assert answer["ok"] is True and len(answer["items"]) == 100 and answer["next_cursor"]
+
+
+def test_req245_a_subfolder_that_cannot_be_opened_is_an_error_not_a_missing_subtree(make_executor, docs):
+    (docs / "ok.md").write_text("x")
+    locked = docs / "locked"
+    locked.mkdir()
+    (locked / "hidden.md").write_text("x")
+    locked.chmod(0)
+    try:
+        if os.access(locked, os.R_OK):
+            pytest.skip("permissions are not enforced here")
+        answer = make_executor(docs).call("context_list", {"store": "docs"})
+    finally:
+        locked.chmod(0o755)
+    assert answer["ok"] is False
+
+
 # --- REQ-195 ------------------------------------------------------------------------------------------------------------
 
 def test_req195_a_link_is_neither_listed_nor_read_and_a_folder_link_is_not_walked(make_executor, docs, tmp_path):

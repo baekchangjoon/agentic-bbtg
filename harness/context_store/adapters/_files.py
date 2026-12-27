@@ -3,12 +3,14 @@ link, and the glob over ids. The leading underscore keeps the registry from taki
 from __future__ import annotations
 
 import fnmatch
+import errno
 import functools
 import os
 import re
 import stat
 
 from harness import safe_fs
+from harness.context_store.limits import WALK_MAX_DEPTH, WALK_MAX_FILES
 from harness.context_store.paths import check_item_id
 
 # The names safe_fs.replace_text gives its temporary files: .<name>.<16 hex>.tmp
@@ -44,10 +46,13 @@ def glob_matches(query: str, item_id: str) -> bool:
     return segments_match(query.split("/"), item_id.split("/"))
 
 
-def walk_ids(folder_fd: int, prefix: str, skip_hidden: bool = False) -> list[str]:
+def walk_ids(folder_fd: int, prefix: str, skip_hidden: bool = False, _depth: int = 0,
+             _found: list[str] | None = None) -> list[str]:
     """Ids of the regular files under an open folder. Links are neither followed nor listed; an id that read would
-    refuse and a folder git takes for .git are left out; with `skip_hidden`, so is every name starting with a dot."""
-    found = []
+    refuse and a folder git takes for .git are left out; with `skip_hidden`, so is every name starting with a dot.
+    A listing that cannot be complete is an error, never a partial list: more than WALK_MAX_FILES files, folders
+    nested deeper than WALK_MAX_DEPTH, or a subfolder that cannot be opened."""
+    found = [] if _found is None else _found
     with os.scandir(folder_fd) as entries:
         names = [entry.name for entry in entries]
     for name in names:
@@ -65,15 +70,22 @@ def walk_ids(folder_fd: int, prefix: str, skip_hidden: bool = False) -> list[str
             except ValueError:
                 continue   # read would refuse it, so it is not an item
             found.append(prefix + name)
+            if len(found) > WALK_MAX_FILES:
+                raise ValueError(f"the store holds more than {WALK_MAX_FILES} files; narrow the folder")
         elif stat.S_ISDIR(mode):
             if safe_fs.names_git_folder(name):
                 continue
+            if _depth + 1 > WALK_MAX_DEPTH:
+                raise ValueError(f"the store is nested deeper than {WALK_MAX_DEPTH} folders; narrow the folder")
             try:
                 child = os.open(name, safe_fs._DIR_FLAGS, dir_fd=folder_fd)
-            except OSError:
-                continue
+            except OSError as failure:
+                if failure.errno in (errno.ELOOP, errno.ENOTDIR, errno.ENOENT):
+                    continue   # a link, or gone / replaced meanwhile
+                raise ValueError(f"a folder in the store cannot be opened ({failure.strerror}); "
+                                 "the listing would be incomplete") from failure
             try:
-                found.extend(walk_ids(child, f"{prefix}{name}/", skip_hidden))
+                walk_ids(child, f"{prefix}{name}/", skip_hidden, _depth + 1, found)
             finally:
                 os.close(child)
     return found
