@@ -77,7 +77,7 @@ def problem_paths(out) -> list[str]:
 def assert_refused(out, workdir, before, path_prefix: str) -> None:
     assert out["ok"] is True and out["committed"] is False, out
     assert head(workdir) == before
-    assert "nothing was committed" in out["error"]
+    assert "nothing was committed" in out["error"].lower()
     assert any(path.startswith(path_prefix) for path in problem_paths(out)), out
     assert all(found["problem"] for found in out["traces_problems"])
     assert staged(workdir) == ""   # nothing is left staged after the refusal
