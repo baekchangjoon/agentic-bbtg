@@ -306,3 +306,13 @@ def test_the_judgement_runners_that_own_a_run_start_its_outermost_agent_cli():
              for line, ok in _runtime_calls(path.read_text(encoding="utf-8"))]
     assert {name for name, _line, _ok in calls} >= {"event_runner.py", "runner.py"}
     assert all(ok for _name, _line, ok in calls), calls
+
+
+def test_req197_the_adapter_paths_reach_the_tool_server(make_ctx, monkeypatch):
+    monkeypatch.setenv("BBTG_CONTEXT_ADAPTER_PATHS", "/opt/adapters-a:/opt/adapters-b")
+    session = ClaudeCliRuntime().start_session(make_spec(make_ctx()))
+    env = session._mcp_config()["mcpServers"]["bbtg"]["env"]
+    assert env["BBTG_CONTEXT_ADAPTER_PATHS"] == "/opt/adapters-a:/opt/adapters-b"
+    monkeypatch.delenv("BBTG_CONTEXT_ADAPTER_PATHS")
+    env = ClaudeCliRuntime().start_session(make_spec(make_ctx()))._mcp_config()["mcpServers"]["bbtg"]["env"]
+    assert env["BBTG_CONTEXT_ADAPTER_PATHS"] == ""

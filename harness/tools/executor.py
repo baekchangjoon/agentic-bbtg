@@ -22,6 +22,7 @@ from harness.records import RecordStore
 from harness.runtime.base import SessionSpec
 from harness.sandbox import (ArchiveError, CommandResult, Sandbox, host_copy_registry, run_on_a_copy,
                              run_on_a_host_copy, run_on_host)
+from harness.context_store.limits import READ_LIMIT
 from harness.tools.specs import SPEC_BY_NAME, role_of, tool_specs, validate_args
 
 GIT_BASE = (
@@ -34,7 +35,6 @@ GIT_BASE = (
     "-c", "user.name=bbtg",
     "-c", "user.email=bbtg@localhost",
 )
-READ_LIMIT = 200_000
 COMMIT_FILES_SHOWN = 200
 LIST_LIMIT = 2000
 

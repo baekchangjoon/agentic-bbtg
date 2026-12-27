@@ -89,6 +89,8 @@ class ClaudeCliSession:
             "BBTG_RUNTIME": self.runtime.name,
             "BBTG_MODEL": self.runtime.model or "",
             "PYTHONPATH": str(CODE_ROOT),
+            # The policy is read by the entry point and, apart from it, by each session's tool server.
+            "BBTG_CONTEXT_ADAPTER_PATHS": os.environ.get("BBTG_CONTEXT_ADAPTER_PATHS", ""),
             # Names only, never values: the server refuses to start if it cannot see one of
             # these, because it could then not mask that secret in records and notifications.
             "BBTG_SECRET_NAMES": ",".join(

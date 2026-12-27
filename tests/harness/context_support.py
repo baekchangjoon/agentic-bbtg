@@ -227,3 +227,153 @@ def write_context_policy(project_root: Path, context: dict, **overrides) -> None
     path.write_text(yaml.safe_dump(data, allow_unicode=True))
     if overrides:
         write_policy(project_root, **overrides)
+
+
+# --- fake store adapters -------------------------------------------------------------------------------------------
+
+FAKE_ADAPTER_TEMPLATE = '''
+import builtins
+import json
+from pathlib import Path
+
+from harness.context_store.adapter import Item, ItemSummary, StoreDescription, WriteResult
+
+KIND = {kind!r}
+PRESET = {items!r}
+RAISES = {raises!r}
+DETECT = {detect!r}
+NOW = "2026-01-01T00:00:00Z"
+
+
+def _maybe_raise(method):
+    if method in RAISES:
+        name, message = RAISES[method]
+        raise getattr(builtins, name)(message)
+
+
+def _item(row, revision=None):
+    return Item(id=row["id"], kind=row.get("kind", "note"), title=row.get("title"), author=row.get("author"),
+                written_at=row.get("written_at"), revision=row.get("revision", revision), raw=row.get("raw", ""),
+                links=row.get("links", []), format_name=row.get("format_name"), format_version=row.get("format_version"))
+
+
+def _summary(row):
+    return ItemSummary(id=row["id"], kind=row.get("kind", "note"), title=row.get("title"), author=row.get("author"),
+                       written_at=row.get("written_at"))
+
+
+class _Base:
+    kind = KIND
+    writable = {writable!r}
+    shared = {shared!r}
+    secret_options = {secret_options!r}
+    config_schema = {config_schema!r}
+    adapter_version = {adapter_version!r}
+    served_by = None
+
+    def __init__(self, config, runtime):
+        self.config = config
+        self.runtime = runtime
+        _maybe_raise("init")
+        self.first_seen = {{row["id"]: row.get("revision") for row in self._rows()}}
+
+    @classmethod
+    def detect(cls, config, runtime):
+        return bool(DETECT[cls.served_by])
+
+    def _state_file(self):
+        name = self.config.options.get("state_file")
+        return Path(name) if name else None
+
+    def _rows(self):
+        state = self._state_file()
+        if state is not None and state.exists():
+            return json.loads(state.read_text(encoding="utf-8"))
+        return [dict(row) for row in PRESET]
+
+    def _save(self, rows):
+        state = self._state_file()
+        if state is None:
+            raise RuntimeError("a writable fake keeps its items in options['state_file']")
+        state.write_text(json.dumps(rows), encoding="utf-8")
+
+    def describe(self):
+        _maybe_raise("describe")
+        return StoreDescription(item_kinds=sorted({{row.get("kind", "note") for row in self._rows()}} or {{"note"}}),
+                                query_help=f"fake {{self.served_by}}", write_formats=[])
+
+    def list(self, query):
+        _maybe_raise("list")
+        rows = self._rows()
+        if query:
+            rows = [row for row in rows if query in row["id"] or query in (row.get("title") or "")]
+        return [_summary(row) for row in rows]
+
+    def read(self, item_id):
+        _maybe_raise("read")
+        for row in self._rows():
+            if row["id"] == item_id:
+                return _item(row)
+        raise FileNotFoundError(item_id)
+
+    def write(self, item_id, text, based_on):
+        _maybe_raise("write")
+        if not self.writable:
+            return WriteResult(written=False, error="read only")
+        rows = self._rows()
+        current = next((row for row in rows if row["id"] == item_id), None)
+        have = None if current is None else current.get("revision")
+        stale = based_on is not None and (based_on == "absent") != (current is None)
+        stale = stale or (based_on not in (None, "absent") and based_on != have)
+        if stale:
+            return WriteResult(written=False, conflict=True, current=None if current is None else _item(current))
+        revision = str(int(have or 0) + 1) if current is not None else "1"
+        row = {{"id": item_id, "kind": "note", "raw": text, "author": "fake", "written_at": NOW, "revision": revision}}
+        rows = [other for other in rows if other["id"] != item_id] + [row]
+        self._save(rows)
+        return WriteResult(written=True, id=item_id, revision=revision)
+
+    def baseline(self, item_id):
+        _maybe_raise("baseline")
+        return self.first_seen.get(item_id, "absent")
+
+{classes}
+'''
+
+FAKE_CLASS_TEMPLATE = '''
+class Fake_{index}(_Base):
+    versions = ({version!r},)
+    served_by = {version!r}
+'''
+
+
+def fake_adapter_module(tmp_path: Path, *, kind: str = "fake_ro", versions: tuple[str, ...] = ("1", "2"),
+                        writable: bool = False, shared: bool = False, secret_options: tuple[str, ...] = ("location",),
+                        config_schema: dict | None = None, detect: dict[str, bool] | bool = True,
+                        items: list[dict] | None = None, raises: dict[str, tuple[str, str]] | None = None,
+                        adapter_version: str = "0.0.1", module_name: str | None = None) -> Path:
+    """Writes one adapter module (one class per version) into tmp_path and returns the folder, to be handed to
+    `registry.adapters(extra_paths=[folder])`. Never writes into the source tree.
+
+    kind, versions: the registry keys. writable, shared, secret_options, config_schema, adapter_version: the class values
+    (the default schema accepts "location", "state_file" and "answer_authors"). detect: True/False for all versions or
+    {version: bool}. items: preset items, dicts with id (required) and kind (default "note"), title, author, written_at,
+    revision, raw, links, format_name, format_version. raises: {"read": ("RuntimeError", "message")} makes that method
+    raise that builtin exception; the methods are init, describe, list, read, write and baseline.
+    A writable fake keeps its items in the JSON file named by options["state_file"], so that separate processes see
+    the same state; an adapter that serves version v says so in describe().query_help ("fake <v>").
+    """
+    folder = tmp_path / f"fake-adapters-{module_name or kind}"
+    folder.mkdir(parents=True, exist_ok=True)
+    schema = config_schema if config_schema is not None else {
+        "type": "object", "additionalProperties": False,
+        "properties": {"location": {"type": "string"}, "state_file": {"type": "string"},
+                       "answer_authors": {"type": "array", "items": {"type": "string"}}}}
+    detect_by_version = {version: (detect if isinstance(detect, bool) else detect.get(version, False))
+                         for version in versions}
+    classes = "".join(FAKE_CLASS_TEMPLATE.format(index=index, version=version) for index, version in enumerate(versions))
+    source = FAKE_ADAPTER_TEMPLATE.format(kind=kind, items=items or [], raises=raises or {}, detect=detect_by_version,
+                                          writable=writable, shared=shared, secret_options=secret_options,
+                                          config_schema=schema, adapter_version=adapter_version, classes=classes)
+    (folder / f"{module_name or kind}.py").write_text(source, encoding="utf-8")
+    return folder
