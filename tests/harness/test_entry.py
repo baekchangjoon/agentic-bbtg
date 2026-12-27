@@ -450,3 +450,62 @@ def test_req193_a_context_folder_that_is_a_link_is_not_followed(make_ctx, fake_r
     record = run(ctx, fake_runtime([lambda tools, message: "done"]))
     assert (outside / "keep.txt").read_text() == "mine"
     assert "link" in record["cleanup_error"] and record["stop_reason"] == "completed"
+
+
+def test_req193_a_file_shared_with_another_folder_keeps_its_mode(make_ctx, fake_runtime, tmp_path):
+    import os
+    import stat
+
+    outside = tmp_path / "source-repo-object"
+    outside.write_text("object")
+    outside.chmod(0o444)
+    ctx = make_ctx()
+    objects = ctx.state_dir / "context" / "shared" / ".git" / "objects"
+    objects.mkdir(parents=True)
+    os.link(outside, objects / "cdef")
+    objects.chmod(0o555)
+    try:
+        run(ctx, fake_runtime([lambda tools, message: "done"]))
+        assert not (ctx.state_dir / "context").exists()
+        assert outside.exists() and stat.S_IMODE(outside.stat().st_mode) == 0o444
+    finally:
+        _restore_permissions(ctx.state_dir)
+
+
+def test_req193_the_mode_of_the_state_folder_itself_is_not_changed(make_ctx, fake_runtime):
+    import stat
+
+    ctx = make_ctx()
+    _make_read_only_tree(ctx.state_dir / "context" / "shared")
+    ctx.state_dir.chmod(0o750)
+    try:
+        run(ctx, fake_runtime([lambda tools, message: "done"]))
+        assert stat.S_IMODE(ctx.state_dir.stat().st_mode) == 0o750
+    finally:
+        _restore_permissions(ctx.state_dir)
+
+
+def test_req193_a_read_only_state_folder_makes_a_recorded_failure_not_a_raised_one(make_ctx, fake_runtime):
+    ctx = make_ctx()
+    (ctx.state_dir / "context" / "shared").mkdir(parents=True)
+    for name in ("runs", "decisions"):   # the run writes into these, so they exist before the folder is closed
+        (ctx.state_dir / name).mkdir()
+    ctx.state_dir.chmod(0o555)
+    try:
+        record = run(ctx, fake_runtime([lambda tools, message: "done"]))
+        assert record["stop_reason"] == "completed" and record["cleanup_error"]
+    finally:
+        _restore_permissions(ctx.state_dir)
+
+
+def test_req193_a_folder_with_no_permissions_is_emptied_and_removed(make_ctx, fake_runtime):
+    ctx = make_ctx()
+    closed = ctx.state_dir / "context" / "shared" / "closed"
+    closed.mkdir(parents=True)
+    (closed / "file.txt").write_text("x")
+    closed.chmod(0o000)
+    try:
+        record = run(ctx, fake_runtime([lambda tools, message: "done"]))
+        assert not (ctx.state_dir / "context").exists() and record["cleanup_error"] is None
+    finally:
+        _restore_permissions(ctx.state_dir)

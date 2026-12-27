@@ -69,14 +69,26 @@ def _remove_context_state(ctx: RunContext) -> str | None:
     if not folder.exists():
         return None
 
+    tried: set[str] = set()
+
+    def inside_state(path: str) -> bool:
+        return path == str(folder) or path.startswith(str(folder) + os.sep)
+
     def make_writable_and_retry(function, path, failure):
-        # git leaves object files and folders read-only; a link is never chmod-ed (that would reach its target).
-        if not os.path.islink(path):
-            os.chmod(path, 0o700)
+        # Removing an entry needs write permission on its directory, not on the entry: only directories are changed,
+        # never a file (it may be hard-linked from a repository outside), never a link, never above the folder.
+        path = str(path)
+        if path in tried or not inside_state(path):
+            raise failure
+        tried.add(path)
         parent = os.path.dirname(path)
-        if not os.path.islink(parent):
+        if inside_state(parent) and os.path.isdir(parent) and not os.path.islink(parent):
             os.chmod(parent, 0o700)
-        function(path)
+        if os.path.isdir(path) and not os.path.islink(path):
+            os.chmod(path, 0o700)
+            shutil.rmtree(path, onexc=make_writable_and_retry)   # the directory could not be read before
+        else:
+            function(path)
 
     try:
         shutil.rmtree(folder, onexc=make_writable_and_retry)
