@@ -659,6 +659,8 @@ class GitRepoAdapter:
             return failed(f"the push lost a race to another writer {lost} time(s) and the time for this call ran out "
                           f"({problem}); nothing was written, and it can be written again", RETRY_AFTER_S)
 
+        # The store lock (held by the common layer) is held across these retries: at most WRITE_DEADLINE_S (~180 s).
+        # The retries themselves stop by retries_end = deadline - reserve (~165 s), the rest checks an unclear push.
         lost = 0
         problem = "no attempt was made"
         try:
@@ -687,10 +689,12 @@ class GitRepoAdapter:
                     if self._before_push is not None:
                         self._before_push()
                     outcome, problem = self._push(commit, retries_end)
-                except GitNotStarted:
+                except GitNotStarted as failure:
+                    # nothing was sent in this attempt (and any earlier push was refused): settled, not written
                     if lost:
                         return gave_up(lost, problem)
-                    raise
+                    return failed(f"{failure}; nothing was sent, so nothing was written, and it can be written again",
+                                  RETRY_AFTER_S)
                 if outcome == "unclear":
                     landed = self._landed(commit, deadline)
                     after = f" (after losing a race to another writer {lost} time(s))" if lost else ""
@@ -699,8 +703,8 @@ class GitRepoAdapter:
                                       f"the store took it could not be checked in time; read the item before writing "
                                       f"it again ({problem})", RETRY_AFTER_S)
                     if not landed:
-                        return failed(f"the push{after} did not finish and the store does not hold it ({problem}); "
-                                      f"nothing was written, and it can be written again", RETRY_AFTER_S)
+                        return failed(f"the push{after} did not finish in the time it had and the store does not hold "
+                                      f"it now ({problem}); it can be written again", RETRY_AFTER_S)
                     outcome = "pushed"
                 if outcome == "pushed":
                     self._note_pushed(commit, head, deadline)

@@ -424,7 +424,7 @@ def test_req194_a_push_that_keeps_losing_races_is_retried_until_the_deadline_wit
     racing = _Pushes(other, None, times=10_000)
     pauses: list[float] = []
     draws = _Lowest()
-    adapter = adapter_for(shared.bare, tmp_path, sleep=pauses.append, random=draws, before_push=racing, deadline_s=6)
+    adapter = adapter_for(shared.bare, tmp_path, sleep=pauses.append, random=draws, before_push=racing, deadline_s=12)
     adapter.list(None)
 
     started = time.monotonic()
@@ -432,7 +432,7 @@ def test_req194_a_push_that_keeps_losing_races_is_retried_until_the_deadline_wit
 
     assert result.written is False and result.conflict is False and "race" in result.error, result
     assert "writ" in result.error and "again" in result.error and result.retry_after_s == 10, result
-    assert time.monotonic() - started < 6 + 3
+    assert time.monotonic() - started < 12 + 6   # the deadline, and the last hook's write outside it
     assert racing.calls > 4, racing.calls   # not a fixed count of attempts: until the deadline
     assert [high for _, high in draws.bounds] == [min(8, 2 ** (n - 1)) for n in range(2, len(draws.bounds) + 2)]
     assert all(low == 0 for low, _ in draws.bounds)
@@ -442,12 +442,19 @@ def test_req194_a_push_that_keeps_losing_races_is_retried_until_the_deadline_wit
         show(shared.bare, "notes/x.json")
 
 
+class _PastAnyDeadline:
+    """A random source whose pause would end past any deadline: the rule under test, not the clock, decides."""
+
+    def uniform(self, low: float, high: float) -> float:
+        return 10_000.0
+
+
 def test_req194_no_retry_starts_after_the_deadline_of_the_call(shared, tmp_path):
     other = adapter_for(shared.bare, tmp_path, name="run-b")
     other.list(None)
     racing = _Pushes(other, None, times=99)
     pauses: list[float] = []
-    adapter = adapter_for(shared.bare, tmp_path, sleep=pauses.append, random=_Fixed(), deadline_s=1.4,
+    adapter = adapter_for(shared.bare, tmp_path, sleep=pauses.append, random=_PastAnyDeadline(), deadline_s=60,
                           before_push=racing)
     adapter.list(None)   # the copy is made before the call whose deadline is measured
 
@@ -456,7 +463,25 @@ def test_req194_no_retry_starts_after_the_deadline_of_the_call(shared, tmp_path)
     assert result.written is False and result.error and "time" in result.error, result
     assert result.retry_after_s == 10, result
     assert racing.calls == 1
-    assert pauses == []   # the first pause (2 s) would end past the deadline
+    assert pauses == []   # the pause would end past the deadline: it is not slept
+
+
+def test_req194_a_first_push_with_no_time_left_to_start_says_it_can_be_written_again(shared, tmp_path):
+    """Path 1 of the re-review: on the first attempt (no race lost yet) the call's time runs out before the push can
+    start. Nothing was sent, so nothing was written, and the agent is told it can write again."""
+    def slow_hook() -> None:
+        time.sleep(2.5)   # past the push's share of a 2 s call (and past the whole call)
+
+    adapter = adapter_for(shared.bare, tmp_path, sleep=lambda _: None, deadline_s=2, before_push=slow_hook)
+    adapter.list(None)
+    head_before = git(shared.bare, "rev-parse", "main")
+
+    result = adapter.write("notes/x.json", json.dumps(valid_note()), None)
+
+    assert result.written is False and result.conflict is False, result
+    assert "time" in result.error and "written again" in result.error, result
+    assert result.retry_after_s == 10, result
+    assert git(shared.bare, "rev-parse", "main") == head_before
 
 
 def test_req194_a_real_race_on_another_item_is_retried_and_both_land(shared, tmp_path):
