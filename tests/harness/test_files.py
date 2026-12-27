@@ -1,14 +1,17 @@
 import pytest
 
 
-@pytest.mark.parametrize("path", ["/etc/passwd", "../outside.txt", "link-to-outside/x.txt"])
-def test_req007_outside_workdir_rejected(executor, tmp_path, path):
+# write_file refuses a path with a ".." node before it looks further: it could land in .bbtg/ (REQ-188)
+@pytest.mark.parametrize("path, refusal", [("/etc/passwd", "outside"),
+                                           ("../outside.txt", "write_file does not write under .bbtg/"),
+                                           ("link-to-outside/x.txt", "outside")])
+def test_req007_outside_workdir_rejected(executor, tmp_path, path, refusal):
     workdir = executor.ctx.workdir
     outside = tmp_path / "outside-dir"
     outside.mkdir()
     (workdir / "link-to-outside").symlink_to(outside)
     out = executor.call("write_file", {"path": path, "content": "x"})
-    assert out["ok"] is False and "outside" in out["error"]
+    assert out["ok"] is False and refusal in out["error"]
     assert not (outside / "x.txt").exists() and not (tmp_path / "outside.txt").exists()
     assert executor.call("read_file", {"path": path})["ok"] is False
     assert executor.call("list_files", {"path": path})["ok"] is False

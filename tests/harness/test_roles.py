@@ -78,7 +78,8 @@ def test_req103_judge_and_work_gives_every_session_every_tool(project_root):
 def test_req099_main_agent_is_offered_no_tool_that_writes(judge_only):
     policy = load_policy(judge_only / "policy/policy.yaml")
     assert names(policy, MAIN) == {"read_file", "list_files", "run_command", "delegate", "record_decision",
-                                   "request_action", "notify", "request_commit"}
+                                   "request_action", "notify", "request_commit",
+                                   "context_stores", "context_list", "context_read"}
 
 
 def test_req099_main_agent_calling_write_file_is_refused(sessions):
@@ -141,7 +142,8 @@ def test_req099_the_read_only_container_gets_no_policy_mounts(judge_only, make_c
 def test_req100_working_session_is_offered_the_working_tools_only(judge_only):
     policy = load_policy(judge_only / "policy/policy.yaml")
     assert names(policy, WORKER) == {"read_file", "write_file", "list_files", "run_command", "delegate",
-                                     "record_decision", "notify"}
+                                     "record_decision", "notify",
+                                     "context_stores", "context_list", "context_read", "context_write"}
 
 
 def test_req100_working_session_cannot_commit_or_ask_for_an_action(sessions):
@@ -256,7 +258,8 @@ def test_req101_own_session_skill_starts_a_new_session(judge_only, make_ctx, fak
 
 def test_req102_read_only_session_is_offered_reading_tools_only(judge_only):
     policy = load_policy(judge_only / "policy/policy.yaml")
-    assert names(policy, READER) == {"read_file", "list_files", "run_command", "record_decision"}
+    assert names(policy, READER) == {"read_file", "list_files", "run_command", "record_decision",
+                                     "context_stores", "context_list", "context_read"}
 
 
 def test_req102_session_of_a_read_only_skill_is_read_only(judge_only, make_ctx, fake_runtime):

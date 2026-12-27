@@ -13,7 +13,11 @@ def test_req038_stop_survives_agent_deleting_traces(make_ctx, fake_runtime, proj
     def main(tools, message):
         seen["delegate"] = tools.call("delegate", {"mode": "session", "task": "x"})
         shutil.rmtree(ctx.workdir / ".bbtg", ignore_errors=True)  # what a container `rm -rf` would do
-        tools.call("write_file", {"path": f".bbtg/runs/{ctx.run_id}.stop", "content": ""})
+        # and what a shell command could write there (write_file refuses .bbtg/)
+        forged_stop = ctx.workdir / ".bbtg/runs" / f"{ctx.run_id}.stop"
+        forged_stop.parent.mkdir(parents=True)
+        forged_stop.write_text("")
+        assert forged_stop.exists()
         seen["after"] = tools.call("list_files", {"path": "."})
         return "done"
 
@@ -29,8 +33,13 @@ def test_req038_agent_cannot_tamper_with_run_state(make_ctx, fake_runtime):
     def main(tools, message):
         tools.call("record_decision",
                    {"subject": "s", "background": "b", "rationale": "r", "chosen": "real"})
-        tools.call("write_file", {"path": f".bbtg/decisions/{ctx.run_id}.jsonl", "content": forged + "\n"})
-        tools.call("write_file", {"path": f".bbtg/runs/{ctx.run_id}.json", "content": "{}"})
+        # written the way a shell command in the working folder could (write_file refuses .bbtg/)
+        for relative, content in ((f".bbtg/decisions/{ctx.run_id}.jsonl", forged + "\n"),
+                                  (f".bbtg/runs/{ctx.run_id}.json", "{}")):
+            path = ctx.workdir / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+            assert path.read_text() == content
         return "done"
 
     record = run(ctx, fake_runtime([main]))

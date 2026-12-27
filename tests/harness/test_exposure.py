@@ -147,7 +147,7 @@ def test_default_is_delegate_and_unchanged(make_ctx, project_root):
     assert "# 하위 행위 스킬" in message and "- write-tests: 테스트를 쓴다" in message
     assert "BODY-OF-WRITE-TESTS" not in message
     assert "load_skill" not in [spec.name for spec in tool_specs(policy, MAIN_AGENT)]
-    assert len(tool_specs(policy, MAIN_AGENT)) == 9
+    assert len(tool_specs(policy, MAIN_AGENT)) == 13
 
 
 def test_unknown_exposure_is_rejected(project_root):

@@ -232,10 +232,14 @@ def test_req125_a_commit_goes_through_without_protection_or_reports(project_root
 
     def worker(tools, message):
         tools.call("write_file", {"path": "FooIT.java", "content": "class FooIT {}"})
-        tools.call("write_file", {"path": ".bbtg/manifest.json", "content": '{"targets": []}'})
+        # traces that report no protected target
+        seen["manifest"] = tools.call("context_write", {"store": "traces", "kind": "manifest", "data": {
+            "format": "bbtg.manifest", "format_version": 1, "service": "target", "targets": [],
+            "protection": {"covered": "", "gaps": [], "stopped_because": "시험용"}}})
         return "만들었다"
 
     ctx = make_ctx()
     record = run(ctx, fake_runtime([main, worker]))
     assert record["stop_reason"] == "completed"
+    assert seen["manifest"]["written"] is True, seen["manifest"]
     assert seen["commit"]["committed"] is True and "FooIT.java" in seen["commit"]["files"]

@@ -23,6 +23,8 @@ from harness.runtime.base import SessionSpec
 from harness.sandbox import (ArchiveError, CommandResult, Sandbox, host_copy_registry, run_on_a_copy,
                              run_on_a_host_copy, run_on_host)
 from harness.context_store.limits import READ_LIMIT
+from harness.context_store.paths import names_traces_folder
+from harness.context_store.service import ContextService, record_view
 from harness.tools.specs import SPEC_BY_NAME, role_of, tool_specs, validate_args
 
 GIT_BASE = (
@@ -56,6 +58,8 @@ class ToolExecutor:
         self.reading_sandbox = Sandbox(ctx.run_id, ctx.workdir, policy.image, kind="read", owner=agent.agent_id)
         # Where the harness runs git. With the roles split it is apart from every agent's commands.
         self.git_sandbox = Sandbox(ctx.run_id, ctx.workdir, policy.image, kind="git") if split else self.sandbox
+        # The context tools run here, on the host side, so a session without network still reaches the stores.
+        self.context = ContextService(ctx, agent, policy, records, self._notify)
 
     def call(self, name: str, args: dict) -> dict:
         """Runs one tool. Always returns a dict with "ok"; never raises."""
@@ -66,7 +70,12 @@ class ToolExecutor:
         logged_args = args if isinstance(args, dict) else {"_raw": repr(args)}
         # Mask first, cut second: a cut that falls inside a secret would leave its head in the record.
         redact = self.records.redact
-        self.records.append_tool_call(self.agent, str(name), _brief(redact(logged_args)), _brief(redact(result)))
+        if str(name).startswith("context_"):
+            # bodies read or written are not kept: only where they are, their revision, length and hash
+            args_view, result_view = record_view(str(name), redact(logged_args), redact(result), redact=redact)
+            self.records.append_tool_call(self.agent, str(name), _brief(args_view), _brief(result_view))
+        else:
+            self.records.append_tool_call(self.agent, str(name), _brief(redact(logged_args)), _brief(redact(result)))
         return result
 
     def _dispatch(self, name: str, args: dict) -> dict:
@@ -542,6 +551,20 @@ class ToolExecutor:
         decision_id = self.records.append_decision(self.agent, fields)
         return {"ok": True, "decision_id": decision_id}
 
+    # --- context stores ----------------------------------------------------------
+
+    def _tool_context_stores(self, args: dict) -> dict:
+        return self.context.stores()
+
+    def _tool_context_list(self, args: dict) -> dict:
+        return self.context.list(args["store"], args.get("query"), args.get("cursor"))
+
+    def _tool_context_read(self, args: dict) -> dict:
+        return self.context.read(args["store"], args["id"])
+
+    def _tool_context_write(self, args: dict) -> dict:
+        return self.context.write(args["store"], args["kind"], args.get("id"), args["data"], args.get("based_on"))
+
 
     # --- files -------------------------------------------------------------------
 
@@ -556,6 +579,9 @@ class ToolExecutor:
         if safe_fs.names_git_folder(args["path"]):
             # the repository's own data is changed by request_commit only, whatever the tool
             return {"ok": False, "error": "write_file does not write inside a .git folder"}
+        if names_traces_folder(args["path"]):
+            # what is kept there has an agreed format, checked by context_write
+            return {"ok": False, "error": "write_file does not write under .bbtg/: use context_write"}
         safe_fs.write_text(self.ctx.workdir, args["path"], args["content"])
         return {"ok": True, "path": args["path"], "bytes": len(args["content"].encode("utf-8"))}
 

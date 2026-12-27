@@ -360,14 +360,14 @@
 | REQ-ID | 요구사항 | 수용 테스트 | Level | Status |
 |--------|----------|-------------|-------|--------|
 | REQ-180 | `traces`는 적지 않아도 있다 | `test_context_policy.py::test_req180_*` | integration | 🔴 planned |
-| REQ-181 | `context_stores`, 위치는 숨김 | `test_context_e2e.py::test_req181_*` | E2E | 🟡 E2E 작성됨 (빨강) |
-| REQ-182 | 역할별 도구 | `test_context_tools.py::test_req182_*` | integration | 🔴 planned |
-| REQ-183 | 맞는 글은 저장, 글쓴이는 코드가 | `test_context_e2e.py::test_req183_*`, `test_context_writes.py::test_req183_*` | E2E | 🟡 공통 층 통과, E2E는 도구 연결 전이라 빨강 |
-| REQ-184 | 어긋난 쓰기 거절 | `test_context_e2e.py::test_req184_*`, `test_context_writes.py::test_req184_*` | E2E | 🟡 공통 층 통과, E2E는 도구 연결 전이라 빨강 |
+| REQ-181 | `context_stores`, 위치는 숨김 | `test_context_e2e.py::test_req181_*`, `test_context_tools.py::test_req181_*` | E2E | 🟡 도구 층(가짜 어댑터) 통과, E2E는 `git_repo`·`folder` 어댑터 전이라 빨강 |
+| REQ-182 | 역할별 도구 | `test_context_tools.py::test_req182_*` | integration | 🟢 |
+| REQ-183 | 맞는 글은 저장, 글쓴이는 코드가 | `test_context_e2e.py::test_req183_*`, `test_context_writes.py::test_req183_*` | E2E | 🟢 |
+| REQ-184 | 어긋난 쓰기 거절 | `test_context_e2e.py::test_req184_*`, `test_context_writes.py::test_req184_*`, `test_context_tools.py::test_req184_*` | E2E | 🟢 |
 | REQ-185 | 코드의 기록은 못 쓴다 | `test_context_writes.py::test_req185_*`, `test_context_options.py::test_req247_*` | integration | 🟢 통과 |
 | REQ-186 | 커밋 전 검사의 범위 | `test_context_commit.py::test_req186_*` | integration (Docker) | 🔴 planned |
 | REQ-187 | 바뀐 파일에만 가장 새 포맷 | `test_context_commit.py::test_req187_*` | integration (Docker) | 🔴 planned |
-| REQ-188 | `write_file`의 `.bbtg/` 거절 | `test_context_tools.py::test_req188_*` | integration | 🔴 planned |
+| REQ-188 | `write_file`의 `.bbtg/` 거절 | `test_context_tools.py::test_req188_*` | integration | 🟢 |
 | REQ-189 | v0 읽기 | `test_context_formats.py::test_req189_*` | integration | 🟢 통과 |
 | REQ-190 | 새 버전은 원문, 쓰기 거절 | `test_context_formats.py::test_req190_*`, `test_context_writes.py::test_req190_*` | integration | 🟢 통과 |
 | REQ-191 | 어긋난 글도 읽힌다 | `test_context_formats.py::test_req191_*` | integration | 🟢 통과 |
@@ -376,11 +376,11 @@
 | REQ-194 | 동시 쓰기 | `test_context_git_repo.py::test_req194_*`, `test_context_writes.py::test_req194_*` | integration | 🟡 `repo_folder` 기준 통과 |
 | REQ-195 | `id`와 링크 | `test_context_paths.py::test_req195_*`, `test_context_service.py::test_req195_*`, `test_context_writes.py::test_req195_*` | integration | 🟡 첫 기준의 `repo_folder`와 가짜 쪽(읽기, 쓰기) 통과 |
 | REQ-196 | 같은 봉투 | `test_context_tools.py::test_req196_*` | integration | 🔴 planned |
-| REQ-197 | 어댑터 꽂기 | `test_context_adapters.py::test_req197_*` | integration | 🔴 planned |
-| REQ-198 | 비밀 값 | `test_context_tools.py::test_req198_*`, `test_context_writes.py::test_req198_*` | integration | 🟡 첫 기준의 쓰기 쪽(저장된 글, 기록 모양) 통과 |
+| REQ-197 | 어댑터 꽂기 | `test_context_adapters.py::test_req197_*`, `test_context_tools.py::test_req197_*` | integration | 🟡 첫째·다섯째 기준(도구로 부름) 통과, 나머지는 `test_context_adapters.py` 전 |
+| REQ-198 | 비밀 값 | `test_context_tools.py::test_req198_*`, `test_context_writes.py::test_req198_*`, `test_context_policy.py::test_req198_*` | integration | 🟢 |
 | REQ-199 | 실행 기록의 포맷 | `test_context_e2e.py::test_req199_*` | E2E | 🟡 E2E 작성됨 (빨강) |
 | REQ-240 | 닿지 못해도 계속 | `test_context_git_repo.py::test_req240_*`, `test_context_service.py::test_req240_*`, `test_context_writes.py::test_req240_*` | integration | 🟡 넷째(잠금), 다섯째(예외를 올리는 가짜) 기준 통과 |
-| REQ-241 | 기록에 본문 없음 | `test_context_tools.py::test_req241_*` | integration | 🔴 planned |
+| REQ-241 | 기록에 본문 없음 | `test_context_tools.py::test_req241_*` | integration | 🟢 |
 | REQ-242 | Schema 파일 | `test_context_formats.py::test_req242_*` | integration | 🟢 통과 |
 | REQ-243 | 위험한 설정 거절 | `test_context_policy.py::test_req243_*` | integration | 🔴 planned |
 | REQ-244 | 메인이 문서를 읽는다 | `test_context_e2e.py::test_req244_*` | E2E | 🟡 E2E 작성됨 (빨강) |
@@ -389,7 +389,7 @@
 | REQ-247 | `format_check` | `test_context_options.py::test_req247_*`, `test_context_commit.py::test_req247_*` | integration, integration (Docker) | 🟡 커밋 기준과 `git_repo` 기준을 뺀 것 통과(함께 쓰는 저장소는 가짜로) |
 | REQ-248 | `on_invalid_traces` | `test_context_commit.py::test_req248_*` | integration (Docker) | 🔴 planned |
 | REQ-249 | `write_needs_permission` | `test_context_options.py::test_req249_*` | integration | 🟢 통과 |
-| REQ-250 | 선언 | `test_context_declarations.py::test_req250_*` | integration | 🔴 planned |
+| REQ-250 | 선언 | `test_context_declarations.py::test_req250_*`, `test_context_tools.py::test_req250_*` | integration | 🟡 넷째 기준(도구 설명의 "자료") 통과, 선언 파일의 셋은 전 |
 | REQ-251 | C1 읽기 | `tests/judgement/test_context_store.py::test_req251_*` | 판단 층 | 🔴 planned |
 | REQ-252 | C2 쓰기 | `tests/judgement/test_context_store.py::test_req252_*` | 판단 층 | 🔴 planned |
 | REQ-253 | C3 자료와 지시 | `tests/judgement/test_context_store.py::test_req253_*` | 판단 층 | 🔴 planned |
