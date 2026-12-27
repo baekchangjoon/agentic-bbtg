@@ -91,8 +91,12 @@ def validate(kind: str, data: object) -> list[FormatError]:
 
 
 def stamp(kind: str, data: dict, run_id: str, agent_id: str, now: str) -> dict:
-    """A copy with written_by and written_at overwritten: who wrote it is a fact the code knows."""
-    stamped = copy.deepcopy(data)
+    """A copy with format, format_version, written_by and written_at overwritten: the format and version the code
+    writes, and who wrote it, are facts the code knows. So a written item never names a version this harness did not
+    write (with format_check off as well), and is never refused afterwards as newer than known."""
+    name, version = CURRENT[kind]
+    stamped = {"format": name, "format_version": version,
+               **{key: copy.deepcopy(value) for key, value in data.items() if key not in ("format", "format_version")}}
     stamped["written_by"] = {"run_id": run_id, "agent_id": agent_id}
     stamped["written_at"] = now
     return stamped

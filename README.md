@@ -320,9 +320,9 @@ context:
 
 ### 약속된 포맷
 
-에이전트가 쓰는 글에는 포맷의 이름과 버전을 적는다(`"format": "bbtg.manifest", "format_version": 1`). 포맷은 JSON Schema 파일로 `harness/context_store/formats/` 아래에 있다(`bbtg.manifest.v1.json`, `bbtg.note.v1.json`, 코드가 쓰는 실행 기록의 `bbtg.run.v1.json`). 키를 보려면 이 파일을 본다. 에이전트는 같은 Schema를 `context_stores`의 `write_formats[].schema`로 받는다.
+저장된 글에는 포맷의 이름과 버전이 적힌다(`"format": "bbtg.manifest", "format_version": 1`). 포맷은 JSON Schema 파일로 `harness/context_store/formats/` 아래에 있다(`bbtg.manifest.v1.json`, `bbtg.note.v1.json`, 코드가 쓰는 실행 기록의 `bbtg.run.v1.json`). 키를 보려면 이 파일을 본다. 에이전트는 같은 Schema를 `context_stores`의 `write_formats[].schema`로 받는다.
 
-- 누가 언제 썼는지(`written_by`, `written_at`)는 도구가 채운다.
+- 포맷의 이름과 버전(`format`, `format_version`), 누가 언제 썼는지(`written_by`, `written_at`)는 도구가 채운다. 에이전트가 적은 값은 버려진다. `format_check: off`여도 같다. 그래서 이 harness가 쓴 글이 이 harness가 모르는 버전을 갖는 일은 없다. 다른 곳에서 온 더 새 버전의 글은 지금처럼 덮어쓰지 않는다.
 - 글 하나는 20만 자를 넘을 수 없다.
 - `write_file`로는 `.bbtg/` 아래에 쓸 수 없다. 흔적은 `context_write`로 쓴다.
 - `based_on`(읽었을 때의 판) 없이 쓰는 글은 그 세션이 마지막으로 읽거나 쓴 판과, 그것도 없으면 이번 실행이 처음 본 판과 비교된다. 그 사이에 다른 세션이나 실행이 그 항목을 바꿨으면 덮어쓰지 않고 충돌과 지금의 글이 돌아온다.

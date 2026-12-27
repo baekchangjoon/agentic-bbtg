@@ -99,7 +99,7 @@
 
 저장소에 반영하는 일을 했으면 다음 실행이 읽을 수 있게 `.bbtg/manifest.json`을 갱신해 같은 커밋에 넣는다. 다음 실행의 에이전트가 이것만 읽고도 상황을 알 수 있으면 된다.
 
-흔적은 `context_write`로 쓴다. `write_file`로는 `.bbtg/` 아래에 쓸 수 없다. 쓸 수 있는 저장소가 받는 포맷마다 `context_stores`가 이름, 버전, JSON Schema(`write_formats[].schema`)를 알려 준다. 키와 그 타입, 반드시 있어야 하는 키는 그 Schema에 있다. 글에 그 이름과 버전을 `format`, `format_version`으로 적는다. 기본 정책에서는 포맷에 어긋난 글이 저장되지 않고 어긋난 곳이 돌아온다. 정책은 함께 쓰는 저장소가 아닌 저장소(`traces` 등)에 대해 이 검사를 끌 수 있다. `written_by`와 `written_at`은 도구가 채운다. 커밋 전에 `.bbtg/` 아래에서 바뀐 것이 한 번 더 검사된다. 서비스 여럿에 걸친 사실을 두는 자리는 함께 쓰는 저장소의 `note`다.
+흔적은 `context_write`로 쓴다. `write_file`로는 `.bbtg/` 아래에 쓸 수 없다. 쓸 수 있는 저장소가 받는 포맷마다 `context_stores`가 이름, 버전, JSON Schema(`write_formats[].schema`)를 알려 준다. 키와 그 타입, 반드시 있어야 하는 키는 그 Schema에 있다. 기본 정책에서는 포맷에 어긋난 글이 저장되지 않고 어긋난 곳이 돌아온다. 정책은 함께 쓰는 저장소가 아닌 저장소(`traces` 등)에 대해 이 검사를 끌 수 있다. `format`, `format_version`(그 포맷의 이름과 버전), `written_by`, `written_at`은 도구가 채우고, data에 적은 값은 버려진다. 커밋 전에 `.bbtg/` 아래에서 바뀐 것이 한 번 더 검사된다. 서비스 여럿에 걸친 사실을 두는 자리는 함께 쓰는 저장소의 `note`다.
 
 `manifest`에 반드시 있어야 하는 것은 `format`, `format_version`, `service`, `targets`, `protection`이다. `protection`(그 안의 `covered`, `gaps`, `stopped_because`), `expectation_changes`, `suspected_defects`는 이 이름으로 적는다. 사람과 다음 실행이 같은 자리에서 찾는다. `measured`는 잰 값이 있을 때만 적는다. `suspected_defects`의 `basis`는 `contract`, `code`, `previous_behavior`, `convention` 가운데 하나다. 포맷에 이름이 없는 키는 `extra` 아래에만 둘 수 있다. 포맷의 키를 사람이 보려면 `harness/context_store/formats/bbtg.manifest.v1.json`을 본다.
 

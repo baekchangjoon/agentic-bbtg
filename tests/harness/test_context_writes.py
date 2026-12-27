@@ -172,7 +172,7 @@ def _broken(change: str) -> tuple[dict, str]:
     return manifest, "format_version"
 
 
-@pytest.mark.parametrize("change", ["top", "protection", "basis", "missing", "version"])
+@pytest.mark.parametrize("change", ["top", "protection", "basis", "missing"])
 def test_req184_a_manifest_off_the_format_is_refused_with_where_and_why(build, workdir, change):
     put(workdir, "manifest.json", json.dumps(valid_manifest()))
     before = files_under(workdir / ".bbtg")
@@ -256,6 +256,26 @@ def test_req185_the_records_the_code_writes_cannot_be_written_by_the_agent(build
 
     assert answer["ok"] is False and answer["written"] is False and "manifest" in answer["error"], answer
     assert not (workdir / ".bbtg").exists()
+
+
+@pytest.mark.parametrize("format_check", ["enforce", "off"])
+@pytest.mark.parametrize(("format_name", "version"), [("bbtg.manifest", 99), ("bbtg.manifest", 0), ("other", 1),
+                                                      (None, None)])
+def test_req247_format_and_format_version_are_filled_by_the_tool_like_written_by(build, workdir, format_check,
+                                                                                 format_name, version):
+    """The code knows the format and version it writes (as it knows who wrote): a written item never carries a
+    version this harness did not write, so it is never refused afterwards as "newer"."""
+    data = {key: value for key, value in valid_manifest().items() if key not in ("format", "format_version")}
+    if format_name is not None:
+        data |= {"format": format_name, "format_version": version}
+    svc = build(context_extra={"format_check": format_check})
+
+    first = svc.write("traces", "manifest", None, data, None)
+    assert first["ok"] is True and first["written"] is True, first
+    stored = json.loads((workdir / ".bbtg/manifest.json").read_text(encoding="utf-8"))
+    assert (stored["format"], stored["format_version"]) == ("bbtg.manifest", 1)
+    again = svc.write("traces", "manifest", None, data, first["revision"])
+    assert again["ok"] is True and again["written"] is True, again
 
 
 # --- REQ-190 (write side) -------------------------------------------------------------------------------------------------
