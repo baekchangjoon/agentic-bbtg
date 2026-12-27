@@ -1,8 +1,9 @@
 """The common layer every context store goes through: which stores there are, their listings and their items.
 
 This is the execution part of the context tools. It does not decide what the agent reads or writes, or when: it
-checks ids, orders and pages listings, reads formats, cuts long texts, builds the envelope (design 4.3) and turns
-every failure into an answer with nothing secret in it. Adapters hand over raw text only.
+checks ids, orders and pages listings, reads formats, cuts long texts, builds the envelope (design 4.3), enforces the
+policy and the agreed formats on writes, keeps a writer from overwriting what it has not seen, and turns every failure
+into an answer with nothing secret in it. Adapters hand over raw text only.
 An entry of `stores()` for a store that cannot be reached carries an extra `error` key besides the six agreed ones.
 """
 from __future__ import annotations
@@ -24,15 +25,19 @@ from harness.context_store import formats, registry
 from harness.context_store.adapter import Item, ItemSummary, StoreAdapter, StoreConfig, StoreRuntime
 from harness.context_store.limits import LIST_PAGE, READ_LIMIT
 from harness.context_store.locks import LockBusy, store_lock
-from harness.context_store.paths import check_item_id
+from harness.context_store.paths import check_item_id, slot
 from harness.policy import Policy
-from harness.records import MASK, RecordStore
+from harness.records import MASK, RecordStore, now_iso
 
 RETRY_AFTER_S = 10
 BUSY_TEXT = "다른 세션이 쓰는 중이다. 잠시 뒤에 다시 부르면 된다."
 BODY_KEYS = ("data", "text")
 _MIN_PIECE = 3   # parts of an address shorter than this are not hidden on their own (the whole value always is)
 _SAFE_AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_RECORD_TEXT_LIMIT = 200   # characters of an error's place or problem the decisions record keeps
+_WRITE_ARG_KEYS = ("store", "kind", "id", "based_on")
+_WRITE_RESULT_KEYS = ("ok", "written", "id", "revision", "conflict", "permitted", "notified", "rejections_for_item",
+                      "retry_after_s", "error")
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _MICROSECOND = timedelta(microseconds=1)
 
@@ -49,18 +54,60 @@ def _digest(value: object) -> dict:
     return {"length": len(text), "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}
 
 
-def _errors_view(errors: object) -> object:
-    """Where each format error is, not its text: a problem can quote the body or a value under an unknown key."""
+def _identity(value):
+    return value
+
+
+def _short(value: object, redact: Callable) -> object:
+    """A place or problem as the record keeps it: secrets hidden first (a cut must not split one), then cut."""
+    return redact(value)[:_RECORD_TEXT_LIMIT] if isinstance(value, str) else value
+
+
+def _errors_view(errors: object, redact: Callable, keep_problem: bool = False) -> object:
+    """Where each format error is (key names come from the body, so hidden and cut), and with keep_problem its
+    problem as well (also hidden and cut): a problem can quote the body or a value under an unknown key."""
     if not isinstance(errors, list):
         return errors
-    return [{"at": error.get("at")} if isinstance(error, dict) else {"at": None} for error in errors]
+    view = []
+    for error in errors:
+        found = error if isinstance(error, dict) else {}
+        entry = {"at": _short(found.get("at"), redact)}
+        if keep_problem:
+            entry["problem"] = _short(found.get("problem"), redact)
+        view.append(entry)
+    return view
 
 
-def _envelope_view(envelope: dict) -> dict:
+def _current_view(envelope: dict) -> dict:
+    """The current item of a conflict as the record keeps it: where it is, its revision, and its body's measure."""
+    source = envelope.get("source") if isinstance(envelope.get("source"), dict) else {}
+    view = {"store": envelope.get("store"), "id": envelope.get("id"), "revision": source.get("revision")}
+    for key in BODY_KEYS:
+        if envelope.get(key) is not None:
+            view.update(_digest(envelope[key]))
+            break
+    return view
+
+
+def _write_view(args: dict, result: dict, redact: Callable) -> tuple[dict, dict]:
+    args_view = {key: args[key] for key in _WRITE_ARG_KEYS if key in args}
+    if "data" in args:
+        args_view["data"] = _digest(args["data"])
+    view = {key: result[key] for key in _WRITE_RESULT_KEYS if key in result}
+    if "errors" in result:
+        view["errors"] = _errors_view(result["errors"], redact, keep_problem=True)
+    if isinstance(result.get("current"), dict):
+        view["current"] = _current_view(result["current"])
+    elif "current" in result:
+        view["current"] = None
+    return args_view, view
+
+
+def _envelope_view(envelope: dict, redact: Callable = _identity) -> dict:
     view = {key: value for key, value in envelope.items() if key not in BODY_KEYS and key != "current"}
     format_ = envelope.get("format")
     if isinstance(format_, dict) and "errors" in format_:
-        view["format"] = {**format_, "errors": _errors_view(format_["errors"]),
+        view["format"] = {**format_, "errors": _errors_view(format_["errors"], redact),
                           "error_count": len(format_["errors"]) if isinstance(format_["errors"], list) else 0}
     for key in BODY_KEYS:
         if envelope.get(key) is not None:
@@ -70,17 +117,22 @@ def _envelope_view(envelope: dict) -> dict:
     if "revision" not in view and isinstance(source, dict) and "revision" in source:
         view["revision"] = source["revision"]
     if isinstance(envelope.get("current"), dict):
-        view["current"] = _envelope_view(envelope["current"])
+        view["current"] = _envelope_view(envelope["current"], redact)
     return view
 
 
-def record_view(tool: str, args: dict, result: dict) -> tuple[dict, dict]:
+def record_view(tool: str, args: dict, result: dict, *, redact: Callable | None = None) -> tuple[dict, dict]:
     """What the decisions record keeps of a context tool call: everything but the bodies (`data`, `text`, `current`),
-    which are replaced by their length in characters and the SHA-256 of their UTF-8 bytes."""
-    args_view = dict(args)
-    if tool == "context_write" and "data" in args_view:
-        args_view["data"] = _digest(args_view["data"])
-    return args_view, _envelope_view(result)
+    which are replaced by their length in characters and the SHA-256 of their UTF-8 bytes.
+
+    The places (and, of a refused write, the problems) of format errors are passed through `redact` (the caller
+    hands in `RecordStore.redact`) and cut to 200 characters; the answer the agent gets keeps them in full.
+    A write keeps only the agreed keys of its arguments and answer; a conflict's `current` becomes
+    {store, id, revision, length, sha256}."""
+    redact = redact or _identity
+    if tool == "context_write":
+        return _write_view(args, result, redact)
+    return dict(args), _envelope_view(result, redact)
 
 
 def _url_pieces(value: str) -> tuple[list[str], list[str]]:
@@ -104,7 +156,10 @@ def _address_pieces(value: str) -> list[str]:
     pieces = [value]
     always: list[str] = []
     if "://" in value:
-        long_enough, always = _url_pieces(value)
+        try:
+            long_enough, always = _url_pieces(value)
+        except ValueError:   # e.g. "Invalid IPv6 URL": the whole value is hidden, as always
+            return [value]
         pieces += long_enough
     else:
         scp = re.match(r"^(?:[^@/:]+@)?([^/:]+):(?!//)(.+)$", value)
@@ -161,6 +216,23 @@ def _summary_dict(summary: ItemSummary) -> dict:
             "written_at": summary.written_at}
 
 
+def _write_json(path: Path, value: object) -> None:
+    """Whole or not at all: a temporary file in the same folder, then os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            json.dump(value, stream, ensure_ascii=False)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
+def _refused(problem: str) -> dict:
+    return {"ok": False, "written": False, "error": problem}
+
+
 class ContextService:
     def __init__(self, ctx: RunContext, agent: AgentRef, policy: Policy, records: RecordStore,
                  notify: Callable[[str, str], tuple[bool, str]], *, lock_wait_s: float = 30.0):
@@ -205,10 +277,15 @@ class ContextService:
         return pieces
 
     def _hide(self, text: str, config: StoreConfig | None) -> str:
+        """The policy's secret values and the store's location pieces, hidden in one longest-first pass over the
+        original text: two passes would let a short location piece split a secret so the second pass missed it."""
+        pieces = set(self.records.secrets)
         if config is not None:
-            for piece in sorted(set(self._secret_values(config)), key=len, reverse=True):
-                text = text.replace(piece, MASK)
-        return self.records.redact(text)
+            pieces.update(self._secret_values(config))
+        ordered = sorted((piece for piece in pieces if piece), key=len, reverse=True)
+        if not ordered:
+            return text
+        return re.sub("|".join(re.escape(piece) for piece in ordered), lambda _: MASK, text)
 
     def _failure(self, failure: BaseException, config: StoreConfig | None, item_id: str | None = None) -> dict:
         if isinstance(failure, LockBusy):
@@ -250,15 +327,7 @@ class ContextService:
         except (OSError, ValueError):
             seen = {}
         seen[item_id] = revision
-        path.parent.mkdir(parents=True, exist_ok=True)
-        handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-        try:
-            with os.fdopen(handle, "w", encoding="utf-8") as stream:
-                json.dump(seen, stream, ensure_ascii=False)
-            os.replace(temporary, path)
-        except BaseException:
-            Path(temporary).unlink(missing_ok=True)
-            raise
+        _write_json(path, seen)
 
     # --- the three reading tools --------------------------------------------------------------------------------------
 
@@ -364,3 +433,112 @@ class ContextService:
             "truncated": truncated,
             **body,
         }
+
+    # --- writing --------------------------------------------------------------------------------------------------------
+
+    def write(self, store: str, kind: str, item_id: str | None, data: object, based_on: str | None) -> dict:
+        """Checks, in this order: the store, its access, the kind, the id and its place, `format_check: off` on a shared
+        store, `write_needs_permission`; then stamps who wrote it, hides secrets and (under `enforce`) checks the
+        format. Inside the store lock: an item of a newer version than known is not overwritten, the version to
+        compare against is chosen, the adapter writes, and what this session saw is updated. Never raises."""
+        config = None
+        try:
+            config = self._config(store)
+            return self._write(config, kind, item_id, data, based_on)
+        except Exception as failure:
+            return {**self._failure(failure, config), "written": False}
+
+    def _write(self, config: StoreConfig, kind: str, item_id: str | None, data: object,
+               based_on: str | None) -> dict:
+        if config.access != "read_write":
+            return _refused(f"the store {config.name!r} is read_only: nothing is written to it")
+        if kind not in formats.AGENT_KINDS:
+            return _refused(f"the kind {kind!r} is not written with this tool; it writes {list(formats.AGENT_KINDS)} "
+                            "(run and decisions are the records the code writes)")
+        if based_on is not None and not isinstance(based_on, str):
+            return _refused("based_on must be a revision (a string) or left out")
+        try:
+            if item_id is not None:
+                check_item_id(item_id)
+            adapter = self._adapter(config)
+            shared = bool(getattr(type(adapter), "shared", False))
+            place = slot(kind, config.service, shared, item_id)
+        except ValueError as refused:
+            return _refused(self._hide(f"the id is refused: {refused}", config))
+        if shared and self.policy.context.format_check == "off":
+            return _refused(f"context.format_check is off, and the store {config.name!r} is shared (kept by several "
+                            "services together): its format is kept, so it is not written to while the check is off")
+        if config.write_needs_permission:
+            mode = self.policy.action_mode("write_context")
+            if mode != "execute":
+                notice = (f"context_write to the store {config.name!r}, item {place!r}, was not done: the store has "
+                          f"write_needs_permission and actions.write_context is {mode}")
+                notified, _ = self.notify("write_context", self._hide(notice, config))
+                return {"ok": True, "written": False, "permitted": False, "notified": bool(notified)}
+        if not isinstance(data, dict):
+            return self._rejected(config, place, [formats.FormatError("", "must be a JSON object")])
+        stamped = self.records.redact(formats.stamp(kind, data, self.ctx.run_id, self.agent.agent_id, now_iso()))
+        if self.policy.context.format_check == "enforce":
+            errors = formats.validate(kind, stamped)
+            if errors:
+                return self._rejected(config, place, errors)
+        text = json.dumps(stamped, ensure_ascii=False, indent=2) + "\n"
+        return self._write_locked(config, adapter, kind, place, text, based_on)
+
+    def _rejected(self, config: StoreConfig, place: str, errors: list) -> dict:
+        """A refused write of the format: the count of refusals of (store, id) in this run goes up, under the lock."""
+        path = Path(self.ctx.state_dir) / "context" / "rejections.json"
+        with store_lock(self.ctx.state_dir, config.name, self.lock_wait_s):
+            try:
+                counts = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                counts = {}
+            if not isinstance(counts, dict):
+                counts = {}
+            per_store = counts.get(config.name) if isinstance(counts.get(config.name), dict) else {}
+            previous = per_store.get(place)
+            count = (previous if isinstance(previous, int) and not isinstance(previous, bool) else 0) + 1
+            counts[config.name] = {**per_store, place: count}
+            _write_json(path, counts)
+        return {"ok": True, "written": False,
+                "errors": [{"at": error.at, "problem": error.problem} for error in errors],
+                "rejections_for_item": count}
+
+    def _remember(self, store: str, place: str, revision: str | None) -> bool:
+        try:
+            self.remember_seen(store, place, revision)
+        except OSError:   # the write itself is done; a later write then compares with the baseline
+            return False
+        return True
+
+    def _write_locked(self, config: StoreConfig, adapter: StoreAdapter, kind: str, place: str, text: str,
+                      based_on: str | None) -> dict:
+        with store_lock(self.ctx.state_dir, config.name, self.lock_wait_s):
+            try:
+                stored = adapter.read(place)
+            except FileNotFoundError:
+                stored = None
+            if stored is not None and formats.read(kind, stored.raw).newer_than_known:
+                return _refused(f"the item {place!r} is of a newer version of {formats.CURRENT[kind][0]} than this "
+                                "harness knows: it is not overwritten")
+            # what the writer saw: its own based_on, else what this session last read or wrote, else the store's
+            # baseline; None compares with nothing
+            compare = based_on if based_on is not None else self.seen_revision(config.name, place)
+            if compare is None:
+                compare = adapter.baseline(place)
+            result = adapter.write(place, text, compare)
+            if result.written:
+                answer = {"ok": True, "written": True, "id": result.id or place, "revision": result.revision}
+                recorded = self._remember(config.name, place, result.revision)
+            elif result.conflict:
+                current = result.current
+                answer = {"ok": True, "written": False, "conflict": True, "id": place,
+                          "current": None if current is None else self.envelope(config, adapter, current)}
+                # what the writer was handed counts as read, so it can merge and write again
+                recorded = self._remember(config.name, place, "absent" if current is None else current.revision)
+            else:
+                return _refused(self._hide(f"the store {config.name!r} did not write the item: "
+                                           f"{result.error or 'no reason given'}", config))
+        if not recorded:
+            answer["seen_not_recorded"] = True
+        return answer

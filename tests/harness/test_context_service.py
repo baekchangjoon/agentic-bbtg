@@ -587,3 +587,47 @@ def test_req245_a_time_out_of_range_in_utc_does_not_fail_the_listing(build, tmp_
     svc = build([{"name": "ext", "kind": "fake_ro", "access": "read_only"}], [fake(tmp_path, items=rows)])
     answer = svc.list("ext", None, None)
     assert answer["ok"] is True and [item["id"] for item in answer["items"]] == ["normal", "ancient"]
+
+
+# --- Task 5b additions: masking in one pass, the record of format errors, a location urlsplit refuses -----------------
+
+def test_req240_a_policy_secret_that_holds_a_location_piece_is_hidden_whole(build, tmp_path, monkeypatch, project_root):
+    monkeypatch.setenv("FAKE_TOKEN_FOR_TEST", "tok-host.example-123")
+    write_policy(project_root, secrets={"env_names": ["FAKE_TOKEN_FOR_TEST"]})
+    folder = fake(tmp_path, raises={"read": ("RuntimeError", "refused [tok-host.example-123] by host.example")})
+    svc = build([{"name": "ext", "kind": "fake_ro", "access": "read_only",
+                  "location": "https://host.example/org/repo.git"}], [folder])
+
+    answer = svc.read("ext", "a")
+
+    assert answer["ok"] is False and "refused [***] by ***" in answer["error"], answer["error"]
+    for fragment in ("tok-", "-123", "host.example"):
+        assert fragment not in answer["error"]
+
+
+def test_req240_a_location_urlsplit_refuses_is_hidden_whole_and_nothing_is_raised(build, tmp_path):
+    location = "https://[bad/x"
+    folder = fake(tmp_path, raises={"read": ("RuntimeError", f"cannot reach {location} at all")})
+    svc = build([{"name": "ext", "kind": "fake_ro", "access": "read_only", "location": location}], [folder])
+
+    answer = svc.read("ext", "a")
+
+    assert answer["ok"] is False and "cannot reach *** at all" in answer["error"], answer
+    assert "[bad" not in answer["error"]
+
+
+def test_req196_the_record_hides_secrets_in_where_a_format_error_is_and_cuts_it(build, tmp_path, monkeypatch,
+                                                                                 project_root):
+    monkeypatch.setenv("FAKE_TOKEN_FOR_TEST", "s3cr3t-dummy-value")
+    write_policy(project_root, secrets={"env_names": ["FAKE_TOKEN_FOR_TEST"]})
+    long_key = "k" * 300
+    broken = {**json.loads(FIXTURE.read_text(encoding="utf-8")), "s3cr3t-dummy-value": 1, long_key: 2}
+    folder = fake(tmp_path, items=[{"id": "m", "kind": "manifest", "raw": json.dumps(broken)}])
+    svc = build([{"name": "ext", "kind": "fake_ro", "access": "read_only"}], [folder])
+    records = RecordStore(build.made["ctx"].state_dir, build.made["ctx"].run_id, ["s3cr3t-dummy-value"])
+
+    answer = svc.read("ext", "m")
+    _, view = record_view("context_read", {"store": "ext", "id": "m"}, answer, redact=records.redact)
+
+    assert sorted(error["at"] for error in answer["format"]["errors"]) == [long_key, "s3cr3t-dummy-value"]
+    assert sorted(error["at"] for error in view["format"]["errors"]) == ["***", long_key[:200]]
