@@ -233,3 +233,55 @@ def test_req195_lock_file_that_is_a_link_is_refused(tmp_path):
     with pytest.raises(OSError):
         with store_lock(tmp_path / "state", "s", wait_s=1):
             pytest.fail("must not lock through a link")
+
+
+def test_req194_read_takes_text_and_revision_from_one_open(tmp_path, monkeypatch):
+    from harness import safe_fs
+    adapter, work = make_adapter(tmp_path)
+    (work / ".bbtg").mkdir()
+    (work / ".bbtg/d.md").write_bytes(b"hello")
+
+    def fail(*args, **kwargs):
+        raise AssertionError("a second open")
+
+    monkeypatch.setattr(safe_fs, "read_text", fail)
+    monkeypatch.setattr(safe_fs, "sha256_of", fail)
+    item = adapter.read("d.md")
+    assert item.raw == "hello" and item.revision == hashlib.sha256(b"hello").hexdigest()
+
+
+def test_req194_read_of_a_file_over_the_hash_cap_fails_and_list_does_not_hash(tmp_path, monkeypatch):
+    from harness import safe_fs
+    from harness.context_store.adapters import repo_folder
+    adapter, work = make_adapter(tmp_path)
+    (work / ".bbtg").mkdir()
+    (work / ".bbtg/big.md").write_bytes(b"x" * 50)
+    monkeypatch.setattr(repo_folder, "_MAX_HASH_BYTES", 10)
+    with pytest.raises(ValueError) as raised:
+        adapter.read("big.md")
+    assert "big.md" in str(raised.value)
+
+    def fail(*args, **kwargs):
+        raise AssertionError("list hashed")
+
+    monkeypatch.setattr(safe_fs, "read_text_and_digest", fail)
+    monkeypatch.setattr(safe_fs, "sha256_of", fail)
+    assert [item.id for item in adapter.list(None)] == ["big.md"]
+
+
+def test_req196_stacked_double_stars_match_in_bounded_time(tmp_path):
+    adapter, work = make_adapter(tmp_path)
+    deep = "/".join(f"d{number}" for number in range(30)) + "/x.json"
+    _seed(work, [deep])
+    started = time.monotonic()
+    assert [item.id for item in adapter.list("**/" * 30 + "y.json")] == []
+    assert [item.id for item in adapter.list("**/" * 30 + "x.json")] == [deep]
+    assert time.monotonic() - started < 1
+
+
+@pytest.mark.parametrize("query", ["a" * 1001, "/".join(["a"] * 65)])
+def test_req196_an_over_long_query_is_a_value_error(tmp_path, query):
+    adapter, work = make_adapter(tmp_path)
+    _seed(work, ["a.json"])
+    with pytest.raises(ValueError):
+        adapter.list(query)

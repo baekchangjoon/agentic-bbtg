@@ -3,6 +3,7 @@ followed). The common layer takes the store lock around `write`; this class does
 from __future__ import annotations
 
 import fnmatch
+import functools
 import hashlib
 import json
 import os
@@ -49,12 +50,30 @@ def _revision_of(text: str) -> str:
 _TEMPORARY = re.compile(r"^\..+\.[0-9a-f]{16}\.tmp$")
 
 
+_MAX_HASH_BYTES = safe_fs.MAX_HASH_BYTES
+_MAX_QUERY_CHARS = 1000
+_MAX_QUERY_NODES = 64
+
+
 def _segments_match(pattern: list[str], nodes: list[str]) -> bool:
-    if not pattern:
-        return not nodes
-    if pattern[0] == "**":
-        return any(_segments_match(pattern[1:], nodes[skipped:]) for skipped in range(len(nodes) + 1))
-    return bool(nodes) and fnmatch.fnmatchcase(nodes[0], pattern[0]) and _segments_match(pattern[1:], nodes[1:])
+    collapsed = [node for index, node in enumerate(pattern) if not (node == "**" and index and pattern[index - 1] == "**")]
+
+    @functools.lru_cache(maxsize=None)
+    def matches(at_pattern: int, at_node: int) -> bool:   # O(pattern x nodes)
+        if at_pattern == len(collapsed):
+            return at_node == len(nodes)
+        if collapsed[at_pattern] == "**":
+            return any(matches(at_pattern + 1, skipped) for skipped in range(at_node, len(nodes) + 1))
+        return (at_node < len(nodes) and fnmatch.fnmatchcase(nodes[at_node], collapsed[at_pattern])
+                and matches(at_pattern + 1, at_node + 1))
+
+    return matches(0, 0)
+
+
+def _check_query(query: str) -> None:
+    if len(query) > _MAX_QUERY_CHARS or query.count("/") + 1 > _MAX_QUERY_NODES:
+        raise ValueError(f"the query is too long (at most {_MAX_QUERY_CHARS} characters and "
+                         f"{_MAX_QUERY_NODES} path nodes)")
 
 
 def _glob_matches(query: str, item_id: str) -> bool:
@@ -95,6 +114,8 @@ class RepoFolderAdapter:
         return safe_fs.read_text(self._runtime.workdir, self._path(item_id), _READ_BYTES)
 
     def list(self, query: str | None) -> list[ItemSummary]:
+        if query:
+            _check_query(query)
         try:
             base = safe_fs._open_dir(self._runtime.workdir, [TRACES_FOLDER], create=False)
         except FileNotFoundError:
@@ -146,9 +167,10 @@ class RepoFolderAdapter:
         return found
 
     def read(self, item_id: str) -> Item:
-        raw = self._read_raw(item_id)
+        raw, revision = safe_fs.read_text_and_digest(self._runtime.workdir, self._path(item_id), _READ_BYTES,
+                                                     _MAX_HASH_BYTES)
         return Item(id=item_id, kind=_kind_of(item_id), title=None, author=None, written_at=_written_at_of(raw),
-                    revision=safe_fs.sha256_of(self._runtime.workdir, self._path(item_id)), raw=raw)
+                    revision=revision, raw=raw)
 
     def write(self, item_id: str, text: str, based_on: str | None) -> WriteResult:
         path = self._path(item_id)

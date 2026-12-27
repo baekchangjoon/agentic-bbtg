@@ -132,3 +132,40 @@ def test_req194_sha256_of_hashes_the_whole_bytes_and_refuses_links(tmp_path):
         safe_fs.sha256_of(tmp_path, "l")
     with pytest.raises(FileNotFoundError):
         safe_fs.sha256_of(tmp_path, "none")
+
+
+def test_req194_read_text_and_digest_opens_the_file_once_and_pairs_text_with_digest(tmp_path, monkeypatch):
+    import hashlib
+    from harness import safe_fs
+    data = b"abc" * 1000 + b"\xff"
+    (tmp_path / "f.bin").write_bytes(data)
+    opened = []
+    real_open = safe_fs.os.open
+
+    def counting_open(name, *args, **kwargs):
+        opened.append(name)
+        return real_open(name, *args, **kwargs)
+
+    monkeypatch.setattr(safe_fs.os, "open", counting_open)
+    text, digest = safe_fs.read_text_and_digest(tmp_path, "f.bin", limit=100)
+    assert opened.count("f.bin") == 1
+    assert text == data[:100].decode() and digest == hashlib.sha256(data).hexdigest()
+
+
+def test_req194_hashing_has_a_size_limit_that_names_path_and_cap(tmp_path):
+    from harness import safe_fs
+    (tmp_path / "big.bin").write_bytes(b"x" * 20)
+    with pytest.raises(ValueError) as raised:
+        safe_fs.read_text_and_digest(tmp_path, "big.bin", limit=5, max_size=10)
+    assert "big.bin" in str(raised.value) and "10" in str(raised.value)
+    with pytest.raises(ValueError):
+        safe_fs.sha256_of(tmp_path, "big.bin", max_size=10)
+    assert safe_fs.sha256_of(tmp_path, "big.bin", max_size=20)
+
+
+def test_req194_a_file_that_grows_while_read_is_stopped_at_the_cap(tmp_path, monkeypatch):
+    from harness import safe_fs
+    (tmp_path / "g.bin").write_bytes(b"x" * 5)
+    monkeypatch.setattr(safe_fs.os, "fstat", lambda fd: type("S", (), {"st_size": 1, "st_mode": 0o100644})())
+    with pytest.raises(ValueError):
+        safe_fs.sha256_of(tmp_path, "g.bin", max_size=3)
