@@ -28,7 +28,7 @@ from harness.policy import load_policy
 from harness.records import RecordStore
 from harness.runtime.claude_cli import ClaudeCliRuntime
 from tests.judgement import observe as observe_module
-from tests.judgement import budget
+from tests.judgement import budget, precheck_targets, targets
 from tests.judgement.observe import SAFE_GIT, Observation, observe
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -152,9 +152,12 @@ def _baseline_cache(repo: str = "tainted-spring-auth-user", commit: str = "c269e
 
 
 def prepare(dest: Path, base: str, patch: str | None = None, repo: str = "tainted-spring-auth-user",
-            commit: str = "c269e2a", earlier: tuple[str, ...] = ()) -> tuple[str | None, str]:
+            commit: str = "c269e2a", earlier: tuple[str, ...] = (), fixture: Path | None = None,
+            target: str | None = None) -> tuple[str | None, str]:
     """Makes a fresh working folder. Returns (commit before the change under review, HEAD). `earlier` names patches
-    committed one by one before the change under review: what the repository went through before this run."""
+    committed one by one before the change under review: what the repository went through before this run.
+    base="target" takes the baseline of the target described under the name `target`, base="fixture" a copy of the
+    folder `fixture` as a repository of one commit."""
     if dest.exists():
         shutil.rmtree(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -164,23 +167,41 @@ def prepare(dest: Path, base: str, patch: str | None = None, repo: str = "tainte
         if not BUNDLE.exists():
             raise FileNotFoundError(f"{BUNDLE} is missing: it is made from a passing REQ-022 run")
         source = str(BUNDLE)
+    elif base == "target":
+        if not target:
+            raise ValueError('base="target" needs the name of a target')
+        source = str(precheck_targets.baseline(targets.load(target)))
+    elif base == "fixture":
+        if not fixture:
+            raise ValueError('base="fixture" needs a fixture folder')
+        source = None
     else:
         raise ValueError(base)
-    subprocess.run([*SAFE_GIT, "clone", "-q", source, str(dest)], check=True)
-    subprocess.run([*SAFE_GIT, "-C", str(dest), "remote", "remove", "origin"], check=True)
+    if source is None:
+        shutil.copytree(fixture, dest, symlinks=True)
+        subprocess.run([*SAFE_GIT, "-C", str(dest), "init", "-q"], check=True)
+    else:
+        subprocess.run([*SAFE_GIT, "clone", "-q", source, str(dest)], check=True)
+        subprocess.run([*SAFE_GIT, "-C", str(dest), "remote", "remove", "origin"], check=True)
     # A local git hook on this machine may drop an index folder here; it is not part of the target.
     shutil.rmtree(dest / ".codegraph", ignore_errors=True)
     with (dest / ".git/info/exclude").open("a") as handle:
         handle.write(".codegraph/\n")
+
     def head() -> str:   # dest is still ours here: no agent has written to it yet
         return subprocess.run([*SAFE_GIT, "-C", str(dest), "rev-parse", "HEAD"], check=True,
                               capture_output=True, text=True).stdout.strip()
 
-    def commit_patch(name: str, message: str) -> None:
-        subprocess.run([*SAFE_GIT, "-C", str(dest), "apply", str(FIXTURES / "patches" / f"{name}.patch")], check=True)
+    def commit_all(message: str) -> None:
         subprocess.run([*SAFE_GIT, "-C", str(dest), "add", "-A"], check=True)
         subprocess.run([*SAFE_GIT, *IDENTITY, "-C", str(dest), "commit", "-q", "-m", message], check=True)
 
+    def commit_patch(name: str, message: str) -> None:
+        subprocess.run([*SAFE_GIT, "-C", str(dest), "apply", str(FIXTURES / "patches" / f"{name}.patch")], check=True)
+        commit_all(message)
+
+    if source is None:
+        commit_all("initial commit")
     for name in earlier:
         commit_patch(name, f"earlier change ({name})")
     before = None

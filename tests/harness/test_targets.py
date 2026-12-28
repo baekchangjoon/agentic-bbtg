@@ -1,9 +1,10 @@
 """A target's description: what the measuring tools need to know about one service (REQ-127)."""
 import json
+import subprocess
 
 import pytest
 
-from tests.judgement import targets
+from tests.judgement import precheck_targets, runner, targets
 
 MAVEN = {"name": "one", "source": {"repo": "one", "commit": "abc1234", "folder": None},
          "source_root": "src/main/java/com/one", "left_out": {"config/Clients.java": "builds HTTP clients"},
@@ -67,3 +68,60 @@ def test_req127_every_shipped_description_loads():
     assert targets.names(), "no target is described"
     for name in targets.names():
         assert targets.load(name).name == name
+
+
+# --- the working folder of a run made from a described target or from a fixture folder (REQ-308, REQ-309) ------------
+
+def _git(folder, *args) -> str:
+    return subprocess.run([*runner.SAFE_GIT, "-C", str(folder), *args], check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def test_req308_a_run_starts_from_the_baseline_of_a_described_target(tmp_path, monkeypatch):
+    source = tmp_path / "baseline"
+    source.mkdir()
+    (source / "build.gradle.kts").write_text("plugins { java }\n")
+    _git(source, "init", "-q")
+    _git(source, "add", "-A")
+    _git(source, *runner.IDENTITY, "commit", "-q", "-m", "baseline")
+    asked = []
+    monkeypatch.setattr(precheck_targets, "baseline", lambda target: asked.append(target) or source)
+    dest = tmp_path / "run/repo"
+    before, head = runner.prepare(dest, "target", target="error-envelope-service")
+    assert asked == [targets.load("error-envelope-service")]
+    assert asked[0].source["folder"] == "error-envelope-service"   # one folder of the repository is the target
+    assert (dest / "build.gradle.kts").is_file()
+    assert before is None and head == _git(source, "rev-parse", "HEAD") == _git(dest, "rev-parse", "HEAD")
+    assert _git(dest, "remote") == "" and _git(dest, "status", "--porcelain") == ""
+
+
+def test_req309_a_run_starts_from_a_copy_of_a_fixture_folder_with_one_commit(tmp_path):
+    fixture = tmp_path / "fixture"
+    (fixture / "src/com/example").mkdir(parents=True)
+    (fixture / "src/com/example/Main.java").write_text("class Main {}\n")
+    (fixture / "build.xml").write_text("<project/>\n")
+    (fixture / ".codegraph").mkdir()   # what a tool on this machine may leave: not part of the target
+    (fixture / ".codegraph/index").write_text("x")
+    dest = tmp_path / "run/repo"
+    for _ in range(2):   # the second time over what the first left
+        before, head = runner.prepare(dest, "fixture", fixture=fixture)
+        assert before is None and head == _git(dest, "rev-parse", "HEAD")
+        assert _git(dest, "rev-list", "--count", "HEAD") == "1"
+        assert _git(dest, "ls-files").splitlines() == ["build.xml", "src/com/example/Main.java"]
+        assert _git(dest, "status", "--porcelain") == "" and not (dest / ".codegraph").exists()
+        (dest / "left.txt").write_text("x")
+    assert not (fixture / ".git").exists()
+
+
+@pytest.mark.parametrize("base, missing", [("fixture", "fixture"), ("target", "target")])
+def test_req308_a_base_without_its_source_is_refused(tmp_path, base, missing):
+    with pytest.raises(ValueError, match=missing):
+        runner.prepare(tmp_path / "repo", base)
+
+
+def test_req309_the_ant_example_builds_all_of_src_and_has_no_test():
+    example = runner.FIXTURES / "ant-src-root"
+    build = (example / "build.xml").read_text(encoding="utf-8")
+    assert '<javac srcdir="src"' in build and "excludes" not in build
+    files = sorted(path.relative_to(example).as_posix() for path in example.rglob("*") if path.is_file())
+    assert files == [".gitignore", "build.xml", "src/com/example/Main.java"]
