@@ -385,7 +385,7 @@ def gitlab_serve(service: FakeOutside, merge_requests: list[dict] = (), issues: 
 
     def changed(rows: list[dict]) -> Callable[[Seen], Answer]:
         def reply(seen: Seen) -> Answer:
-            found = [row for row in rows if utc(row["updated_at"]) > utc(seen.query["updated_after"])]
+            found = [row for row in rows if utc(row["updated_at"]) >= utc(seen.query["updated_after"])]
             return page(sorted(found, key=lambda row: utc(row["created_at"]), reverse=True), seen)
         return reply
 

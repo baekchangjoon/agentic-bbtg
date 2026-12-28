@@ -26,6 +26,10 @@ BOT_NAME = re.compile(r"(project|group)_[0-9]+_bot(_.*)?")   # what GitLab names
 NEXT_PAGE = re.compile(r"[0-9]{1,12}")
 BEFORE_GITLAB = datetime(2000, 1, 1, tzinfo=timezone.utc)
 NOT_UNDERSTOOD = "서비스의 답을 알아볼 수 없다. 이 저장소가 아는 GitLab REST API v4의 모양이 아니다."
+# GitLab moves the updated_at of a merge request or issue when a note is added at most once a minute (only when it is
+# more than a minute old). A note written after `since` can sit on a body whose updated_at is up to a minute older, and
+# that body would never be listed. Two minutes leave room for that; `Found` still filters by when a text was written.
+UPDATED_LOOKBACK = timedelta(minutes=2)
 NEWEST_FIRST = {"sort": "desc", "order_by": "created_at"}
 NOT_SEEN = (401, 403, 404)   # what the list of the issues a merge request closes may answer without failing the read
 
@@ -36,7 +40,8 @@ class GitlabAdapter(OutsideAdapter):
     format_name: ClassVar[str] = "gitlab.rest"
     item_kinds: ClassVar[list[str]] = ["merge_request", "issue", "comment", "system_note"]
     query_notes: ClassVar[str] = (f"id의 모양: {ID_SHAPES}. 숫자는 프로젝트 안의 번호(iid)다. "
-                                  "system_note는 사람이 쓴 글이 아니라 GitLab이 스스로 적은 글이다(예: 커밋에서 언급됨).")
+                                  "system_note는 사람이 쓴 글이 아니라 GitLab이 스스로 적은 글이다(예: 커밋에서 언급됨). "
+                                  "토론을 해결로 표시해도 GitLab이 updated_at을 옮기므로 edited_at에 보일 수 있다.")
     authors_ignore_case: ClassVar[bool] = True
     env_options: ClassVar[tuple[str, ...]] = ("token_env",)
     config_schema: ClassVar[dict] = {
@@ -82,9 +87,9 @@ class GitlabAdapter(OutsideAdapter):
             raise ValueError("정책의 include에 없는 종류의 글이다. 읽지 않는다.")
 
     def collect_since(self, budget: Budget, since: datetime, found: Found) -> None:
-        # The service lists what was updated after a time; a second earlier, so that the moment itself is in.
+        # The service lists what was updated after a time, and a body's updated_at lags behind its notes.
         changed = {"scope": "all", "state": "all",
-                   "updated_after": iso(max(since, BEFORE_GITLAB).replace(microsecond=0) - timedelta(seconds=1))}
+                   "updated_after": iso(max(since, BEFORE_GITLAB).replace(microsecond=0) - UPDATED_LOOKBACK)}
         for word in INCLUDE:
             if word in self._include:
                 for row in self._rows(budget, f"/{word}", **changed):
@@ -129,7 +134,8 @@ class GitlabAdapter(OutsideAdapter):
             posts = [_understood(partial(_note, parent=body.id, address=body.url), row) for row in page]
             for post in posts:
                 found.add(post)
-            if all(post.written_at < since for post in posts):
+            # An empty page is no sign: GitLab drops the notes a token may not see after it has paged.
+            if posts and all(post.written_at < since for post in posts):
                 return
 
     def _closed_by(self, budget: Budget, merge_request: str, project_id: object) -> tuple[str, ...]:
