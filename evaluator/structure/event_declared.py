@@ -22,7 +22,7 @@ TAG_CHOICES = ", ".join(f'@Tag("{tag}")' for tag in KIND_TAGS)
 def check(selection: Selection, cwd: Path, config: RuleConfig, command: str | None) -> list[Finding]:
     findings = []
     for java in selection.tests:
-        for _declaration, method, kinds in _kinds(java):
+        for _declaration, method, kinds in kinds_of_tests(java):
             if not kinds:
                 findings.append(Finding(
                     RULE, "block", java.path, method.line,
@@ -34,22 +34,22 @@ def check(selection: Selection, cwd: Path, config: RuleConfig, command: str | No
 
 
 def test_methods(java: JavaFile) -> Iterator[tuple[TypeDecl, Method, set[str]]]:
-    for declaration, method, kinds in _kinds(java):
+    for declaration, method, kinds in kinds_of_tests(java):
         yield declaration, method, kinds.intersection(EVENT_TAGS)
 
 
 def rest_only(java: JavaFile) -> bool:
     """The file has test methods and each of them reaches `rest-api` and no event tag."""
-    kinds = [found for _declaration, _method, found in _kinds(java)]
+    kinds = [found for _declaration, _method, found in kinds_of_tests(java)]
     return bool(kinds) and all(found == {REST_TAG} for found in kinds)
 
 
 def has_rest(java: JavaFile) -> bool:
     """Some test method of the file reaches `rest-api`."""
-    return any(REST_TAG in found for _declaration, _method, found in _kinds(java))
+    return any(REST_TAG in found for _declaration, _method, found in kinds_of_tests(java))
 
 
-def _kinds(java: JavaFile) -> Iterator[tuple[TypeDecl, Method, set[str]]]:
+def kinds_of_tests(java: JavaFile) -> Iterator[tuple[TypeDecl, Method, set[str]]]:
     """Each JUnit 5 test method of the file with its type and the kind tags it reaches: its own, its
     class's, and those of the classes around a `@Nested` class (a static nested class is a test class
     of its own)."""

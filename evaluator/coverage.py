@@ -7,8 +7,12 @@ entry names, as strings, with the names the rule expects: `<class>#<method>.exec
 
 A result file without execution data is read together with its pjacoco sidecar, the file of the same
 name ending in `.json`: the sidecar tells "measured, and no instrumented code ran" (`classCount` 0,
-no `droppedProbes`) from "coverage was lost" (`droppedProbes` 1 or more). Without a sidecar that says
-the first, such a file stays a finding.
+no `droppedProbes`, a `keySource` that shows a request or message of the test reached the target) from
+"coverage was lost" (`droppedProbes` 1 or more). The first passes only for a
+REST Assured API test (`@Tag("rest-api")` and no event tag): there a request that code outside the
+instrumented packages answers (a 400 of request conversion, a 404, a 405) is an ordinary case. For an
+event-based behaviour test no instrumented code having run means the event did not reach the target,
+so it stays a finding. Without a sidecar that says the first, such a file stays a finding too.
 """
 from __future__ import annotations
 
@@ -25,6 +29,7 @@ from evaluator.findings import Finding
 from evaluator.jacoco import Jacoco, LineCounts, require_mountable
 from evaluator.selection import Selection
 from evaluator.structure.common import file_finding
+from evaluator.structure.event_declared import REST_TAG, kinds_of_tests
 
 if TYPE_CHECKING:
     from evaluator.config import RuleConfig
@@ -45,6 +50,8 @@ MAX_SHOWN = 5
 EXEC_SUFFIX = ".exec"
 SIDECAR_SUFFIX = ".json"
 MAX_SIDECAR_BYTES = 64 * 1024
+MAX_COUNT = 2 ** 63 - 1
+"""A count in a sidecar is a Java long."""
 INVOCATION_FILE = re.compile(r"(?s)(.+)\[[0-9]+\]\.exec")
 UNPASSABLE = "\n"
 """A file name with this is not given to JaCoCo."""
@@ -95,7 +102,10 @@ def check(runs: RunsResult, selection: Selection, config: RuleConfig, class_argu
     listing = list_coverage_folder(folder, root, set(target.executed))
     cases = sorted(target.executed)
     reasons: dict[str, list[str]] = {key: [] for key in cases}
+    rest_cases = _rest_cases(selection)
     measured_empty: set[str] = set()
+    dropped_probes: dict[str, int] = {}
+    """For each case: the dropped probes its sidecars report, which explain a low line coverage."""
     """Cases with a result file that pjacoco's sidecar says was measured while no instrumented code ran."""
     to_inspect: list[str] = []
     for key in cases:
@@ -147,14 +157,28 @@ def check(runs: RunsResult, selection: Selection, config: RuleConfig, class_argu
                 continue
             if entries[position] is None:
                 reasons[key].append(f"JaCoCo가 읽지 못한 결과 파일: {_shown(listed.name)}")
-            elif entries[position] == 0:
-                dropped = _dropped_probes(folder, listed.name)
-                if dropped is None:
-                    reasons[key].append(f"실행 기록이 없는 결과 파일: {_shown(listed.name)}")
-                elif dropped > 0:
+            else:
+                sidecar = _sidecar(folder, listed.name)
+                dropped = sidecar["droppedProbes"] if sidecar else 0
+                if dropped:
+                    dropped_probes[key] = dropped_probes.get(key, 0) + dropped
+                if entries[position] != 0:
+                    continue
+                name = _shown(listed.name)
+                if sidecar is None or sidecar["classCount"] != 0 or sidecar["recordedProbes"] != 0:
+                    reasons[key].append(f"실행 기록이 없는 결과 파일: {name}")
+                elif dropped:
                     reasons[key].append(
-                        f"커버리지를 잃은 결과 파일: {_shown(listed.name)} (사이드카의 droppedProbes {dropped}: "
+                        f"커버리지를 잃은 결과 파일: {name} (사이드카의 droppedProbes {dropped}: "
                         "대상의 코드가 이 테스트에 연결되지 않은 스레드에서 돌았다)")
+                elif not sidecar["linked"]:
+                    reasons[key].append(
+                        f"실행 기록이 없는 결과 파일: {name} (사이드카의 keySource에 이 테스트에 연결된 요청이나 "
+                        "메시지가 없다. 테스트의 식별자가 대상에 전해지지 않았다)")
+                elif key not in rest_cases:
+                    reasons[key].append(
+                        f"실행 기록이 없는 결과 파일: {name} (측정은 됐지만 대상의 계측된 코드가 "
+                        f'하나도 돌지 않았다. 이것은 @Tag("{REST_TAG}")만 단 테스트에서만 통과다)')
                 else:
                     measured_empty.add(key)
     for key in cases:
@@ -163,6 +187,8 @@ def check(runs: RunsResult, selection: Selection, config: RuleConfig, class_argu
                                "line_pct": counts.percent if counts else None}
         if key in measured_empty:
             block["cases"][key]["measured_empty"] = True
+        if key in dropped_probes:
+            block["cases"][key]["dropped_probes"] = dropped_probes[key]
     findings = [_case_finding(selection, key, "; ".join(reasons[key])) for key in cases if reasons[key]]
     merged = lines[0] if classes and lines else None
     if merged is not None:
@@ -215,13 +241,20 @@ def list_coverage_folder(folder: Path, root: Path, wanted: set[str]) -> Listing:
     return listing
 
 
-def _dropped_probes(folder: Path, exec_name: str) -> int | None:
-    """What pjacoco's sidecar of a result file without execution data says: 0 when the test was measured
-    and no instrumented code ran (`classCount` 0, `recordedProbes` 0, no `droppedProbes`), the number of
-    dropped probes when coverage was lost, None when there is no sidecar that says either.
+def _rest_cases(selection: Selection) -> set[str]:
+    """`<class>#<method>` of the selected test methods that reach `rest-api` and no event tag."""
+    return {f"{declaration.binary_name}#{method.name}" for java in selection.tests
+            for declaration, method, kinds in kinds_of_tests(java) if kinds == {REST_TAG}}
+
+
+def _sidecar(folder: Path, exec_name: str) -> dict | None:
+    """pjacoco's sidecar of a result file: `classCount`, `recordedProbes`, `droppedProbes` (0 when the
+    sidecar leaves it out, as pjacoco does when nothing was dropped) and `linked` (the `keySource` names a
+    way other than the control endpoint, so a request or message carried the test's identifier into the
+    target). None when there is no sidecar or it does not hold these as pjacoco writes them.
 
     The sidecar is written by the evaluated repository's test command: it is opened without following a
-    link, only when it is a small regular file, and only these three numbers are read.
+    link, only when it is a small regular file, and only these fields are read.
     """
     name = exec_name[:-len(EXEC_SUFFIX)] + SIDECAR_SUFFIX
     try:
@@ -235,23 +268,21 @@ def _dropped_probes(folder: Path, exec_name: str) -> int | None:
     finally:
         os.close(directory)
     try:
-        status = os.fstat(descriptor)
-        if not stat.S_ISREG(status.st_mode) or status.st_size > MAX_SIDECAR_BYTES:
-            return None
-        with os.fdopen(os.dup(descriptor), "rb") as handle:
+        with os.fdopen(descriptor, "rb") as handle:
+            status = os.fstat(handle.fileno())
+            if not stat.S_ISREG(status.st_mode) or status.st_size > MAX_SIDECAR_BYTES:
+                return None
             sidecar = json.loads(handle.read(MAX_SIDECAR_BYTES + 1).decode("utf-8"))
     except (OSError, ValueError, RecursionError):
         return None
-    finally:
-        os.close(descriptor)
-    if not isinstance(sidecar, dict):
+    if not isinstance(sidecar, dict) or "classCount" not in sidecar or "recordedProbes" not in sidecar:
         return None
     numbers = {field: sidecar.get(field, 0) for field in ("classCount", "recordedProbes", "droppedProbes")}
-    if "classCount" not in sidecar or any(type(value) is not int or value < 0 for value in numbers.values()):
+    if any(type(value) is not int or not 0 <= value <= MAX_COUNT for value in numbers.values()):
         return None
-    if numbers["classCount"] != 0 or numbers["recordedProbes"] != 0:
-        return None
-    return numbers["droppedProbes"]
+    sources = sidecar.get("keySource")
+    linked = isinstance(sources, str) and any(source.strip() not in ("", "control") for source in sources.split(","))
+    return {**numbers, "linked": linked}
 
 
 def _key_of(name: str) -> str | None:
