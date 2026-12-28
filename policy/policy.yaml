@@ -63,7 +63,8 @@ execution:
 
 # 실행당 상한. 비우면(null) 제한 없음.
 limits:
-  max_cost: null
+  max_cost: null      # 달러를 보고하는 런타임의 상한
+  max_credits: null   # 크레딧을 보고하는 런타임의 상한
   max_sessions: null
   max_delegate_depth: null
   max_wall_minutes: null

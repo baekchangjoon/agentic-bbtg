@@ -5,10 +5,12 @@ separate processes of the same run agree without any shared state of their own.
 """
 from __future__ import annotations
 
+import os
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from harness.policy import Policy
+from harness.policy import Limits, Policy
 from harness.records import RecordStore
 
 
@@ -24,17 +26,65 @@ def read_stop(state_dir: Path) -> str | None:
 def write_stop(state_dir: Path, reason: str) -> None:
     path = stop_path(state_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
-    if not path.exists():  # the first limit reached is the reason for the stop
-        path.write_text(reason, encoding="utf-8")
+    # The first limit reached is the reason for the stop, also between processes writing at once. The reason is
+    # written whole beside the marker and then linked into place, so that no reader sees a part of it.
+    handle, name = tempfile.mkstemp(prefix="stop-", dir=path.parent)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as file:
+            file.write(reason)
+        os.link(name, path)
+    except FileExistsError:
+        pass
+    finally:
+        os.unlink(name)
 
 
-def total_usage(rows: list[dict]) -> dict:
+def total_usage(rows: list[dict], cost_unit: str = "usd", ended: bool = False) -> dict:
+    """The sum over the sessions that ended. In a credits run a session whose credits are not known marks the sum
+    with credits_incomplete. ended: the run is over, so that a session without an end is one of those.
+    """
     total = {"cost_usd": 0.0, "input_tokens": 0, "output_tokens": 0}
+    credits, unknown, finished = 0.0, False, set()
     for row in rows:
-        if row["kind"] == "session_end" and row.get("usage"):
-            for key in total:
-                total[key] += row["usage"].get(key) or 0
+        if row["kind"] != "session_end":
+            continue
+        finished.add(row.get("agent_id"))
+        usage = row.get("usage") or {}
+        for key in total:
+            total[key] += usage.get(key) or 0
+        if usage.get("credits") is None:
+            unknown = True
+        else:
+            credits += usage["credits"]
+    if cost_unit == "credits":
+        total["credits"] = credits
+        if unknown or (ended and any(row["kind"] == "session" and row.get("agent_id") not in finished
+                                     for row in rows)):
+            total["credits_incomplete"] = True
     return total
+
+
+def cost_reason(limits: Limits, total: dict, cost_unit: str) -> str | None:
+    """The stop reason the cost limit of this unit gives for a total, or None. A limit that cannot be counted
+    would be no limit, so unknown credits count against it; a confirmed excess is named first.
+    """
+    if cost_unit != "credits":
+        if limits.max_cost is not None and total["cost_usd"] >= limits.max_cost:
+            return "limit:max_cost"
+    elif limits.max_credits is not None:
+        if total["credits"] >= limits.max_credits:
+            return "limit:max_credits"
+        if total.get("credits_incomplete"):
+            return "limit:credits_unknown"
+    return None
+
+
+def refuse_other_cost_unit(policy: Policy, cost_unit: str) -> None:
+    """A limit in the other unit alone would never be reached: the run is refused instead."""
+    mine, other = ("max_credits", "max_cost") if cost_unit == "credits" else ("max_cost", "max_credits")
+    if getattr(policy.limits, other) is not None and getattr(policy.limits, mine) is None:
+        raise ValueError(f"limits.{other} is in another unit than this runtime reports ({cost_unit}): "
+                         f"set limits.{mine} as well")
 
 
 def remaining_wall_seconds(policy: Policy, records: RecordStore) -> float | None:
@@ -49,7 +99,8 @@ def remaining_wall_seconds(policy: Policy, records: RecordStore) -> float | None
     return limit * 60 - (datetime.now(timezone.utc) - started).total_seconds()
 
 
-def check_limits(policy: Policy, records: RecordStore, new_session_depth: int | None = None) -> str | None:
+def check_limits(policy: Policy, records: RecordStore, new_session_depth: int | None = None,
+                 cost_unit: str = "usd") -> str | None:
     """Returns the stop reason of a limit that is reached, or None.
 
     new_session_depth is given when a new session is about to start at that depth.
@@ -59,8 +110,9 @@ def check_limits(policy: Policy, records: RecordStore, new_session_depth: int | 
     left = remaining_wall_seconds(policy, records) if rows else None
     if left is not None and left <= 0:
         return "limit:max_wall_minutes"
-    if limits.max_cost is not None and total_usage(rows)["cost_usd"] >= limits.max_cost:
-        return "limit:max_cost"
+    reason = cost_reason(limits, total_usage(rows, cost_unit), cost_unit)
+    if reason:
+        return reason
     if new_session_depth is not None:
         sessions = sum(1 for row in rows if row["kind"] == "session")
         if limits.max_sessions is not None and sessions + 1 > limits.max_sessions:

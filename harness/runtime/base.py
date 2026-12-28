@@ -18,9 +18,15 @@ class Usage:
     cost_usd: float = 0.0
     input_tokens: int = 0
     output_tokens: int = 0
+    credits: float | None = None   # None: the runtime could not tell what the session cost
+    cost_unit: str = "usd"         # "usd" or "credits"
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        del data["cost_unit"]
+        if self.cost_unit != "credits":
+            del data["credits"]
+        return data
 
 
 @dataclass
@@ -44,5 +50,6 @@ class Session(Protocol):
 
 class Runtime(Protocol):
     supports_native_skills: bool
+    cost_unit: str   # the unit its sessions report their cost in; "usd" when an adapter does not say
 
     def start_session(self, spec: SessionSpec) -> Session: ...

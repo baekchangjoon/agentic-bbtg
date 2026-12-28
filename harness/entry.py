@@ -7,12 +7,13 @@ import sys
 from dataclasses import replace
 
 from evaluator.procgroup import Terminated
-from harness.limits import read_stop, stop_path, total_usage
+from harness.limits import cost_reason, read_stop, refuse_other_cost_unit, stop_path, total_usage
 from harness.context import (MAIN_AGENT, RunContext, build_first_message, build_system_prompt, check_goal,
                              effective_exposure)
 from harness.skills import check_skills, list_skills
 from harness.placement import record_start
-from harness.policy import load_policy, refuse_unsafe_mounts, refuse_unsafe_stores, settle_default_service
+from harness.policy import (Limits, load_policy, refuse_unsafe_mounts, refuse_unsafe_stores,
+                            settle_default_service)
 from harness.records import RecordStore, now_iso
 from harness.runtime.base import Runtime, SessionSpec
 from harness.sandbox import Sandbox, host_copy_registry, remove_host_copies_for_run
@@ -26,6 +27,8 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
     policy = replace(policy, skill_exposure=exposure["used"])
     refuse_unsafe_mounts(policy, ctx)   # before any session starts, so that a refusal costs nothing
     refuse_unsafe_stores(policy, ctx)
+    cost_unit = getattr(runtime, "cost_unit", "usd")
+    refuse_other_cost_unit(policy, cost_unit)
     check_skills(ctx.project_root)
     check_goal(ctx.project_root)
     records = RecordStore(ctx.state_dir, ctx.run_id, policy.secret_values())
@@ -34,7 +37,7 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
     # Written now so that a commit made during the run carries the request as a trace.
     records.write_run({"request": ctx.request, "trigger": ctx.trigger, "runtime": ctx.runtime_name,
                        "started_at": started_at, "ended_at": None, "stop_reason": "in_progress",
-                       "skill_exposure": exposure})
+                       "skill_exposure": exposure, "cost_unit": cost_unit})
     records.append_session(MAIN_AGENT, "main", None)
     try:
         # Before the first session, so that nothing an agent makes counts as there from the start. In the git
@@ -59,7 +62,7 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
             if stop_reason is None:   # cut short by something the clauses above do not take: still recorded
                 stop_reason, error = _stop_of(sys.exc_info()[1])
             written = _close(ctx, records, exposure, started_at, stop_reason, final_text, error, usage, start_record,
-                             held.arrived)
+                             held.arrived, policy.limits, cost_unit)
     return written
 
 
@@ -108,7 +111,7 @@ def _remove_context_state(ctx: RunContext) -> str | None:
 
 def _close(ctx: RunContext, records: RecordStore, exposure: dict, started_at: str, stop_reason: str,
            final_text: str, error: str | None, usage: dict | None, start_record: str | None,
-           signals_held_back: list[str]) -> dict:
+           signals_held_back: list[str], limits: Limits, cost_unit: str) -> dict:
     """Removes what the run left and writes its final record. Never raises for a cleanup that fails: that goes into
     the record. start_record is why the starting files could not be recorded, or None. signals_held_back is the live
     list of signals held back meanwhile; each write takes it as it is."""
@@ -137,13 +140,19 @@ def _close(ctx: RunContext, records: RecordStore, exposure: dict, started_at: st
         "stop_reason": stop_reason,
         "skill_exposure": exposure,
         "start_record": start_record,
-        "usage": total_usage(records.read_all()),
+        "usage": total_usage(records.read_all(), cost_unit, ended=True),
+        "cost_unit": cost_unit,
         "final_text": final_text,
         "error": error,
         "host_copies_left_behind": copies_left,
         "cleanup_error": cleanup_error,
         "signals_held_back": signals_held_back,
     }
+    # The main session ends last, so its credits are first seen here: the work is done, the excess is only told.
+    if stop_reason == "completed" and cost_unit == "credits":
+        late = cost_reason(limits, record["usage"], cost_unit)
+        if late:
+            record["cost_limit_after_end"] = late
     records.write_run(record)
     # Publishing can be refused (for example when .bbtg was replaced by a link); say so.
     record["traces_published"] = records.publish(ctx.workdir)
