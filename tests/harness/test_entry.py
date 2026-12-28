@@ -487,9 +487,6 @@ def test_req193_the_mode_of_the_state_folder_itself_is_not_changed(make_ctx, fak
 
 def test_req193_a_read_only_state_folder_makes_a_recorded_failure_not_a_raised_one(make_ctx, fake_runtime):
     ctx = make_ctx()
-    # the policy names the service: the first load of a run keeps the default in the state folder (and refuses when it
-    # cannot, see test_context_policy), so a closed state folder is tested here with nothing to keep
-    write_policy(ctx.project_root, context={"service": "order-service"})
     (ctx.state_dir / "context" / "shared").mkdir(parents=True)
     for name in ("runs", "decisions"):   # the run writes into these, so they exist before the folder is closed
         (ctx.state_dir / name).mkdir()
@@ -512,3 +509,45 @@ def test_req193_a_folder_with_no_permissions_is_emptied_and_removed(make_ctx, fa
         assert not (ctx.state_dir / "context").exists() and record["cleanup_error"] is None
     finally:
         _restore_permissions(ctx.state_dir)
+
+
+@pytest.mark.parametrize("folder, service, source", [("target-repo", "target-repo", "folder"), (".hidden", None, "none")])
+def test_req193_the_run_settles_the_default_service_once_and_every_session_gets_it(
+        make_ctx, fake_runtime, project_root, workdir, monkeypatch, folder, service, source):
+    from harness import policy as policy_module
+    from harness.context import RunContext
+
+    write_policy(project_root, context={})
+    workdir = workdir.rename(workdir.parent / folder)
+    looked, seen = [], []
+    look = policy_module._recorded_service
+    monkeypatch.setattr(policy_module, "_recorded_service", lambda path: looked.append(path) or look(path))
+
+    def main(tools, message):
+        (workdir / ".bbtg").mkdir(exist_ok=True)
+        (workdir / ".bbtg/manifest.json").write_text('{"service": "other-service"}', encoding="utf-8")
+        seen.append(tools.policy.context.service)
+        tools.call("delegate", {"mode": "session", "task": "맡긴 일"})
+        return "done"
+
+    def delegated(tools, message):
+        seen.append(tools.policy.context.service)
+        return "done"
+
+    runtime = fake_runtime([main, delegated])
+    record = run(make_ctx(workdir=workdir), runtime)
+
+    assert record["stop_reason"] == "completed", record
+    assert seen == [service, service] and looked == [workdir]
+    for spec in runtime.specs:
+        carried = RunContext.from_json(spec.ctx.to_json())
+        assert (carried.default_service, carried.default_service_source) == (service, source)
+
+
+def test_req193_a_run_refused_at_entry_leaves_no_state(make_ctx, fake_runtime, project_root):
+    write_policy(project_root, context={})
+    (project_root / "agent/context/goal.md").unlink()
+    ctx = make_ctx()
+    with pytest.raises(FileNotFoundError):
+        run(ctx, fake_runtime([]))
+    assert not ctx.state_dir.exists()

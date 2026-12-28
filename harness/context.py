@@ -33,6 +33,9 @@ class RunContext:
     request: str
     trigger: dict
     state_dir: Path  # this run's records and stop marker; outside the working folder
+    # The service for a policy that names none, settled once by the entry point (harness.policy.settle_default_service).
+    default_service: str | None = None
+    default_service_source: str | None = None   # "manifest", "folder", "none" (settled: there is none); None: not settled
 
     def to_json(self) -> str:
         data = asdict(self)

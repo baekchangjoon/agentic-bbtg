@@ -11,7 +11,7 @@ from harness.limits import read_stop, stop_path, total_usage
 from harness.context import (MAIN_AGENT, RunContext, build_first_message, build_system_prompt, check_goal,
                              effective_exposure)
 from harness.skills import check_skills, list_skills
-from harness.policy import load_policy, refuse_unsafe_mounts, refuse_unsafe_stores
+from harness.policy import load_policy, refuse_unsafe_mounts, refuse_unsafe_stores, settle_default_service
 from harness.records import RecordStore, now_iso
 from harness.runtime.base import Runtime, SessionSpec
 from harness.sandbox import Sandbox, host_copy_registry, remove_host_copies_for_run
@@ -19,6 +19,7 @@ from harness.signals import signals_held_back
 
 
 def run(ctx: RunContext, runtime: Runtime) -> dict:
+    ctx = settle_default_service(ctx)   # before the first load; every session is given this context
     policy = load_policy(ctx.policy_path, ctx)
     exposure = {"policy": policy.skill_exposure, "used": effective_exposure(policy.skill_exposure, runtime)}
     policy = replace(policy, skill_exposure=exposure["used"])

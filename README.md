@@ -306,7 +306,7 @@ context:
 - `repo_folder` 저장소는 정책에 하나만 둘 수 있고 이름은 `traces`여야 한다. `traces`에는 `access`, `version`, `write_needs_permission`을 적을 수 있다.
 - `access`는 `read_only` 또는 `read_write`이고, `traces` 말고는 반드시 적는다. `folder`는 쓸 수 없으므로 `read_write`를 적으면 거절된다.
 - 모르는 종류, 모르는 키, 이름이 겹치는 저장소는 정책을 읽을 때 거절된다.
-- `manifest`의 `service`에 적는 값은 정책의 `context.service`다. 정책에 없으면 대상의 `.bbtg/manifest.json`에 이미 적힌 `service`이고, 그것도 없으면 대상 저장소의 폴더 이름이다(64자까지. 한 번의 실행에서 처음 정해진 값이 상태 폴더에 남아 그 실행 동안 바뀌지 않는다. `git_repo`가 있으면 정책에 반드시 적는다. 임시 이름의 폴더에서 처음 실행하면 그 이름이 적히므로 그럴 때도 정책에 적는다). 정책 요약에 그 값이 나오고, 다른 값을 적은 `manifest`는 저장되지 않는다.
+- `manifest`의 `service`에 적는 값은 정책의 `context.service`다. 정책에 없으면 대상의 `.bbtg/manifest.json`에 이미 적힌 `service`이고, 그것도 없으면 대상 저장소의 폴더 이름이다(64자까지. 실행을 시작할 때 한 번 정해지고 그 실행 동안 바뀌지 않는다. `git_repo`가 있으면 정책에 반드시 적는다. 임시 이름의 폴더에서 처음 실행하면 그 이름이 적히므로 그럴 때도 정책에 적는다). 정책 요약에 그 값이 나오고, 다른 값을 적은 `manifest`는 저장되지 않는다.
 - `folder`의 `location`은 있는 폴더의 절대 경로다. 작업 폴더, 정책 파일, harness 코드와 겹치면 거절된다.
 - `git_repo`의 `location`은 `ssh://`, `git@host:path`, `https://` 주소나 호스트의 절대 경로다. 주소 안에 사용자 이름이나 비밀번호를 넣은 것, `-`로 시작하는 값, 그 밖의 전송 방식(`ext::`, `file://` 등)은 거절된다. 인증은 호스트의 git 설정을 쓰고, 묻는 일이 생기면 기다리지 않고 오류가 돌아온다. harness는 실행에서 처음 닿을 때 한 번 실행 상태 폴더에 사본을 받아 쓰고, 실행이 끝나면 지운다. 사본에서는 저장소가 담은 hook이 돌지 않고 서브모듈은 받지 않는다. 사본에는 작업 트리가 없고 글은 git 객체에서 바로 읽고 쓰므로 filter는 돌지 않는다. 호스트의 전역 git 설정에 둔 filter(예: git-lfs)도 돌지 않는다. LFS로 올린 파일은 포인터 글 그대로 읽힌다. 한 번의 쓰기가 커밋 하나와 push 하나다. `location`이 이 컴퓨터의 경로면 push할 때 그 저장소 자신의 hook(예: `pre-receive`)이 이 컴퓨터에서 돈다. 같은 항목을 다른 실행이 먼저 바꿨으면 쓰지 않고 충돌(`conflict`)과 지금의 글을 돌려준다.
 - 토큰이 필요한 종류는 토큰 값이 아니라 환경 변수의 이름을 적는다(예: `token_env: CONTEXT_REPO_TOKEN`). 그 이름은 `secrets.env_names`에 더해져 기록에서 값이 가려진다.

@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from harness.policy import ContextPolicy, Policy, load_policy, refuse_unsafe_stores
+from harness.context import RunContext
+from harness.policy import (ContextPolicy, Policy, load_policy, refuse_unsafe_stores,
+                            settle_default_service)
 from tests.harness.conftest import REPO_ROOT, write_policy
 from tests.harness.context_support import fake_adapter_module
 
@@ -1010,145 +1012,60 @@ def test_req193_a_folder_name_over_64_characters_gives_no_default(project_root, 
     assert load_fresh(project_root, make_ctx, exact).context.service == "b" * 64
 
 
-def test_req193_the_first_value_stands_for_the_whole_run_whatever_the_working_tree_says_later(project_root, workdir,
-                                                                                            make_ctx):
-    ctx = make_ctx()
-    write_policy(project_root, context={})
-    path = project_root / "policy/policy.yaml"
-    assert load_policy(path, ctx).context.service == "target-repo"   # no manifest: the folder
-    _record_manifest(workdir, '{"service": "other-service"}')   # something rewrites it during the run
-    again = load_policy(path, ctx)
-    assert again.context.service == "target-repo" and again.context.service_source == "folder"
-    assert "폴더 이름" in again.summary()
-
-
-def test_req193_a_value_taken_from_the_manifest_is_not_moved_by_a_later_rewrite(project_root, workdir, make_ctx):
-    ctx = make_ctx()
-    write_policy(project_root, context={})
-    path = project_root / "policy/policy.yaml"
-    _record_manifest(workdir, '{"service": "order-service"}')
-    assert load_policy(path, ctx).context.service == "order-service"
-    _record_manifest(workdir, '{"service": "other-service"}')
+def test_req193_a_manifest_that_is_a_pipe_or_names_the_service_off_utf8_falls_back_to_the_folders_name(project_root, workdir, make_ctx):
+    (workdir / ".bbtg").mkdir()
+    (workdir / ".bbtg/manifest.json").write_bytes(b'{"service": "order-\xff"}')
+    assert load_fresh(project_root, make_ctx, workdir).context.service == "target-repo"
     (workdir / ".bbtg/manifest.json").unlink()
-    assert load_policy(path, ctx).context.service == "order-service"
+    os.mkfifo(workdir / ".bbtg/manifest.json")   # opening it to read would wait for a writer
+    assert load_fresh(project_root, make_ctx, workdir).context.service == "target-repo"
 
 
-def test_req193_the_value_is_kept_in_a_private_regular_file_of_the_state_folder(project_root, workdir, make_ctx):
-    ctx = make_ctx()
+def _carried(ctx) -> RunContext:
+    """The context as a session's tool server gets it."""
+    return RunContext.from_json(ctx.to_json())
+
+
+@pytest.mark.parametrize("before, service, source", [(None, "target-repo", "folder"),
+                                                     ('{"service": "order-service"}', "order-service", "manifest")])
+def test_req193_a_manifest_rewritten_during_the_run_does_not_change_the_carried_value(project_root, workdir, make_ctx,
+                                                                                      before, service, source):
+    if before:
+        _record_manifest(workdir, before)
     write_policy(project_root, context={})
-    load_policy(project_root / "policy/policy.yaml", ctx)
-    kept = ctx.state_dir / "default_service"
-    assert kept.is_file() and not kept.is_symlink() and kept.stat().st_mode & 0o777 == 0o600
-    assert json.loads(kept.read_text(encoding="utf-8")) == {"service": "target-repo", "source": "folder"}
-    assert not list(kept.parent.glob(".default_service.*"))   # no temporary file is left
+    ctx = settle_default_service(make_ctx())
+    _record_manifest(workdir, '{"service": "other-service"}')
+    policy = load_policy(ctx.policy_path, _carried(ctx))
+    assert (policy.context.service, policy.context.service_source) == (service, source)
+    assert settle_default_service(_carried(ctx)) == ctx   # settled already: left as it is
 
 
-@pytest.mark.parametrize("damage", ["not json", "[1]", '{"service": 3, "source": "folder"}',
-                                    '{"service": "a/b", "source": "folder"}', '{"service": "x", "source": "elsewhere"}'])
-def test_req193_a_damaged_kept_value_is_refused_not_derived_again(project_root, make_ctx, damage):
-    ctx = make_ctx()
-    write_policy(project_root, context={})
-    kept = ctx.state_dir / "default_service"
-    kept.parent.mkdir(parents=True, exist_ok=True)
-    kept.write_text(damage, encoding="utf-8")
-    with pytest.raises(ValueError, match="trusted state"):
-        load_policy(project_root / "policy/policy.yaml", ctx)
-
-
-def test_req193_a_linked_kept_value_is_refused(project_root, make_ctx, tmp_path):
-    ctx = make_ctx()
-    write_policy(project_root, context={})
-    elsewhere = tmp_path / "elsewhere.json"
-    elsewhere.write_text('{"service": "x", "source": "folder"}', encoding="utf-8")
-    kept = ctx.state_dir / "default_service"
-    kept.parent.mkdir(parents=True, exist_ok=True)
-    kept.symlink_to(elsewhere)
-    with pytest.raises(ValueError, match="trusted state"):
-        load_policy(project_root / "policy/policy.yaml", ctx)
-
-
-def test_req193_a_policy_that_names_the_service_keeps_nothing_in_the_state_folder(project_root, make_ctx):
-    ctx = make_ctx()
-    assert load_with(project_root, {"service": "order-service"}).context.service == "order-service"
-    assert not (RUN["ctx"].state_dir / "default_service").exists()
-
-
-def test_req193_two_loads_racing_to_keep_the_value_end_with_one_value(project_root, workdir, make_ctx):
-    import threading
-    ctx = make_ctx()
-    write_policy(project_root, context={})
-    path = project_root / "policy/policy.yaml"
-    found, barrier = [], threading.Barrier(8)
-
-    def load():
-        barrier.wait()
-        found.append(load_policy(path, ctx).context.service)
-
-    threads = [threading.Thread(target=load) for _ in range(8)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    assert found == ["target-repo"] * 8
-
-
-def test_req193_a_run_that_found_no_default_keeps_that_outcome_too(project_root, make_ctx, tmp_path):
+def test_req193_a_run_settled_without_a_default_stays_without_one(project_root, make_ctx, tmp_path):
     odd = tmp_path / ".hidden"
     odd.mkdir()
-    ctx = make_ctx(workdir=odd)
     write_policy(project_root, context={})
-    path = project_root / "policy/policy.yaml"
-    first = load_policy(path, ctx)
-    assert first.context.service is None and "context.service" not in first.summary()
-    assert json.loads((ctx.state_dir / "default_service").read_text(encoding="utf-8")) == {"service": None,
-                                                                                         "source": "none"}
+    ctx = settle_default_service(make_ctx(workdir=odd))
     _record_manifest(odd, '{"service": "order-service"}')   # written during the run
-    again = load_policy(path, ctx)
-    assert again.context.service is None and "context.service" not in again.summary()
+    policy = load_policy(ctx.policy_path, _carried(ctx))
+    assert policy.context.service is None and "context.service" not in policy.summary()
 
 
-def test_req193_the_none_outcome_is_accepted_only_in_its_exact_form(project_root, make_ctx):
-    ctx = make_ctx()
+def test_req193_the_policys_service_wins_over_the_carried_one(project_root, make_ctx):
+    write_policy(project_root, context={"service": "payment-service"})
+    ctx = settle_default_service(make_ctx())
+    policy = load_policy(ctx.policy_path, _carried(ctx))
+    assert (policy.context.service, policy.context.service_source) == ("payment-service", "policy")
+
+
+def test_req193_a_context_nobody_settled_gets_the_default_of_that_load_and_nothing_is_kept(project_root, workdir,
+                                                                                           make_ctx):
     write_policy(project_root, context={})
-    kept = ctx.state_dir / "default_service"
-    kept.parent.mkdir(parents=True, exist_ok=True)
-    for damage in ('{"service": null, "source": "folder"}', '{"service": "x", "source": "none"}', '{"service": null}'):
-        kept.write_text(damage, encoding="utf-8")
-        with pytest.raises(ValueError, match="trusted state"):
-            load_policy(project_root / "policy/policy.yaml", ctx)
-
-
-def test_req193_a_state_folder_that_cannot_keep_the_value_refuses_the_load(project_root, make_ctx):
     ctx = make_ctx()
-    write_policy(project_root, context={})
-    ctx.state_dir.mkdir(parents=True)
-    ctx.state_dir.chmod(0o555)
-    try:
-        with pytest.raises(ValueError, match="could not be kept in the state folder"):
-            load_policy(project_root / "policy/policy.yaml", ctx)
-    finally:
-        ctx.state_dir.chmod(0o755)
-
-
-def test_req193_a_read_only_state_folder_still_serves_the_value_already_kept(project_root, make_ctx):
-    ctx = make_ctx()
-    write_policy(project_root, context={})
-    first = load_policy(project_root / "policy/policy.yaml", ctx)
-    ctx.state_dir.chmod(0o555)   # a later session that cannot write
-    try:
-        assert load_policy(project_root / "policy/policy.yaml", ctx).context.service == first.context.service
-    finally:
-        ctx.state_dir.chmod(0o755)
-
-
-def test_req193_without_hard_links_the_value_is_kept_by_an_exclusive_create(project_root, make_ctx, monkeypatch):
-    def no_links(*args, **kwargs):
-        raise OSError(1, "Operation not permitted")
-    monkeypatch.setattr(os, "link", no_links)
-    ctx = make_ctx()
-    write_policy(project_root, context={})
-    assert load_policy(project_root / "policy/policy.yaml", ctx).context.service == "target-repo"
-    kept = ctx.state_dir / "default_service"
-    assert kept.stat().st_mode & 0o777 == 0o600
-    assert not list(ctx.state_dir.glob(".default_service.*"))
-    assert load_policy(project_root / "policy/policy.yaml", ctx).context.service == "target-repo"
+    data = json.loads(ctx.to_json())
+    del data["default_service"], data["default_service_source"]   # as written before these fields existed
+    earlier = RunContext.from_json(json.dumps(data))
+    assert earlier == ctx
+    assert load_policy(ctx.policy_path, earlier).context.service == "target-repo"
+    _record_manifest(workdir, '{"service": "order-service"}')
+    assert load_policy(ctx.policy_path, earlier).context.service == "order-service"
+    assert not ctx.state_dir.exists()

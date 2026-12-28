@@ -6,7 +6,6 @@ import os
 import posixpath
 import re
 import stat
-import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -553,8 +552,6 @@ def _read_context(raw, ctx, mounts: list[Mount], folders: tuple[Path, ...]) -> C
 
 RECORDED_MANIFEST_MAX_BYTES = 1024 * 1024
 MAX_DEFAULT_SERVICE_LENGTH = 64
-SERVICE_SOURCES = ("manifest", "folder")
-KEPT_SERVICE_FILE = "default_service"   # at the top of the state folder: a run that stops early leaves no json record
 
 
 def _usable_default(name) -> bool:
@@ -576,72 +573,17 @@ def _recorded_service(workdir: Path) -> str | None:
     return service if _usable_default(service) else None
 
 
-def _settled_service(ctx) -> tuple[str | None, str]:
-    """The service for a policy that names none: the name recorded in the target's manifest, else the target folder's
-    name, else none. Settled by the first load of the run and kept in state_dir/default_service (created once,
-    never rewritten; a load that loses a race reads the winner's). Later loads read only that file."""
-    from harness import safe_fs
-    path = Path(ctx.state_dir) / KEPT_SERVICE_FILE
-    try:
-        text = safe_fs.read_text(Path(ctx.state_dir), KEPT_SERVICE_FILE, 4096)
-    except FileNotFoundError:
-        text = None
-    except OSError as failure:
-        raise ValueError(f"the run's kept service name ({path}) cannot be read: {failure}; trusted state is damaged") from failure
-    if text is None:
-        recorded = _recorded_service(Path(ctx.workdir))
-        folder = Path(ctx.workdir).name
-        if recorded:
-            found = {"service": recorded, "source": "manifest"}
-        elif _usable_default(folder):
-            found = {"service": folder, "source": "folder"}
-        else:
-            found = {"service": None, "source": "none"}   # kept too: a manifest written later is not looked at
-        try:
-            _keep_once(path, json.dumps(found, ensure_ascii=False))
-        except OSError as failure:
-            # Not kept: unless a valid file is there already (read back below), the value would not be pinned and later
-            # loads could drift, so the run does not go on with it.
-            kept_failure = failure
-        else:
-            kept_failure = None
-        try:
-            text = safe_fs.read_text(Path(ctx.state_dir), KEPT_SERVICE_FILE, 4096)
-        except OSError as failure:
-            raise ValueError(f"the run's service name could not be kept in the state folder ({path}): "
-                             f"{kept_failure or failure}") from failure
-    try:
-        kept = json.loads(text)
-        if kept == {"service": None, "source": "none"}:
-            return None, ""
-        if (not isinstance(kept, dict) or not _usable_default(kept.get("service"))
-                or kept.get("source") not in SERVICE_SOURCES):
-            raise ValueError("not a service name and its source")
-    except (ValueError, RecursionError) as failure:
-        raise ValueError(f"the run's kept service name ({path}) is not valid ({failure}); trusted state is damaged") from failure
-    return kept["service"], kept["source"]
-
-
-def _keep_once(path: Path, text: str) -> None:
-    """Creates the file with its whole content or not at all; an existing file is left as it is (the first one stands)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")   # 0600
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            stream.write(text)
-        try:
-            os.link(temporary, path)   # fails if another load kept its value first: that one stands
-        except FileExistsError:
-            pass
-        except OSError:   # a filesystem without hard links: an exclusive create instead
-            try:
-                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            except FileExistsError:
-                return
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                stream.write(text)
-    finally:
-        os.unlink(temporary)
+def settle_default_service(ctx):
+    """The run context with the service for a policy that names none: the name recorded in the target's manifest, else
+    the target folder's name, else none. The entry point calls this once, before any session; every session gets the
+    result in the context, so a later change to the working tree does not move it. A settled context is returned as is."""
+    if ctx.default_service_source is not None:
+        return ctx
+    workdir = Path(ctx.workdir)
+    service, source = _recorded_service(workdir), "manifest"
+    if service is None:
+        service, source = (workdir.name, "folder") if _usable_default(workdir.name) else (None, "none")
+    return replace(ctx, default_service=service, default_service_source=source)
 
 
 def load_policy(path: Path, ctx=None) -> Policy:
@@ -687,11 +629,11 @@ def load_policy(path: Path, ctx=None) -> Policy:
     context = _read_context(data.get("context"), ctx, mounts, folders)
     if ctx is not None and not context.service:
         # The policy names no service. A store shared by several services was refused above unless the policy named the
-        # service, so nothing here weakens that. The value is settled once per run and kept in the state folder: what
-        # something does to the working tree later cannot move it (see _settled_service).
-        service, source = _settled_service(ctx)
-        if service:
-            context = replace(context, service=service, service_source=source)
+        # service, so nothing here weakens that. In a run the entry point has settled the value and it is only taken
+        # over here; a context nobody settled (a caller outside entry.run) gets the default as it is at this load.
+        settled = settle_default_service(ctx)
+        if settled.default_service:
+            context = replace(context, service=settled.default_service, service_source=settled.default_service_source)
     secret_env_names = list((data.get("secrets") or {}).get("env_names") or [])
     for store in context.stores:   # a token is named by its environment variable; its value is hidden like a secret
         token_env = store.options.get("token_env")
