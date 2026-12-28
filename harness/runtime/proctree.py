@@ -133,7 +133,7 @@ def end(process: subprocess.Popen, found: Descendants, *, close_input: Callable[
     each other before the noting handlers are in place (or while they are being put back) can still be
     raised out of here, because Python cannot hold back a handler that is already pending.
     """
-    noted = _Noted()
+    noted = signals_noted()
     try:
         noted.install()
         gently = True
@@ -158,8 +158,14 @@ def end(process: subprocess.Popen, found: Descendants, *, close_input: Callable[
     return left, noted.first
 
 
-class _Noted:
-    """Notes the stop signals instead of letting them raise; installs nothing outside the main thread."""
+class signals_noted:
+    """Between install() and restore(), notes SIGINT, SIGTERM and SIGHUP instead of letting them raise.
+
+    `first` is what the first of them would have raised; the caller raises it once it is done. An ignored signal
+    stays ignored, and outside the main thread nothing is installed. It may be used inside another one, whose
+    handlers it puts back: what the inner one noted is then not in the outer one unless it is recorded there.
+    restore() belongs in a finally around install() too, which can be cut short (see `end`).
+    """
 
     def __init__(self):
         self.first: BaseException | None = None
@@ -209,7 +215,7 @@ class _Noted:
 
 
 def _wait(process: subprocess.Popen, found: Descendants, seconds: float, signal_number: int | None = None,
-          cut: _Noted | None = None) -> list[Process]:
+          cut: signals_noted | None = None) -> list[Process]:
     """Waits until all have ended, at most `seconds`; returns what is left, as `end` does.
 
     With a signal, each one gets it once, those born during the wait included. With `cut`, returns without
@@ -254,12 +260,20 @@ def _send(pid: int, signal_number: int) -> None:
 
 def note_survivors(state_dir: Path, left: list[Process]) -> None:
     """Appends `<pid> <command>` of what could not be ended to the run's list."""
-    if not left:
+    _note_left(state_dir, [f"{one.pid or '?'} {' '.join(one.command.split())[:MAX_COMMAND_CHARS]}" for one in left])
+
+
+def note_folder(state_dir: Path, folder: Path) -> None:
+    """Appends a folder that could not be removed to the same list."""
+    _note_left(state_dir, [f"folder left behind: {folder}"])
+
+
+def _note_left(state_dir: Path, lines: list[str]) -> None:
+    if not lines:
         return
     state_dir.mkdir(parents=True, exist_ok=True)
-    lines = "".join(f"{one.pid or '?'} {' '.join(one.command.split())[:MAX_COMMAND_CHARS]}\n" for one in left)
     with open(state_dir / SURVIVORS_FILE, "a", encoding="utf-8", errors="replace") as out:
-        out.write(lines)
+        out.write("".join(f"{line}\n" for line in lines))
 
 
 def read_survivors(state_dir: Path) -> list[str]:

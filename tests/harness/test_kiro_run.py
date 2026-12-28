@@ -1,5 +1,9 @@
 """`bbtg run --runtime kiro` from outside, with the stand-in kiro-cli: adapter, tool server, policy and records are real."""
 import json
+import os
+import shutil
+import signal
+import time
 import uuid
 from pathlib import Path
 
@@ -233,3 +237,65 @@ def test_paths_with_spaces_and_korean(bbtg, tmp_path, workdir):
     assert [session.cwd.is_relative_to(folder.resolve()) for session in run.sessions] == [True, True]
     listed, delegated = (json.loads(text) for _, text in run.sessions[0].calls)
     assert "README.md" in json.dumps(listed) and delegated["stop_reason"] == "completed"
+
+
+def wait_until(condition, message, seconds=30.0):
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, message
+        time.sleep(0.02)
+
+
+def in_the_start(run) -> bool:
+    return any("tool_server" in path.read_text() for path in run.records_folder.glob("*/pids"))
+
+
+def in_the_turn(run) -> bool:
+    return any('"session/prompt"' in path.read_text() for path in run.records_folder.glob("*/received.jsonl"))
+
+
+@pytest.mark.parametrize("phase, count", [(in_the_turn, 5), (in_the_start, 2)], ids=["turn", "start"])
+def test_req292_two_signals_at_once_do_not_skip_the_cleanup(phase, count, tmp_path, workdir, project_root):
+    """Several runs side by side: the second signal must meet a window of a few instructions."""
+    runs = []
+    try:
+        for number in range(count):
+            folder = tmp_path / f"run-{number}"
+            folder.mkdir()
+            runs.append(run_bbtg(folder, shutil.copytree(workdir, folder / "target"),
+                                 shutil.copytree(project_root, folder / "project"),
+                                 {"main": {"steps": [["sleep", 60]]}}, wait=False))
+        for run in runs:
+            wait_until(lambda: phase(run), "the phase was not reached")
+            assert len(run.left_running()) == 3
+            os.kill(run.process.pid, signal.SIGTERM)
+            os.kill(run.process.pid, signal.SIGHUP)
+            run.finish()
+            assert (run.left_running(), run.left_folders()) == ([], [])
+            assert run.exit_code == 1 and run.record["stop_reason"] == "interrupted"
+    finally:
+        for run in runs:
+            run.kill()
+
+
+def test_req279_the_request_reaches_the_tool_server_as_written(bbtg, project_root):
+    """The engine puts the values of environment variables into the server entry of the agent file."""
+    secret = f"v4lue-{uuid.uuid4().hex}"
+    request = "토큰은 ${BBTG_TEST_SECRET}, 집은 ${HOME}, 그리고 $${HOME} $HOME \\u0024 끝"
+    run = completed(bbtg({"main": {"steps": [DELEGATE, ["say", "끝"]]}}, "--request", request,
+                         env={"BBTG_TEST_SECRET": secret}))
+    assert len(run.sessions) == 2
+    for session in run.sessions:
+        assert session.env["BBTG_TEST_SECRET"] == secret
+        assert json.loads(session.server_env["BBTG_CTX"])["request"] == request
+    assert run.record["request"] == request
+    files = [path for folder in (run.records_folder, project_root / ".run-state") for path in folder.rglob("*")
+             if path.is_file() and path.name != "env.json"]
+    assert len(files) > 10 and [path for path in files if secret in path.read_text(encoding="utf-8")] == []
+
+
+def test_req279_another_value_the_engine_would_change_starts_nothing(bbtg):
+    run = bbtg({}, "--model", "x-${HOME}")
+    assert run.exit_code == 1 and run.record["stop_reason"] == "error" and run.pids() == []
+    assert "BBTG_MODEL" in run.record["final_text"] and "${" not in run.record["final_text"]
+    assert run.record["usage"]["credits"] == 0.0 and "credits_incomplete" not in run.record["usage"]

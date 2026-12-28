@@ -22,8 +22,7 @@ from harness.records import RecordStore
 from harness.runtime import acp, tool_server
 from harness.runtime.base import SessionResult, SessionSpec, Usage
 from harness.runtime.mcp_server import SERVER_NAME
-from harness.runtime.proctree import Descendants, end, note_survivors
-from harness.signals import signals_held_back
+from harness.runtime.proctree import Descendants, end, note_folder, note_survivors, signals_noted
 from harness.tools.specs import tool_specs
 
 COMMAND = ["kiro-cli", "acp", "--agent-engine", "v3"]
@@ -33,10 +32,12 @@ RUN_FOLDER_ENV = "BBTG_KIRO_RUN_FOLDER"
 
 SERVER_START_MS = 60_000
 TOOL_CALL_MS = 6 * 60 * 60 * 1000   # a build or a delegated session takes long
+PASS_S = 0.2         # at most this long until the reading loop looks whether a stop signal has arrived
 START_LOOK_S = 0.2   # between two looks at the process table while the engine and the tool server come up
 TURN_LOOK_S = 2.0    # and once the request was sent
 CREDITS_WAIT_S = 5.0
 METHOD_NOT_FOUND = -32601
+JSON_VARIABLES = ("BBTG_CTX", "BBTG_AGENT")   # of the tool server's environment, those that hold JSON
 
 # The engine adds text of its own after our system prompt; some of it contradicts our declarations.
 CORRECTION = """\
@@ -76,21 +77,38 @@ class KiroCliSession:
         self.spec = spec
 
     def send(self, message: str) -> SessionResult:
-        engine = _Engine(self.runtime, self.spec)
-        lost = interrupted = False
+        """Stop signals are only noted until everything is cleaned up, and the first is raised then: one that raised
+        anywhere in between could keep the cleanup from being done. The reading loop looks for them."""
+        noted = signals_noted()
+        try:
+            noted.install()
+            result = self._converse(message, noted)
+        except (KeyboardInterrupt, Terminated) as error:
+            noted.record(error)
+        except Exception:
+            if noted.first is None:   # or else the signal is what is told
+                raise
+        finally:
+            noted.restore()
+        if noted.first is not None:
+            raise noted.first
+        return result
+
+    def _converse(self, message: str, noted: signals_noted) -> SessionResult:
+        engine = _Engine(self.runtime, self.spec, noted)
+        lost, failed = False, True
         try:
             engine.start()
             engine.take_turn(message)
             text, stop_reason = engine.text.final(), "completed"
+            failed = False
         except _CutShort as cut:
             text, stop_reason = cut.text, cut.stop_reason
+            failed = False
         except acp.Closed:
-            lost = True
-        except BaseException:
-            interrupted = True
-            raise
+            lost, failed = True, False
         finally:
-            engine.clean_up(interrupted)
+            engine.clean_up(failed)
         if lost:   # told only now that everything has ended
             text = f"kiro-cli ended before the session was over (exit {engine.connection.process.returncode})"
             stop_reason = "error"
@@ -100,17 +118,18 @@ class KiroCliSession:
 class _Engine:
     """One kiro-cli process with its folder, and what it has told so far."""
 
-    def __init__(self, runtime: KiroCliRuntime, spec: SessionSpec):
+    def __init__(self, runtime: KiroCliRuntime, spec: SessionSpec, noted: signals_noted):
         self.runtime = runtime
         self.spec = spec
+        self.noted = noted
         self.policy = load_policy(spec.ctx.policy_path, spec.ctx)
         self.own_folder: Path | None = None   # what this session made and removes
         self.connection: acp.Connection | None = None
         self.found: Descendants | None = None
         self.deadline: float | None = None
         self.look_every, self.next_look = START_LOOK_S, 0.0
-        self.answers: dict[int, dict] = {}
-        self.servers: dict[str, str] = {}   # name -> status
+        self.answers: dict[int | str, dict] = {}
+        self.servers: dict[str, str | None] = {}   # name -> status
         self.tags: set[str] = set()
         self.session_id = ""
         self.text = _FinalText()
@@ -125,15 +144,11 @@ class _Engine:
         ctx = self.spec.ctx
         left = remaining_wall_seconds(self.policy, RecordStore(ctx.state_dir, ctx.run_id, []))
         self.deadline = None if left is None else time.monotonic() + left
-        with signals_held_back():   # an interruption must not come between making something and noting it
-            home, scratch = self._make_folders()
-            self.connection = acp.Connection(COMMAND, {**os.environ, "KIRO_HOME": str(home)}, scratch,
-                                             new_session=self.runtime.outermost)
-            self.found = Descendants(self.connection.process.pid)
-        self._ask("initialize", {
-            "protocolVersion": 1,
-            "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
-            "clientInfo": {"name": "bbtg", "version": "0"}})
+        home, scratch = self._make_folders()
+        self.connection = acp.Connection(COMMAND, {**os.environ, "KIRO_HOME": str(home)}, scratch,
+                                         new_session=self.runtime.outermost)
+        self.found = Descendants(self.connection.process.pid)
+        self._ask("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
         self.session_id = str(self._ask("session/new", {
             "cwd": str(scratch), "mcpServers": [],
             "_meta": {"kiro": {"modeId": AGENT_NAME, "modelId": self.runtime.model}}}).get("sessionId"))
@@ -158,8 +173,6 @@ class _Engine:
         return home, scratch
 
     def _agent_file(self, run_folder: str) -> dict:
-        command, args = tool_server.command()
-        env = tool_server.environment(self.spec.ctx, self.spec.agent, self.runtime.name, self.runtime.model)
         denied = ("fs_read", "fs_write", "shell", "web_fetch", "web_search")
         return {
             "name": AGENT_NAME,
@@ -170,9 +183,25 @@ class _Engine:
             "permissions": {"rules": [{"capability": "mcp", "match": ["*"], "effect": "allow"},
                                       *({"capability": name, "match": ["*"], "effect": "deny"} for name in denied)]},
             "mcpServers": {SERVER_NAME: {
-                "command": command, "args": args, "env": {**env, RUN_FOLDER_ENV: run_folder},
-                "timeout": SERVER_START_MS, "requestTimeout": TOOL_CALL_MS}},
+                **self._server_entry(run_folder), "timeout": SERVER_START_MS, "requestTimeout": TOOL_CALL_MS}},
         }
+
+    def _server_entry(self, run_folder: str) -> dict:
+        """The engine replaces ${NAME} in these values with that environment variable's value, and there is no escape:
+        a request that mentions a variable would carry its value, a secret perhaps, into the records. In the values
+        that are JSON the dollar sign is written as its code, which reads back as the same text. The others are
+        refused with a ${ in them.
+        """
+        command, args = tool_server.command()
+        env = tool_server.environment(self.spec.ctx, self.spec.agent, self.runtime.name, self.runtime.model)
+        env[RUN_FOLDER_ENV] = run_folder
+        for name in JSON_VARIABLES:
+            env[name] = env[name].replace("$", "\\u0024")
+        for name, value in (("the command", command), *(("the arguments", one) for one in args), *env.items()):
+            if "${" in value:   # the value is not told: it may hold what should not be read
+                raise _CutShort("error", f"{name} of the tool server holds a dollar sign with an opening brace, which "
+                                         "kiro-cli would replace; nothing was started")
+        return {"command": command, "args": args, "env": env}
 
     def _tools_ready(self) -> bool:
         expected = {f"@{SERVER_NAME}/{tool.name}" for tool in tool_specs(self.policy, self.spec.agent)}
@@ -210,6 +239,8 @@ class _Engine:
         """Handles messages until `done`, or for `seconds`. Without `seconds` the run's time limit cuts it short."""
         limit = self.deadline if seconds is None else time.monotonic() + seconds
         while not done():
+            if self.noted.first is not None:
+                raise _CutShort("interrupted")   # send raises what was noted
             now = time.monotonic()
             if limit is not None and now >= limit:
                 if seconds is None:
@@ -218,23 +249,25 @@ class _Engine:
             if now >= self.next_look:
                 self.found.update()
                 self.next_look = time.monotonic() + self.look_every
-            wait = min(self.look_every, self.next_look - now)
+            wait = min(PASS_S, self.next_look - now)
             message = self.connection.next(max(0.0, wait if limit is None else min(wait, limit - now)))
             if message is not None:
                 self._handle(message)
 
     def _handle(self, message: dict) -> None:
-        method, params = message.get("method"), _dict(message.get("params"))
+        number, method, params = _id(message.get("id")), _text(message.get("method")), _dict(message.get("params"))
         if method is None:
-            self.answers[message.get("id")] = message
-        elif "id" in message:
-            self._answer(message["id"], method, params)
+            if number is not None:
+                self.answers[number] = message
+        elif number is not None:
+            self._answer(number, method, params)
         elif method == "session/update":
             self._take_update(_dict(params.get("update")))
         elif method == "_kiro/mcp/status":
-            self.servers = {server.get("name"): server.get("status") for server in _dicts(params.get("servers"))}
+            self.servers = {name: _text(server.get("status")) for server in _dicts(params.get("servers"))
+                            if (name := _text(server.get("name"))) is not None}
         elif method == "_kiro/tools/didChange":
-            self.tags = {tag.get("tag") for tag in _dicts(params.get("tags"))}
+            self.tags = {name for tag in _dicts(params.get("tags")) if (name := _text(tag.get("tag"))) is not None}
 
     def _answer(self, number, method: str, params: dict) -> None:
         """Our tools are allowed beforehand, so a permission is asked only for what we did not give: refused."""
@@ -260,33 +293,27 @@ class _Engine:
 
     # --- the end -----------------------------------------------------------------------------------------------------
 
-    def clean_up(self, interrupted: bool) -> None:
-        """Ends every process of the session, notes what could not be ended and removes the folder, in this order and
-        whatever signals arrive meanwhile; the first of those is raised at the end.
+    def clean_up(self, failed: bool) -> None:
+        """Ends every process of the session, notes what could not be ended and removes the folder, in this order.
 
-        `end` notes the signals that arrive while it runs, signals_held_back those between the steps. One that gets
-        in before either is in place starts the cleanup over, without waiting for the processes to end by themselves.
+        failed: something unforeseen came up; then, as after a stop signal, nothing is waited for before SIGTERM.
+        On the main thread no signal cuts this short: `send` has them noted, and `end` notes those that arrive while
+        it runs, to go straight to SIGKILL.
         """
-        stopped: BaseException | None = None
-        done = False
-        while not done:
-            try:
-                with signals_held_back():
-                    done = True   # whatever goes wrong below, it is not tried again
-                    try:
-                        if self.connection is not None:
-                            left, late = end(self.connection.process, self.found, interrupted=interrupted,
-                                             close_input=self.connection.close_input)
-                            stopped = stopped or late
-                            note_survivors(self.spec.ctx.state_dir, left)
-                    finally:
-                        if self.own_folder is not None:
-                            shutil.rmtree(self.own_folder, ignore_errors=True)
-            except (KeyboardInterrupt, Terminated) as error:
-                stopped = stopped or error
-                interrupted = True
-        if stopped is not None:
-            raise stopped
+        state_dir = self.spec.ctx.state_dir
+        try:
+            if self.connection is not None:
+                found = self.found or Descendants(self.connection.process.pid)
+                left, stopped = end(self.connection.process, found, close_input=self.connection.close_input,
+                                    interrupted=failed or self.noted.first is not None)
+                if stopped is not None:
+                    self.noted.record(stopped)
+                note_survivors(state_dir, left)
+        finally:
+            if self.own_folder is not None:
+                shutil.rmtree(self.own_folder, ignore_errors=True)
+                if os.path.lexists(self.own_folder):   # it holds the system prompt
+                    note_folder(state_dir, self.own_folder)
 
 
 class _FinalText:
@@ -321,6 +348,14 @@ def _credits(entries) -> float | None:
 def _dict(value) -> dict:
     """What the engine sends is not ours to rely on: another shape reads as empty."""
     return value if isinstance(value, dict) else {}
+
+
+def _text(value) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _id(value) -> int | str | None:
+    return value if isinstance(value, (int, str)) and not isinstance(value, bool) else None
 
 
 def _dicts(value) -> list[dict]:

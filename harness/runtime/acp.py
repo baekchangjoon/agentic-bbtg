@@ -14,7 +14,8 @@ import time
 from pathlib import Path
 
 ENDED_WAIT_S = 0.5
-"""Seconds the output is still read after the process has ended: a child that inherited it may keep it open."""
+"""Seconds the output is still read once the process has ended (a child that inherited it may keep it open) or can no
+longer be written to."""
 POLL_S = 0.1
 TAIL_BYTES = 64 * 1024
 TAIL_WAIT_S = 1.0
@@ -31,8 +32,9 @@ class Connection:
         """new_session: the process leads a session, and so a process group, of its own."""
         self.process = subprocess.Popen(argv, env=env, cwd=str(cwd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, start_new_session=new_session)
-        # SimpleQueue: a put never blocks, also when a signal handler raised out of an earlier one
-        self._incoming: queue.SimpleQueue = queue.SimpleQueue()
+        # Not a SimpleQueue: a get with a timeout can wait for ever there when a signal arrives right at the deadline
+        self._incoming: queue.Queue = queue.Queue()
+        # A SimpleQueue: a put never blocks, also when a signal handler raised out of an earlier one
         self._outgoing: queue.SimpleQueue = queue.SimpleQueue()
         self._numbers = itertools.count(1)
         self._closed = False
@@ -124,5 +126,6 @@ class Connection:
                 while (line := self._outgoing.get()) is not _END:
                     given.write(line)
                     given.flush()
-        except OSError:   # the peer has closed its input or is gone
+        except OSError:   # the peer has closed its input or is gone; what it still sends soon after is received
+            time.sleep(ENDED_WAIT_S)
             self._incoming.put(_END)
