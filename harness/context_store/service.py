@@ -247,7 +247,8 @@ def _write_json(path: Path, value: object) -> None:
 def _not_replaceable(kind: str, raw: str, place: str) -> str | None:
     """Why a stored item of an agreed kind must not be overwritten, or None. Fails closed: an item that was cut on
     reading, or whose version cannot be told, is not replaced; it may be someone's half-written work. An empty
-    stored file has nothing to lose and is replaced. A v0 item (a JSON object without `format`) is too."""
+    stored file has nothing to lose and is replaced. A v0 manifest (a JSON object without `format`) is too; no other
+    agreed kind has an unmarked form, so of such an item the version cannot be told."""
     name = formats.CURRENT[kind][0]
     unreadable = (f"cannot be read as {name}. The agent's tools cannot repair or remove it, so a person has to "
                   f"fix or remove the item {place!r}; it is not overwritten")
@@ -265,8 +266,8 @@ def _not_replaceable(kind: str, raw: str, place: str) -> str | None:
         return f"is not JSON, so it {unreadable}"
     if not isinstance(parsed, dict):
         return f"is not a JSON object, so it {unreadable}"
-    if "format" in parsed and reading.version is None:
-        return f"names a format or version that cannot be told, so it {unreadable}"
+    if reading.version is None:
+        return f"has no format or version that can be told, so it {unreadable}"
     return None
 
 

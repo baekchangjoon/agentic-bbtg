@@ -379,7 +379,8 @@ def test_req193_a_sessions_own_write_is_what_its_next_write_is_compared_with(bui
 
 
 def test_req193_without_a_read_the_store_baseline_is_compared_with(build, tmp_path):
-    store, state = rw_store(tmp_path, rows=[{"id": "notes/a.json", "kind": "note", "raw": "{}", "revision": "1"}])
+    store, state = rw_store(tmp_path, rows=[{"id": "notes/a.json", "kind": "note", "revision": "1",
+                                             "raw": json.dumps(valid_note())}])
     folder = fake(tmp_path, "fake_rw", writable=True)
     first = build([store], [folder], agent=WRITER)
     assert first.stores()["ok"] is True   # the adapter of this session first sees the store here
@@ -774,6 +775,23 @@ def test_req189_a_stored_v0_manifest_is_still_replaced(build, workdir):
     answer = build().write("traces", "manifest", None, valid_manifest(), None)
     assert answer["written"] is True, answer
     assert json.loads((workdir / ".bbtg/manifest.json").read_text())["format"] == "bbtg.manifest"
+
+
+def test_req190_an_unmarked_json_object_at_a_notes_place_is_not_overwritten(build, workdir):
+    """Only a manifest has an earlier, unmarked form (v0). Of any other item without `format` the version cannot be
+    told."""
+    path = put(workdir, "notes/x.json", '{"mine": "a person wrote this"}')
+    answer = build().write("traces", "note", "notes/x.json", valid_note(), None)
+    assert answer["written"] is False and "a person has to" in answer["error"], answer
+    assert path.read_text(encoding="utf-8") == '{"mine": "a person wrote this"}'
+
+
+def test_req190_a_note_written_without_a_format_while_the_check_is_off_can_be_written_again(build, workdir):
+    svc = build(context_extra={"format_check": "off"})
+    for body in ("first", "second"):
+        answer = svc.write("traces", "note", "notes/x.json", {"body": body}, None)
+        assert answer["written"] is True, answer
+    assert json.loads((workdir / ".bbtg/notes/x.json").read_text(encoding="utf-8"))["body"] == "second"
 
 
 def test_req240_a_lock_held_while_a_rejection_is_counted_still_gives_the_format_errors(build, workdir):
