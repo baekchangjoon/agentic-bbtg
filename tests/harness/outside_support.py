@@ -1,16 +1,28 @@
-"""A stand-in for the outside services the store adapters read: a small HTTP server on this computer that answers what
-a test registered and keeps what it was asked."""
+"""Stand-ins for the outside services the store adapters read: a small HTTP server on this computer that answers what a
+test registered and keeps what it was asked, and `CASES`, the table of the kinds of stores that the tests of what they
+all promise run over."""
 from __future__ import annotations
 
 import json
+import socket
 import threading
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler
 from socketserver import ThreadingTCPServer
 from urllib.parse import parse_qsl
 
 import pytest
+
+from harness.context import AgentRef
+from harness.context_store.adapter import StoreConfig, StoreRuntime
+from harness.context_store.adapters._http import Limits
+from harness.context_store.adapters._outside import OutsideAdapter, utc
+from harness.context_store.adapters.github import GithubAdapter
+from harness.runtime.fake import FakeRuntime
+from harness.tools.executor import ToolExecutor, build_executor
 
 THREAD_PREFIX = "bbtg-fake-"
 
@@ -68,7 +80,7 @@ class _Handler(BaseHTTPRequestHandler):
                     self.rfile.read(int(self.headers.get("Content-Length") or 0)))
         fake = self.server.fake
         fake.requests.append(seen)
-        reply = fake.replies.get((seen.method, seen.path), (404, {}, {"message": "not registered"}))
+        reply = fake.always or fake.replies.get((seen.method, seen.path), (404, {}, {"message": "not registered"}))
         if callable(reply):
             reply = reply(seen)
         try:
@@ -99,12 +111,13 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 class FakeOutside:
-    """`with FakeOutside() as service:`. A path nobody registered is answered 404. Leaving the block stops the threads
-    and closes the port, also after a failure."""
+    """`with FakeOutside() as service:`. A path nobody registered is answered 404. With `always` set, that is the answer
+    to everything. Leaving the block stops the threads and closes the port, also after a failure."""
 
     def __init__(self) -> None:
         self.requests: list[Seen] = []
         self.replies: dict[tuple[str, str], Answer | Callable[[Seen], Answer]] = {}
+        self.always: Answer | None = None
         self.stopping = threading.Event()
 
     def on(self, method: str, path: str, reply: Answer | Callable[[Seen], Answer]) -> None:
@@ -131,3 +144,212 @@ class FakeOutside:
 def outside():
     with FakeOutside() as service:
         yield service
+
+
+@pytest.fixture
+def unused_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+# --- the kinds of stores ----------------------------------------------------------------------------------------------
+
+SINCE = "2026-12-26T09:00:00Z"
+STORE = "ext"
+SECOND_STORE = "other"
+
+
+@dataclass
+class Fakes:
+    """What stands behind one store."""
+    outside: FakeOutside
+    login: FakeOutside | None = None   # where a store gets its token, when that is another service
+    tab: object | None = None          # a browser's tab, for a store that is read without HTTP; it has a calls() as well
+
+    def calls(self) -> int:
+        """Everything that was asked of them together. "Nothing was sent" means that this is 0."""
+        return (len(self.outside.requests) + (len(self.login.requests) if self.login else 0)
+                + (self.tab.calls() if self.tab else 0))
+
+
+@contextmanager
+def _fakes() -> Iterator[Fakes]:
+    with FakeOutside() as service:
+        yield Fakes(service)
+
+
+@pytest.fixture
+def fakes():
+    with _fakes() as found:
+        yield found
+
+
+@pytest.fixture
+def second_fakes():
+    with _fakes() as found:
+        yield found
+
+
+@dataclass(frozen=True, kw_only=True)
+class Case:
+    """One kind of store. The posts `fill` registers:
+
+    - `main_id`, a body by `listed_author`, written before SINCE and never told to be edited. To it belong at least
+      `at_since_id`, `old_edited_id` and a post by somebody else than `listed_author`;
+    - posts that do not belong to it; more than three posts, over several requests, were written at SINCE or later."""
+    kind: str
+    entry: Callable[[Fakes], dict]        # the store in the policy, without its name and access
+    env: dict[str, str]                   # tokens and the like: made-up values that are easy to recognise
+    fill: Callable[[Fakes], None]
+    build: Callable[[StoreConfig, StoreRuntime, Fakes, Limits, Callable[[], float]], OutsideAdapter]
+    required: tuple[str, ...]             # the keys without which the policy refuses the store
+    over_http: bool = True
+    main_id: str
+    listed_author: str
+    at_since_id: str                      # written exactly at SINCE, never edited
+    old_edited_id: str                    # written before SINCE and edited after it
+    outside_ids: tuple[str, ...]          # out of the scope or not of the grammar
+
+
+@pytest.fixture
+def open_run(make_ctx, project_root, monkeypatch):
+    """open_run(case, fakes, **changes of the policy's entry) -> the ToolExecutor of a run whose store STORE is of that
+    case, with its variables set and its posts registered. `without`: keys left out of the entry. `second`: the fakes of
+    another store of the same case, SECOND_STORE."""
+    from tests.harness.conftest import write_policy   # conftest imports this module
+
+    def factory(case: Case, fakes: Fakes, *, second: Fakes | None = None, without: tuple[str, ...] = (),
+                limits: Limits = Limits(), clock: Callable[[], float] = time.monotonic, **changes) -> ToolExecutor:
+        for name, value in case.env.items():
+            monkeypatch.setenv(name, value)
+        behind = {STORE: fakes} if second is None else {STORE: fakes, SECOND_STORE: second}
+        entries = []
+        for name, each in behind.items():
+            case.fill(each)
+            entry = {"name": name, "kind": case.kind, "access": "read_only", **case.entry(each), **changes}
+            entries.append({key: value for key, value in entry.items() if key not in without})
+        write_policy(project_root, context={"stores": entries})
+        executor = build_executor(make_ctx(), AgentRef("main", None, 0), FakeRuntime([]))
+        for config in executor.policy.context.stores:   # not the ones that are switched off
+            if config.name in behind:
+                executor.context._adapters[config.name] = case.build(config, executor.context._runtime,
+                                                                     behind[config.name], limits, clock)
+        return executor
+
+    return factory
+
+
+@pytest.fixture
+def open_store(open_run):
+    """As open_run, but the ContextService of that run."""
+    return lambda case, fakes, **more: open_run(case, fakes, **more).context
+
+
+# --- GitHub -----------------------------------------------------------------------------------------------------------
+
+GITHUB_REPO = "/repos/octo/shop"
+GITHUB_WEB = "https://github.test/octo/shop"
+
+
+def github_user(login: str, type: str = "User") -> dict:
+    return {"login": login, "type": type}
+
+
+def github_body(number: int, login: str, created: str, updated: str | None = None, *, pull: bool = False,
+                merged_at: str | None = None, **more) -> dict:
+    row = {"number": number, "title": f"제목 {number}", "body": f"본문 **{number}**", "user": github_user(login),
+           "state": "open", "labels": [], "created_at": created, "updated_at": updated or created,
+           "html_url": f"{GITHUB_WEB}/{'pull' if pull else 'issues'}/{number}"}
+    return {**row, **({"pull_request": {"merged_at": merged_at}} if pull else {}), **more}
+
+
+def github_comment(id: int, number: int, login: str, created: str, updated: str | None = None, *, pull: bool = False,
+                   **more) -> dict:
+    return {"id": id, "body": f"댓글 _{id}_", "user": github_user(login), "created_at": created,
+            "updated_at": updated or created, "issue_url": f"https://api.github.test{GITHUB_REPO}/issues/{number}",
+            "html_url": f"{GITHUB_WEB}/{'pull' if pull else 'issues'}/{number}#issuecomment-{id}", **more}
+
+
+def github_review_comment(id: int, number: int, login: str, created: str, **more) -> dict:
+    return {"id": id, "body": f"줄 댓글 {id}", "user": github_user(login), "created_at": created, "updated_at": created,
+            "pull_request_url": f"https://api.github.test{GITHUB_REPO}/pulls/{number}",
+            "html_url": f"{GITHUB_WEB}/pull/{number}#discussion_r{id}", **more}
+
+
+def github_review(id: int, number: int, login: str, submitted: str | None, **more) -> dict:
+    row = {"id": id, "body": "", "user": github_user(login), "state": "APPROVED",
+           "pull_request_url": f"https://api.github.test{GITHUB_REPO}/pulls/{number}",
+           "html_url": f"{GITHUB_WEB}/pull/{number}#pullrequestreview-{id}", **more}
+    return row if submitted is None else {**row, "submitted_at": submitted}
+
+
+def github_serve(service: FakeOutside, bodies: list[dict], comments: list[dict] = (), review_comments: list[dict] = (),
+                 reviews: list[dict] = ()) -> None:
+    """Registers these rows at every address that gives them, and nothing else."""
+    def changed(rows: list[dict]) -> Callable[[Seen], Answer]:
+        # As GitHub documents it: "updated after the given time".
+        return lambda seen: (200, {}, [row for row in rows if utc(row["updated_at"]) > utc(seen.query["since"])])
+
+    def under(rows: list[dict], key: str, number: int) -> list[dict]:
+        return [row for row in rows if row[key].endswith(f"/{number}")]
+
+    def give(path: str, reply) -> None:
+        service.on("GET", GITHUB_REPO + path, reply if callable(reply) else (200, {}, reply))
+
+    give("/issues", changed(bodies))
+    give("/issues/comments", changed(comments))
+    give("/pulls/comments", changed(review_comments))
+    for row in bodies:
+        number = row["number"]
+        give(f"/issues/{number}", row)
+        give(f"/issues/{number}/comments", under(comments, "issue_url", number))
+        if "pull_request" in row:
+            give(f"/pulls/{number}/comments", under(review_comments, "pull_request_url", number))
+            give(f"/pulls/{number}/reviews", under(reviews, "pull_request_url", number))
+    for row in comments:
+        give(f"/issues/comments/{row['id']}", row)
+    for row in review_comments:
+        give(f"/pulls/comments/{row['id']}", row)
+    for row in reviews:
+        give(f"/pulls/{row['pull_request_url'].rpartition('/')[2]}/reviews/{row['id']}", row)
+
+
+def _fill_github(fakes: Fakes) -> None:
+    github_serve(
+        fakes.outside,
+        bodies=[github_body(12, "dev-listed", "2026-12-24T09:00:00Z", "2026-12-26T12:00:00Z", pull=True, state="closed",
+                            merged_at="2026-12-26T12:00:00Z", labels=[{"name": "api-change"}]),
+                github_body(7, "guest", "2026-12-26T13:00:00Z", "2026-12-26T14:00:00Z"),
+                github_body(8, "guest", "2026-12-01T09:00:00Z")],
+        comments=[github_comment(340, 12, "dev-listed", "2026-12-25T09:00:00Z", "2026-12-26T10:00:00Z", pull=True),
+                  github_comment(345, 12, "guest", SINCE, pull=True),
+                  github_comment(88, 7, "dev-listed", "2026-12-26T14:00:00Z"),
+                  github_comment(80, 8, "guest", "2026-12-01T10:00:00Z")],
+        review_comments=[github_review_comment(77, 12, "guest", "2026-12-26T10:00:00Z")],
+        reviews=[github_review(9, 12, "dev-listed", "2026-12-26T11:00:00Z"),
+                 github_review(10, 12, "guest", None, state="PENDING")])
+
+
+CASES: dict[str, Case] = {
+    "github": Case(
+        kind="github",
+        entry=lambda fakes: {"base_url": fakes.outside.url, "repo": "octo/shop", "token_env": "FAKE_GITHUB_TOKEN"},
+        env={"FAKE_GITHUB_TOKEN": "fake-github-token-0001"},
+        fill=_fill_github,
+        build=lambda config, runtime, fakes, limits, clock: GithubAdapter(config, runtime, limits=limits, clock=clock),
+        required=("repo",),
+        main_id="pulls/12", listed_author="dev-listed", at_since_id="pulls/12/comments/345",
+        old_edited_id="pulls/12/comments/340",
+        outside_ids=("pulls", "pulls/x", "pulls/１２", "pulls/12/comments", "pulls/12/notes/1", "pulls/12/comments/345/1",
+                     "issues/7/reviews/9", "issues/7/review_comments/77", "octo/other/issues/7")),
+}
+
+
+def http_cases() -> list[Case]:
+    return [case for case in CASES.values() if case.over_http]
+
+
+each_case = pytest.mark.parametrize("case", CASES.values(), ids=CASES.keys())
+each_http_case = pytest.mark.parametrize("case", http_cases(),
+                                         ids=[name for name, case in CASES.items() if case.over_http])

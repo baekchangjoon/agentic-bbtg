@@ -1,6 +1,7 @@
 """The envelope and the listing of a store whose items are written in an outside service (Task 2 of the answers plan)."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from harness.policy import load_policy
 from harness.records import RecordStore
 from tests.harness.conftest import write_policy
 from tests.harness.context_support import fake_adapter_module
+from tests.harness.outside_support import SINCE, STORE, each_http_case
 
 
 def notify_never(kind: str, text: str) -> tuple[bool, str]:
@@ -118,3 +120,38 @@ def test_req273_a_busy_service_asked_to_read_gives_retry_after_too(service_for):
     service._adapters["ext"] = Busy()
     answer = service.read("ext", "a")
     assert answer["ok"] is False and answer["retry_after_s"] == 45 and "한도를 넘었다" in answer["error"]
+
+
+# --- the kinds of stores ----------------------------------------------------------------------------------------------
+
+@each_http_case
+def test_req174_the_address_follows_the_policy(open_run, fakes, case):
+    def read(**changes) -> tuple[dict, dict]:
+        """The attributes in the answer, and the row of the call."""
+        executor = open_run(case, fakes, **changes)
+        answer = executor.call("context_read", {"store": STORE, "id": case.at_since_id})
+        assert answer["ok"] is True, answer
+        [row] = [row for row in executor.records.read_all() if row["kind"] == "tool_call"]
+        return answer["attributes"], row
+
+    given, row = read()
+    url = given["url"]
+    assert url.startswith("http") and row["result"]["attributes"]["url"] == url
+    given, row = read(item_urls=True)
+    assert given["url"] == row["result"]["attributes"]["url"] == url
+    given, row = read(item_urls=False)
+    assert "url" not in given and url not in json.dumps([given, row], ensure_ascii=False)
+
+
+@each_http_case
+def test_req174_edited_comments_tell_when(open_store, fakes, case):
+    store = open_store(case, fakes)
+    edited = store.read(STORE, case.old_edited_id)
+    assert edited["written_at"] < SINCE < edited["attributes"]["edited_at"]
+    assert store.read(STORE, case.at_since_id)["attributes"]["edited_at"] is None
+
+
+@each_http_case
+def test_req174_bodies_do_not(open_store, fakes, case):
+    attributes = open_store(case, fakes).read(STORE, case.main_id)["attributes"]
+    assert "edited_at" in attributes and attributes["edited_at"] is None

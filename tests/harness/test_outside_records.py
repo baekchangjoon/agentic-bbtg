@@ -5,6 +5,7 @@ import hashlib
 import json
 
 from harness.context_store.service import _digest, record_view
+from tests.harness.outside_support import STORE, each_case
 
 URL = "https://example.invalid/o/r/issues/7"
 WRITTEN = "2026-12-01T00:00:00Z"
@@ -90,3 +91,26 @@ def test_a_record_of_a_text_with_half_an_emoji_does_not_fail():
 
 def test_the_hash_of_a_valid_text_is_what_it_was():
     assert measure("본문")["sha256"] == hashlib.sha256("본문".encode("utf-8")).hexdigest()
+
+
+@each_case
+def test_req175_nothing_of_the_text_stays_in_the_record(open_run, fakes, case):
+    executor = open_run(case, fakes)
+    listing = executor.call("context_list", {"store": STORE, "query": f"in:{case.main_id}"})
+    items = [executor.call("context_read", {"store": STORE, "id": found["id"]}) for found in listing["items"]]
+    assert len(items) > 1 and all(item["ok"] for item in items)
+    rows = [row for row in executor.records.read_all() if row["kind"] == "tool_call"]
+    kept = json.dumps(rows, ensure_ascii=False)
+    for item in items:
+        attributes = item["attributes"]
+        written = [item["text"], item["title"], attributes.get("author_name"), *attributes.get("labels", []),
+                   item["author"] if item.get("author_is_name") else None]
+        assert not [text for text in written if text and json.dumps(text, ensure_ascii=False)[1:-1] in kept]
+        assert "state" not in attributes or json.dumps(attributes["state"], ensure_ascii=False) not in kept
+    assert any(item["text"] for item in items)
+    for item, row in zip(items, rows[1:], strict=True):
+        view = row["result"]
+        assert {"length": view["length"], "sha256": view["sha256"]} == measure(item["text"])
+        named = ("store", "id", "kind", "written_at", "author_listed",
+                 *(() if item.get("author_is_name") else ("author",)))
+        assert {key: view[key] for key in named} == {key: item[key] for key in named}
