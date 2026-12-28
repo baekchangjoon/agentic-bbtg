@@ -29,7 +29,8 @@ from evaluator.findings import Finding
 from evaluator.jacoco import Jacoco, LineCounts, require_mountable
 from evaluator.selection import Selection
 from evaluator.structure.common import file_finding
-from evaluator.structure.event_declared import REST_TAG, kinds_of_tests
+from evaluator.java_source import TypeDecl
+from evaluator.structure.event_declared import KIND_TAGS, REST_TAG, kinds_of_tests
 
 if TYPE_CHECKING:
     from evaluator.config import RuleConfig
@@ -50,6 +51,7 @@ MAX_SHOWN = 5
 EXEC_SUFFIX = ".exec"
 SIDECAR_SUFFIX = ".json"
 MAX_SIDECAR_BYTES = 64 * 1024
+MAX_SUPERCLASS_HOPS = 16
 MAX_COUNT = 2 ** 63 - 1
 """A count in a sidecar is a Java long."""
 INVOCATION_FILE = re.compile(r"(?s)(.+)\[[0-9]+\]\.exec")
@@ -104,9 +106,9 @@ def check(runs: RunsResult, selection: Selection, config: RuleConfig, class_argu
     reasons: dict[str, list[str]] = {key: [] for key in cases}
     rest_cases = _rest_cases(selection)
     measured_empty: set[str] = set()
+    """Cases with a result file that pjacoco's sidecar says was measured while no instrumented code ran."""
     dropped_probes: dict[str, int] = {}
     """For each case: the dropped probes its sidecars report, which explain a low line coverage."""
-    """Cases with a result file that pjacoco's sidecar says was measured while no instrumented code ran."""
     to_inspect: list[str] = []
     for key in cases:
         files = sorted(listing.files.get(key, []), key=lambda listed: listed.name)
@@ -170,7 +172,8 @@ def check(runs: RunsResult, selection: Selection, config: RuleConfig, class_argu
                 elif dropped:
                     reasons[key].append(
                         f"커버리지를 잃은 결과 파일: {name} (사이드카의 droppedProbes {dropped}: "
-                        "대상의 코드가 이 테스트에 연결되지 않은 스레드에서 돌았다)")
+                        "대상의 코드가 이 테스트에 연결되지 않은 스레드에서 돌았다. 이 테스트와 무관한 배경 "
+                        "스레드의 실행일 수도 있다)")
                 elif not sidecar["linked"]:
                     reasons[key].append(
                         f"실행 기록이 없는 결과 파일: {name} (사이드카의 keySource에 이 테스트에 연결된 요청이나 "
@@ -178,7 +181,8 @@ def check(runs: RunsResult, selection: Selection, config: RuleConfig, class_argu
                 elif key not in rest_cases:
                     reasons[key].append(
                         f"실행 기록이 없는 결과 파일: {name} (측정은 됐지만 대상의 계측된 코드가 "
-                        f'하나도 돌지 않았다. 이것은 @Tag("{REST_TAG}")만 단 테스트에서만 통과다)')
+                        f'하나도 돌지 않았다. 이것은 @Tag("{REST_TAG}")만 닿는 테스트에서만 통과다. 그 테스트를 '
+                        "선언한 클래스와 상위 클래스가 평가 대상 파일에 있어야 알아본다)")
                 else:
                     measured_empty.add(key)
     for key in cases:
@@ -242,9 +246,43 @@ def list_coverage_folder(folder: Path, root: Path, wanted: set[str]) -> Listing:
 
 
 def _rest_cases(selection: Selection) -> set[str]:
-    """`<class>#<method>` of the selected test methods that reach `rest-api` and no event tag."""
-    return {f"{declaration.binary_name}#{method.name}" for java in selection.tests
-            for declaration, method, kinds in kinds_of_tests(java) if kinds == {REST_TAG}}
+    """`<class>#<method>` of the test cases that reach `rest-api` and no event tag.
+
+    A key stands for every declaration it can name (overloads, classes of the same name in two files):
+    all of them must be REST tests. A test method a concrete class inherits is a case of that class;
+    JUnit inherits `@Tag`, so the tags on the way up to the declaring class count too. Superclasses are
+    looked for among the selected files by simple name; a case whose declaration is not found gets no pass.
+    """
+    declarations = [(java, declaration) for java in [*selection.tests, *selection.helpers]
+                    for declaration in java.types]
+    by_name: dict[str, list[TypeDecl]] = {}
+    for _java, declaration in declarations:
+        by_name.setdefault(declaration.name, []).append(declaration)
+    own: dict[str, list[set[str]]] = {}
+    """For each `<class>#<method>` declared in a selected file: the kind tags of each such declaration."""
+    kinds_by_declaration: dict[int, dict[str, list[set[str]]]] = {}
+    for java, _declaration in declarations:
+        for declaration, method, kinds in kinds_of_tests(java):
+            own.setdefault(f"{declaration.binary_name}#{method.name}", []).append(kinds)
+            kinds_by_declaration.setdefault(id(declaration), {}).setdefault(method.name, []).append(kinds)
+    cases: dict[str, list[set[str]]] = {key: list(found) for key, found in own.items()}
+    for _java, declaration in declarations:
+        inherited_tags: set[str] = set(declaration.tags).intersection(KIND_TAGS)
+        parent, hops = declaration, 0
+        while parent.superclass and hops < MAX_SUPERCLASS_HOPS:
+            name = parent.superclass.split("<")[0].split(".")[-1].strip()
+            candidates = by_name.get(name, [])
+            if len(candidates) != 1:
+                break
+            parent, hops = candidates[0], hops + 1
+            for method_name, found in kinds_by_declaration.get(id(parent), {}).items():
+                key = f"{declaration.binary_name}#{method_name}"
+                cases.setdefault(key, []).extend(kinds | inherited_tags for kinds in found)
+            inherited_tags |= set(parent.tags).intersection(KIND_TAGS)
+        if inherited_tags - {REST_TAG}:
+            for key in [key for key in cases if key.startswith(f"{declaration.binary_name}#")]:
+                cases[key].append(set(inherited_tags))
+    return {key for key, found in cases.items() if found and all(kinds == {REST_TAG} for kinds in found)}
 
 
 def _sidecar(folder: Path, exec_name: str) -> dict | None:
@@ -268,13 +306,14 @@ def _sidecar(folder: Path, exec_name: str) -> dict | None:
     finally:
         os.close(directory)
     try:
-        with os.fdopen(descriptor, "rb") as handle:
-            status = os.fstat(handle.fileno())
-            if not stat.S_ISREG(status.st_mode) or status.st_size > MAX_SIDECAR_BYTES:
-                return None
-            sidecar = json.loads(handle.read(MAX_SIDECAR_BYTES + 1).decode("utf-8"))
+        status = os.fstat(descriptor)
+        if not stat.S_ISREG(status.st_mode) or status.st_size > MAX_SIDECAR_BYTES:
+            return None
+        sidecar = json.loads(os.read(descriptor, MAX_SIDECAR_BYTES + 1).decode("utf-8"))
     except (OSError, ValueError, RecursionError):
         return None
+    finally:
+        os.close(descriptor)
     if not isinstance(sidecar, dict) or "classCount" not in sidecar or "recordedProbes" not in sidecar:
         return None
     numbers = {field: sidecar.get(field, 0) for field in ("classCount", "recordedProbes", "droppedProbes")}

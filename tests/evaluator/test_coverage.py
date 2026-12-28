@@ -1187,3 +1187,71 @@ def test_req227_dropped_probes_of_a_case_with_execution_data_are_reported_not_a_
         tmp_path, repo, {"inspect": lambda folder, names, jobs, classes: Inspection([1, 1], [])})
     assert findings == []
     assert block["cases"][ONE]["dropped_probes"] == 7 and "dropped_probes" not in block["cases"][TWO]
+
+
+BASE_SOURCE = """
+    package fixture;
+
+    import org.junit.jupiter.api.Tag;
+    import org.junit.jupiter.api.Test;
+
+    %s
+    abstract class Base {
+        @Test
+        void one() {}
+    }
+"""
+CHILD_SOURCE = """
+    package fixture;
+
+    import org.junit.jupiter.api.Tag;
+    import org.junit.jupiter.api.Test;
+
+    %s
+    class CaseIT extends Base {
+        @Test
+        void two() {}
+    }
+"""
+
+
+@pytest.mark.parametrize(
+    "base_tag, child_tag, passes",
+    [('@Tag("rest-api")', '@Tag("rest-api")', True), ('@Tag("rest-api")', "", True), ("", '@Tag("rest-api")', True),
+     ('@Tag("event-api")', '@Tag("rest-api")', False), ('@Tag("rest-api")', '@Tag("event-api")', False), ("", "", False)],
+    ids=["both-rest", "base-rest", "child-rest", "base-event", "child-event", "untagged"],
+)
+def test_req226_an_inherited_test_is_a_rest_test_by_the_tags_it_inherits(tmp_path, base_tag, child_tag, passes):
+    repo = repo_with(tmp_path, CHILD_SOURCE % child_tag)
+    java(repo, "src/test/java/fixture/Base.java", BASE_SOURCE % base_tag)
+    plant(repo, {ONE_EXEC: "empty.exec", TWO_EXEC: TWO_EXEC})
+    folder = repo / ".bbtg-eval" / "coverage" / "run"
+    (folder / ONE_EXEC.replace(".exec", ".json")).write_text(json.dumps(EMPTY_SIDECAR), encoding="utf-8")
+    entries = {ONE_EXEC: 0, TWO_EXEC: 1}
+    stub = {"inspect": lambda folder, names, jobs, classes: Inspection([entries[name] for name in names], [])}
+    findings, block, _problems = unit_check(tmp_path, repo, stub)
+    assert (findings == []) is passes
+    assert block["cases"][ONE].get("measured_empty", False) is passes
+
+
+def test_req226_an_overload_that_is_an_event_test_takes_the_pass_away(tmp_path):
+    source = REST_SOURCE.replace("    @Test\n        void two()", """    @org.junit.jupiter.params.ParameterizedTest
+        @Tag("event-message")
+        void one(int value) {}
+
+        @Test
+        void two()""")
+    findings, block, _problems = sidecar_check(tmp_path, EMPTY_SIDECAR, source=source)
+    [finding] = findings
+    assert "실행 기록이 없는 결과 파일" in finding.message
+    assert "measured_empty" not in block["cases"][ONE]
+
+
+def test_a_folder_named_like_a_sidecar_leaks_no_descriptor(tmp_path):
+    folder = tmp_path / "coverage"
+    folder.mkdir()
+    (folder / "a.json").mkdir()
+    before = len(os.listdir("/dev/fd"))
+    for _attempt in range(50):
+        assert coverage._sidecar(folder, "a.exec") is None
+    assert len(os.listdir("/dev/fd")) == before
