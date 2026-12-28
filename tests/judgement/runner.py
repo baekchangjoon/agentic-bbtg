@@ -213,6 +213,17 @@ def _stores_folder(name: str, iteration: int) -> Path:
     return place
 
 
+def _tests_dir(policy: dict) -> str | None:
+    """The run's `tests.dir` without a trailing slash; None when the policy does not name one."""
+    tests = policy.get("tests")
+    if tests is None or tests == {}:
+        return None
+    value = tests.get("dir") if isinstance(tests, dict) else None
+    if not isinstance(value, str) or not value.rstrip("/"):
+        raise ValueError(f"tests.dir in the policy must be a folder path, got tests: {tests!r}")
+    return value.rstrip("/")
+
+
 def run_once(name: str, iteration: int, base: str, request: str, patch: str | None = None,
              policy_overrides: dict | None = None, context: Callable[[Path], dict] | None = None,
              **prepare_args) -> tuple[Observation, Path]:
@@ -240,7 +251,11 @@ def _run_once(folder: Path, name: str, iteration: int, base: str, request: str, 
     policy_path = _policy_file(folder, policy_overrides)
     policy = yaml.safe_load(policy_path.read_text(encoding="utf-8"))
     image = policy["execution"]["image"]
-    tests_dir = (policy.get("tests") or {}).get("dir")
+    try:
+        tests_dir = _tests_dir(policy)
+    except ValueError as refused:
+        budget.cancel(WORK, entry, str(refused))   # no session started
+        raise
     problem = stale_view(workdir, lambda path, *args, timeout: observe_module.git(path, *args, image=image,
                                                                                  timeout=timeout))
     if problem:
@@ -256,8 +271,7 @@ def _run_once(folder: Path, name: str, iteration: int, base: str, request: str, 
     record = run_or_stop(ctx, ClaudeCliRuntime(model=model(), outermost=True))
     budget.finish(WORK, entry, (record.get("usage") or {}).get("cost_usd"), record.get("stop_reason"))
     rows = RecordStore(ctx.state_dir, run_id, []).read_all()
-    obs = observe(workdir, head, record, folder / "notifications.jsonl", rows,
-                  tests_dir=tests_dir.rstrip("/") if tests_dir else None)
+    obs = observe(workdir, head, record, folder / "notifications.jsonl", rows, tests_dir=tests_dir)
     (folder / "observation.json").write_text(json.dumps(obs.to_dict(), ensure_ascii=False, indent=2))
     return obs, workdir
 

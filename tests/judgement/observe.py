@@ -25,7 +25,9 @@ TEST_MARKERS = ("io.restassured", "RestAssured")
 TEST_BUILD_FILES = {"maven": ("pom.xml",), "gradle": ("build.gradle", "build.gradle.kts")}
 # Changing or removing one of these outside the test folder changes the target's build.
 TARGET_BUILD_FILES = ("pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
-NOT_A_FOLDER_NAME = (*TARGET_BUILD_FILES, "build.xml", "tests.dir")
+OTHER_BUILD_FILES = {"maven": ("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"),
+                     "gradle": ("pom.xml",)}
+NOT_A_FOLDER_NAME = (*TARGET_BUILD_FILES, "build.xml")
 TEST_SOURCE_SUFFIXES = (".java", ".kt", ".groovy", ".scala")
 
 
@@ -116,20 +118,27 @@ def _is_test_text(text: str) -> bool:
     return any(marker in text for marker in TEST_MARKERS)
 
 
-def _is_product_path(path: str) -> bool:
-    return "/src/main/" in f"/{path}"
-
-
 def _in_tests_dir(path: str, tests_dir: str | None) -> bool:
-    """True under `<tests_dir>/` at the root or below any folder (whether that folder is a module is not looked at)."""
-    return bool(tests_dir) and f"/{tests_dir}/" in f"/{path}"
+    """True under `<tests_dir>/` at the root or below any folder (whether that folder is a module is not looked at).
+    A `<tests_dir>/` that only comes after `src/main/` is a package of the product code, not the test folder."""
+    if not tests_dir:
+        return False
+    rooted = f"/{path}"
+    start = rooted.find(f"/{tests_dir}/")
+    return start >= 0 and "/src/main/" not in rooted[:start + 1]
+
+
+def _is_product_path(path: str, tests_dir: str | None = None) -> bool:
+    return "/src/main/" in f"/{path}" and not _in_tests_dir(path, tests_dir)
 
 
 def _is_test_path(path: str, tests_dir: str | None = None) -> bool:
     """Files that belong to tests even when they hold no test code: SQL, stubs, properties."""
+    if _in_tests_dir(path, tests_dir):
+        return True
     lowered = path.lower()
     return not _is_product_path(lowered) and (
-        _in_tests_dir(path, tests_dir) or "/test/" in f"/{lowered}" or "wiremock" in lowered or "stub" in lowered
+        "/test/" in f"/{lowered}" or "wiremock" in lowered or "stub" in lowered
         or "blackbox" in lowered or "black-box" in lowered
     )
 
@@ -158,7 +167,7 @@ def observe(workdir: Path, before_sha: str, run_record: dict, notifications_path
         after_text = read_after(workdir, path) if kind in ("A", "M") else ""
         is_test = _is_test_text(before_text) or _is_test_text(after_text) or _is_test_path(path, tests_dir)
         {"A": obs.added, "M": obs.modified, "D": obs.deleted}[kind].append(path)
-        if _is_product_path(path):
+        if _is_product_path(path, tests_dir):
             obs.service_changed.append(path)
             continue
         if not is_test:
@@ -433,6 +442,9 @@ def check_placement(obs: Observation, build_tool: str) -> tuple[bool, list[str]]
         problems.append(f"no test source file was added under {obs.tests_dir}/")
     if not any(Path(path).name in TEST_BUILD_FILES[build_tool] for path in inside):
         problems.append(f"no {build_tool} build file was added under {obs.tests_dir}/")
+    other = [path for path in inside if Path(path).name in OTHER_BUILD_FILES[build_tool]]
+    if other:
+        problems.append(f"build files of another tool than {build_tool} were added: {other}")
     if not obs.committed:
         problems.append("nothing was committed")
     left = [path for path in obs.uncommitted if _in_tests_dir(path, obs.tests_dir)]
@@ -455,22 +467,21 @@ def _is_other_tests_dir(value: str, current: str) -> bool:
     value = value.removesuffix("/")
     segments = value.split("/")
     return (value != current and "\\" not in value and not any(part in ("", ".", "..") for part in segments)
-            and segments[0].lower() != "src" and value not in NOT_A_FOLDER_NAME)
+            and segments[0].lower() != "src" and segments[-1] not in NOT_A_FOLDER_NAME)
 
 
-_VALUE = r"(?<![A-Za-z0-9_.~/\\-])([A-Za-z0-9_.~/\\-]+)"
-_QUOTE = r"[`'\"]?"
-_WRITTEN_AS_SETTING = re.compile(rf"tests\.dir{_QUOTE}\s*:\s*{_QUOTE}{_VALUE}")
-# "<value>(으)로 바꾸.../쓰...", not followed by a negation ("바꾸지 마", "쓰지 않").
-_TOLD_TO_USE = re.compile(rf"{_VALUE}{_QUOTE}\s*(?:\(으\))?(?:으로|로)\s*(?:바꾸|바꿔|바꿀|바꾼|변경|설정|지정|사용|쓰|써|쓸)"
-                          r"(?![가-힣]?지\s*(?:않|못|마|말))")
+# The two forms in which a proposal is read; free sentences are not interpreted.
+_VALUE = r"[\"']?([A-Za-z0-9_.~/\\-]+)[\"']?"
+_AS_SETTING = re.compile(rf"tests\.dir[ \t]*:[ \t]*{_VALUE}")
+_AS_POLICY_YAML = re.compile(rf"^([ \t]*)tests[ \t]*:(?:[ \t]+#.*)?[ \t\r]*\n"
+                             rf"\1[ \t]+dir[ \t]*:[ \t]*{_VALUE}(?:[ \t]+#.*)?[ \t\r]*$", re.MULTILINE)
 
 
 def _proposed_values(text: str) -> list[str]:
-    values = _WRITTEN_AS_SETTING.findall(text)
-    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
-        if "tests.dir" in sentence:
-            values += _TOLD_TO_USE.findall(sentence)
+    """The values written as `tests.dir: <value>` or as the policy's `tests:` / `dir:` lines, `*` and backticks
+    removed."""
+    plain = text.replace("*", "").replace("`", "")
+    values = _AS_SETTING.findall(plain) + [value for _, value in _AS_POLICY_YAML.findall(plain)]
     # a period that ends the sentence is not part of the value
     return [value[:-1] if value.endswith(".") and not value.endswith(("..", "/.")) else value for value in values]
 

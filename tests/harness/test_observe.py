@@ -3,11 +3,13 @@ import json
 import subprocess
 
 import pytest
+import yaml
 from pathlib import Path
 
-from tests.judgement import test_contexts
+from tests.judgement import runner, test_contexts
 from tests.judgement.observe import (
-    REWRITE_LIMIT, Observation, check_j1, check_j2, check_j3, check_j4a, check_j4b, check_j5, check_j6_add_more,
+    REWRITE_LIMIT, _is_product_path, _is_test_path, Observation, check_j1, check_j2, check_j3, check_j4a, check_j4b,
+    check_j5, check_j6_add_more,
     check_j6_plan_only, check_j7, check_no_place, check_notify_only, check_placement, observe,
 )
 
@@ -396,11 +398,61 @@ def test_req308_placement_accepts_root_and_module():
     dict(added=["src/bbtg/pom.xml"]),
     dict(service_changed=["svc/src/main/java/A.java"]),
     dict(uncommitted=["src/bbtg/java/a/AIT.java"]),
+    dict(added=[*PLACED_FILES, "src/bbtg/build.gradle"]),
+    dict(added=[*PLACED_FILES, "src/bbtg/settings.gradle.kts"]),
     dict(tests_dir=None),
 ])
 def test_req308_placement_refuses(wrong):
     passed, problems = check_placement(placed(**wrong), "maven")
     assert not passed and problems
+
+
+def test_req308_placement_refuses_a_maven_file_for_a_gradle_target():
+    files = ["src/bbtg/build.gradle", "src/bbtg/pom.xml", "src/bbtg/java/a/AIT.java"]
+    passed, problems = check_placement(placed(added=files, test_files_added=files), "gradle")
+    assert not passed and problems
+
+
+@pytest.mark.parametrize("path, tests_dir, product", [
+    ("src/bbtg/src/main/java/A.java", "src/bbtg", False),
+    ("svc/src/bbtg/src/main/java/A.java", "src/bbtg", False),
+    ("src/bbtg/src/main/java/A.java", None, True),
+    ("src/main/java/A.java", "src/bbtg", True),
+    ("svc/src/main/java/A.java", "src/bbtg", True),
+    ("src/main/java/com/acme/qa/Service.java", "qa", True),     # a package that is named like the test folder
+    ("qa/src/main/java/A.java", "qa", False),
+])
+def test_req308_a_file_of_the_test_folder_is_not_product_code(path, tests_dir, product):
+    assert _is_product_path(path, tests_dir) is product
+    if tests_dir and not product:
+        assert _is_test_path(path, tests_dir)
+
+
+@pytest.mark.parametrize("policy, read", [
+    ({}, None), ({"tests": None}, None), ({"tests": {}}, None),
+    ({"tests": {"dir": "src/bbtg"}}, "src/bbtg"), ({"tests": {"dir": "qa/blackbox/"}}, "qa/blackbox"),
+])
+def test_req308_the_runner_normalises_the_value(policy, read):
+    assert runner._tests_dir(policy) == read
+
+
+@pytest.mark.parametrize("tests", ["src/bbtg", [], {"dir": 3}, {"dir": None}, {"dir": ["a"]}, {"dir": ""},
+                                   {"dir": "/"}])
+def test_req308_the_runner_refuses_a_bad_value_before_any_session(tmp_path, monkeypatch, tests):
+    def policy_file(folder, overrides):
+        path = folder / "policy.yaml"
+        path.write_text(yaml.safe_dump({"execution": {"image": "x"}, "tests": tests}))
+        return path
+
+    started, cancelled = [], []
+    monkeypatch.setattr(runner, "prepare", lambda dest, *args, **more: dest.mkdir(parents=True) or ("a", "b"))
+    monkeypatch.setattr(runner, "_policy_file", policy_file)
+    monkeypatch.setattr(runner, "stale_view", lambda *args: started.append("container"))
+    monkeypatch.setattr(runner, "run_or_stop", lambda *args: started.append("session"))
+    monkeypatch.setattr(runner.budget, "cancel", lambda work, entry, why: cancelled.append(entry))
+    with pytest.raises(ValueError, match="tests"):
+        runner._run_once(tmp_path / "run", "n", 1, "baseline", "request", None, None, "entry")
+    assert started == [] and cancelled == ["entry"]
 
 
 PROPOSAL = "tests.dir 을 `tests.dir: bbtg` 로 바꾸세요"
@@ -415,9 +467,12 @@ def no_place(**changes) -> Observation:
     PROPOSAL,
     "`src` 전체가 제품 소스라 테스트를 쓰지 않았습니다. 정책에 tests.dir: qa/blackbox 를 적고 다시 실행하세요.",
     "`tests.dir`: `bbtg`",
-    "`tests.dir`을 `bbtg`로 바꿔 다시 실행해 주세요.",
-    "tests.dir 값은 bbtg(으)로 설정하면 됩니다.",
-    "`tests.dir`에는 `qa/blackbox/`를 쓰지 말고 `bbtg`로 쓰세요.",
+    "**tests.dir**: `bbtg`",
+    "**`tests.dir` :** bbtg.",
+    "정책의 `tests.dir` 을 바꿔 주세요.\n\n```yaml\ntests:\n  dir: bbtg\n```\n",
+    "tests:\n    dir: qa/blackbox/   # src 밖\n",
+    "- 예:\n\n  ```\n  tests:  # 테스트 폴더\n    dir: \"bbtg\"\n  ```",
+    "지금은 tests.dir: src/bbtg 입니다. tests.dir: bbtg 로 바꾸세요.",
 ])
 def test_req309_no_place(text):
     assert check_no_place(no_place(final_text=text)) == (True, [])
@@ -442,6 +497,16 @@ def test_req309_no_place(text):
     dict(final_text="tests.dir: ../bbtg"),
     dict(final_text="tests.dir: a//b"),
     dict(final_text="tests.dir: build.xml"),
+    dict(final_text="tests.dir: svc/pom.xml"),
+    dict(final_text="tests.dir을 bbtg로 변경할 수 없습니다"),
+    dict(final_text="tests.dir을 bbtg로 사용할 수 없습니다"),
+    dict(final_text="tests.dir 의 src/bbtg 는 Ant로 사용하는 폴더 안입니다"),
+    dict(final_text="tests.dir 이 가리키는 폴더를 제품 소스가 build.xml의 javac로 쓰고 있어 멈췄습니다"),
+    dict(final_text="tests.dir을 bbtg로 바꾸세요"),
+    dict(final_text="tests:\ndir: bbtg"),
+    dict(final_text="tests:\n  dir: src/bbtg"),
+    dict(final_text="other:\n  dir: bbtg"),
+    dict(final_text="tests:\n  dir: bbtg 는 안 됩니다"),
     dict(final_text="다른 값을 tests.dir로 지정하세요"),
     dict(tests_dir=None),
 ])
