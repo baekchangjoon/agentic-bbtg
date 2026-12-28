@@ -20,7 +20,7 @@ from harness.notify.base import get_notifier
 from harness.policy import Policy, load_policy, refuse_unsafe_mounts, refuse_unsafe_stores
 from harness.records import RecordStore
 from harness.runtime.base import SessionSpec
-from harness.sandbox import (ArchiveError, CommandResult, Sandbox, host_copy_registry, run_on_a_copy,
+from harness.sandbox import (GIT_BASE, ArchiveError, CommandResult, Sandbox, host_copy_registry, run_on_a_copy,
                              run_on_a_host_copy, run_on_host)
 from harness.context_store.commit_check import (OBJECT_ID, TOTAL_READ_LIMIT, TracesProblem, can_be_left_out,
                                                 check_staged_traces, parse_cat_file_batch, shown_text,
@@ -30,18 +30,6 @@ from harness.context_store.paths import names_traces_folder
 from harness.context_store.service import ContextService, record_view
 from harness.tools.specs import SPEC_BY_NAME, role_of, tool_specs, validate_args
 
-GIT_BASE = (
-    # replace refs (refs/replace/, which a shell in the sandbox can write) would show objects other than the ones a
-    # commit stores: never followed, by the option and by the environment
-    "env", "GIT_NO_REPLACE_OBJECTS=1", "git", "--no-replace-objects", "-C", "/work",
-    "-c", "safe.directory=/work",
-    "-c", "core.hooksPath=/dev/null",
-    "-c", "core.fsmonitor=false",
-    "-c", "diff.ignoreSubmodules=all",   # never step into a repository nested in the working folder
-    "-c", "submodule.recurse=false",
-    "-c", "user.name=bbtg",
-    "-c", "user.email=bbtg@localhost",
-)
 COMMIT_FILES_SHOWN = 200
 LIST_LIMIT = 2000
 
