@@ -65,6 +65,35 @@ def test_req308_the_runner_passes_the_policy_value(monkeypatch, tmp_path):
     assert seen["tests_dir"] == "qa/blackbox"
 
 
+@pytest.mark.parametrize("context, refused", [
+    ({"service": "one"}, None), ({"no_such_key": 1}, "unknown keys"),
+], ids=["good", "bad"])
+def test_the_runner_reads_a_context_item_with_adapter_folders_named(monkeypatch, tmp_path, context, refused):
+    """Adapter folders can only be checked with a run context: without one every run was refused."""
+    monkeypatch.setenv("BBTG_CONTEXT_ADAPTER_PATHS", str(tmp_path / "adapters"))
+    (tmp_path / "adapters").mkdir()
+    started, cancelled = [], []
+
+    def session(ctx, runtime):
+        started.append(ctx)
+        return {}
+
+    monkeypatch.setattr(runner, "prepare", lambda dest, *args, **more: dest.mkdir(parents=True) or ("a", "b"))
+    monkeypatch.setattr(runner, "stale_view", lambda *args: None)
+    monkeypatch.setattr(runner, "run_or_stop", session)
+    monkeypatch.setattr(runner.budget, "finish", lambda *args: None)
+    monkeypatch.setattr(runner.budget, "cancel", lambda work, entry, why: cancelled.append(entry))
+    monkeypatch.setattr(runner, "observe", lambda *args, **more: Observation())
+    args = (tmp_path / "run", "n", 1, "baseline", "request", None, {"context": context}, "entry")
+    if refused:
+        with pytest.raises(ValueError, match=refused):
+            runner._run_once(*args)
+        assert started == [] and cancelled == ["entry"]
+    else:
+        runner._run_once(*args)
+        assert len(started) == 1 and cancelled == []
+
+
 def test_req303_the_start_is_recorded_once_before_the_first_session(make_ctx, fake_runtime, monkeypatch):
     seen = []
     ctx = make_ctx()
