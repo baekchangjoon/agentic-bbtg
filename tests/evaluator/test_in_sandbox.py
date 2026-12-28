@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import uuid
 from pathlib import Path
+from typing import Callable
 
 import pytest
 
@@ -62,9 +63,11 @@ def sandbox(tmp_path):
     image = os.environ.get("BBTG_SANDBOX_IMAGE", "bbtg-sandbox:local")
 
     def evaluate(name: str, args: list[str], variant: tuple[str, str, str] | None = None,
-                 network: str | None = None) -> tuple[int, dict | None]:
+                 network: str | None = None, edit: Callable[[Path], None] | None = None) -> tuple[int, dict | None]:
         work = tmp_path / name
         shutil.copytree(MAVEN_EXAMPLE, work)
+        if edit is not None:
+            edit(work)
         if variant is not None:
             relative, old, new = variant
             edited = work / relative
@@ -128,3 +131,45 @@ def test_req131_real_maven_project_with_a_marked_test(sandbox):
     code, data = sandbox("unmarked-fails", FULL_ARGS, variant=WRONG_ASSERTION)
     assert code == 1, build_failure_message(code, data)
     assert data["runs"][0]["exit_code"] not in (0, None)
+
+
+def move_marked_class_into_the_first_test_file(work: Path) -> None:
+    """The marked class, with its reason comment and tags, becomes the second top-level class of AppRunTest.java
+    (imports merged at the top); its own file is removed."""
+    first = work / TEST_FILE
+    marked = first.with_name("SuspectedDefectTest.java")
+
+    def parts(path: Path) -> tuple[str, set[str], str]:
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        numbers = [number for number, line in enumerate(lines) if line.startswith("import ")]
+        return ("".join(lines[:numbers[0]]), {lines[number] for number in numbers},
+                "".join(lines[numbers[-1] + 1:]))
+
+    header, imports, body = parts(first)
+    _, marked_imports, marked_body = parts(marked)
+    # Static imports first, as both files have them.
+    merged = sorted(imports | marked_imports, key=lambda line: (not line.startswith("import static "), line))
+    first.write_text(header + "".join(merged) + body + marked_body, encoding="utf-8")
+    marked.unlink()
+
+
+@pytest.mark.docker
+def test_req307_marked_second_class_in_the_same_file(sandbox):
+    code, data = sandbox("one-file", FULL_ARGS, edit=move_marked_class_into_the_first_test_file)
+    assert code == 0, build_failure_message(code, data)
+    assert data["verdict"] == "met"
+    assert [item["test"] for item in data["suspected_defects"]] == [MARKED_TEST]
+    [marked] = data["suspected_defects"]
+    assert marked["reason"].startswith("the contract stores the order name")
+    assert [entry["failed"] for entry in marked["runs"]] == [True] * len(data["runs"])
+    assert all(run["exit_code"] == 0 and run["failed"] == [] for run in data["runs"])
+    # The two tests of the first class and the marked one of the second, none skipped or absent.
+    assert all((run["tests"], run["skipped"], run["missing_tests"], run["missing_classes"]) == (3, 0, [], [])
+               for run in data["runs"])
+
+    # The first class of the same file still counts: a wrong assertion in it makes the evaluation unmet.
+    code, data = sandbox("one-file-unmarked-fails", FULL_ARGS, edit=move_marked_class_into_the_first_test_file,
+                         variant=WRONG_ASSERTION)
+    assert code == 1, build_failure_message(code, data)
+    assert data["runs"][0]["exit_code"] not in (0, None)
+    assert {name for run in data["runs"] for name in run["failed"]} == {f"{TEST_CLASS}#theAppStoresTheOrderOfCustomerA"}
