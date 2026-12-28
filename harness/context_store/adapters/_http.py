@@ -23,7 +23,9 @@ from harness.context_store.adapter import StoreBusy
 THIS_COMPUTER = ("127.0.0.1", "localhost", "::1")
 DEFAULT_PORTS = {"http": 80, "https": 443}
 CHUNK = 65_536
-HEADER_ROOM = 16_384         # headers up to this size are not counted; a hostile answer can have megabytes of them
+HEAD_BYTES = 1_048_576       # the most that may come before a body, interim answers included
+HEAD_LINES = 100             # of each interim answer; http.client has the same limit for the final one
+HEADER_ROOM = 16_384         # a head up to this size is not charged to the budget
 LINK_LENGTH = 8192
 HEADER_LINE = re.compile(rb"(?:(?:[!-9;-~]+:|[ \t])[^\r\n]*)?\r?\n?")   # also a folded line, and the empty one
 INTERIM_STATUS = re.compile(rb"HTTP/[0-9.]+ +1(?!01)[0-9][0-9]\b")   # 100, 103: the real answer comes after it
@@ -154,15 +156,20 @@ class TooManyInterimAnswers(HTTPException):
     pass
 
 
+class HeadTooLong(HTTPException):
+    pass
+
+
 class _Head:
-    """The lines before the body, counted, and refused at the first that is no header: http.client would hand the rest
-    to the parser for mail, whose parts within parts take it minutes. Interim answers (1xx) are passed over. Has what
+    """The lines before the body, charged to the budget as they come, and refused at the first that is no header:
+    http.client would hand the rest to the parser for mail, whose parts within parts take it minutes. Interim answers (1xx) are passed over. Has what
     HTTPResponse.begin uses of a file: readline and close."""
 
-    def __init__(self, lines) -> None:
+    def __init__(self, lines, budget: Budget) -> None:
         self._lines = lines
+        self._budget = budget
         self._begun = False
-        self.size = 0
+        self._size = 0
 
     def readline(self, limit: int) -> bytes:
         if self._begun:
@@ -172,8 +179,11 @@ class _Head:
             status = self._line(limit)
             if not INTERIM_STATUS.match(status):
                 return status
-            while self._header(limit).strip():
-                pass
+            for _ in range(HEAD_LINES):
+                if self._header(limit) in (b"\r\n", b"\n", b""):
+                    break
+            else:
+                raise HeadTooLong
         raise TooManyInterimAnswers
 
     def close(self) -> None:
@@ -187,46 +197,52 @@ class _Head:
 
     def _line(self, limit: int) -> bytes:
         line = self._lines.readline(limit)
-        self.size += len(line)
+        charged = max(self._size, HEADER_ROOM)
+        self._size += len(line)
+        self._budget.received(max(0, self._size - charged))
+        if self._size > HEAD_BYTES:
+            raise HeadTooLong
         return line
 
 
 class _Response(HTTPResponse):
+    def __init__(self, *args, budget: Budget, **more) -> None:
+        super().__init__(*args, **more)
+        self._budget = budget
+
     def begin(self) -> None:
         lines = self.fp
-        self.fp = head = _Head(lines)
+        self.fp = head = _Head(lines, self._budget)
         try:
             super().begin()
         finally:
             if self.fp is head:   # None when the status line was none: http.client has closed it
                 self.fp = lines
-        self.head_size = head.size
 
 
 class _Connection(HTTPConnection):
-    response_class = _Response
-
-    def __init__(self, *args, cutoff: _Cutoff, **more) -> None:
+    def __init__(self, *args, cutoff: _Cutoff, budget: Budget, **more) -> None:
         super().__init__(*args, **more)
         self._create_connection = cutoff.dial
+        self.response_class = partial(_Response, budget=budget)
 
 
 class _TlsConnection(HTTPSConnection):
-    response_class = _Response
-
-    def __init__(self, *args, cutoff: _Cutoff, **more) -> None:
+    def __init__(self, *args, cutoff: _Cutoff, budget: Budget, **more) -> None:
         super().__init__(*args, **more)
         self._create_connection = cutoff.dial
+        self.response_class = partial(_Response, budget=budget)
 
 
 class _HttpHandler(HTTPHandler):
     def http_open(self, request):
-        return self.do_open(partial(_Connection, cutoff=request.cutoff), request)
+        return self.do_open(partial(_Connection, cutoff=request.cutoff, budget=request.budget), request)
 
 
 class _HttpsHandler(HTTPSHandler):
     def https_open(self, request):
-        return self.do_open(partial(_TlsConnection, cutoff=request.cutoff), request, context=self._context)
+        return self.do_open(partial(_TlsConnection, cutoff=request.cutoff, budget=request.budget), request,
+                            context=self._context)
 
 
 def _opener(*handlers) -> OpenerDirector:
@@ -357,10 +373,9 @@ class Http:
         with _Cutoff(seconds) as cutoff:
             try:
                 request = Request(url, data=body, headers=headers, method=method)
-                request.cutoff = cutoff
+                request.cutoff, request.budget = cutoff, budget
                 with self._openers[request.type].open(request, timeout=seconds) as response:
                     status = response.status
-                    budget.received(max(0, response.head_size - HEADER_ROOM))
                     received = _headers_of(response)
                     data = _read(response, budget) if 200 <= status < 300 else None
                 problem = None

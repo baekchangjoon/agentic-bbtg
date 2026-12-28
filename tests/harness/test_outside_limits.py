@@ -124,9 +124,42 @@ def test_req177_a_link_header_is_read_up_to_its_limit():
 
 @pytest.mark.parametrize("status", [200, 404])
 def test_req177_what_the_headers_hold_counts_into_the_total(outside, status):
-    outside.on("GET", "/x", Drip(b"HTTP/1.1 %d X\r\n" % status + (b"X-Big: " + b"a" * 60_000 + b"\r\n") * 50
+    outside.on("GET", "/x", Drip(b"HTTP/1.1 %d X\r\n" % status + (b"X-Big: " + b"a" * 60_000 + b"\r\n") * 10
                                  + b"Content-Length: 2\r\n\r\n{}", b""))
+    budget = Budget(Limits(total_bytes=500_000))
+    with pytest.raises(OutsideError, match="500000바이트"):
+        client(outside).get(budget, "/x")
+
+
+def interim(lines: int, size: int = 1) -> bytes:
+    return b"HTTP/1.1 103 Early Hints\r\n" + (b"X-Big: " + b"a" * size + b"\r\n") * lines
+
+
+FINAL = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]"
+
+
+@pytest.mark.parametrize("head", [interim(101) + b"\r\n" + FINAL, interim(90, 60_000),
+                                  (interim(5, 60_000) + b"\r\n") * 5 + FINAL,
+                                  b"HTTP/1.1 200 OK\r\n" + interim(90, 60_000).partition(b"\r\n")[2]],
+                         ids=["over 100 headers", "no end", "five together", "the final one"])
+def test_req177_the_lines_before_an_answer_end_at_their_limit_and_not_at_the_timer(outside, head):
+    outside.on("GET", "/x", Drip(head, b"a" * 1000))   # and the connection stays open
+    started = time.monotonic()
+    with pytest.raises(OutsideError, match="HeadTooLong"):
+        client(outside).get(Budget(Limits(request_s=5)), "/x")
+    assert time.monotonic() - started < 1
+
+
+def test_an_interim_answer_may_have_as_many_headers_as_a_final_one(outside):
+    outside.on("GET", "/x", Drip(interim(99) + b"\r\n" + FINAL, b""))
+    assert client(outside).get(Budget(Limits()), "/x").data == []
+
+
+def test_req177_a_head_that_fails_is_charged_as_well(outside):
+    outside.on("GET", "/x", Drip(interim(10, 60_000) + b"no header\r\n", b""))
     budget = Budget(Limits(total_bytes=1_000_000))
+    with pytest.raises(OutsideError, match="MalformedHeader"):
+        client(outside).get(budget, "/x")
     with pytest.raises(OutsideError, match="1000000바이트"):
         client(outside).get(budget, "/x")
 
