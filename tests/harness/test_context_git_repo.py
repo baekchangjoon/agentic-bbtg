@@ -1374,6 +1374,21 @@ def test_req193_an_empty_sha256_remote_gets_its_first_item(tmp_path):
     assert not [path for path in copy.parent.iterdir() if ".tmp-" in path.name or "probe" in path.name]
 
 
+@pytest.mark.parametrize("object_format, length", [("sha256", 64), ("sha1", 40)])
+def test_req193_a_remote_with_other_branches_but_not_the_named_one_gets_its_first_item(tmp_path, object_format, length):
+    bare = tmp_path / f"other-{object_format}.git"
+    subprocess.run(["git", "init", "-q", "--bare", f"--object-format={object_format}", "-b", "main", str(bare)],
+                   check=True)
+    push_files(bare, tmp_path, {"a.txt": "a"})
+    git(bare, "branch", "-m", "main", "other")
+    adapter = adapter_for(bare, tmp_path)
+
+    result = adapter.write("notes/x.json", "{}\n", "absent")
+
+    assert result.written is True and len(result.revision) == length, result
+    assert show(bare, "notes/x.json") == "{}\n"
+
+
 def test_req193_an_empty_sha1_remote_stays_sha1_under_a_sha256_default(tmp_path, monkeypatch):
     global_config = tmp_path / "sha256-default-gitconfig"
     global_config.write_text("[init]\n\tdefaultObjectFormat = sha256\n")

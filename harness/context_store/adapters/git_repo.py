@@ -442,9 +442,9 @@ class GitRepoAdapter:
                         raise
                     shutil.rmtree(temporary)
                     continue
-                if first is None and object_format == "sha1" and self._empty_remote_format(temporary,
-                                                                                            deadline) == "sha256":
-                    shutil.rmtree(temporary)   # an empty sha256 remote: a fetch cannot tell, as nothing is fetched
+                if first is None and object_format == "sha1" and self._remote_format(temporary,
+                                                                                      deadline) == "sha256":
+                    shutil.rmtree(temporary)   # a sha256 remote without the branch: the fetch does not tell
                     continue
                 first = first or ""
                 break
@@ -455,12 +455,14 @@ class GitRepoAdapter:
             if os.path.lexists(temporary):
                 shutil.rmtree(temporary, ignore_errors=True)
 
-    def _empty_remote_format(self, git_dir: Path, deadline: float) -> str | None:
-        """The object format of a remote that has no refs at all, None if it has some (a fetch then tells a mismatch).
-        A bare clone of an empty repository takes the remote's format (git 2.45 tells it over both protocols); it holds
+    def _remote_format(self, git_dir: Path, deadline: float) -> str | None:
+        """The object format of a remote that does not have the branch, None if it cannot be told. Any ref it has tells
+        it by the length of its object id. With no refs at all, a bare clone of an empty repository takes the remote's format (git 2.45 tells it over both protocols); it holds
         no objects and is removed at once."""
-        refs = self._run(git_dir, "ls-remote", "--", "origin", deadline=deadline, limit=1, check=False)
-        if refs.returncode != 0 or refs.stdout:
+        refs = self._run(git_dir, "ls-remote", "--", "origin", deadline=deadline, limit=128, check=False)
+        if refs.stdout:
+            return {40: "sha1", 64: "sha256"}.get(len(refs.stdout.split(maxsplit=1)[0]))
+        if refs.returncode != 0:
             return None
         probe = self._context / f"{self._name}.tmp-probe-{os.getpid()}-{secrets.token_hex(4)}"
         flags = [part for key, value in (*SETTINGS, ("init.defaultObjectFormat", "sha1"))
