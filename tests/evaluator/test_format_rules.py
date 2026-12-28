@@ -712,9 +712,13 @@ POM_WITH_SUREFIRE = """<?xml version="1.0" encoding="UTF-8"?>
 """
 
 
+PARENT_ID = "<artifactId>parent</artifactId>"
+CHILD_OF_PARENT = f"<parent>{PARENT_ID}</parent>"
+
+
 def test_parallel_on_reads_the_pom_of_the_module_and_its_parents(tmp_path):
-    java(tmp_path, "pom.xml", POM_WITH_SUREFIRE)
-    java(tmp_path, "blackbox/pom.xml", "<project/>")
+    java(tmp_path, "pom.xml", POM_WITH_SUREFIRE.replace("<build>", f"{PARENT_ID}<build>"))
+    java(tmp_path, "blackbox/pom.xml", f"<project>{CHILD_OF_PARENT}</project>")
     java(tmp_path, f"blackbox/{PARALLEL_TEST_FILE}", java_test_source())
     java(tmp_path, f"blackbox/{PARALLEL_TEST_FILE}".replace("OrderIT", "PaymentIT"),
          java_test_source().replace("OrderIT", "PaymentIT"))
@@ -722,7 +726,8 @@ def test_parallel_on_reads_the_pom_of_the_module_and_its_parents(tmp_path):
     files = [f"blackbox/{PARALLEL_TEST_FILE}", f"blackbox/{PARALLEL_TEST_FILE}".replace("OrderIT", "PaymentIT")]
     assert run_files(tmp_path, rules, *files).code == 0
 
-    java(tmp_path, "blackbox/pom.xml", POM_WITH_SUREFIRE.replace("= true", "= false"))
+    java(tmp_path, "blackbox/pom.xml",
+         POM_WITH_SUREFIRE.replace("= true", "= false").replace("<build>", f"{CHILD_OF_PARENT}<build>"))
     result = run_files(tmp_path, rules, *files)
     assert result.code == 1, result.stdout
     assert [finding["file"] for finding in rule_findings(result, "parallel-on")] == [files[0]]
@@ -802,12 +807,77 @@ POM_CHAIN_CASES = {
 @pytest.mark.parametrize("parent, child, flagged", POM_CHAIN_CASES.values(), ids=POM_CHAIN_CASES.keys())
 def test_parallel_on_follows_maven_inheritance(tmp_path, parent, child, flagged):
     if parent is not None:
-        java(tmp_path, "pom.xml", parent)
-    java(tmp_path, "blackbox/pom.xml", child)
+        java(tmp_path, "pom.xml", parent.replace("<build>", f"{PARENT_ID}<build>"))
+    java(tmp_path, "blackbox/pom.xml", child.replace("<build>", f"{CHILD_OF_PARENT}<build>"))
     java(tmp_path, f"blackbox/{PARALLEL_TEST_FILE}", java_test_source())
     result = run_files(tmp_path, structure_only(tmp_path, "parallel_on"), f"blackbox/{PARALLEL_TEST_FILE}")
     assert result.code == (1 if flagged else 0), result.stdout
     assert len(rule_findings(result, "parallel-on")) == (1 if flagged else 0)
+
+
+STANDALONE_TEST_FILE = PARALLEL_TEST_FILE.replace("src/test/java", "src/bbtg/java")
+PROPERTIES_ON = f"{ENABLED}=true\n{MODE}=concurrent\n"
+TARGET_POM_OFF = '<project><artifactId>target</artifactId><build><plugins>' + plugin(
+    SUREFIRE, parameters(f"{ENABLED} = false")) + plugin(FAILSAFE) + "</plugins></build></project>"
+
+
+def standalone_run(root, files: dict[str, str], test_file: str = STANDALONE_TEST_FILE):
+    for relative, content in files.items():
+        java(root, relative, content)
+    java(root, test_file, java_test_source())
+    return run_files(root, structure_only(root, "parallel_on"), test_file)
+
+
+@pytest.mark.parametrize("build_file, content", [("pom.xml", "<project/>"), ("build.gradle", "")])
+@pytest.mark.parametrize("enabled, code", [("true", 0), ("false", 1)])
+def test_req306_reads_resources_beside_the_build_file(tmp_path, build_file, content, enabled, code):
+    result = standalone_run(tmp_path, {
+        f"src/bbtg/{build_file}": content,
+        "src/bbtg/resources/junit-platform.properties": f"{ENABLED}={enabled}\n{MODE}=concurrent\n"})
+    assert result.code == code, result.stdout
+    assert len(rule_findings(result, "parallel-on")) == code
+
+
+def test_req306_the_usual_place_wins_over_resources(tmp_path):
+    result = standalone_run(tmp_path, {
+        "src/bbtg/pom.xml": "<project/>",
+        f"src/bbtg/{PROPERTIES}": f"{ENABLED}=false\n{MODE}=concurrent\n",
+        "src/bbtg/resources/junit-platform.properties": PROPERTIES_ON})
+    assert result.code == 1, result.stdout
+    assert len(rule_findings(result, "parallel-on")) == 1
+
+
+def test_req306_a_pom_without_parent_takes_nothing_from_the_target(tmp_path):
+    result = standalone_run(tmp_path, {
+        "pom.xml": TARGET_POM_OFF,
+        "src/bbtg/pom.xml": "<project/>",
+        "src/bbtg/resources/junit-platform.properties": PROPERTIES_ON})
+    assert result.code == 0, result.stdout
+    assert rule_findings(result, "parallel-on") == []
+
+
+@pytest.mark.parametrize("parent", [
+    "<parent><artifactId>spring-boot-starter-parent</artifactId></parent>",
+    "<parent><artifactId>target</artifactId><relativePath/></parent>",
+], ids=["other-artifact", "empty-relative-path"])
+def test_req306_a_parent_that_is_not_the_pom_above_stops_the_climb(tmp_path, parent):
+    result = standalone_run(tmp_path, {
+        "pom.xml": TARGET_POM_OFF,
+        "src/bbtg/pom.xml": f"<project>{parent}</project>",
+        "src/bbtg/resources/junit-platform.properties": PROPERTIES_ON})
+    assert result.code == 0, result.stdout
+    assert rule_findings(result, "parallel-on") == []
+
+
+def test_req306_the_climb_stops_at_a_middle_pom_without_parent(tmp_path):
+    result = standalone_run(tmp_path, {
+        "pom.xml": TARGET_POM_OFF,
+        "mid/pom.xml": "<project><artifactId>mid</artifactId></project>",
+        "mid/child/pom.xml": "<project><parent><artifactId>mid</artifactId></parent></project>",
+        "mid/child/resources/junit-platform.properties": PROPERTIES_ON},
+        test_file="mid/child/java/com/example/OrderIT.java")
+    assert result.code == 0, result.stdout
+    assert rule_findings(result, "parallel-on") == []
 
 
 def test_parallel_on_refuses_a_doctype_in_any_encoding(tmp_path):
