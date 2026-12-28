@@ -81,6 +81,7 @@ class Policy:
     final_check_clean_run: bool = True
     context: ContextPolicy = field(default_factory=ContextPolicy)
     tests_dir: str = DEFAULT_TESTS_DIR
+    model: str = "auto"
 
     def action_mode(self, kind: str) -> str:
         return self.actions.get(kind, self.actions.get("default", "execute"))
@@ -700,6 +701,9 @@ def load_policy(path: Path, ctx=None) -> Policy:
         # the other ways hand a skill's body to the main session, which then carries it out itself
         raise ValueError(f"agent.{key} must be 'delegate' while agent.main_role is 'judge_only', "
                          f"got {exposure!r}")
+    model = agent.get("model", "auto")
+    if not isinstance(model, str) or not model.strip():
+        raise ValueError(f"agent.model must be the name of a model or auto, got {model!r}")
     limits = Limits(**(data.get("limits") or {}))
     most = limits.max_credits
     if most is not None and (isinstance(most, bool) or not isinstance(most, (int, float))
@@ -754,4 +758,5 @@ def load_policy(path: Path, ctx=None) -> Policy:
         mounts=mounts,
         main_role=main_role,
         tests_dir=tests_dir,
+        model=model,
     )

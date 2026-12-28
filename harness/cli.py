@@ -12,6 +12,7 @@ from pathlib import Path
 
 from evaluator.procgroup import Terminated, sigterm_raises
 from harness.context import RunContext
+from harness.policy import Policy, load_policy
 
 DEFAULT_PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_RUNTIME = "claude"
@@ -80,6 +81,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def resolve_model(args: argparse.Namespace, policy: Policy) -> str:
+    """The model of the run's sessions: --model, or else the policy's."""
+    return args.model or policy.model
+
+
 def build_context(args: argparse.Namespace) -> RunContext:
     if args.request_file is not None:
         request = args.request_file.read_text(encoding="utf-8")
@@ -130,10 +136,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     try:
         ctx = build_context(args)
-    except ValueError as problem:
+        model = resolve_model(args, load_policy(ctx.policy_path))
+        runtime = make_runtime(args.runtime, model, outermost=True)
+    except (ValueError, FileNotFoundError) as problem:
         print(f"bbtg: {problem}", file=sys.stderr)
         return 2
-    runtime = make_runtime(args.runtime, args.model, outermost=True)
     stopped_by = None
     try:
         # On the main thread of the process that owns the run: SIGTERM and SIGHUP become Terminated, SIGINT is

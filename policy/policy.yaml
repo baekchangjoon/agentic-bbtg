@@ -27,6 +27,8 @@ agent:
   #   judge_and_work  메인 세션이 작업도 직접 한다. 모든 세션이 모든 도구를 갖는다 (이전 방식, 비교용)
   # judge_only 에서는 skill_exposure 가 delegate 여야 한다.
   main_role: judge_only
+  # 세션이 쓰는 모델. auto 는 런타임이 고른다. 실행할 때 --model 을 주면 그것이 이긴다.
+  model: auto
 
 # 커밋 전 평가. 만들거나 고친 모든 테스트에 해당한다.
 #   before_commit  full(전체 평가) 또는 format(형식만)
