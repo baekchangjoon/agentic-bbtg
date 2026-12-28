@@ -219,6 +219,7 @@ class Case:
     old_edited_id: str                    # written before SINCE and edited after it
     second_page_id: str
     outside_ids: tuple[str, ...]          # out of the scope or not of the grammar
+    reads_of_a_missing_item: int = 1      # requests of a read that is answered 404: Jira asks for the project as well
 
 
 @pytest.fixture
@@ -566,7 +567,8 @@ CASES: dict[str, Case] = {
         outside_ids=("issues", "issues/ORD", "issues/ORD-", "issues/ORD-x", "issues/ORD-１２", "issues/ORD-012",
                      "issues/ORD-0", "issues/OTHER-5", "issues/ORD-12/comments", "issues/ORD-12/comment/10001",
                      "issues/ORD-12/comments/x", "issues/ORD-12/comments/010001", "issues/ORD-12/comments/10002/1",
-                     "issues/ord-12", "issues/ORDER-12", "ORD-12", "browse/ORD-12", "comments/10001")),
+                     "issues/ord-12", "issues/ORDER-12", "ORD-12", "browse/ORD-12", "comments/10001"),
+        reads_of_a_missing_item=2),
 }
 
 

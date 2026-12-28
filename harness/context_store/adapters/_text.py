@@ -52,7 +52,7 @@ def _render(node: object, depth: int) -> str:
     if kind == "hardBreak":
         return "\n"
     if kind == "mention":
-        name = attrs.get("text") if isinstance(attrs.get("text"), str) else attrs.get("id")
+        name = attrs.get("text") if isinstance(attrs.get("text"), str) and attrs.get("text") else attrs.get("id")
         return "@" + name.lstrip("@") if isinstance(name, str) else ""
     if kind in ("inlineCard", "blockCard"):
         address = _address(attrs)
@@ -89,7 +89,7 @@ def _block(text: str) -> str:
 def _address(attrs: dict) -> str:
     data = attrs.get("data")
     for address in (attrs.get("url"), data.get("url") if isinstance(data, dict) else None):
-        if isinstance(address, str):
+        if isinstance(address, str) and address:
             return address
     return ""
 

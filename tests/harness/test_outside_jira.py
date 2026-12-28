@@ -6,6 +6,7 @@ import base64
 
 import pytest
 
+from harness.context_store.adapters._http import Limits
 from harness.context_store.adapters._text import adf_to_text
 from tests.harness.outside_support import (CASES, JIRA_API, SINCE, STORE, jira_adf, jira_comment, jira_person,
                                            jira_serve, jira_ticket, jira_time)
@@ -307,6 +308,66 @@ def test_a_ticket_that_is_gone_when_it_is_asked_for_again_is_not_given(open_stor
     assert "issues/ORD-15" in found and not [each for each in found if "ORD-12" in each]
 
 
+# --- the limit, the comments that are gone, the ticket that is not there --------------------------------------------
+
+def test_req177_a_ticket_with_many_new_comments_stops_at_the_page_that_passes_the_limit(open_store, fakes):
+    old = "2026-12-01T09:00:00Z"
+    store = open_store(CASE, fakes, limits=Limits(items=3))
+    jira_serve(fakes.outside, [jira_ticket("ORD-12", "x", old, LATER)],
+               {"ORD-12": [jira_comment(number, "x", f"2026-12-26T1{number % 10}:00:00Z") for number in range(1, 11)]})
+    answer = store.list(STORE, f"since:{SINCE}", None)
+    assert answer["ok"] is False and "3개" in answer["error"]
+    assert paths(fakes) == ["/project/ORD", "/search/jql", "/issue/ORD-12/comment", "/issue/ORD-12/comment"]
+
+
+def test_req177_what_the_listing_holds_already_counts_for_the_next_ticket(open_store, fakes):
+    store = open_store(CASE, fakes, limits=Limits(items=3))
+    jira_serve(fakes.outside, [jira_ticket("ORD-12", "x", LATER, LATER), jira_ticket("ORD-15", "x", LATER, LATER)],
+               {"ORD-12": [jira_comment(1, "x", LATER), jira_comment(2, "x", LATER)],
+                "ORD-15": [jira_comment(3, "x", LATER), jira_comment(4, "x", LATER)]})
+    answer = store.list(STORE, f"since:{SINCE}", None)
+    assert answer["ok"] is False and "3개" in answer["error"]
+    assert "/issue/ORD-15" not in paths(fakes) and "/issue/ORD-15/comment" not in paths(fakes)
+
+
+def test_req177_older_texts_and_repeats_do_not_count(open_store, fakes):
+    old = "2026-12-01T09:00:00Z"
+    store = open_store(CASE, fakes, limits=Limits(items=3))
+    jira_serve(fakes.outside, [jira_ticket("ORD-12", "x", old, LATER)],
+               {"ORD-12": [jira_comment(1, "x", LATER), jira_comment(2, "x", LATER), jira_comment(3, "x", LATER),
+                           *[jira_comment(number, "x", old) for number in range(4, 12)]]})
+    assert len(kinds(store.list(STORE, f"since:{SINCE}", None))) == 3
+
+
+def test_comments_that_are_gone_drop_the_ticket_and_not_the_listing(open_store, fakes):
+    store = open_store(CASE, fakes)
+    fakes.outside.on("GET", f"{JIRA_API}/issue/ORD-12/comment", (404, {}, {}))
+    found = kinds(store.list(STORE, f"since:{SINCE}", None))
+    assert "issues/ORD-15" in found and not [each for each in found if "ORD-12" in each]
+    assert "/issue/ORD-12" not in paths(fakes)
+
+
+def test_a_ticket_that_is_not_there_is_told_apart_from_a_token_that_is_wrong(open_store, fakes):
+    store = open_store(CASE, fakes)
+    fakes.outside.on("GET", f"{JIRA_API}/issue/ORD-14", (404, {}, {}))
+    missing(store, "issues/ORD-14")
+    assert paths(fakes).count("/project/ORD") == 2   # once for the read and once for the listing in missing()
+    fakes.outside.on("GET", f"{JIRA_API}/project/ORD", (404, {}, {}))
+    for answer in (store.read(STORE, "issues/ORD-14"), store.list(STORE, "in:issues/ORD-14", None)):
+        assert answer["ok"] is False and "토큰" in answer["error"]
+
+
+def test_a_comment_that_is_not_there_is_not_a_reason_to_read_the_project(store, fakes):
+    fakes.outside.on("GET", f"{JIRA_API}/issue/ORD-12/comment/10999", (404, {}, {}))
+    missing(store, "issues/ORD-12/comments/10999")
+    assert "/project/ORD" not in paths(fakes)
+
+
+def test_the_description_says_that_only_the_last_editor_is_known(store):
+    [shown] = [found for found in store.stores()["stores"] if found["name"] == STORE]
+    assert "마지막" in shown["query_help"] and "편집" in shown["query_help"]
+
+
 # --- the pages of the comments ----------------------------------------------------------------------------------------
 
 def comments_of(fakes, *answers: dict, key: str = "ORD-12") -> None:
@@ -489,11 +550,17 @@ def test_req173_a_comment_that_was_not_edited_has_no_editor_to_know(open_store, 
                                                                                                            True]
 
 
-def test_req173_an_editor_of_a_comment_that_was_not_edited_does_not_count(open_store, fakes):
+@pytest.mark.parametrize("changes", [{}, {"updated": None}, {"updated": "gone"}], ids=["equal", "null", "absent"])
+def test_req173_a_named_editor_counts_whatever_the_times_say(open_store, fakes, changes):
     store = open_store(CASE, fakes, answer_authors=["acc-guest"])
-    jira_serve(fakes.outside, [jira_ticket("ORD-12", "x", LATER)],
-               {"ORD-12": [jira_comment(1, "acc-guest", LATER, updateAuthor=jira_person("acc-other"))]})
-    assert store.read(STORE, "issues/ORD-12/comments/1")["author_listed"] is True
+    comment = {**jira_comment(1, "acc-guest", LATER, updateAuthor=jira_person("acc-other")), **changes}
+    if comment.get("updated") == "gone":
+        del comment["updated"]
+    jira_serve(fakes.outside, [jira_ticket("ORD-12", "x", LATER)], {"ORD-12": [comment]})
+    item = store.read(STORE, "issues/ORD-12/comments/1")
+    assert item["author_listed"] is False and item["attributes"]["edited_at"] is None
+    assert open_store(CASE, fakes, answer_authors=["acc-guest", "acc-other"]).read(
+        STORE, "issues/ORD-12/comments/1")["author_listed"] is True
 
 
 def test_the_description_says_that_a_ticket_may_have_been_edited_by_somebody_else(store):
@@ -630,6 +697,9 @@ def test_req165_a_ticket_with_adf_gives_its_text(store, fakes):
     (doc(text({"type": "mention", "attrs": {"text": "@Alice"}})), "@Alice"),
     (doc(text({"type": "mention", "attrs": {"id": "acc-1"}})), "@acc-1"),
     (doc(text({"type": "mention", "attrs": {"id": 5}})), ""),
+    (doc(text({"type": "mention", "attrs": {"text": "", "id": "acc-1"}})), "@acc-1"),
+    (doc({"type": "blockCard", "attrs": {"url": "", "data": {"url": "https://x.test/d"}}}), "https://x.test/d"),
+    (doc(text({"type": "inlineCard", "attrs": {"url": ""}})), ""),
     (doc(text({"type": "mention"})), ""),
     (doc(text(word("x "), {"type": "inlineCard", "attrs": {"url": "https://x.test/a"}})), "x https://x.test/a"),
     (doc({"type": "blockCard", "attrs": {"url": "https://x.test/a"}}, text(word("b"))), "https://x.test/a\nb"),

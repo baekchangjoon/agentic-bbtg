@@ -43,7 +43,8 @@ class JiraCloudAdapter(OutsideAdapter):
                                   "since:는 Jira의 검색이 분 단위(\"분\")이고 계정의 시간대로 읽어서 하루 앞서 넓게 읽은 뒤 "
                                   "글이 쓰인 때로 다시 거르므로, 보이는 것보다 많이 읽는다. "
                                   "Jira의 검색은 방금 쓴 코멘트를 조금 늦게 찾을 수 있다. "
-                                  "티켓의 본문은 작성자가 아닌 사람이 고쳤을 수 있고, 여기서는 Jira가 그것을 알려 주지 않는다.")
+                                  "티켓의 본문은 작성자가 아닌 사람이 고쳤을 수 있고, 여기서는 Jira가 그것을 알려 주지 않는다. "
+                                  "코멘트는 마지막으로 편집한 사람만 알 수 있다.")
     env_options: ClassVar[tuple[str, ...]] = ("token_env", "user_env")
     config_schema: ClassVar[dict] = {
         "type": "object", "additionalProperties": False, "required": ["base_url", "project", "user_env", "token_env"],
@@ -91,8 +92,14 @@ class JiraCloudAdapter(OutsideAdapter):
             key = _understood(_key_of, row)
             if not self._key.fullmatch(key):   # a ticket that was moved to another project since it was indexed
                 continue
-            posts = [_understood(partial(_ticket, address=self._base_url), row),
-                     *self._comments_since(budget, key, since)]
+            body = _understood(partial(_ticket, address=self._base_url), row)
+            found.check([body])
+            try:
+                posts = [body, *self._comments_since(budget, key, since, found, body)]
+            except OutsideError as failure:
+                if failure.status == 404:   # deleted, or moved where the account cannot see it, since it was indexed
+                    continue
+                raise
             # The search can lag behind a move, and then the comments are those of what the ticket is now. Asked for
             # after the comments, so that what was read is known to belong to the key; not at all without anything new.
             if any(post.written_at >= since for post in posts) and self._is_still(budget, key):
@@ -111,8 +118,13 @@ class JiraCloudAdapter(OutsideAdapter):
 
     def fetch(self, budget: Budget, item_id: str) -> Post:
         key, number = self._item_id.fullmatch(item_id).groups()
-        row = self._get(budget, f"{API}/issue/{segment(key)}",
-                             {"fields": FIELDS if number is None else "summary"}).data
+        try:
+            row = self._get(budget, f"{API}/issue/{segment(key)}",
+                            {"fields": FIELDS if number is None else "summary"}).data
+        except OutsideError as failure:
+            if failure.status == 404:
+                self._check_project(budget)   # a wrong token is told as such, not as "no such item"
+            raise
         if _understood(_key_of, row) != key:   # moved to another project, or not what was asked for
             raise FileNotFoundError(f"{item_id}라는 항목이 없다")
         if number is None:
@@ -181,12 +193,14 @@ class JiraCloudAdapter(OutsideAdapter):
             tokens.add(token)
             query = {**query, "nextPageToken": token}
 
-    def _comments_since(self, budget: Budget, key: str, since: datetime) -> list[Post]:
-        """The comments come newest first; the ones after the first page that is all older than `since` are too."""
+    def _comments_since(self, budget: Budget, key: str, since: datetime, found: Found, body: Post) -> list[Post]:
+        """The comments come newest first; the ones after the first page that is all older than `since` are too. They
+        are held back until the ticket is known to be where its key says, but the limit is kept as they come."""
         comments: list[Post] = []
         for page in self._comment_pages(budget, key, "-created"):
             posts = [_understood(partial(_comment, key=key, address=self._base_url), row) for row in page]
             comments += posts
+            found.check([body, *comments])
             # An empty page is no sign: Jira drops the comments an account may not see after it has paged.
             if posts and all(post.written_at < since for post in posts):
                 break
@@ -251,7 +265,7 @@ def _comment(row: dict, key: str, address: str) -> Post:
     written_at, updated_at = utc(row["created"]), _moment(row, "updated")
     person = _person(row.get("author"))
     edited = updated_at not in (None, written_at)
-    editor = _editor(row.get("updateAuthor")) if edited else None
+    editor = _editor(row.get("updateAuthor"), edited)
     return Post(id=f"issues/{key}/comments/{number}", kind="comment", parent=f"issues/{key}", written_at=written_at,
                 edited_at=updated_at if edited else None, changed_at=updated_at,
                 edited_by=editor if editor != person["author"] or editor == UNKNOWN_EDITOR else None,
@@ -259,11 +273,14 @@ def _comment(row: dict, key: str, address: str) -> Post:
                 **person)
 
 
-def _editor(user: object) -> str:
-    """The last editor of an edited comment. One who is not known, or is an app, stands as UNKNOWN_EDITOR: what an app
-    or nobody known made of somebody's words is not the person's."""
+def _editor(user: object, edited: bool) -> str | None:
+    """The last editor of a comment. The person that is named is the editor, whatever the times say. For an edited
+    comment one who is not known, or is an app, stands as UNKNOWN_EDITOR: what an app or nobody known made of somebody's
+    words is not the person's. An unedited comment without one is the author's own."""
     person = _person(user)
-    return person["author"] if person["author"] is not None and person["writer"] == "person" else UNKNOWN_EDITOR
+    if person["author"] is not None and person["writer"] == "person":
+        return person["author"]
+    return UNKNOWN_EDITOR if edited else None
 
 
 def _person(user: object) -> dict:
