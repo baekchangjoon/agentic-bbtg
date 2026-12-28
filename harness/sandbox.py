@@ -36,6 +36,15 @@ STREAM_GRACE_S = 10
 HOST_OUTPUT_CAP_BYTES = 100_000_000
 """A host command that writes more than this is ended."""
 LISTING_LIMIT = 1 << 28   # bytes of one list of paths
+LISTING_ERROR_SHOWN = 500   # characters of what a failed listing said that are told
+
+# Runs a listing with its standard error caught apart. When it fails or says anything there, that text follows the
+# paths after one more NUL and the exit code is not 0.
+_LISTING_WRAPPER = (
+    '{ said=$(eval "$1" 2>&1 >&3); code=$?; } 3>&1; '
+    'if [ "$code" -eq 0 ] && [ -z "$said" ]; then exit 0; fi; '
+    'printf "\\0%s" "${said:0:4000}"; [ "$code" -ne 0 ] || code=1; exit "$code"'
+)
 
 # How the harness runs git in a container.
 GIT_BASE = (
@@ -249,21 +258,23 @@ class Sandbox:
     def paths(self, command: str, timeout_s: int = 300) -> list[str]:
         """Every path a shell command prints, each ended by NUL. Not cut at OUTPUT_LIMIT, unlike exec.
 
-        Raises ListingError when the command fails, takes too long or prints more than LISTING_LIMIT, or when the
-        last path is cut: there is no partial answer. A command made of several must itself fail when one of them does.
-        A name that is not UTF-8 is kept through surrogateescape.
+        Raises ListingError when the command fails, writes anything to standard error, takes too long or prints more
+        than LISTING_LIMIT, or when the last path is cut: there is no partial answer. Standard error counts because
+        git only warns about a folder it cannot read and ends with 0. A command made of several must itself fail when
+        one of them does. A name that is not UTF-8 is kept through surrogateescape.
         """
         with tempfile.TemporaryFile() as out:
-            code, over = self.exec_stream(["bash", "-c", command], stdin=None, out=out, limit=LISTING_LIMIT,
-                                          timeout=timeout_s)
+            code, over = self.exec_stream(["bash", "-c", _LISTING_WRAPPER, "_", command], stdin=None, out=out,
+                                          limit=LISTING_LIMIT, timeout=timeout_s)
             if over:
                 raise ListingError(f"the list of paths is larger than {LISTING_LIMIT} bytes")
             if code is None:
                 raise ListingError(f"listing the paths was ended before it was done (its limit is {timeout_s} s)")
-            if code != 0:
-                raise ListingError(f"listing the paths failed with exit code {code}")
             out.seek(0)
             listed = out.read()
+        if code != 0:
+            said = listed.rpartition(b"\0")[2].decode("utf-8", errors="replace").strip()[:LISTING_ERROR_SHOWN]
+            raise ListingError(f"listing the paths failed: {said or f'exit code {code}'}")
         if listed and not listed.endswith(b"\0"):
             raise ListingError("the list of paths is cut")
         return [path.decode("utf-8", errors="surrogateescape") for path in listed.split(b"\0")[:-1]]

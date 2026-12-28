@@ -19,13 +19,24 @@ BUILD_FILES = frozenset({"pom.xml", "build.gradle", "build.gradle.kts", "build.x
 RECORD_NAME = "start-files.json"   # {"files": [...]} or {"error": "..."}
 
 _GIT = " ".join(shlex.quote(part) for part in GIT_BASE)
-# The files of the last commit, then what a commit made now would hold. rev-parse ends with 1 when there is no commit
-# yet; any other failure ends the listing, as does a failure of either list.
-_LIST_START = (
-    f"set -e; code=0; {_GIT} rev-parse -q --verify HEAD >/dev/null || code=$?; "
-    f"if [ $code -eq 0 ]; then {_GIT} ls-tree -r -z --name-only HEAD; elif [ $code -ne 1 ]; then exit $code; fi; "
-    f"{_GIT} ls-files -z --cached --others --exclude-standard"
-)
+# The files of the last commit, then what a commit made now would hold. The last commit is passed over only when the
+# branch is unborn: HEAD names a branch, and no ref of that name exists, neither as a file (one that is empty, broken or
+# a dangling link counts as existing) nor in what git lists. rev-parse alone cannot tell: it ends the same way for a
+# branch that is broken. What git only warns about fails the listing as well (Sandbox.paths).
+_LIST_START = f"""set -e; cd /work
+if {_GIT} rev-parse -q --verify HEAD >/dev/null; then
+  {_GIT} ls-tree -r -z --name-only HEAD
+else
+  branch=$({_GIT} symbolic-ref -q HEAD) ||
+     {{ echo "git could not tell which commit or branch HEAD names" >&2; exit 1; }}
+  file=$({_GIT} rev-parse --git-path "$branch")
+  listed=$({_GIT} for-each-ref --format="%(refname)" "$branch")
+  if [ -L "$file" ] || {{ [ -e "$file" ] && [ ! -d "$file" ]; }} ||
+     printf "%s\\n" "$listed" | grep -qxF -e "$branch"; then
+    echo "$branch exists but names no commit that can be read" >&2; exit 1
+  fi
+fi
+{_GIT} ls-files -z --cached --others --exclude-standard"""
 
 
 class NoStartRecord(RuntimeError):
