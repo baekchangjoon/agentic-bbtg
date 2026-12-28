@@ -1,0 +1,23 @@
+diff --git a/src/main/java/com/tainted/bff/config/GatewayRoutesConfig.java b/src/main/java/com/tainted/bff/config/GatewayRoutesConfig.java
+index da58b59..cacc087 100644
+--- a/src/main/java/com/tainted/bff/config/GatewayRoutesConfig.java
++++ b/src/main/java/com/tainted/bff/config/GatewayRoutesConfig.java
+@@ -5,6 +5,7 @@ import org.springframework.cloud.gateway.route.RouteLocator;
+ import org.springframework.cloud.gateway.route.builder.RouteLocatorBuilder;
+ import org.springframework.context.annotation.Bean;
+ import org.springframework.context.annotation.Configuration;
++import org.springframework.http.HttpMethod;
+ 
+ @Configuration
+ public class GatewayRoutesConfig {
+@@ -16,6 +17,10 @@ public class GatewayRoutesConfig {
+                                @Value("${services.counseling.url}") String counselingUrl,
+                                @Value("${services.diary.url}") String diaryUrl) {
+         return builder.routes()
++                // 로그인: auth-user 가 5xx 로 답하거나 연결이 끊기면 다시 보낸다(최대 2회).
++                .route("auth-login", r -> r.path("/api/v1/auth/login")
++                        .filters(f -> f.retry(c -> c.setRetries(2).setMethods(HttpMethod.POST)))
++                        .uri(authUserUrl))
+                 // 공개 라우트: 로그인/게스트. auth 는 AuthGlobalFilter 의 PUBLIC 접두사.
+                 // /api/v1/auth/** -> auth-user 동일 경로 그대로 전달.
+                 .route("auth", r -> r.path("/api/v1/auth/**")
