@@ -16,17 +16,21 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tests.harness.conftest import REPO_ROOT
+from tests.harness.kiro_standin import kill_recorded
 
 SERVER_TIME_LIMIT_S = 60   # the stand-in's own: past it the tool server it started is ended
 RUN_TIME_LIMIT_S = 120
 
-# The process group is written down first, so that a run that hangs can be ended by what was recorded.
+# The processes are written down first, so that a run that hangs or loses its harness can be ended by what was
+# recorded. The tool server is written down by the delegated session it started; before that it ends with its input.
 STAND_IN_CLAUDE = r"""#!{python}
-import os
-with open(os.path.join({groups!r}, str(os.getpid())), "w") as handle:
-    handle.write(str(os.getpgrp()))
-import json, sys
+import json, os, pathlib, sys
 sys.path.insert(0, {code_root!r})
+from tests.harness.kiro_standin import note_pid
+
+folder = pathlib.Path({processes!r}, str(os.getpid()))
+folder.mkdir()
+note_pid(folder, "claude", os.getpid())
 
 import anyio
 from mcp import ClientSession, StdioServerParameters
@@ -35,6 +39,8 @@ from mcp.client.stdio import stdio_client
 argv = sys.argv[1:]
 server = json.load(open(argv[argv.index("--mcp-config") + 1]))["mcpServers"]["bbtg"]
 depth = json.loads(server["env"]["BBTG_AGENT"])["depth"]
+if depth:
+    note_pid(folder, "tool_server", os.getppid())
 with open(os.path.join({sessions!r}, str(depth) + "-" + str(os.getpid()) + ".json"), "w") as handle:
     json.dump(argv, handle)
 
@@ -74,13 +80,14 @@ class StandInRun:
 def run_bbtg_claude(tmp_path: Path, workdir: Path, project_root: Path, *args: str, delegate: bool = False,
                     total_cost_usd: float = 0.0) -> StandInRun:
     """Runs one request through the command line. args are added to the `bbtg run` arguments."""
-    fake_bin, groups, sessions, temp = (tmp_path / name for name in ("fake-bin", "groups", "sessions", "temp"))
-    for folder in (fake_bin, groups, sessions, temp):
+    fake_bin, processes, sessions, temp = (
+        tmp_path / name for name in ("fake-bin", "processes", "sessions", "temp"))
+    for folder in (fake_bin, processes, sessions, temp):
         folder.mkdir()
     calls = tmp_path / "calls.json"
     claude = fake_bin / "claude"
     claude.write_text(STAND_IN_CLAUDE.format(
-        python=sys.executable, code_root=str(REPO_ROOT), groups=str(groups), sessions=str(sessions),
+        python=sys.executable, code_root=str(REPO_ROOT), processes=str(processes), sessions=str(sessions),
         calls=str(calls), delegate=delegate, total_cost_usd=total_cost_usd, time_limit=SERVER_TIME_LIMIT_S))
     docker = fake_bin / "docker"
     docker.write_text("#!/bin/sh\nexit 0\n")
@@ -101,12 +108,7 @@ def run_bbtg_claude(tmp_path: Path, workdir: Path, project_root: Path, *args: st
         if harness.poll() is None:
             os.killpg(harness.pid, signal.SIGKILL)   # the group made here
             harness.wait()
-            # the stand-ins sit in other groups: only those they wrote down
-            for group in {int(path.read_text()) for path in groups.iterdir() if path.read_text()}:
-                try:
-                    os.killpg(group, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+        kill_recorded(processes)   # also when the harness is gone: nobody else would end them then
     records = list(project_root.glob(".run-state/*/runs/*.json"))
     assert len(records) <= 1, records
     return StandInRun(

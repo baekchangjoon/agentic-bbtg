@@ -72,6 +72,34 @@ def note_pid(folder: Path, name: str, pid: int) -> None:
         out.write(f"{pid} {' '.join(started.split())}\n")
 
 
+def recorded_pids(records: Path) -> list[int]:
+    """What note_pid wrote down in the folders of `records`."""
+    return [int(line.split()[1]) for path in records.glob("*/pids") for line in path.read_text().splitlines()]
+
+
+def still_running(records: Path, certain: bool = False) -> list[int]:
+    """The recorded processes still running. A PID with another start time is another process. One whose start
+    time was not written down in time counts unless it has to be certain, as before a signal."""
+    from harness.runtime.proctree import process_table   # not at the top: the stand-in runs without the harness
+
+    starts = dict(line.split(" ", 1) for path in records.glob("*/starts") for line in path.read_text().splitlines())
+    table, found = process_table(), []
+    for pid in recorded_pids(records):
+        started = starts.get(str(pid), "").strip()
+        if pid in table and not table[pid][2].startswith("Z") \
+                and (table[pid][1] == started or (not started and not certain)):
+            found.append(pid)
+    return found
+
+
+def kill_recorded(records: Path) -> None:
+    for pid in still_running(records, certain=True):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
 def cli(scenario: str, records: str, *argv: str) -> int:
     """The outer layer: starts the engine in a group of its own and waits for it."""
     folder = Path(records) / f"{time.time_ns()}-{os.getpid()}"
@@ -454,33 +482,13 @@ class KiroRun:
         """Ends the harness and whatever the stand-ins wrote down; for a run that went wrong."""
         if self.process is not None:
             self.process.kill()
-        for pid in self._same(certain=True):
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        kill_recorded(self.records_folder)
 
     def pids(self) -> list[int]:
-        return [int(line.split()[1]) for path in self.records_folder.glob("*/pids")
-                for line in path.read_text().splitlines()]
+        return recorded_pids(self.records_folder)
 
     def left_running(self) -> list[int]:
-        return self._same(certain=False)
-
-    def _same(self, certain: bool) -> list[int]:
-        """The recorded processes still running. A PID with another start time is another process. One whose start
-        time was not written down in time counts unless it has to be certain, as before a signal."""
-        from harness.runtime.proctree import process_table   # not at the top: the stand-in runs without the harness
-
-        starts = dict(line.split(" ", 1) for path in self.records_folder.glob("*/starts")
-                      for line in path.read_text().splitlines())
-        table, found = process_table(), []
-        for pid in self.pids():
-            started = starts.get(str(pid), "").strip()
-            if pid in table and not table[pid][2].startswith("Z") \
-                    and (table[pid][1] == started or (not started and not certain)):
-                found.append(pid)
-        return found
+        return still_running(self.records_folder)
 
     def left_folders(self) -> list[Path]:
         return list(self.temp.glob("bbtg-kiro-*"))
@@ -547,7 +555,8 @@ def install(tmp_path: Path, scenario: dict, kiro: bool = True) -> tuple[dict, Pa
     path = os.environ["PATH"] if kiro else f"/usr/bin{os.pathsep}/bin"
     env = {**os.environ, "PATH": f"{fake_bin}{os.pathsep}{path}", "HOME": str(home), "TMPDIR": str(temp),
            "PYTHONPATH": str(REPO_ROOT), "PYTHONFAULTHANDLER": "1"}
-    for name in ("KIRO_HOME", "BBTG_KIRO_RUN_FOLDER", "BBTG_KIRO_START_LIMIT_S", "BBTG_KIRO_MODEL_WAIT_S"):   # the harness has to set these itself, or a test
+    # not from the environment the tests run in: the first two the harness has to set itself, the others only a test sets
+    for name in ("KIRO_HOME", "BBTG_KIRO_RUN_FOLDER", "BBTG_KIRO_START_LIMIT_S", "BBTG_KIRO_MODEL_WAIT_S"):
         env.pop(name, None)
     for name in ("kiro-cli", "claude", "docker"):
         expected = str(fake_bin / name) if name in commands else None

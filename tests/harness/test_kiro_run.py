@@ -312,7 +312,7 @@ def failed_before_the_request(run) -> str:
 
 
 @pytest.mark.parametrize("change, word", [
-    ({"mode": "vibe"}, "mode"), ({"servers": ["bbtg", "other"]}, "other"), ({"server_status": "failed"}, "bbtg"),
+    ({"mode": "vibe"}, "mode"), ({"servers": ["bbtg", "intruder"]}, "intruder"), ({"server_status": "failed"}, "bbtg"),
     ({"drop_tool": "delegate"}, "delegate"), ({"tags": ["read", "write"]}, "write"),
     ({"models": ["auto"], "argument": "glm-5"}, "glm-5"), ({"collection": "enabled"}, "contentCollection")],
     ids=["mode", "servers", "server_status", "drop_tool", "tags", "models", "collection"])

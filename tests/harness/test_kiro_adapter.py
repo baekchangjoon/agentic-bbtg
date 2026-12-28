@@ -1,4 +1,5 @@
 """The ACP connection against small peers, and the kiro adapter called from this process."""
+import json
 import os
 import shutil
 import signal
@@ -12,8 +13,8 @@ import pytest
 
 from evaluator.procgroup import Terminated
 from harness.context import MAIN_AGENT, AgentRef, build_sub_prompt, build_system_prompt
-from harness.policy import load_policy
-from harness.records import RecordStore
+from harness.policy import load_policy, settle_default_service
+from harness.records import RecordStore, mask
 from harness.runtime import acp, kiro_cli, tool_server
 from harness.runtime.base import SessionSpec
 from harness.runtime.claude_cli import ClaudeCliRuntime
@@ -22,6 +23,7 @@ from harness.runtime.proctree import Process, read_survivors, signals_noted
 from harness.skills import list_skills
 from tests.harness.claude_standin import run_bbtg_claude
 from tests.harness.conftest import REPO_ROOT, write_policy
+from tests.harness.context_support import fake_adapter_module
 from tests.harness.kiro_standin import KiroRun, install, run_bbtg
 from tests.harness.test_kiro_run import in_the_turn
 
@@ -218,10 +220,35 @@ def test_both_adapters_give_their_tool_server_the_same(make_ctx, project_root, m
     ctx, agent = make_ctx(), AgentRef("child", "main", 1)
     env = tool_server.environment(ctx, agent, "claude", None)
     assert env == {"BBTG_CTX": ctx.to_json(), "BBTG_AGENT": agent.to_json(), "BBTG_RUNTIME": "claude",
-                   "BBTG_MODEL": "", "PYTHONPATH": str(REPO_ROOT), "BBTG_SECRET_NAMES": "BBTG_TEST_TOKEN"}
+                   "BBTG_MODEL": "", "PYTHONPATH": str(REPO_ROOT), "BBTG_CONTEXT_ADAPTER_PATHS": "",
+                   "BBTG_SECRET_NAMES": "BBTG_TEST_TOKEN"}
     command, args = tool_server.command()
     config = ClaudeCliRuntime().start_session(make_spec(ctx, agent))._mcp_config()
     assert config == {"mcpServers": {"bbtg": {"command": command, "args": args, "env": env}}}
+
+
+def test_the_tool_server_of_kiro_is_told_of_the_context_stores(make_ctx, project_root, tmp_path, monkeypatch):
+    folder = fake_adapter_module(tmp_path, kind="fake_ro", config_schema={
+        "type": "object", "additionalProperties": False, "properties": {"token_env": {"type": "string"}}})
+    (tmp_path / "link").symlink_to(folder)
+    monkeypatch.setenv("BBTG_CONTEXT_ADAPTER_PATHS", str(tmp_path / "link"))
+    monkeypatch.setenv("BBTG_STORE_TOKEN", "st0re-v4lue")
+    write_policy(project_root, context={"stores": [
+        {"name": "ext", "kind": "fake_ro", "access": "read_only", "token_env": "BBTG_STORE_TOKEN"}]})
+    server = idle_engine(make_ctx())._server_entry("/run-folder")
+    assert server["env"]["BBTG_CONTEXT_ADAPTER_PATHS"] == str(folder.resolve())
+    assert server["env"]["BBTG_SECRET_NAMES"] == "BBTG_STORE_TOKEN" and "st0re-v4lue" not in json.dumps(server)
+
+
+def test_an_adapter_folder_the_engine_would_change_starts_nothing(stand, make_ctx, tmp_path, monkeypatch):
+    folder = tmp_path / "adapters-${HOME}"
+    folder.mkdir()
+    monkeypatch.setenv("BBTG_CONTEXT_ADAPTER_PATHS", str(folder))
+    run = stand.play({})
+    result = KiroCliRuntime(outermost=True).start_session(make_spec(make_ctx())).send("x")
+    assert result.stop_reason == "error" and "BBTG_CONTEXT_ADAPTER_PATHS" in result.final_text
+    assert "${" not in result.final_text and result.usage.credits == 0.0
+    assert run.pids() == [] and run.left_folders() == []
 
 
 def test_req282_the_correction_ends_the_prompt_of_every_kiro_session(tmp_path, workdir, project_root, make_ctx):
@@ -229,8 +256,8 @@ def test_req282_the_correction_ends_the_prompt_of_every_kiro_session(tmp_path, w
                    {"main": {"steps": [["call", "delegate", {"mode": "session", "task": "x"}]]}})
     assert run.exit_code == 0, (run.stdout, run.stderr)
     main, sub = run.sessions
-    ctx = make_ctx()
-    policy = load_policy(ctx.policy_path)
+    ctx = settle_default_service(make_ctx())
+    policy = load_policy(ctx.policy_path, ctx)
     assert main.agent["prompt"] == build_system_prompt(ctx, policy) + "\n\n" + CORRECTION
     assert sub.agent["prompt"] == build_sub_prompt(ctx, policy, None, skills=list_skills(project_root)) + "\n\n" + CORRECTION
 
@@ -460,6 +487,15 @@ def test_req281_the_start_has_a_limit(silent, tmp_path, workdir, project_root):
     assert run.left_running() == [] and run.left_folders() == []
 
 
+@pytest.mark.parametrize("name", ["BBTG_KIRO_START_LIMIT_S", "BBTG_KIRO_MODEL_WAIT_S"])
+@pytest.mark.parametrize("value", ["soon", "nan", "-1"])
+def test_req281_a_malformed_time_is_refused_by_name(name, value, tmp_path, workdir, project_root):
+    run = run_bbtg(tmp_path, workdir, project_root, {}, env={name: value})
+    assert run.exit_code == 2 and run.pids() == [] and run.record is None
+    assert run.stderr.startswith("bbtg: ") and len(run.stderr.splitlines()) == 1
+    assert name in run.stderr and value in run.stderr
+
+
 def test_req281_a_shorter_run_limit_wins(tmp_path, workdir, project_root):
     write_policy(project_root, limits={"max_wall_minutes": 0.05})   # 3 s
     run = run_bbtg(tmp_path, workdir, project_root, {"main": {"silent": "session/new"}},
@@ -470,10 +506,18 @@ def test_req281_a_shorter_run_limit_wins(tmp_path, workdir, project_root):
 
 
 def test_req281_the_limit_does_not_reach_into_the_turn(stand, make_ctx, monkeypatch):
-    monkeypatch.setattr(kiro_cli, "START_LIMIT_S", 6)
-    stand.play({"main": {"steps": [["sleep", 7], ["say", "끝"]]}})
+    """The clock jumps past the limit when the turn begins, so that the start may be as slow as the machine is."""
+    ahead, turn = [0.0], kiro_cli._Engine.take_turn
+
+    def later(engine, message):
+        ahead[0] = kiro_cli.START_LIMIT_S + 60
+        return turn(engine, message)
+
+    monkeypatch.setattr(kiro_cli, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + ahead[0]))
+    monkeypatch.setattr(kiro_cli._Engine, "take_turn", later)
+    stand.play({"main": {"steps": [["sleep", 0.5], ["say", "끝"]]}})
     result = KiroCliRuntime(outermost=True).start_session(make_spec(make_ctx())).send("x")
-    assert (result.final_text, result.stop_reason) == ("끝", "completed")
+    assert (result.final_text, result.stop_reason) == ("끝", "completed") and ahead[0] > 0
 
 
 def as_expected(**changes):
@@ -485,7 +529,7 @@ def as_expected(**changes):
 @pytest.mark.parametrize("changes, word", [
     ({}, None), ({"collection": None}, None),   # None: there is no such option
     ({"mode": None}, "mode"), ({"servers": {}}, "bbtg"), ({"servers": {"bbtg": "connecting"}}, "connecting"),
-    ({"servers": {"bbtg": "connected", "other": "failed"}}, "other"), ({"tags": {"read", "@bbtg/list_files"}}, "delegate"),
+    ({"servers": {"bbtg": "connected", "intruder": "failed"}}, "intruder"), ({"tags": {"read", "@bbtg/list_files"}}, "delegate"),
     ({"tags": {"@bbtg/delegate", "@bbtg/list_files", "@bbtg/more"}}, "@bbtg/more"),
     ({"models": []}, "glm-5"), ({"collection": "None"}, "contentCollection")])
 def test_req280_what_is_wrong_with_a_session(changes, word):
@@ -519,8 +563,20 @@ def test_req294_a_secret_cut_where_the_kept_errors_begin_leaves_no_piece(stand, 
     monkeypatch.setenv("BBTG_TEST_SECRET", secret)
     stand.play({"main": {"steps": [["stderr", secret * 60 + "the end."], ["die"]]}})
     result = KiroCliRuntime(outermost=True).start_session(make_spec(make_ctx())).send("x")
-    assert result.stop_reason == "error" and result.final_text.endswith("***" * 54 + "the end.")
+    assert result.stop_reason == "error" and result.final_text.endswith("\n\n***the end.")
     assert not set(secret) & set(result.final_text)
+
+
+@pytest.mark.parametrize("text, told", [
+    ("kX9secretvaluek boom", "*** boom"),   # begins with a whole secret, whose first letter is also its last
+    ("X9secretvaluek boom", "*** boom"), ("k boom", "*** boom"), ("\ufffd9secretvaluekkX9secretvaluek", "***"),
+    ("valuekX9secretvaluek boom", "*** boom"),   # the end of one and the beginning of the next share a letter
+    ("no piece", "no piece")])
+def test_req294_a_cut_text_is_masked_from_its_beginning(text, told, make_ctx):
+    engine = idle_engine(make_ctx())
+    engine.records = SimpleNamespace(secrets=["kX9secretvaluek"], redact=lambda one: mask(one, ["kX9secretvaluek"]))
+    engine.connection = SimpleNamespace(stderr_tail=lambda: text, stderr_cut=True)
+    assert engine.last_errors() == told
 
 
 def test_req294_what_an_uncut_error_begins_with_is_kept(stand, make_ctx, project_root, monkeypatch):

@@ -8,6 +8,7 @@ empty home folder and an empty working folder, both removed when the session has
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import tempfile
@@ -30,11 +31,24 @@ AGENT_NAME = "bbtg"
 RUN_FOLDER_ENV = "BBTG_KIRO_RUN_FOLDER"
 """Tells the adapters of delegated sessions the run's folder, which the outermost one makes and removes."""
 
+
+def _seconds(name: str, default: float) -> float:
+    """A time given in the environment. The error names the variable, for this is read before any run."""
+    given = os.environ.get(name) or default
+    try:
+        seconds = float(given)
+    except ValueError:
+        seconds = -1.0
+    if not 0 <= seconds < math.inf:   # false for nan too
+        raise ValueError(f"{name} must be a number of seconds, got {given!r}")
+    return seconds
+
+
 SERVER_START_MS = 60_000
 TOOL_CALL_MS = 6 * 60 * 60 * 1000   # a build or a delegated session takes long
-START_LIMIT_S = float(os.environ.get("BBTG_KIRO_START_LIMIT_S") or 90)
+START_LIMIT_S = _seconds("BBTG_KIRO_START_LIMIT_S", 90)
 """From the start of the CLI until the request can be sent; the run's own time limit wins when it is shorter."""
-MODEL_WAIT_S = float(os.environ.get("BBTG_KIRO_MODEL_WAIT_S") or 15)
+MODEL_WAIT_S = _seconds("BBTG_KIRO_MODEL_WAIT_S", 15)
 """The first list of models may hold only auto. A model that is not there is waited for this long."""
 PASS_S = 0.2         # at most this long until the reading loop looks whether a stop signal has arrived
 START_LOOK_S = 0.2   # between two looks at the process table while the engine and the tool server come up
@@ -348,13 +362,15 @@ class _Engine:
 
     def last_errors(self) -> str:
         """The end of the engine's standard error. Masked before it is cut, so that the cut leaves no part of a secret
-        that would no longer be found. For the same reason the part of one at the beginning is taken off, when the
-        connection has already dropped what came before."""
+        that would no longer be found. When the connection has already dropped what came before, the text may begin
+        with the end of a secret: what is missing of it is put back, so that it is found like any other."""
         text = self.connection.stderr_tail()
         if self.connection.stderr_cut:
             text = text.lstrip("\ufffd")   # what is left of a character
-            text = text[max((len(secret) - start for secret in self.records.secrets for start in range(1, len(secret))
-                             if text.startswith(secret[start:])), default=0):]
+            pieces = [(secret[:start], secret[start:]) for secret in self.records.secrets
+                      for start in range(1, len(secret)) if text.startswith(secret[start:])]
+            if pieces:
+                text = max(pieces, key=lambda piece: len(piece[1]))[0] + text
         return self.records.redact(text)[-ERRORS_TOLD:]
 
     # --- the end -----------------------------------------------------------------------------------------------------
