@@ -32,10 +32,16 @@ RUN_FOLDER_ENV = "BBTG_KIRO_RUN_FOLDER"
 
 SERVER_START_MS = 60_000
 TOOL_CALL_MS = 6 * 60 * 60 * 1000   # a build or a delegated session takes long
+START_LIMIT_S = float(os.environ.get("BBTG_KIRO_START_LIMIT_S") or 90)
+"""From the start of the CLI until the request can be sent; the run's own time limit wins when it is shorter."""
+MODEL_WAIT_S = float(os.environ.get("BBTG_KIRO_MODEL_WAIT_S") or 15)
+"""The first list of models may hold only auto. A model that is not there is waited for this long."""
 PASS_S = 0.2         # at most this long until the reading loop looks whether a stop signal has arrived
 START_LOOK_S = 0.2   # between two looks at the process table while the engine and the tool server come up
 TURN_LOOK_S = 2.0    # and once the request was sent
 CREDITS_WAIT_S = 5.0
+ERRORS_TOLD = 2000   # characters: so much of the end of the engine's standard error is told when it dies
+LOADING_TAG = "read"   # the built-in tools our own are loaded and called with; none of them reaches the target
 METHOD_NOT_FOUND = -32601
 JSON_VARIABLES = ("BBTG_CTX", "BBTG_AGENT")   # of the tool server's environment, those that hold JSON
 
@@ -107,10 +113,15 @@ class KiroCliSession:
             failed = False
         except acp.Closed:
             lost, failed = True, False
+        except Exception as problem:
+            if engine.sent:
+                raise
+            text, stop_reason = f"the session could not be started: {type(problem).__name__}: {problem}", "error"
         finally:
             engine.clean_up(failed)
         if lost:   # told only now that everything has ended
-            text = f"kiro-cli ended before the session was over (exit {engine.connection.process.returncode})"
+            text = (f"kiro-cli ended before the session was over (exit {engine.connection.process.returncode})"
+                    f"\n\n{engine.last_errors()}").rstrip()
             stop_reason = "error"
         return SessionResult(text, stop_reason, Usage(credits=engine.credits(), cost_unit="credits"))
 
@@ -122,15 +133,20 @@ class _Engine:
         self.runtime = runtime
         self.spec = spec
         self.noted = noted
-        self.policy = load_policy(spec.ctx.policy_path, spec.ctx)
         self.own_folder: Path | None = None   # what this session made and removes
         self.connection: acp.Connection | None = None
         self.found: Descendants | None = None
-        self.deadline: float | None = None
+        self.deadline: float | None = None         # the run's
+        self.start_deadline: float | None = None   # only until the session is as expected, and when it is the earlier
+        self.model_deadline = 0.0
         self.look_every, self.next_look = START_LOOK_S, 0.0
         self.answers: dict[int | str, dict] = {}
+        self.unanswered: str | None = None   # the method whose answer is waited for
+        self.mode: str | None = None
         self.servers: dict[str, str | None] = {}   # name -> status
-        self.tags: set[str] = set()
+        self.tags: set[str] = set()                # of the tools, ours and the engine's
+        self.models: list[str] = []
+        self.collection: str | None = None         # the option contentCollection; None: there is none
         self.session_id = ""
         self.text = _FinalText()
         self.sent = False       # the request: until then nothing is paid for
@@ -140,19 +156,30 @@ class _Engine:
     # --- the start ---------------------------------------------------------------------------------------------------
 
     def start(self) -> None:
-        """Up to a session that has our tools. Nothing is asked of the model yet."""
+        """Up to a session that is as expected. Nothing is asked of the model yet."""
         ctx = self.spec.ctx
-        left = remaining_wall_seconds(self.policy, RecordStore(ctx.state_dir, ctx.run_id, []))
-        self.deadline = None if left is None else time.monotonic() + left
+        policy = load_policy(ctx.policy_path, ctx)
+        self.records = RecordStore(ctx.state_dir, ctx.run_id, policy.secret_values())
+        self.expected_tools = {tool.name for tool in tool_specs(policy, self.spec.agent)}
+        left, now = remaining_wall_seconds(policy, self.records), time.monotonic()
+        self.deadline = None if left is None else now + left
+        self.start_deadline = now + START_LIMIT_S if left is None or START_LIMIT_S < left else None
+        if shutil.which(COMMAND[0]) is None:
+            raise _CutShort("error", "kiro-cli was not found on PATH: install it, and log in with `kiro-cli login`")
         home, scratch = self._make_folders()
         self.connection = acp.Connection(COMMAND, {**os.environ, "KIRO_HOME": str(home)}, scratch,
                                          new_session=self.runtime.outermost)
         self.found = Descendants(self.connection.process.pid)
         self._ask("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
-        self.session_id = str(self._ask("session/new", {
+        session = self._ask("session/new", {
             "cwd": str(scratch), "mcpServers": [],
-            "_meta": {"kiro": {"modeId": AGENT_NAME, "modelId": self.runtime.model}}}).get("sessionId"))
-        self._read_until(self._tools_ready)   # they connect after the answer
+            "_meta": {"kiro": {"modeId": AGENT_NAME, "modelId": self.runtime.model}}})
+        self.session_id = str(session.get("sessionId"))
+        self.mode = _text(_dict(session.get("modes")).get("currentModeId"))
+        self._take_options(session.get("configOptions"))
+        self.model_deadline = time.monotonic() + (0 if self.runtime.model == "auto" else MODEL_WAIT_S)
+        self._read_until(self._as_expected)   # the tools connect after the answer
+        self.start_deadline = None
 
     def _make_folders(self) -> tuple[Path, Path]:
         """The home and the working folder of the CLI, with its settings and the agent file. mkdtemp makes a folder
@@ -203,9 +230,20 @@ class _Engine:
                                          "kiro-cli would replace; nothing was started")
         return {"command": command, "args": args, "env": env}
 
-    def _tools_ready(self) -> bool:
-        expected = {f"@{SERVER_NAME}/{tool.name}" for tool in tool_specs(self.policy, self.spec.agent)}
-        return self.servers.get(SERVER_NAME) == "connected" and expected <= self.tags
+    def _as_expected(self) -> bool:
+        """False while something has yet to come. What no waiting would mend ends the start."""
+        problem = _contradiction(self, self.expected_tools)
+        if problem is None and time.monotonic() >= self.model_deadline:
+            problem = _absent_model(self, self.runtime.model)
+        if problem is not None:
+            raise _CutShort("error", f"the request was not sent, for the session is not as expected: {problem}")
+        return start_problem(self, self.expected_tools, self.runtime.model) is None
+
+    def _start_took_too_long(self) -> _CutShort:
+        missing = f"there is no answer to {self.unanswered}" if self.unanswered is not None else \
+            start_problem(self, self.expected_tools, self.runtime.model)
+        return _CutShort("error", f"the request was not sent, for the start of kiro-cli took longer than "
+                                  f"{START_LIMIT_S:g} s: {missing}")
 
     # --- the turn ----------------------------------------------------------------------------------------------------
 
@@ -232,20 +270,25 @@ class _Engine:
 
     def _answer_to(self, method: str, params: dict) -> dict:
         number = self.connection.request(method, params)
+        self.unanswered = method
         self._read_until(lambda: number in self.answers)
+        self.unanswered = None
         return self.answers.pop(number)
 
     def _read_until(self, done: Callable[[], bool], seconds: float | None = None) -> None:
-        """Handles messages until `done`, or for `seconds`. Without `seconds` the run's time limit cuts it short."""
-        limit = self.deadline if seconds is None else time.monotonic() + seconds
+        """Handles messages until `done`, or for `seconds`. Without `seconds` the time limit of the start or of
+        the run cuts it short."""
+        starting = self.start_deadline is not None
+        limit = time.monotonic() + seconds if seconds is not None else \
+            self.start_deadline if starting else self.deadline
         while not done():
             if self.noted.first is not None:
                 raise _CutShort("interrupted")   # send raises what was noted
             now = time.monotonic()
             if limit is not None and now >= limit:
-                if seconds is None:
-                    raise _CutShort("limit:max_wall_minutes")
-                return
+                if seconds is not None:
+                    return
+                raise self._start_took_too_long() if starting else _CutShort("limit:max_wall_minutes")
             if now >= self.next_look:
                 self.found.update()
                 self.next_look = time.monotonic() + self.look_every
@@ -269,6 +312,14 @@ class _Engine:
         elif method == "_kiro/tools/didChange":
             self.tags = {name for tag in _dicts(params.get("tags")) if (name := _text(tag.get("tag"))) is not None}
 
+    def _take_options(self, options) -> None:
+        for option in _dicts(options):
+            if option.get("id") == "model":
+                self.models = [name for one in _dicts(option.get("options"))
+                               if (name := _text(one.get("value"))) is not None]
+            elif option.get("id") == "contentCollection":
+                self.collection = str(option.get("currentValue"))
+
     def _answer(self, number, method: str, params: dict) -> None:
         """Our tools are allowed beforehand, so a permission is asked only for what we did not give: refused."""
         if method != "session/request_permission":
@@ -285,11 +336,26 @@ class _Engine:
             self.text.add(str(_dict(update.get("content")).get("text") or ""))
         elif kind in ("tool_call", "tool_call_update"):   # loading a tool shows as an update only
             self.text.tool_called()
+        elif kind == "config_option_update":
+            self._take_options(update.get("configOptions"))
         elif kind == "session_info_update":
             told = _dict(_dict(update.get("_meta")).get("kiro"))
             if told.get("kind") == "turn_completion":
                 self.reported = True
                 self.spent = _credits(told.get("promptTurnSummaries"))
+
+    # --- errors ------------------------------------------------------------------------------------------------------
+
+    def last_errors(self) -> str:
+        """The end of the engine's standard error. Masked before it is cut, so that the cut leaves no part of a secret
+        that would no longer be found. For the same reason the part of one at the beginning is taken off, when the
+        connection has already dropped what came before."""
+        text = self.connection.stderr_tail()
+        if self.connection.stderr_cut:
+            text = text.lstrip("\ufffd")   # what is left of a character
+            text = text[max((len(secret) - start for secret in self.records.secrets for start in range(1, len(secret))
+                             if text.startswith(secret[start:])), default=0):]
+        return self.records.redact(text)[-ERRORS_TOLD:]
 
     # --- the end -----------------------------------------------------------------------------------------------------
 
@@ -314,6 +380,45 @@ class _Engine:
                 shutil.rmtree(self.own_folder, ignore_errors=True)
                 if os.path.lexists(self.own_folder):   # it holds the system prompt
                     note_folder(state_dir, self.own_folder)
+
+
+def start_problem(state, expected_tools: set[str], model: str) -> str | None:
+    """What is not as it has to be before the request is sent, or None. state is what the engine has told: mode,
+    servers, tags, models and collection. A connection, a tool or a model that is missing may still come."""
+    if problem := _contradiction(state, expected_tools):
+        return problem
+    status = state.servers.get(SERVER_NAME)
+    if status != "connected":
+        return f"the tool server {SERVER_NAME} is not connected (status: {status})"
+    missing = sorted(name for name in expected_tools if _tag(name) not in state.tags)
+    if missing:
+        return f"tools of ours are missing: {', '.join(missing)}"
+    return _absent_model(state, model)
+
+
+def _contradiction(state, expected_tools: set[str]) -> str | None:
+    """What is wrong whatever may still come."""
+    if state.mode != AGENT_NAME:
+        return f"the mode is {state.mode}, not {AGENT_NAME}"
+    if others := sorted(state.servers.keys() - {SERVER_NAME}):
+        return f"there are other MCP servers than {SERVER_NAME}: {', '.join(others)}"
+    if state.servers.get(SERVER_NAME) == "failed":
+        return f"the tool server {SERVER_NAME} failed to connect"
+    if others := sorted(state.tags - {LOADING_TAG, *map(_tag, expected_tools)}):
+        return f"there are other tools than ours: {', '.join(others)}"
+    if state.collection not in (None, "disabled"):
+        return f"contentCollection is {state.collection}, not disabled"
+    return None
+
+
+def _absent_model(state, model: str) -> str | None:
+    if model in state.models:
+        return None
+    return f"the model {model} is not among those offered: {', '.join(state.models) or 'none'}"
+
+
+def _tag(tool: str) -> str:
+    return f"@{SERVER_NAME}/{tool}"
 
 
 class _FinalText:

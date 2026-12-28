@@ -40,6 +40,7 @@ class Connection:
         self._closed = False
         self._ended_at: float | None = None
         self._errors = b""
+        self.stderr_cut = False   # stderr_tail is not all there was
         self._error_reader = threading.Thread(target=self._read_errors, daemon=True)
         for thread in (threading.Thread(target=self._read, daemon=True),
                        threading.Thread(target=self._write, daemon=True), self._error_reader):
@@ -118,7 +119,9 @@ class Connection:
     def _read_errors(self) -> None:
         with self.process.stderr as errors:
             while chunk := errors.read1(TAIL_BYTES):
-                self._errors = (self._errors + chunk)[-TAIL_BYTES:]
+                errors_so_far = self._errors + chunk
+                self.stderr_cut = self.stderr_cut or len(errors_so_far) > TAIL_BYTES
+                self._errors = errors_so_far[-TAIL_BYTES:]
 
     def _write(self) -> None:
         try:

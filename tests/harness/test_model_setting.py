@@ -4,7 +4,7 @@ import json
 import pytest
 import yaml
 
-from harness.cli import parse_args, resolve_model
+from harness.cli import main, parse_args, resolve_model
 from harness.policy import load_policy
 from harness.runtime.claude_cli import ClaudeCliRuntime
 from tests.harness.claude_standin import run_bbtg_claude
@@ -61,3 +61,24 @@ def test_req285_a_model_that_is_not_text_is_refused(value, workdir, project_root
     assert run.exit_code == 2, (run.stdout, run.stderr)
     assert run.stderr.startswith("bbtg: ") and len(run.stderr.splitlines()) == 1 and "agent.model" in run.stderr
     assert run.sessions == [] and run.record is None
+
+
+@pytest.mark.parametrize("arguments, word", [
+    (["--model", ""], "--model"), (["--model", "  "], "--model"),
+    (["--policy", "/nonexistent/policy.yaml"], "/nonexistent/policy.yaml"),
+    (["--request-file", "/nonexistent/request.txt"], "/nonexistent/request.txt")])
+def test_a_wrong_argument_is_refused_in_one_line(arguments, word, workdir, project_root, capsys):
+    request = [] if "--request-file" in arguments else ["--request", "r"]
+    # a runtime that does not exist: were the argument let through, nothing real would be started
+    code = main(["run", "--workdir", str(workdir), *request, "--project-root", str(project_root),
+                 "--runtime", "none", *arguments])
+    said = capsys.readouterr().err
+    assert code == 2 and said.startswith("bbtg: ") and len(said.splitlines()) == 1 and word in said
+    assert not (project_root / ".run-state").exists()
+
+
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_a_blank_model_argument_is_no_model(blank, project_root, workdir):
+    args = parse_args(["run", "--workdir", str(workdir), "--request", "r", "--model", blank])
+    with pytest.raises(ValueError, match="--model"):
+        resolve_model(args, load_policy(project_root / "policy/policy.yaml"))
