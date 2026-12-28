@@ -1,0 +1,230 @@
+"""The policy side of the stores that read answers from outside services (Task 3 of the answers plan): a store that is
+switched off, a default version, and the environment variables an adapter names as secret. The fake adapters stand in
+for the real kinds, whose own cases the later tasks add to this file."""
+from __future__ import annotations
+
+import os
+
+import pytest
+import yaml
+
+from harness.context import MAIN_AGENT
+from harness.context_store.service import ContextService
+from harness.policy import load_policy
+from harness.records import RecordStore
+from tests.harness.conftest import REPO_ROOT, write_policy
+from tests.harness.context_support import fake_adapter_module
+
+OUTSIDE_KINDS = {"github", "gitlab", "jira", "slack", "teams"}
+FAKE_TOKEN = "fake-token-value-0001"
+FAKE_USER = "fake-user-value-0002"
+
+
+def token_schema(*keys: str) -> dict:
+    return {"type": "object", "additionalProperties": False,
+            "properties": {key: {"type": "string"} for key in ("location", *keys)}}
+
+
+def notify_never(kind: str, text: str) -> tuple[bool, str]:
+    raise AssertionError("reading and listing never notify")
+
+
+@pytest.fixture
+def load(make_ctx, project_root, monkeypatch, tmp_path):
+    """load(entries, adapters=[options of fake_adapter_module, ...], ctx=None) -> Policy. With no adapters there is
+    one, kind fake_out with the versions 1 and 2."""
+
+    def factory(entries: list[dict], adapters: list[dict] | None = None, ctx=None, named_service: str | None = "svc"):
+        adapters = adapters if adapters is not None else [{}]
+        folders = [fake_adapter_module(tmp_path, **{"kind": "fake_out", "versions": ("1", "2"), **options})
+                   for options in adapters]
+        monkeypatch.setenv("BBTG_CONTEXT_ADAPTER_PATHS", os.pathsep.join(str(folder) for folder in folders))
+        context = {"service": named_service, "stores": entries} if named_service else {"stores": entries}
+        write_policy(project_root, context=context)
+        return load_policy(project_root / "policy/policy.yaml", ctx or make_ctx())
+
+    return factory
+
+
+@pytest.fixture
+def service(make_ctx, load):
+    def factory(entries: list[dict], adapters: list[dict] | None = None) -> ContextService:
+        ctx = make_ctx()
+        policy = load(entries, adapters, ctx)
+        return ContextService(ctx, MAIN_AGENT, policy,
+                              RecordStore(ctx.state_dir, ctx.run_id, policy.secret_values()), notify_never)
+
+    return factory
+
+
+def entry(name: str = "ext", **more) -> dict:
+    return {"name": name, "kind": "fake_out", "access": "read_only", **more}
+
+
+def test_req160_a_store_that_is_off_is_in_neither_the_summary_nor_the_stores(load, service):
+    policy = load([entry("ext", enabled=False), entry("other")])
+    assert "ext" not in [store.name for store in policy.context.stores]
+    assert "ext (" not in policy.summary() and "other (" in policy.summary()
+    with pytest.raises(KeyError):
+        policy.context.store("ext")
+    listed = service([entry("ext", enabled=False), entry("other")]).stores()
+    assert [found["name"] for found in listed["stores"]] == ["traces", "other"]
+
+
+def test_req160_calling_a_store_that_is_off_says_there_is_no_such_store(service):
+    called = service([entry("ext", enabled=False)], [{"items": [{"id": "a"}]}])
+    for answer in (called.list("ext", None, None), called.read("ext", "a")):
+        assert answer["ok"] is False and "there is no store 'ext'" in answer["error"]
+    assert "ext" not in called._adapters   # nothing was picked, so nothing could have asked the outside service
+
+
+def test_req160_enabled_is_true_when_left_out(load, service):
+    assert load([entry("ext")]).context.store("ext").name == "ext"
+    assert load([entry("ext", enabled=True)]).context.store("ext").options == {}
+    assert "ext" in [found["name"] for found in service([entry("ext")]).stores()["stores"]]
+
+
+@pytest.mark.parametrize("off_entry, problem", [
+    (entry(enabled=False, surprise="x"), "'surprise' was unexpected"),
+    ({"name": "ext", "kind": "fake_out", "access": "read_only", "enabled": False, "location": 5}, r"\.location"),
+    ({"name": "ext", "kind": "fake_out", "enabled": False}, r"\.access must be written"),
+    ({"name": "ext", "kind": "nowhere", "access": "read_only", "enabled": False}, r"\.kind 'nowhere'"),
+    (entry(enabled=False, version="9"), r"\.version '9'"),
+], ids=["unknown key", "wrong type", "no access", "unknown kind", "unknown version"])
+def test_req160_a_store_that_is_off_is_checked_like_the_others(load, off_entry, problem):
+    with pytest.raises(ValueError, match=problem):
+        load([off_entry])
+
+
+def test_req160_a_store_that_is_off_still_counts_for_the_name_and_the_shared_check(load):
+    with pytest.raises(ValueError, match="twice"):
+        load([entry("ext", enabled=False), entry("ext")])
+    shared = [{"kind": "fake_shared", "writable": True, "shared": True}]
+    off = entry("ext", kind="fake_shared", enabled=False)
+    with pytest.raises(ValueError, match="context.service"):
+        load([off], shared, named_service=None)
+    assert [store.name for store in load([off], shared).context.stores] == ["traces"]
+
+
+@pytest.mark.parametrize("value", ["yes", 1, None, "false", []])
+def test_req160_enabled_must_be_true_or_false(load, value):
+    with pytest.raises(ValueError, match=r"enabled must be true or false"):
+        load([entry("ext", enabled=value)])
+
+
+@pytest.mark.parametrize("value", [True, False, None, "x"])
+def test_req160_traces_cannot_be_switched_off(load, value):
+    with pytest.raises(ValueError, match="cannot be switched off"):
+        load([{"name": "traces", "kind": "repo_folder", "enabled": value}])
+
+
+def test_req160_the_shipped_policy_turns_on_no_outside_store():
+    policy = load_policy(REPO_ROOT / "policy/policy.yaml")
+    assert not OUTSIDE_KINDS & {store.kind for store in policy.context.stores}
+    raw = yaml.safe_load((REPO_ROOT / "policy/policy.yaml").read_text())
+    assert not OUTSIDE_KINDS & {found.get("kind") for found in (raw.get("context") or {}).get("stores") or []}
+
+
+TWO_VERSIONS = [
+    {"kind": "fake_out", "versions": ("a",), "module_name": "fake_out_a", "default_version": "b",
+     "config_schema": {"type": "object", "additionalProperties": False, "required": ["only_a"],
+                       "properties": {"only_a": {"type": "string"}}}},
+    {"kind": "fake_out", "versions": ("b",), "module_name": "fake_out_b", "default_version": "b",
+     "config_schema": {"type": "object", "additionalProperties": False, "required": ["only_b"],
+                       "properties": {"only_b": {"type": "string"}}}},
+]
+
+
+def test_req169_the_default_version_is_taken_and_only_its_schema_applies(load):
+    policy = load([entry(only_b="x")], TWO_VERSIONS)
+    assert policy.context.store("ext").version == "b"
+    with pytest.raises(ValueError, match="only_a"):
+        load([entry(only_a="x")], TWO_VERSIONS)
+    with pytest.raises(ValueError, match="only_b"):
+        load([entry()], TWO_VERSIONS)
+
+
+def test_req169_a_version_that_is_written_is_not_replaced_by_the_default(load):
+    assert load([entry(version="a", only_a="x")], TWO_VERSIONS).context.store("ext").version == "a"
+
+
+def test_req169_a_kind_without_a_default_leaves_the_version_open(load):
+    assert load([entry()]).context.store("ext").version is None
+
+
+def test_req169_a_default_version_nobody_has_is_refused_with_the_versions_there_are(load):
+    with pytest.raises(ValueError, match=r"supported versions: \['1', '2'\]"):
+        load([entry()], [{"default_version": "3"}])
+
+
+def test_req169_a_default_that_is_not_there_is_not_looked_at_when_the_version_is_written(load):
+    assert load([entry(version="1")], [{"default_version": "3"}]).context.store("ext").version == "1"
+
+
+def test_req169_two_classes_of_a_kind_with_different_defaults_are_refused(load):
+    adapters = [{**TWO_VERSIONS[0], "default_version": "a"}, TWO_VERSIONS[1]]
+    with pytest.raises(ValueError, match="default"):
+        load([entry(only_b="x")], adapters)
+
+
+def load_with_written_version(project_root, make_ctx, monkeypatch, tmp_path, written: str):
+    """The policy text has `version: <written>` as it stands, without quotes."""
+    folder = fake_adapter_module(tmp_path, kind="fake_out", versions=("2022-11-28",))
+    monkeypatch.setenv("BBTG_CONTEXT_ADAPTER_PATHS", str(folder))
+    write_policy(project_root, context={"service": "svc", "stores": [entry(version="PLACEHOLDER")]})
+    path = project_root / "policy/policy.yaml"
+    text = path.read_text()
+    assert "'PLACEHOLDER'" in text or "PLACEHOLDER" in text
+    path.write_text(text.replace("'PLACEHOLDER'", written).replace("PLACEHOLDER", written))
+    return load_policy(path, make_ctx())
+
+
+def test_a_version_yaml_reads_as_a_date_is_that_version(project_root, make_ctx, monkeypatch, tmp_path):
+    policy = load_with_written_version(project_root, make_ctx, monkeypatch, tmp_path, "2022-11-28")
+    assert policy.context.store("ext").version == "2022-11-28"
+
+
+def test_a_version_that_is_a_date_with_a_time_is_refused(project_root, make_ctx, monkeypatch, tmp_path):
+    with pytest.raises(ValueError, match="version"):
+        load_with_written_version(project_root, make_ctx, monkeypatch, tmp_path, "2022-11-28 10:00:00")
+
+
+def test_req274_every_env_option_is_a_secret_and_token_env_still_is(load, monkeypatch):
+    monkeypatch.setenv("FAKE_TOKEN", FAKE_TOKEN)
+    monkeypatch.setenv("FAKE_USER", FAKE_USER)
+    monkeypatch.setenv("OLD_TOKEN", "fake-token-value-0003")
+    with_env_options = {"kind": "fake_env", "versions": ("1",), "env_options": ("token_env", "user_env"),
+                        "config_schema": token_schema("token_env", "user_env")}
+    without = {"kind": "fake_old", "versions": ("1",), "config_schema": token_schema("token_env")}
+    policy = load([entry("one", kind="fake_env", token_env="FAKE_TOKEN", user_env="FAKE_USER"),
+                   entry("two", kind="fake_old", token_env="OLD_TOKEN")], [with_env_options, without])
+    assert set(policy.secret_values()) == {FAKE_TOKEN, FAKE_USER, "fake-token-value-0003"}
+    assert set(policy.secret_env_names) == {"FAKE_TOKEN", "FAKE_USER", "OLD_TOKEN"}
+
+
+def test_req274_an_option_that_is_not_a_variable_name_is_not_registered(load, monkeypatch):
+    monkeypatch.setenv("FAKE_TOKEN", FAKE_TOKEN)
+    adapter = {"kind": "fake_env", "versions": ("1",), "env_options": ("token_env", "user_env"),
+               "config_schema": {"type": "object", "properties": {"token_env": {}, "user_env": {}, "location": {}}}}
+    policy = load([entry("one", kind="fake_env", token_env="FAKE_TOKEN", user_env="")], [adapter])
+    assert policy.secret_env_names == ["FAKE_TOKEN"]
+    assert load([entry("one", kind="fake_env", token_env="FAKE_TOKEN", user_env=5)], [adapter]).secret_env_names \
+        == ["FAKE_TOKEN"]
+
+
+def test_req274_a_store_that_is_off_still_has_its_variables_hidden(load, monkeypatch):
+    monkeypatch.setenv("FAKE_TOKEN", FAKE_TOKEN)
+    adapter = {"kind": "fake_env", "versions": ("1",), "env_options": ("token_env",),
+               "config_schema": token_schema("token_env")}
+    policy = load([entry("one", kind="fake_env", token_env="FAKE_TOKEN", enabled=False)], [adapter])
+    assert [store.name for store in policy.context.stores] == ["traces"]
+    assert policy.secret_values() == [FAKE_TOKEN]
+
+
+def test_req274_the_value_of_such_a_variable_in_an_error_text_is_masked_in_the_answer(service, monkeypatch):
+    monkeypatch.setenv("FAKE_USER", FAKE_USER)
+    adapter = {"kind": "fake_env", "versions": ("1",), "env_options": ("user_env",), "config_schema": token_schema("user_env"),
+               "raises": {"list": ("RuntimeError", f"the account {FAKE_USER} was refused")}}
+    answer = service([entry("one", kind="fake_env", user_env="FAKE_USER")], [adapter]).list("one", None, None)
+    assert answer["ok"] is False
+    assert FAKE_USER not in str(answer) and "refused" in answer["error"]
