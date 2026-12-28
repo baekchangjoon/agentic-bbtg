@@ -12,7 +12,7 @@ import pytest
 from harness.context_store.adapter import StoreBusy
 from harness.context_store.adapters._http import (Budget, Http, Limits, OutsideError, Reply, check_base_url, link_next,
                                                   segment)
-from tests.harness.outside_support import THREAD_PREFIX, FakeOutside
+from tests.harness.outside_support import THREAD_PREFIX, Drip, FakeOutside
 
 TOKEN = "fake-token-value-0001"
 
@@ -152,6 +152,30 @@ def test_req176_a_path_cannot_lead_to_another_host(budget):
             Http("https://example.com", lambda budget: {}).get(budget, path)
 
 
+@pytest.mark.parametrize("path", ["/items/../admin", "/items/./x", "/items/..", "/%2e%2e/admin", "/items/.%2E",
+                                  "/items/..%2fadmin", "/items/a%2F..%2Fb", "/items/..%5Cadmin"])
+def test_req176_a_path_that_climbs_is_refused_before_it_is_sent(outside, login, budget, path):
+    http = Http(outside.url, lambda budget: http.post_token(budget, {}).data, token_url=login.url + "/token")
+    for ask in (lambda: http.get(budget, path, {"a": "1"}), lambda: http.get_next(budget, outside.url + path)):
+        with pytest.raises(OutsideError, match="경로"):
+            ask()
+    assert outside.requests == login.requests == []   # not even a token was fetched for it
+
+
+@pytest.mark.parametrize("path", ["/projects/group%2Fname", "/files/a..b/.git/...", "/search"])
+def test_req176_a_path_that_only_looks_like_it_goes_through_unchanged(outside, budget, path):
+    outside.on("GET", path, (200, {}, {}))
+    client(outside).get(budget, path, {"q": "a/../b"})
+    assert outside.requests[0].path == path
+
+
+@pytest.mark.parametrize("text", ["", ".", ".."])
+def test_req176_a_segment_that_is_no_name_is_refused(text):
+    with pytest.raises(ValueError):
+        segment(text)
+    assert segment("group/../name") == "group%2F..%2Fname"
+
+
 @pytest.mark.parametrize("value", ["http://example.com", "https://u:p4ss@example.com", "https://u@example.com",
                                    "ftp://example.com", "https://", "https://example.com?x=1", "https://example.com#f",
                                    "https://example.com?", "https://example.com:port", "https://[::1",
@@ -197,12 +221,13 @@ def test_req273_a_failure_says_what_went_wrong_without_the_body(outside, budget,
     with pytest.raises(OutsideError, match=word) as raised:
         client(outside).get(budget, "/x", {"q": "SECRET-QUERY"})
     assert "SECRET" not in str(raised.value) and TOKEN not in str(raised.value)
+    assert raised.value.status == status
 
 
 def test_req273_a_service_that_cannot_be_reached(unused_port, budget):
     with pytest.raises(OutsideError, match="닿지 못했다") as raised:
         Http(f"http://127.0.0.1:{unused_port}", lambda budget: {}).get(budget, "/x")
-    assert str(unused_port) not in str(raised.value)
+    assert str(unused_port) not in str(raised.value) and raised.value.status is None
 
 
 @pytest.mark.parametrize("body", [b"<html>SECRET-BODY</html>", b"", b"\xff\xfe\xfd", b"[" * 200_000])
@@ -211,6 +236,15 @@ def test_req273_an_answer_that_is_not_json_is_an_error_without_the_body(outside,
     with pytest.raises(OutsideError, match="JSON") as raised:
         client(outside).get(budget, "/x")
     assert "SECRET" not in str(raised.value)
+
+
+@pytest.mark.parametrize("raw", [b"Content-Length: 200\r\n\r\n[]", b"Transfer-Encoding: chunked\r\n\r\n2\r\n[]\r\n",
+                                 b"Transfer-Encoding: chunked\r\n\r\n9\r\n[]"],
+                         ids=["length", "no last chunk", "half a chunk"])
+def test_req273_a_body_that_ends_early_is_no_success(outside, budget, raw):
+    outside.on("GET", "/x", Drip(b"HTTP/1.1 200 OK\r\n" + raw, b""))
+    with pytest.raises(OutsideError, match="중간에 끊겼다"):
+        client(outside).get(budget, "/x")
 
 
 @pytest.mark.parametrize("token", [f"{TOKEN}\nX-More: 1", f"{TOKEN}가"])

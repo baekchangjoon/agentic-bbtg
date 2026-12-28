@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from harness.context_store.adapters._http import Budget, Http, Limits, OutsideError
+from harness.context_store.adapters._http import Budget, Http, Limits, OutsideError, Reply, link_next
 from tests.harness.outside_support import Drip, FakeClock
 
 
@@ -95,6 +95,56 @@ def test_req177_a_server_that_drips_is_cut_off_at_the_request_limit(outside, dri
     with pytest.raises(OutsideError, match="0.5초"):
         client(outside).get(Budget(Limits(request_s=0.5)), "/x")
     assert 0.4 < time.monotonic() - started < 2
+
+
+def test_req177_a_server_that_never_shakes_hands_is_cut_off_at_the_request_limit():
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        started = time.monotonic()
+        with pytest.raises(OutsideError, match="0.5초"):
+            Http(f"https://127.0.0.1:{silent.getsockname()[1]}", lambda budget: {}).get(
+                Budget(Limits(request_s=0.5)), "/x")
+        assert 0.4 < time.monotonic() - started < 2
+
+
+def test_req177_a_long_link_header_takes_no_time(outside):
+    outside.on("GET", "/x", (200, {"Link": "<" * 65_000}, []))
+    started = time.monotonic()
+    assert link_next(Reply(200, {"link": "<" * 65_000}, [])) is None
+    assert link_next(client(outside).get(Budget(Limits()), "/x")) is None
+    assert time.monotonic() - started < 1
+
+
+def test_req177_a_link_header_is_read_up_to_its_limit():
+    def linked(size: int) -> Reply:
+        end = '>; rel="next"'
+        return Reply(200, {"link": "<" + "a" * (size - 1 - len(end)) + end}, [])
+
+    assert link_next(linked(8192)) and link_next(linked(8193)) is None
+
+
+@pytest.mark.parametrize("status", [200, 404])
+def test_req177_what_the_headers_hold_counts_into_the_total(outside, status):
+    outside.on("GET", "/x", Drip(b"HTTP/1.1 %d X\r\n" % status + (b"X-Big: " + b"a" * 60_000 + b"\r\n") * 50
+                                 + b"Content-Length: 2\r\n\r\n{}", b""))
+    budget = Budget(Limits(total_bytes=1_000_000))
+    with pytest.raises(OutsideError, match="1000000바이트"):
+        client(outside).get(budget, "/x")
+
+
+NESTED = b"Content-Type: multipart/mixed; boundary=b0\r\nbad\r\n" + b"".join(
+    b"--b%d\rContent-Type: multipart/mixed; boundary=b%d\r\r" % (depth, depth + 1) for depth in range(160)
+) + b"\r\n" + (b"-\r" * 32_000 + b"\r\n") * 20
+
+
+@pytest.mark.parametrize("lines", [b"no colon\r\n", b"X-One: 1\rX-Two: 2\r\n", b"X One: 1\r\n", NESTED],
+                         ids=["no colon", "a lone CR", "a space in the name", "nested parts of a mail"])
+def test_req177_lines_that_are_no_headers_end_the_request_at_once(outside, lines):
+    # http.client reads headers with the parser for mail, which would go on to read parts within parts: seconds a MB
+    outside.on("GET", "/x", Drip(b"HTTP/1.1 200 OK\r\n" + lines + b"Content-Length: 2\r\n\r\n{}", b""))
+    started = time.monotonic()
+    with pytest.raises(OutsideError, match="MalformedHeader"):
+        client(outside).get(Budget(Limits()), "/x")
+    assert time.monotonic() - started < 1
 
 
 def test_req177_a_host_with_several_silent_addresses_gets_one_limit(monkeypatch):
