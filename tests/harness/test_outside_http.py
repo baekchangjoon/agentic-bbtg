@@ -238,6 +238,34 @@ def test_req273_an_answer_that_is_not_json_is_an_error_without_the_body(outside,
     assert "SECRET" not in str(raised.value)
 
 
+@pytest.mark.parametrize("first", [b"SSH-2.0-OpenSSH_9.6\r\n", b"<html>x</html>\r\n", b"\r\n", b"\x16\x03\x01\x00",
+                                   b"HTTP/1.1 abc\r\n", b"HTTP/2 200 OK\r\n\r\n", b""])
+def test_req273_an_answer_that_is_not_http_is_an_error(outside, budget, first):
+    outside.on("GET", "/x", Drip(first, b""))
+    with pytest.raises(OutsideError, match="닿지 못했다") as raised:
+        client(outside).get(budget, "/x")
+    assert "SSH" not in str(raised.value) and "html" not in str(raised.value)
+
+
+INTERIM = b"HTTP/1.1 100 Continue\r\n\r\n"
+FINAL = b"HTTP/1.1 200 OK\r\nX-Last: 1\r\nContent-Length: 2\r\n\r\n[]"
+
+
+@pytest.mark.parametrize("interim", [INTERIM, b"HTTP/1.1 103 Early Hints\r\nLink: </a.css>; rel=preload\r\n\r\n",
+                                     INTERIM * 5], ids=["100", "103 with a header", "five"])
+def test_interim_answers_before_the_real_one_are_passed_over(outside, budget, interim):
+    outside.on("GET", "/x", Drip(interim + FINAL, b""))
+    reply = client(outside).get(budget, "/x")
+    assert (reply.status, reply.data) == (200, [])
+    assert reply.headers == {"x-last": "1", "content-length": "2"}
+
+
+def test_req177_more_than_five_interim_answers_are_refused(outside, budget):
+    outside.on("GET", "/x", Drip(INTERIM * 6 + FINAL, b""))
+    with pytest.raises(OutsideError, match="TooManyInterimAnswers"):
+        client(outside).get(budget, "/x")
+
+
 @pytest.mark.parametrize("raw", [b"Content-Length: 200\r\n\r\n[]", b"Transfer-Encoding: chunked\r\n\r\n2\r\n[]\r\n",
                                  b"Transfer-Encoding: chunked\r\n\r\n9\r\n[]"],
                          ids=["length", "no last chunk", "half a chunk"])

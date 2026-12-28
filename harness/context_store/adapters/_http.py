@@ -26,6 +26,8 @@ CHUNK = 65_536
 HEADER_ROOM = 16_384         # headers up to this size are not counted; a hostile answer can have megabytes of them
 LINK_LENGTH = 8192
 HEADER_LINE = re.compile(rb"(?:(?:[!-9;-~]+:|[ \t])[^\r\n]*)?\r?\n?")   # also a folded line, and the empty one
+INTERIM_STATUS = re.compile(rb"HTTP/[0-9.]+ +1(?!01)[0-9][0-9]\b")   # 100, 103: the real answer comes after it
+MAX_INTERIM = 5
 
 
 @dataclass(frozen=True)
@@ -148,18 +150,43 @@ class MalformedHeader(HTTPException):
     pass
 
 
+class TooManyInterimAnswers(HTTPException):
+    pass
+
+
 class _Head:
     """The lines before the body, counted, and refused at the first that is no header: http.client would hand the rest
-    to the parser for mail, whose parts within parts take it minutes."""
+    to the parser for mail, whose parts within parts take it minutes. Interim answers (1xx) are passed over. Has what
+    HTTPResponse.begin uses of a file: readline and close."""
 
     def __init__(self, lines) -> None:
         self._lines = lines
+        self._begun = False
         self.size = 0
 
     def readline(self, limit: int) -> bytes:
-        line = self._lines.readline(limit)
-        if self.size and not HEADER_LINE.fullmatch(line):   # the first one is the status line
+        if self._begun:
+            return self._header(limit)
+        self._begun = True
+        for _ in range(MAX_INTERIM + 1):
+            status = self._line(limit)
+            if not INTERIM_STATUS.match(status):
+                return status
+            while self._header(limit).strip():
+                pass
+        raise TooManyInterimAnswers
+
+    def close(self) -> None:
+        self._lines.close()
+
+    def _header(self, limit: int) -> bytes:
+        line = self._line(limit)
+        if not HEADER_LINE.fullmatch(line):
             raise MalformedHeader
+        return line
+
+    def _line(self, limit: int) -> bytes:
+        line = self._lines.readline(limit)
         self.size += len(line)
         return line
 
@@ -171,7 +198,8 @@ class _Response(HTTPResponse):
         try:
             super().begin()
         finally:
-            self.fp = lines
+            if self.fp is head:   # None when the status line was none: http.client has closed it
+                self.fp = lines
         self.head_size = head.size
 
 
