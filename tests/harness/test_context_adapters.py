@@ -1,4 +1,6 @@
 import dataclasses
+import importlib
+import sys
 from pathlib import Path
 
 import pytest
@@ -119,3 +121,79 @@ def test_req197_a_fake_can_raise_what_a_test_asks_for(tmp_path):
     cls = registry.adapters([folder])[("fake_ro", "1")]
     with pytest.raises(ConnectionError, match="no route"):
         cls(make_config(), make_runtime(tmp_path)).read("x")
+
+
+ADAPTER_IN_A_SUBMODULE = '''
+from .inner.words import WORD
+
+
+class PackageAdapter:
+    kind = "fake_package"
+    versions = ("1",)
+    writable = False
+    shared = False
+    secret_options = ()
+    config_schema = {"type": "object"}
+    adapter_version = "0"
+    word = WORD
+
+    @staticmethod
+    def late():
+        from . import late
+        return late.WORD
+'''
+
+
+def adapter_package(folder: Path, name: str, *, init: str = "from .impl import PackageAdapter\n",
+                    word: str = "inner") -> Path:
+    package = folder / name
+    (package / "inner").mkdir(parents=True)
+    (package / "__init__.py").write_text(init, encoding="utf-8")
+    (package / "impl.py").write_text(ADAPTER_IN_A_SUBMODULE, encoding="utf-8")
+    (package / "late.py").write_text(f"WORD = 'late {word}'\n", encoding="utf-8")
+    (package / "inner" / "__init__.py").write_text("", encoding="utf-8")
+    (package / "inner" / "words.py").write_text(f"WORD = {word!r}\n", encoding="utf-8")
+    return folder
+
+
+@pytest.mark.parametrize("init", ["from .impl import PackageAdapter\n", ADAPTER_IN_A_SUBMODULE])
+def test_req197_a_package_adapter_that_imports_its_own_submodules_is_loaded(tmp_path, init):
+    folder = adapter_package(tmp_path / "adapters", "mypkg", init=init)
+    cls = registry.adapters([folder])[("fake_package", "1")]
+    assert (cls.word, cls.late()) == ("inner", "late inner")
+    assert registry.adapters([folder])[("fake_package", "1")].word == "inner"   # loaded again, as every call does
+
+
+def test_req197_a_package_adapter_neither_hides_nor_is_hidden_by_a_module_of_the_same_name(tmp_path):
+    import json
+    folder = adapter_package(tmp_path / "adapters", "json")
+    cls = registry.adapters([folder])[("fake_package", "1")]
+    assert cls.word == "inner" and cls.late() == "late inner"
+    assert sys.modules["json"] is json and importlib.import_module("json") is json
+    assert "json.impl" not in sys.modules
+
+
+def test_req197_packages_of_one_name_in_two_folders_do_not_mix(tmp_path):
+    words = [registry.adapters([adapter_package(tmp_path / part, "mypkg", word=part)])[("fake_package", "1")]
+             for part in ("one", "two")]
+    assert [(cls.word, cls.late()) for cls in words] == [("one", "late one"), ("two", "late two")]
+
+
+def test_req197_a_package_adapter_that_fails_leaves_no_module_and_can_be_loaded_once_repaired(tmp_path):
+    folder = adapter_package(tmp_path / "adapters", "mypkg",
+                             init="from .impl import PackageAdapter\nraise RuntimeError('broken')\n")
+    with pytest.raises(RuntimeError, match="broken"):
+        registry.adapters([folder])
+    assert not [name for name, module in list(sys.modules.items())
+                if str(folder) in str(getattr(module, "__file__", None))]
+    (folder / "mypkg" / "__init__.py").write_text("from .impl import PackageAdapter\n", encoding="utf-8")
+    assert registry.adapters([folder])[("fake_package", "1")].word == "inner"
+
+
+def test_req197_an_adapter_module_may_hold_a_dataclass_with_postponed_annotations(tmp_path):
+    folder = fake_adapter_module(tmp_path)
+    source = folder / "fake_ro.py"
+    source.write_text("from __future__ import annotations\nfrom dataclasses import dataclass as _dataclass\n"
+                      "from typing import ClassVar\n\n\n@_dataclass\nclass Row:\n    a: int\n    b: ClassVar[int] = 1\n\n\n"
+                      + source.read_text(encoding="utf-8"), encoding="utf-8")
+    assert ("fake_ro", "1") in registry.adapters([folder])

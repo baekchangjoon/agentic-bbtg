@@ -375,6 +375,7 @@ export BBTG_CONTEXT_ADAPTER_PATHS=/opt/bbtg-adapters
 ```
 
 - 어댑터는 `harness/context_store/adapter.py`의 `StoreAdapter`를 따르는 클래스다. 클래스 속성으로 `kind`, `versions`, `writable`, `shared`, `secret_options`, `config_schema`, `adapter_version`을 두고, `detect`, `describe`, `list`, `read`, `write`, `baseline`을 구현한다. `harness/context_store/adapters/folder.py`가 가장 짧은 예다.
+- 저장소 밖의 폴더에는 모듈 하나(`x.py`)나 패키지(`x/__init__.py`)를 둔다. 패키지는 자기 하위 모듈을 상대 경로로 가져온다(`from .impl import X`). harness가 다른 모듈과 겹치지 않는 이름을 붙여 읽으므로 `import x.impl` 같은 절대 이름으로는 찾을 수 없다. `__init__.py`가 하위 모듈에서 가져온 어댑터 클래스도 등록된다.
 - 정책에서 받는 키는 `config_schema`(JSON Schema)로 선언한다. 정책 읽기가 그것으로 검사한다.
 - `shared`는 여러 서비스가 함께 쓰는 저장소라는 표시다. `true`면 `manifest`의 자리가 `<service>/manifest.json`이 되고(`<service>`는 정책의 `context.service`), `context.service`가 없는 정책은 거절되며, `format_check: off`인 동안 그 저장소에 쓰는 일은 거절된다.
 - `secret_options`는 값을 드러내면 안 되는 설정 키의 목록이다(보통 `location`). 그 값은 오류 글과 요약에서 가려지고, 값이 절대 경로면 붙인 폴더와 같은 경로 검사를 받는다.

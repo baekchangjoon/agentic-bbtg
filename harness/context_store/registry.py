@@ -3,11 +3,15 @@ reads the environment: the folders are the ones harness/policy.py checked (BBTG_
 `ContextPolicy.adapter_folders`. Code in those folders runs inside the host's harness."""
 from __future__ import annotations
 
+import hashlib
 import importlib
 import importlib.util
 import os
 import pkgutil
 import stat
+import sys
+import threading
+import types
 from pathlib import Path
 from typing import Sequence
 
@@ -15,11 +19,14 @@ from harness.context_store import adapters as builtin_adapters
 from harness.context_store.adapter import StoreAdapter, StoreConfig, StoreRuntime
 
 ADAPTER_PATHS_ENV = "BBTG_CONTEXT_ADAPTER_PATHS"
+_EXTRA_PREFIX = "_bbtg_context_adapters_"
+_LOADING = threading.RLock()
 
 
 def _classes_of(module) -> list[type]:
+    """The adapter classes the module defines, and for a package those it takes from its own submodules."""
     return [value for value in vars(module).values()
-            if isinstance(value, type) and value.__module__ == module.__name__
+            if isinstance(value, type) and f"{value.__module__}.".startswith(f"{module.__name__}.")
             and isinstance(getattr(value, "kind", None), str) and isinstance(vars(value).get("versions"), tuple)]
 
 
@@ -70,10 +77,35 @@ gave (the first folder that has a name wins, as with pkgutil.iter_modules over s
     return specs
 
 
-def _extra_module(spec):
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def _forget(name: str) -> None:
+    for known in list(sys.modules):
+        if known == name or known.startswith(f"{name}."):
+            del sys.modules[known]
+
+
+def _extra_module(folder: Path, spec):
+    """The module of a checked spec, loaded once in a process and kept in sys.modules, where a package's own submodules
+    look for it. Its name there starts with a node made from the folder, so it neither hides nor is hidden by a module
+    of the same name, here or in another folder. That node is an empty package: nothing else is found through it."""
+    parent = _EXTRA_PREFIX + hashlib.sha256(os.fsencode(folder)).hexdigest()[:32]
+    name = f"{parent}.{spec.name}"
+    with _LOADING:
+        if name in sys.modules:
+            return sys.modules[name]
+        if parent not in sys.modules:
+            holder = types.ModuleType(parent)
+            holder.__path__ = []
+            sys.modules[parent] = holder
+        named = importlib.util.spec_from_file_location(name, spec.origin, loader=type(spec.loader)(name, spec.origin),
+                                                       submodule_search_locations=spec.submodule_search_locations)
+        module = importlib.util.module_from_spec(named)
+        sys.modules[name] = module
+        try:
+            named.loader.exec_module(module)
+        except BaseException:
+            _forget(name)
+            raise
+        return module
 
 
 def adapters(folders: Sequence[Path] = ()) -> dict[tuple[str, str], type]:
@@ -86,10 +118,10 @@ def adapters(folders: Sequence[Path] = ()) -> dict[tuple[str, str], type]:
     found: dict[tuple[str, str], type] = {}
     modules = [importlib.import_module(f"{builtin_adapters.__name__}.{info.name}")
                for info in pkgutil.iter_modules(builtin_adapters.__path__) if not info.name.startswith("_")]
-    specs: list = []   # every folder is checked before any code runs
+    specs: list = []   # (folder, spec); every folder is checked before any code runs
     for path in paths:
-        specs += checked_specs(path, frozenset(spec.name for spec in specs))
-    modules += [_extra_module(spec) for spec in specs]
+        specs += [(path, spec) for spec in checked_specs(path, frozenset(spec.name for _, spec in specs))]
+    modules += [_extra_module(folder, spec) for folder, spec in specs]
     for module in modules:
         for cls in _classes_of(module):
             for version in cls.versions:
