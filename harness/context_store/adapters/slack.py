@@ -16,7 +16,8 @@ from urllib.parse import urlsplit
 
 from harness.context_store.adapter import StoreBusy, StoreConfig, StoreRuntime
 from harness.context_store.adapters._http import Budget, Http, Limits, OutsideError
-from harness.context_store.adapters._outside import COMMON_PROPERTIES, Found, OutsideAdapter, Post, env_value
+from harness.context_store.adapters._outside import (COMMON_PROPERTIES, UNKNOWN_EDITOR, Found, OutsideAdapter, Post,
+                                                     env_value)
 
 Made = TypeVar("Made")
 API = "https://slack.com/api"
@@ -28,9 +29,13 @@ WORKSPACE_HOST = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.slack\.com")
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 ONE_MICROSECOND = timedelta(microseconds=1)
 DEFAULT_LOOK_BACK_DAYS = 14
+MAX_LOOK_BACK_DAYS = 3650
+PERSON_SUBTYPES = {"file_share", "me_message", "thread_broadcast", "reply_broadcast"}
+FORWARDED = "[전달한 글: 내용은 싣지 않음]"
 NOT_UNDERSTOOD = "서비스의 답을 알아볼 수 없다. 이 저장소가 아는 Slack Web API의 모양이 아니다."
 NOT_AUTHENTICATED = {"invalid_auth", "not_authed", "token_revoked", "token_expired", "account_inactive",
-                     "missing_scope"}
+                     "missing_scope", "no_permission", "access_denied", "not_allowed_token_type",
+                     "team_access_not_granted", "ekm_access_denied", "org_login_required"}
 NO_CHANNEL = {"channel_not_found", "not_in_channel"}
 NO_SUCH_ITEM = {"thread_not_found", "message_not_found"}
 TEXT_OBJECTS = {"mrkdwn", "plain_text"}
@@ -60,7 +65,10 @@ class SlackAdapter(OutsideAdapter):
                                   "since:는 채널의 글을 since보다 thread_lookback_days(정책의 설정, 기본 "
                                   f"{DEFAULT_LOOK_BACK_DAYS}일)만큼 앞서부터 훑어 그 가운데 마지막 답글이 since 뒤인 스레드의 답글을 읽는다. "
                                   "그래서 그보다 오래된 스레드에 새로 달린 답글은 in:<스레드 첫 글의 id>로만 찾을 수 있다. "
-                                  "지워진 글은 보이지 않는다(거기에 달린 답글은 읽는다).")
+                                  "지워진 글은 보이지 않는다(거기에 달린 답글은 읽는다). "
+                                  "무료 워크스페이스는 오래된 글을 숨기므로, 먼 과거의 빈 목록은 글이 없다는 증거가 아니다. "
+                                  "전달한 글이나 인용한 글은 내용을 싣지 않고 전달한 글이 있다는 표시만 남기며, "
+                                  "원래 글의 채널이 정책에 켜져 있으면 그 글의 id를 refers_to로 가리킨다.")
     env_options: ClassVar[tuple[str, ...]] = ("token_env",)
     config_schema: ClassVar[dict] = {
         "type": "object", "additionalProperties": False, "required": ["channels", "token_env"],
@@ -86,8 +94,8 @@ class SlackAdapter(OutsideAdapter):
         if len(set(channels)) < len(channels):
             raise ValueError("channels: each channel must be there once")
         days = options.get("thread_lookback_days", DEFAULT_LOOK_BACK_DAYS)
-        if type(days) is not int or days < 0:
-            raise ValueError("thread_lookback_days: must be a whole number of days, 0 or more")
+        if type(days) is not int or not 0 <= days <= MAX_LOOK_BACK_DAYS:
+            raise ValueError(f"thread_lookback_days: must be a whole number of days, 0 to {MAX_LOOK_BACK_DAYS}")
 
     def _headers(self, budget: Budget) -> dict[str, str]:
         return {"Authorization": f"Bearer {env_value(self._options, 'token_env')}", "Accept": "application/json"}
@@ -103,10 +111,11 @@ class SlackAdapter(OutsideAdapter):
 
     def collect_since(self, budget: Budget, since: datetime, found: Found) -> None:
         for channel in self._channels:
-            query = {"channel": channel, "oldest": ts_of(since - self._look_back), "inclusive": "true", "limit": "200"}
+            oldest = ts_of(EPOCH if since - EPOCH < self._look_back else since - self._look_back)
+            query = {"channel": channel, "oldest": oldest, "inclusive": "true", "limit": "200"}
             for rows in self._pages(budget, "conversations.history", query):
                 for row in rows:
-                    post = _understood(partial(_post, channel=channel), row)
+                    post = _understood(partial(_post, channel=channel, channels=self._channels), row)
                     if post is not None:
                         found.add(post)
                     opened, latest = _understood(_thread, row)
@@ -160,14 +169,14 @@ class SlackAdapter(OutsideAdapter):
             query["cursor"] = cursor
 
     def _add_replies(self, budget: Budget, channel: str, thread: str, oldest: str | None, found: Found) -> None:
-        """The replies of a thread, as they come: Slack gives the first message of the thread at the head of every
-        page, and that is not a reply to itself."""
+        """The replies of a thread, as they come: the first message of the thread can come at the head of a page, and
+        that is not a reply to itself."""
         query = {"channel": channel, "ts": thread, "inclusive": "true", "limit": "200"}
         if oldest is not None:
             query["oldest"] = oldest
         for rows in self._pages(budget, "conversations.replies", query):
             for row in rows:
-                post = _understood(partial(_post, channel=channel), row)
+                post = _understood(partial(_post, channel=channel, channels=self._channels), row)
                 if post is not None and row["ts"] != thread:
                     found.add(post)
 
@@ -184,17 +193,17 @@ class SlackAdapter(OutsideAdapter):
             method, wanted = "conversations.replies", reply
             query = {"channel": channel, "ts": ts, "oldest": reply, "latest": reply, "inclusive": "true"}
         try:
-            rows = next(self._pages(budget, method, query))
+            for rows in self._pages(budget, method, query):
+                for row in rows:
+                    if row.get("ts") == wanted:
+                        post = _understood(partial(_post, channel=channel, channels=self._channels), row)
+                        if post is None or post.id != item_id:
+                            raise FileNotFoundError(item_id)
+                        return post, row
         except OutsideError as failure:
             if failure.status == 404:
                 raise FileNotFoundError(item_id) from None
             raise
-        for row in rows:
-            if row.get("ts") == wanted:
-                post = _understood(partial(_post, channel=channel), row)
-                if post is None or post.id != item_id:
-                    break
-                return post, row
         raise FileNotFoundError(item_id)
 
     def _author_name(self, budget: Budget, post: Post) -> str | None:
@@ -258,17 +267,15 @@ def _thread(row: dict) -> tuple[bool, datetime | None]:
     """Whether the message is the first of a thread that has replies, and when the last of them came, if it is said."""
     moment_of(row["ts"])
     count, thread = row.get("reply_count"), row.get("thread_ts")
-    if count is None:
-        return False, None
-    if type(count) is not int:
+    if count is not None and type(count) is not int:
         raise TypeError
-    if count <= 0 or thread not in (None, row["ts"]):
+    if thread not in (None, row["ts"]) or (count is None and thread is None) or (count is not None and count <= 0):
         return False, None
     latest = row.get("latest_reply")
     return True, None if latest is None else moment_of(latest)
 
 
-def _post(row: dict, channel: str) -> Post | None:
+def _post(row: dict, channel: str, channels: list[str]) -> Post | None:
     """None for a message that was deleted: it is no item, and it may still have replies."""
     ts, thread, subtype = row["ts"], row.get("thread_ts"), _text(row, "subtype")
     written_at = moment_of(ts)
@@ -282,29 +289,59 @@ def _post(row: dict, channel: str) -> Post | None:
         writer, author = "service", user
     elif bot is not None:
         writer, author = "bot", bot
-    else:
+    elif subtype is None or subtype in PERSON_SUBTYPES:
         writer, author = "person", user
+    else:   # what Slack wrote itself (a pin, a reminder), whatever it adds later
+        writer, author = "service", user
     edited, edited_at, edited_by = row.get("edited"), None, None
     if edited is not None:
         edited_at = moment_of(edited["ts"])
         editor = _text(edited, "user")
-        edited_by = editor if editor != author else None
+        edited_by = UNKNOWN_EDITOR if editor is None else editor if editor != author else None
     files = row.get("files")
     names = (each.get("name") for each in files if isinstance(each, dict)) if isinstance(files, list) else ()
     base = f"channels/{channel}/messages"
-    text = _text(row, "text") or _text_of_parts(row)
+    forwarded = _forwarded(row, channels)
+    own = _text(row, "text") or (_text_of_parts(row) if writer != "person" else "")
+    text = "\n".join(part for part in (own, *[FORWARDED] * len(forwarded)) if part)
     return Post(id=f"{base}/{thread}/replies/{ts}" if is_reply else f"{base}/{ts}", kind="message", author=author,
                 written_at=written_at, text=text, edited_at=edited_at, changed_at=edited_at, edited_by=edited_by,
                 parent=f"{base}/{thread}" if is_reply else None, writer=writer,
-                attachments=tuple(name for name in names if isinstance(name, str)))
+                attachments=tuple(name for name in names if isinstance(name, str)),
+                refers_to=tuple(dict.fromkeys(link for link in forwarded if link)))
+
+
+def _is_forwarded(attachment: object) -> bool:
+    return isinstance(attachment, dict) and (attachment.get("is_share") is True
+                                             or attachment.get("is_msg_unfurl") is True)
+
+
+def _forwarded(row: dict, channels: list[str]) -> list[str]:
+    """One entry for each forwarded or quoted message: the id of the original when its channel is one of the policy's
+    and its ts is a ts, else an empty text. The content of the original is never read."""
+    attachments = row.get("attachments")
+    found = []
+    for each in attachments if isinstance(attachments, list) else ():
+        if not _is_forwarded(each):
+            continue
+        channel, ts, thread = each.get("channel_id"), each.get("ts"), each.get("thread_ts")
+        link = ""
+        if channel in channels and isinstance(ts, str) and TS.fullmatch(ts):
+            base = f"channels/{channel}/messages"
+            link = f"{base}/{thread}/replies/{ts}" if isinstance(thread, str) and TS.fullmatch(thread) \
+                and thread != ts else f"{base}/{ts}"
+        found.append(link)
+    return found
 
 
 def _text_of_parts(row: dict) -> str:
-    """What a message with no text of its own says: its attachments (each one's text, else its fallback), and when
-    those say nothing the text objects of its blocks."""
+    """What a message of a bot or of Slack with no text of its own says: its attachments (each one's text, else its
+    fallback), and when those say nothing the text objects of its blocks. A forwarded message is left out."""
     attachments = row.get("attachments")
     pieces = []
     for each in attachments if isinstance(attachments, list) else ():
+        if _is_forwarded(each):
+            continue
         for key in ("text", "fallback"):
             value = each.get(key) if isinstance(each, dict) else None
             if isinstance(value, str) and value.strip():
