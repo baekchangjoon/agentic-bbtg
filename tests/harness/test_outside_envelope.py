@@ -8,7 +8,7 @@ import pytest
 
 from harness.context import MAIN_AGENT
 from harness.context_store.adapter import StoreBusy
-from harness.context_store.service import ContextService
+from harness.context_store.service import RETRY_AFTER_S, ContextService
 from harness.policy import load_policy
 from harness.records import RecordStore
 from tests.harness.conftest import write_policy
@@ -51,6 +51,11 @@ def test_req174_only_the_agreed_attributes_go_through_and_are_cut(read_one):
     got = read_one(attributes={"edited_at": None, "url": "u" * 2001, "state": 3, "labels": ["a"] * 51,
                                "attachments": ["x", 1], "mood": "x"})["attributes"]
     assert got == {"edited_at": None, "url": "u" * 2000, "labels": ["a"] * 50}
+
+
+def test_req174_one_label_longer_than_the_limit_is_cut(read_one):
+    got = read_one(attributes={"labels": ["l" * 2001, "short"]})["attributes"]
+    assert got == {"labels": ["l" * 2000, "short"]}
 
 
 def test_req174_an_outside_envelope_always_has_author_listed_and_attributes(read_one):
@@ -100,5 +105,16 @@ def test_req273_a_busy_service_that_names_no_time_gets_the_default(service_for):
             raise StoreBusy("잠시 막혔다")
 
     service._adapters["ext"] = Busy()
-    from harness.context_store.service import RETRY_AFTER_S
     assert service.list("ext", None, None)["retry_after_s"] == RETRY_AFTER_S
+
+
+def test_req273_a_busy_service_asked_to_read_gives_retry_after_too(service_for):
+    service = service_for(outside=True, items=[{"id": "a"}])
+
+    class Busy:
+        def read(self, item_id):
+            raise StoreBusy("한도를 넘었다", 45)
+
+    service._adapters["ext"] = Busy()
+    answer = service.read("ext", "a")
+    assert answer["ok"] is False and answer["retry_after_s"] == 45 and "한도를 넘었다" in answer["error"]

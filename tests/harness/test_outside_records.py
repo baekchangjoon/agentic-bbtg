@@ -1,6 +1,7 @@
 """What the decisions record keeps of items that come from outside services (Task 2 of the answers plan)."""
 from __future__ import annotations
 
+import hashlib
 import json
 
 from harness.context_store.service import _digest, record_view
@@ -78,3 +79,14 @@ def test_req175_records_of_the_other_stores_do_not_change():
                                                     "written_at": WRITTEN}], "next_cursor": None}
     _, listed = record_view("context_list", {}, listing, redact=keep)
     assert listed == listing
+
+
+def test_a_record_of_a_text_with_half_an_emoji_does_not_fail():
+    measured = measure("x\ud83d")
+    assert measured["length"] == 2 and len(measured["sha256"]) == 64
+    _, view = record_view("context_read", {}, envelope(title="x\ud83d"), redact=keep)
+    assert view["title"] == measured
+
+
+def test_the_hash_of_a_valid_text_is_what_it_was():
+    assert measure("본문")["sha256"] == hashlib.sha256("본문".encode("utf-8")).hexdigest()
