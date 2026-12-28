@@ -34,4 +34,5 @@ def test_exposure_variant(variant, context):
 def test_zz_write_comparison():
     rows = collect(WORK, REPEAT)
     assert rows
+    REPORT.parent.mkdir(parents=True, exist_ok=True)   # docs/ is not in the repository
     REPORT.write_text(report(rows), encoding="utf-8")

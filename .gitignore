@@ -7,3 +7,4 @@ __pycache__/
 .remember/
 tests/judgement/work/
 .run-state/
+docs/

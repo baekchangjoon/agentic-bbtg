@@ -31,7 +31,7 @@ def test_req076_evaluation_policy(project_root, make_ctx, fake_runtime):
 
     policy = load_policy(project_root / "policy/policy.yaml")
     assert policy.evaluation_before_commit == "full" and policy.evaluation_repeats == 2
-    assert ("커밋 전 평가 (evaluation, 이벤트 기반 동작 테스트에만 해당한다): "
+    assert ("커밋 전 평가 (evaluation, 만들거나 고친 모든 테스트에 해당한다): "
             "before_commit=full, repeats=2") in policy.summary()
 
     write_policy(project_root, evaluation={"before_commit": "format", "repeats": 1})
