@@ -140,8 +140,8 @@ def test_the_token_goes_in_the_private_token_header(store, fakes):
 
 def test_what_is_asked_for_in_a_since_listing(store, fakes):
     store.list(STORE, f"since:{SINCE}", None)
-    # a second earlier than since, so that what changed at that moment is in
-    first = {"scope": "all", "state": "all", "updated_after": "2026-12-26T08:59:59Z", "per_page": "100"}
+    # two minutes earlier than since: a body's updated_at lags behind its notes
+    first = {"scope": "all", "state": "all", "updated_after": "2026-12-26T08:58:00Z", "per_page": "100"}
     asked = [(path, seen.query) for seen, path in zip(fakes.outside.requests, paths(fakes))
              if path in ("/merge_requests", "/issues")]
     assert asked == [("/merge_requests", first), ("/merge_requests", {**first, "page": "2"}), ("/issues", first)]
@@ -153,12 +153,30 @@ def test_what_is_asked_for_in_a_since_listing(store, fakes):
 
 def test_a_since_from_before_there_was_gitlab_is_no_error(store, fakes):
     assert "merge_requests/2" in kinds(store.list(STORE, "since:0001-01-01T00:00:00Z", None))
-    assert fakes.outside.requests[0].query["updated_after"] == "1999-12-31T23:59:59Z"
+    assert fakes.outside.requests[0].query["updated_after"] == "1999-12-31T23:58:00Z"
 
 
-def test_a_since_with_a_fraction_asks_for_the_second_before(store, fakes):
+def test_a_since_with_a_fraction_asks_for_the_two_minutes_before(store, fakes):
     store.list(STORE, "since:2026-12-26T09:00:00.500Z", None)
-    assert fakes.outside.requests[0].query["updated_after"] == "2026-12-26T08:59:59Z"
+    assert fakes.outside.requests[0].query["updated_after"] == "2026-12-26T08:58:00Z"
+
+
+def test_a_note_on_a_body_that_was_touched_before_since_is_found(open_store, fakes):
+    # GitLab moves the updated_at of a body at most once a minute when a note is added
+    store = open_store(CASE, fakes, include=["merge_requests"])
+    gitlab_serve(fakes.outside, [gitlab_merge_request(9, "x", "2026-12-01T09:00:00Z", "2026-12-26T08:59:30Z")],
+                 notes=[gitlab_note(7, 9, "x", "2026-12-26T09:00:10Z", merge_request=True)])
+    assert set(kinds(store.list(STORE, f"since:{SINCE}", None))) == {"merge_requests/9/notes/7"}
+
+
+def test_an_empty_page_of_notes_is_not_the_last(open_store, fakes):
+    # GitLab removes the notes a token may not see after it has paged
+    store = open_store(CASE, fakes, include=["merge_requests"])
+    gitlab_serve(fakes.outside, [gitlab_merge_request(9, "x", "2026-12-01T09:00:00Z", LATER)])
+    fakes.outside.on("GET", GITLAB_API + "/merge_requests/9/notes", lambda seen: (
+        (200, {"X-Next-Page": "2"}, []) if "page" not in seen.query
+        else (200, {}, [gitlab_note(7, 9, "x", LATER, merge_request=True)])))
+    assert set(kinds(store.list(STORE, f"since:{SINCE}", None))) == {"merge_requests/9/notes/7"}
 
 
 def test_another_major_version_of_the_server_is_not_refused(store, fakes):
