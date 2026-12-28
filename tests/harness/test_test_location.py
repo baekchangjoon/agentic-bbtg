@@ -1,8 +1,11 @@
 """Where the generated tests go (tests.dir)."""
 import pytest
 
+from harness import entry
 from harness.entry import run
-from tests.harness.conftest import add_skill, write_policy
+from harness.placement import NoStartRecord, read_start
+from harness.sandbox import ListingError, Sandbox
+from tests.harness.conftest import add_skill, docker_ps, write_policy
 from tests.judgement import runner
 from tests.judgement.observe import Observation
 
@@ -55,3 +58,107 @@ def test_req308_the_runner_passes_the_policy_value(monkeypatch, tmp_path):
     runner._run_once(tmp_path / "run", "n", 1, "baseline", "request", None, {"tests": {"dir": "qa/blackbox"}},
                      "entry")
     assert seen["tests_dir"] == "qa/blackbox"
+
+
+def test_req303_the_start_is_recorded_once_before_the_first_session(make_ctx, fake_runtime, monkeypatch):
+    seen = []
+    ctx = make_ctx()
+    monkeypatch.setattr(entry, "record_start",
+                        lambda state_dir, sandbox: seen.append((state_dir, sandbox.kind, sandbox.run_id)))
+    run(ctx, fake_runtime([lambda tools, message: seen.append("session") or "done"]))
+    assert seen == [(ctx.state_dir, "git", ctx.run_id), "session"]
+
+
+def test_req304_a_stop_while_recording_ends_the_run_as_interrupted(make_ctx, fake_runtime, monkeypatch):
+    def stopped(state_dir, sandbox):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(entry, "record_start", stopped)
+    runtime = fake_runtime([])
+    assert run(make_ctx(), runtime)["stop_reason"] == "interrupted"
+    assert runtime.specs == []
+
+
+@pytest.mark.docker
+def test_req303_run_leaves_the_record(make_ctx, workdir, fake_runtime, monkeypatch):
+    (workdir / "given.txt").write_text("x")
+
+    def main(tools, message):
+        assert tools.call("run_command", {"command": "echo y > made.txt"})["ok"]
+        return "done"
+
+    ctx = make_ctx()
+    assert run(ctx, fake_runtime([main]))["stop_reason"] == "completed"
+    assert read_start(ctx.state_dir) == {"README.md", "given.txt"}
+
+    def failing(sandbox, command, timeout_s=300):
+        raise ListingError("boom")
+
+    monkeypatch.setattr(Sandbox, "paths", failing)
+    ran = []
+    ctx = make_ctx()
+    assert run(ctx, fake_runtime([lambda tools, message: ran.append(True) or "done"]))["stop_reason"] == "completed"
+    assert ran == [True]
+    with pytest.raises(NoStartRecord, match="boom"):
+        read_start(ctx.state_dir)
+
+
+@pytest.mark.docker
+def test_req303_not_a_repository(make_ctx, fake_runtime, tmp_path):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "a.txt").write_text("x")
+    answers = []
+
+    def main(tools, message):
+        answers.append(tools.call("request_commit", {"verify_command": "true", "message": "m"}))
+        return "done"
+
+    assert run(make_ctx(workdir=plain), fake_runtime([main]))["stop_reason"] == "completed"
+    [out] = answers
+    assert out["ok"] is False and "git" in out["error"]
+
+
+@pytest.mark.docker
+def test_req304_mounts_stay_attached(make_ctx, project_root, fake_runtime, tmp_path):
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    (seed / "given.txt").write_text("from-host")
+    write_policy(project_root, agent={"main_role": "judge_and_work"},
+                 mounts=[{"host": str(seed), "container": "/seed", "read_only": True}])
+    answers = []
+
+    def main(tools, message):
+        answers.append(tools.call("run_command", {"command": "cat /seed/given.txt"}))
+        return "done"
+
+    run(make_ctx(), fake_runtime([main]))
+    [out] = answers
+    assert out["exit_code"] == 0 and "from-host" in out["output"]
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("end", ["normal", "stopped while recording", "stopped in a session"])
+def test_req304_no_container_is_left(make_ctx, fake_runtime, monkeypatch, end):
+    ctx = make_ctx()
+    up = []   # the run's containers as they were just before the end
+
+    def look():
+        up.extend(docker_ps(f"bbtg-run={ctx.run_id}"))
+
+    def stopped_listing(sandbox, command, timeout_s=300):
+        look()
+        raise KeyboardInterrupt
+
+    def main(tools, message):
+        assert tools.call("run_command", {"command": "true"})["ok"]
+        look()
+        if end == "stopped in a session":
+            raise KeyboardInterrupt
+        return "done"
+
+    if end == "stopped while recording":
+        monkeypatch.setattr(Sandbox, "paths", stopped_listing)
+    record = run(ctx, fake_runtime([main]))
+    assert record["stop_reason"] == ("completed" if end == "normal" else "interrupted")
+    assert up and docker_ps(f"bbtg-run={ctx.run_id}") == []
