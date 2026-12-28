@@ -4,9 +4,15 @@ The coverage folder was written by the evaluated repository's test command, so i
 found by listing the folder (links and other non-regular entries are never opened) and comparing
 entry names, as strings, with the names the rule expects: `<class>#<method>.exec` and
 `<class>#<method>[<digits>].exec`. No path is ever built from a class or method name.
+
+A result file without execution data is read together with its pjacoco sidecar, the file of the same
+name ending in `.json`: the sidecar tells "measured, and no instrumented code ran" (`classCount` 0,
+no `droppedProbes`) from "coverage was lost" (`droppedProbes` 1 or more). Without a sidecar that says
+the first, such a file stays a finding.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
@@ -37,6 +43,8 @@ MAX_CASE_REPORTS = 500
 MAX_LINK_HOPS = 40
 MAX_SHOWN = 5
 EXEC_SUFFIX = ".exec"
+SIDECAR_SUFFIX = ".json"
+MAX_SIDECAR_BYTES = 64 * 1024
 INVOCATION_FILE = re.compile(r"(?s)(.+)\[[0-9]+\]\.exec")
 UNPASSABLE = "\n"
 """A file name with this is not given to JaCoCo."""
@@ -87,6 +95,8 @@ def check(runs: RunsResult, selection: Selection, config: RuleConfig, class_argu
     listing = list_coverage_folder(folder, root, set(target.executed))
     cases = sorted(target.executed)
     reasons: dict[str, list[str]] = {key: [] for key in cases}
+    measured_empty: set[str] = set()
+    """Cases with a result file that pjacoco's sidecar says was measured while no instrumented code ran."""
     to_inspect: list[str] = []
     for key in cases:
         files = sorted(listing.files.get(key, []), key=lambda listed: listed.name)
@@ -138,11 +148,21 @@ def check(runs: RunsResult, selection: Selection, config: RuleConfig, class_argu
             if entries[position] is None:
                 reasons[key].append(f"JaCoCo가 읽지 못한 결과 파일: {_shown(listed.name)}")
             elif entries[position] == 0:
-                reasons[key].append(f"실행 기록이 없는 결과 파일: {_shown(listed.name)}")
+                dropped = _dropped_probes(folder, listed.name)
+                if dropped is None:
+                    reasons[key].append(f"실행 기록이 없는 결과 파일: {_shown(listed.name)}")
+                elif dropped > 0:
+                    reasons[key].append(
+                        f"커버리지를 잃은 결과 파일: {_shown(listed.name)} (사이드카의 droppedProbes {dropped}: "
+                        "대상의 코드가 이 테스트에 연결되지 않은 스레드에서 돌았다)")
+                else:
+                    measured_empty.add(key)
     for key in cases:
         counts = lines[job_of[key]] if key in job_of else None
         block["cases"][key] = {"present": not reasons[key], "files": len(listing.files.get(key, [])),
                                "line_pct": counts.percent if counts else None}
+        if key in measured_empty:
+            block["cases"][key]["measured_empty"] = True
     findings = [_case_finding(selection, key, "; ".join(reasons[key])) for key in cases if reasons[key]]
     merged = lines[0] if classes and lines else None
     if merged is not None:
@@ -193,6 +213,45 @@ def list_coverage_folder(folder: Path, root: Path, wanted: set[str]) -> Listing:
     finally:
         os.close(descriptor)
     return listing
+
+
+def _dropped_probes(folder: Path, exec_name: str) -> int | None:
+    """What pjacoco's sidecar of a result file without execution data says: 0 when the test was measured
+    and no instrumented code ran (`classCount` 0, `recordedProbes` 0, no `droppedProbes`), the number of
+    dropped probes when coverage was lost, None when there is no sidecar that says either.
+
+    The sidecar is written by the evaluated repository's test command: it is opened without following a
+    link, only when it is a small regular file, and only these three numbers are read.
+    """
+    name = exec_name[:-len(EXEC_SUFFIX)] + SIDECAR_SUFFIX
+    try:
+        directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    except (OSError, ValueError):
+        return None
+    finally:
+        os.close(directory)
+    try:
+        status = os.fstat(descriptor)
+        if not stat.S_ISREG(status.st_mode) or status.st_size > MAX_SIDECAR_BYTES:
+            return None
+        with os.fdopen(os.dup(descriptor), "rb") as handle:
+            sidecar = json.loads(handle.read(MAX_SIDECAR_BYTES + 1).decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    finally:
+        os.close(descriptor)
+    if not isinstance(sidecar, dict):
+        return None
+    numbers = {field: sidecar.get(field, 0) for field in ("classCount", "recordedProbes", "droppedProbes")}
+    if "classCount" not in sidecar or any(type(value) is not int or value < 0 for value in numbers.values()):
+        return None
+    if numbers["classCount"] != 0 or numbers["recordedProbes"] != 0:
+        return None
+    return numbers["droppedProbes"]
 
 
 def _key_of(name: str) -> str | None:

@@ -1073,3 +1073,71 @@ def test_req091_at_the_deadline_only_what_a_look_after_the_last_removal_lists_is
     (state / "stop").unlink()
     monkeypatch.setattr(selection, "_remove_listed", original)
     assert selection.remove_containers("bbtg-eval-tool=x", client_ended=True) == ["appearing-container"]
+
+
+# ----- pjacoco's sidecar for a result file without execution data -----
+
+EMPTY_SIDECAR = {"testId": "t", "classCount": 0, "recordedProbes": 0}
+
+
+def sidecar_check(tmp_path: Path, sidecar, name: str = ONE_EXEC.replace(".exec", ".json")):
+    repo = repo_with(tmp_path)
+    plant(repo, {ONE_EXEC: "empty.exec", TWO_EXEC: TWO_EXEC})
+    folder = repo / ".bbtg-eval" / "coverage" / "run"
+    if isinstance(sidecar, (dict, list)):
+        (folder / name).write_text(json.dumps(sidecar), encoding="utf-8")
+    elif sidecar is not None:
+        sidecar(folder / name)
+    entries = {ONE_EXEC: 0, TWO_EXEC: 1}
+    stub = {"inspect": lambda folder, names, jobs, classes: Inspection([entries[name] for name in names], [])}
+    return unit_check(tmp_path, repo, stub)
+
+
+def test_req226_a_measured_test_that_reached_no_instrumented_code_is_not_a_finding(tmp_path):
+    findings, block, problems = sidecar_check(tmp_path, EMPTY_SIDECAR)
+    assert findings == [] and problems == []
+    assert block["cases"][ONE] == {"present": True, "files": 1, "line_pct": None, "measured_empty": True}
+    assert "measured_empty" not in block["cases"][TWO]
+
+
+def test_req227_lost_coverage_is_a_finding_that_names_the_dropped_probes(tmp_path):
+    findings, block, _problems = sidecar_check(tmp_path, {**EMPTY_SIDECAR, "droppedProbes": 4})
+    [finding] = findings
+    assert "커버리지를 잃은 결과 파일" in finding.message and "droppedProbes 4" in finding.message
+    assert block["cases"][ONE]["present"] is False
+
+
+def _link_to(target: dict):
+    def write(path: Path) -> None:
+        real = path.parent.parent / "outside.json"
+        real.write_text(json.dumps(target), encoding="utf-8")
+        path.symlink_to(real)
+    return write
+
+
+@pytest.mark.parametrize(
+    "sidecar",
+    [None, [], {"recordedProbes": 0}, {**EMPTY_SIDECAR, "classCount": 1}, {**EMPTY_SIDECAR, "recordedProbes": 3},
+     {**EMPTY_SIDECAR, "droppedProbes": "0"}, {**EMPTY_SIDECAR, "classCount": False},
+     {**EMPTY_SIDECAR, "droppedProbes": -1}, lambda path: path.write_text("{not json", encoding="utf-8"),
+     lambda path: path.write_text(json.dumps({**EMPTY_SIDECAR, "pad": "x" * coverage.MAX_SIDECAR_BYTES})),
+     _link_to(EMPTY_SIDECAR), lambda path: path.mkdir()],
+    ids=["no-sidecar", "not-an-object", "no-class-count", "classes-recorded", "probes-recorded", "text-number",
+         "boolean-number", "negative-number", "not-json", "too-large", "a-link", "a-folder"],
+)
+def test_req226_without_a_sidecar_that_says_so_an_empty_result_file_stays_a_finding(tmp_path, sidecar):
+    findings, _block, _problems = sidecar_check(tmp_path, sidecar)
+    [finding] = findings
+    assert "실행 기록이 없는 결과 파일" in finding.message
+
+
+def test_req226_a_file_of_zero_bytes_stays_a_finding_whatever_the_sidecar_says(tmp_path):
+    repo = repo_with(tmp_path)
+    plant(repo, {TWO_EXEC: TWO_EXEC})
+    folder = repo / ".bbtg-eval" / "coverage" / "run"
+    (folder / ONE_EXEC).write_bytes(b"")
+    (folder / ONE_EXEC.replace(".exec", ".json")).write_text(json.dumps(EMPTY_SIDECAR), encoding="utf-8")
+    findings, _block, _problems = unit_check(
+        tmp_path, repo, {"inspect": lambda folder, names, jobs, classes: Inspection([1], [])})
+    [finding] = findings
+    assert "0바이트" in finding.message
