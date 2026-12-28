@@ -132,13 +132,15 @@ def main(argv: list[str] | None = None) -> int:
     A cost limit found reached or uncountable only after the run had ended is told in a `bbtg:` line too and leaves
     the exit code as it is.
 
-    SIGTERM, SIGHUP and SIGINT to this process while the run lasts end it as interrupted: the agent's process group
-    (the outer agent CLI, its tool servers, the CLIs of delegated sessions) is ended, the run's containers and host
-    copies are removed and its record is written (harness/runtime/claude_cli.py, harness/entry.py). A signal sent to
-    this process's group reaches this process and is handled the same way (the agent's group, a session of its own,
-    does not get it directly). A signal this process was started ignoring (`nohup`) stays ignored. Not covered: this
-    process killed with no chance to run (SIGKILL to it or to its group, power loss: the agent's group is then
-    orphaned); a signal before the run exists or after it ended.
+    SIGTERM, SIGHUP and SIGINT to this process while the run lasts end it as interrupted: the agent's processes (the
+    outer agent CLI, its tool servers, the CLIs of delegated sessions) are ended, the run's containers and host
+    copies are removed and its record is written (harness/runtime/, harness/entry.py). How they are ended is up to the
+    adapter: those of claude are all in one process group, which is ended; kiro starts groups of its own, so its
+    adapter finds the descendants of its CLI and ends each of them (harness/runtime/proctree.py). A signal sent to
+    this process's group reaches this process and is handled the same way (the outer agent CLI, in a session of its
+    own, does not get it directly). A signal this process was started ignoring (`nohup`) stays ignored. Not covered:
+    this process killed with no chance to run (SIGKILL to it or to its group, power loss: the agent's processes are
+    then orphaned); a signal before the run exists or after it ended.
     """
     from harness.entry import run
 
