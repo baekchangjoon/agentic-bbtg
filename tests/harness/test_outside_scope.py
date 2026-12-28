@@ -27,6 +27,10 @@ def test_req172_ids_outside_the_policy_are_refused_and_nothing_is_sent(open_stor
     ("github", "issues", "pulls/12/reviews/9"),
     ("github", "pull_requests", "issues/7"),
     ("github", "pull_requests", "issues/7/comments/88"),
+    ("gitlab", "issues", "merge_requests/3"),
+    ("gitlab", "issues", "merge_requests/3/notes/55"),
+    ("gitlab", "merge_requests", "issues/4"),
+    ("gitlab", "merge_requests", "issues/4/notes/60"),
 ])
 def test_req172_what_include_leaves_out_is_refused_and_nothing_is_sent(open_store, fakes, name, include, item_id):
     case = CASES[name]

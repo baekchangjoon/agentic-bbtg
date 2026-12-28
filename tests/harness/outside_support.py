@@ -21,6 +21,7 @@ from harness.context_store.adapter import StoreConfig, StoreRuntime
 from harness.context_store.adapters._http import Limits
 from harness.context_store.adapters._outside import OutsideAdapter, utc
 from harness.context_store.adapters.github import GithubAdapter
+from harness.context_store.adapters.gitlab import GitlabAdapter
 from harness.runtime.fake import FakeRuntime
 from harness.tools.executor import ToolExecutor, build_executor
 
@@ -346,6 +347,93 @@ def _fill_github(fakes: Fakes) -> None:
                  github_review(10, 12, "guest", None, state="PENDING")])
 
 
+# --- GitLab -----------------------------------------------------------------------------------------------------------
+
+GITLAB_API = "/api/v4/projects/group%2Fname"
+GITLAB_WEB = "https://gitlab.test/group/name"
+
+
+def gitlab_user(username: str) -> dict:
+    return {"id": 1, "username": username, "name": f"이름 {username}"}
+
+
+def gitlab_merge_request(iid: int, username: str, created: str, updated: str | None = None, **more) -> dict:
+    return {"id": 1000 + iid, "iid": iid, "project_id": 7, "title": f"제목 {iid}", "description": f"본문 **{iid}**",
+            "state": "opened", "labels": [], "author": gitlab_user(username), "created_at": created,
+            "updated_at": updated or created, "web_url": f"{GITLAB_WEB}/-/merge_requests/{iid}", **more}
+
+
+def gitlab_issue(iid: int, username: str, created: str, updated: str | None = None, **more) -> dict:
+    return {**gitlab_merge_request(iid, username, created, updated), "id": 2000 + iid,
+            "web_url": f"{GITLAB_WEB}/-/issues/{iid}", **more}
+
+
+def gitlab_note(id: int, iid: int, username: str, created: str, updated: str | None = None, *,
+                merge_request: bool = False, system: bool = False, **more) -> dict:
+    return {"id": id, "body": f"댓글 _{id}_", "author": gitlab_user(username), "created_at": created,
+            "updated_at": updated or created, "system": system, "noteable_iid": iid,
+            "noteable_type": "MergeRequest" if merge_request else "Issue", **more}
+
+
+def gitlab_serve(service: FakeOutside, merge_requests: list[dict] = (), issues: list[dict] = (),
+                 notes: list[dict] = (), closes: dict[int, list[dict]] | None = None, api: str = GITLAB_API) -> None:
+    """Registers these rows at every address that gives them, and nothing else. Every listing comes in pages of two, as
+    GitLab does with the number of the next page in a header ("" on the last)."""
+    def page(rows: list[dict], seen: Seen) -> Answer:
+        number = int(seen.query.get("page", 1))
+        return 200, {"X-Next-Page": str(number + 1) if len(rows) > 2 * number else ""}, rows[2 * number - 2:2 * number]
+
+    def changed(rows: list[dict]) -> Callable[[Seen], Answer]:
+        def reply(seen: Seen) -> Answer:
+            found = [row for row in rows if utc(row["updated_at"]) > utc(seen.query["updated_after"])]
+            return page(sorted(found, key=lambda row: utc(row["created_at"]), reverse=True), seen)
+        return reply
+
+    def under(kind: str, iid: int) -> Callable[[Seen], Answer]:
+        def reply(seen: Seen) -> Answer:
+            rows = [row for row in notes if (row["noteable_type"], row["noteable_iid"]) == (kind, iid)]
+            return page(sorted(rows, key=lambda row: utc(row["created_at"]),
+                               reverse=seen.query.get("sort", "desc") == "desc"), seen)
+        return reply
+
+    def give(path: str, reply) -> None:
+        service.on("GET", api + path, reply if callable(reply) else (200, {}, reply))
+
+    give("/merge_requests", changed(merge_requests))
+    give("/issues", changed(issues))
+    for word, kind, rows in (("merge_requests", "MergeRequest", merge_requests), ("issues", "Issue", issues)):
+        for row in rows:
+            give(f"/{word}/{row['iid']}", row)
+            give(f"/{word}/{row['iid']}/notes", under(kind, row["iid"]))
+            for note in notes:
+                if (note["noteable_type"], note["noteable_iid"]) == (kind, row["iid"]):
+                    give(f"/{word}/{row['iid']}/notes/{note['id']}", note)
+    for row in merge_requests:
+        give(f"/merge_requests/{row['iid']}/closes_issues", (closes or {}).get(row["iid"], []))
+
+
+def _fill_gitlab(fakes: Fakes) -> None:
+    gitlab_serve(
+        fakes.outside,
+        merge_requests=[gitlab_merge_request(3, "dev-listed", "2026-12-24T09:00:00.000Z", "2026-12-26T12:00:00.000Z",
+                                             state="merged", labels=["api-change"]),
+                        gitlab_merge_request(5, "guest", "2026-12-26T13:00:00.000Z", "2026-12-26T14:00:00.000Z"),
+                        gitlab_merge_request(6, "guest", "2026-12-26T15:00:00.000Z"),
+                        gitlab_merge_request(2, "guest", "2026-12-01T09:00:00.000Z")],
+        issues=[gitlab_issue(4, "guest", "2026-12-26T13:30:00.000Z", "2026-12-26T14:30:00.000Z"),
+                gitlab_issue(1, "guest", "2026-12-01T09:00:00.000Z")],
+        notes=[gitlab_note(50, 3, "dev-listed", "2026-12-25T09:00:00.000Z", "2026-12-26T10:00:00.000Z",
+                           merge_request=True),
+               gitlab_note(55, 3, "guest", "2026-12-26T09:00:00.000Z", merge_request=True),
+               gitlab_note(58, 3, "guest", "2026-12-26T12:00:00.000Z", merge_request=True),
+               gitlab_note(54, 3, "guest", "2026-12-26T11:00:00.000Z", merge_request=True, system=True,
+                           body="mentioned in commit abc"),
+               gitlab_note(70, 5, "guest", "2026-12-26T13:30:00.000Z", merge_request=True),
+               gitlab_note(60, 4, "dev-listed", "2026-12-26T14:00:00.000Z"),
+               gitlab_note(61, 1, "guest", "2026-12-01T10:00:00.000Z")],
+        closes={3: [gitlab_issue(4, "guest", "2026-12-26T13:30:00.000Z")]})
+
+
 CASES: dict[str, Case] = {
     "github": Case(
         kind="github",
@@ -358,6 +446,18 @@ CASES: dict[str, Case] = {
         old_edited_id="pulls/12/comments/340", second_page_id="issues/7/comments/88",
         outside_ids=("pulls", "pulls/x", "pulls/１２", "pulls/12/comments", "pulls/12/notes/1", "pulls/12/comments/345/1",
                      "issues/7/reviews/9", "issues/7/review_comments/77", "octo/other/issues/7")),
+    "gitlab": Case(
+        kind="gitlab",
+        entry=lambda fakes: {"base_url": fakes.outside.url, "project": "group/name", "token_env": "FAKE_GITLAB_TOKEN"},
+        env={"FAKE_GITLAB_TOKEN": "fake-gitlab-token-0001"},
+        fill=_fill_gitlab,
+        build=lambda config, runtime, fakes, limits, clock: GitlabAdapter(config, runtime, limits=limits, clock=clock),
+        required=("base_url", "project", "token_env"),
+        main_id="merge_requests/3", listed_author="dev-listed", at_since_id="merge_requests/3/notes/55",
+        old_edited_id="merge_requests/3/notes/50", second_page_id="merge_requests/3/notes/58",
+        outside_ids=("merge_requests", "merge_requests/x", "merge_requests/３", "merge_requests/3/comments/55",
+                     "merge_requests/3/notes", "merge_requests/3/notes/55/1", "merge_requests/3/closes_issues",
+                     "issues/4/comments/60", "issues/4/notes/x", "issues/04x", "pulls/3", "group/name/issues/4")),
 }
 
 
