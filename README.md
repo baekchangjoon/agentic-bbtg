@@ -68,10 +68,10 @@ docker build -f sandbox/Dockerfile -t bbtg-sandbox:local --build-arg MAVEN_REPO=
 
 ```bash
 # 형식과 유효성을 함께 본다. 테스트를 두 번 돌려 결과가 같은지도 본다
-uv run --project <이 저장소> bbtg-eval full --base <기준 커밋> --command "bash run-tests.sh" --repeats 2
+uv run --project <이 저장소> bbtg-eval full --base <기준 커밋> --command "bash src/bbtg/run-tests.sh" --repeats 2
 
 # 형식만 본다. 테스트를 돌리지 않는다
-uv run --project <이 저장소> bbtg-eval format --files "src/test/java/**/*.java"
+uv run --project <이 저장소> bbtg-eval format --files "src/bbtg/java/**/*.java"
 
 # 규칙의 목록과 지금의 수준을 본다
 uv run --project <이 저장소> bbtg-eval rules
@@ -241,14 +241,16 @@ secrets:
 
 ### 테스트를 두는 폴더
 
-tests.dir 밖에 새 파일이 있으면 커밋을 거절한다. 새 파일은 실행을 시작할 때 없던 파일이다. 시작할 때 이미 있던 파일은 커밋하지 않은 것이어도 막지 않고, 있던 파일을 고치거나 지우는 것도 막지 않는다. 새 파일을 둘 수 있는 곳은 다음뿐이다.
+`tests.dir` 밖에 새 파일이 있으면 커밋을 거절한다. 새 파일은 실행을 시작할 때 없던 파일이다. 시작할 때 이미 있던 파일은 커밋하지 않은 것이어도 막지 않고, 있던 파일을 고치거나 지우는 것도 막지 않는다. 진행 중인 병합이 가져온 파일도 거절하지 않는다. 새 파일을 둘 수 있는 곳은 다음뿐이다.
 
 - 저장소 루트의 `<tests.dir>/` 아래
 - 모듈의 `<tests.dir>/` 아래. 모듈은 실행을 시작할 때 빌드 파일(`pom.xml`, `build.gradle`, `build.gradle.kts`, `build.xml`, `.project`, `.classpath`)이 있던 폴더다
 - `.bbtg/` 아래
 - 이름이 `.gitignore`인 파일
 
-거절하면 어긋난 경로를 에이전트에게 돌려주고, 에이전트는 파일을 옮긴 뒤 다시 청한다. 옮기지 못하고 끝나면 남은 파일의 경로가 최종 응답에 있다.
+거절하면 어긋난 경로를 에이전트에게 돌려준다. 에이전트는 테스트와 그에 딸린 파일을 `tests.dir`로 옮기고, 실행이 남긴 것(빌드 산출물, 로그, 데이터 폴더)은 지우거나 무시 규칙에 적은 뒤 다시 청한다. 그러지 못하고 끝나면 남은 파일의 경로를 최종 응답에 적는다.
+
+이 검사는 `request_commit`에만 있다. `agent.main_role`이 `judge_and_work`일 때 에이전트가 명령으로 직접 한 `git commit`은 이 검사를 거치지 않는다.
 
 `src` 전체를 제품 소스로 컴파일하는 대상에서는 `src/bbtg`에 둔 테스트가 대상의 빌드를 깨뜨린다. 에이전트는 그런 대상에 새 테스트를 쓰지 않고, 최종 응답에 이유와 쓸 수 있는 값을 `tests.dir: <값>` 꼴로 적는다. 정책 파일을 복사해 그 값으로 바꾸고 `--policy`로 주어 다시 돌린다.
 
@@ -256,6 +258,12 @@ tests.dir 밖에 새 파일이 있으면 커밋을 거절한다. 새 파일은 �
 tests:
   dir: bbtg
 ```
+
+다음 값은 받지 않는다. 그런 값이 있으면 실행이 시작되지 않는다.
+
+- 빈 값, 절대 경로, 빈 조각이나 `.`, `..`가 든 경로, 역슬래시나 제어 문자가 든 경로
+- `.git`, `.bbtg`, `.bbtg-eval` 폴더와 그 아래
+- `src` 자체와, `src/main`이 든 경로
 
 git이 파일 목록을 내며 경고하는 저장소에서는 커밋이 모두 거절된다. `.gitignore`가 심볼릭 링크이거나, `HEAD`라는 이름의 브랜치가 있거나, 읽을 수 없는 폴더가 있는 저장소가 그렇다. 거절한 이유는 에이전트가 받는 답에 있다.
 
