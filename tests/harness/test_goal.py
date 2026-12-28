@@ -238,7 +238,7 @@ def test_req125_a_commit_goes_through_without_protection_or_reports(project_root
         tools.call("write_file", {"path": "FooIT.java", "content": "class FooIT {}"})
         # traces that report no protected target
         seen["manifest"] = tools.call("context_write", {"store": "traces", "kind": "manifest", "data": {
-            "format": "bbtg.manifest", "format_version": 1, "service": "target", "targets": [],
+            "format": "bbtg.manifest", "format_version": 1, "service": "target-repo", "targets": [],
             "protection": {"covered": "", "gaps": [], "stopped_because": "시험용"}}})
         return "만들었다"
 
