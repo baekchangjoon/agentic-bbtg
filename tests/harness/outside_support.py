@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler
 from socketserver import ThreadingTCPServer
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlencode
 
 import pytest
 
@@ -197,7 +197,10 @@ class Case:
 
     - `main_id`, a body by `listed_author`, written before SINCE and never told to be edited. To it belong at least
       `at_since_id`, `old_edited_id` and a post by somebody else than `listed_author`;
-    - posts that do not belong to it; more than three posts, over several requests, were written at SINCE or later."""
+    - posts that do not belong to it; more than three posts were written at SINCE or later, and the fourth of them is not
+      in the last answer to a since: query;
+    - `second_page_id`, written after SINCE, which a since: query meets only on the second page of a listing of the
+      service."""
     kind: str
     entry: Callable[[Fakes], dict]        # the store in the policy, without its name and access
     env: dict[str, str]                   # tokens and the like: made-up values that are easy to recognise
@@ -209,6 +212,7 @@ class Case:
     listed_author: str
     at_since_id: str                      # written exactly at SINCE, never edited
     old_edited_id: str                    # written before SINCE and edited after it
+    second_page_id: str
     outside_ids: tuple[str, ...]          # out of the scope or not of the grammar
 
 
@@ -271,8 +275,11 @@ def github_comment(id: int, number: int, login: str, created: str, updated: str 
             "html_url": f"{GITHUB_WEB}/{'pull' if pull else 'issues'}/{number}#issuecomment-{id}", **more}
 
 
-def github_review_comment(id: int, number: int, login: str, created: str, **more) -> dict:
-    return {"id": id, "body": f"줄 댓글 {id}", "user": github_user(login), "created_at": created, "updated_at": created,
+def github_review_comment(id: int, number: int, login: str, created: str, updated: str | None = None, *,
+                          review: int | None = None, **more) -> dict:
+    """`created` is when it was drafted. GitHub sets `updated_at` when the review `review` is submitted."""
+    return {"id": id, "body": f"줄 댓글 {id}", "user": github_user(login), "created_at": created,
+            "updated_at": updated or created, "pull_request_review_id": review,
             "pull_request_url": f"https://api.github.test{GITHUB_REPO}/pulls/{number}",
             "html_url": f"{GITHUB_WEB}/pull/{number}#discussion_r{id}", **more}
 
@@ -286,10 +293,17 @@ def github_review(id: int, number: int, login: str, submitted: str | None, **mor
 
 def github_serve(service: FakeOutside, bodies: list[dict], comments: list[dict] = (), review_comments: list[dict] = (),
                  reviews: list[dict] = ()) -> None:
-    """Registers these rows at every address that gives them, and nothing else."""
+    """Registers these rows at every address that gives them, and nothing else. The listings of what changed come in
+    pages of two."""
     def changed(rows: list[dict]) -> Callable[[Seen], Answer]:
-        # As GitHub documents it: "updated after the given time".
-        return lambda seen: (200, {}, [row for row in rows if utc(row["updated_at"]) > utc(seen.query["since"])])
+        def reply(seen: Seen) -> Answer:
+            # As GitHub documents it: "updated after the given time".
+            found = [row for row in rows if utc(row["updated_at"]) > utc(seen.query["since"])]
+            page = int(seen.query.get("page", 1))
+            following = urlencode({**seen.query, "page": page + 1})
+            link = {"Link": f'<{service.url}{seen.path}?{following}>; rel="next"'} if len(found) > 2 * page else {}
+            return 200, link, found[2 * page - 2:2 * page]
+        return reply
 
     def under(rows: list[dict], key: str, number: int) -> list[dict]:
         return [row for row in rows if row[key].endswith(f"/{number}")]
@@ -326,7 +340,8 @@ def _fill_github(fakes: Fakes) -> None:
                   github_comment(345, 12, "guest", SINCE, pull=True),
                   github_comment(88, 7, "dev-listed", "2026-12-26T14:00:00Z"),
                   github_comment(80, 8, "guest", "2026-12-01T10:00:00Z")],
-        review_comments=[github_review_comment(77, 12, "guest", "2026-12-26T10:00:00Z")],
+        review_comments=[github_review_comment(77, 12, "dev-listed", "2026-12-26T08:00:00Z", "2026-12-26T11:00:00Z",
+                                               review=9)],
         reviews=[github_review(9, 12, "dev-listed", "2026-12-26T11:00:00Z"),
                  github_review(10, 12, "guest", None, state="PENDING")])
 
@@ -340,7 +355,7 @@ CASES: dict[str, Case] = {
         build=lambda config, runtime, fakes, limits, clock: GithubAdapter(config, runtime, limits=limits, clock=clock),
         required=("repo",),
         main_id="pulls/12", listed_author="dev-listed", at_since_id="pulls/12/comments/345",
-        old_edited_id="pulls/12/comments/340",
+        old_edited_id="pulls/12/comments/340", second_page_id="issues/7/comments/88",
         outside_ids=("pulls", "pulls/x", "pulls/１２", "pulls/12/comments", "pulls/12/notes/1", "pulls/12/comments/345/1",
                      "issues/7/reviews/9", "issues/7/review_comments/77", "octo/other/issues/7")),
 }

@@ -451,6 +451,11 @@ def test_req171_since_gives_what_was_written_then_or_later(open_store, fakes, ca
 
 
 @each_http_case
+def test_req171_since_reads_the_next_pages(open_store, fakes, case):
+    assert case.second_page_id in listed_ids(open_store(case, fakes).list(STORE, f"since:{SINCE}", None))
+
+
+@each_http_case
 def test_req171_in_gives_the_item_and_what_belongs_to_it(open_store, fakes, case):
     store = open_store(case, fakes)
     found = listed_ids(store.list(STORE, f"in:{case.main_id}", None))
