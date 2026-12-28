@@ -1,7 +1,8 @@
 import pytest
+import yaml
 
 from harness.policy import load_policy
-from tests.harness.conftest import write_policy
+from tests.harness.conftest import REPO_ROOT, write_policy
 
 
 def test_default_policy_is_minimal(project_root):
@@ -142,3 +143,56 @@ def test_req098_mounts_that_are_not_a_list_are_refused(project_root, tmp_path):
     write_policy(project_root, mounts={"host": str(tmp_path), "container": "/cache"})
     with pytest.raises(ValueError, match="must be a list"):
         load_policy(project_root / "policy/policy.yaml")
+
+
+# --- REQ-297: tests.dir ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("tests", [None, {}])
+def test_req297_default(project_root, tests):
+    path = project_root / "policy/policy.yaml"
+    write_policy(project_root, tests=tests)
+    assert load_policy(path).tests_dir == "src/bbtg"
+
+    data = yaml.safe_load(path.read_text())
+    del data["tests"]
+    path.write_text(yaml.safe_dump(data, allow_unicode=True))
+    assert load_policy(path).tests_dir == "src/bbtg"
+
+
+def test_req297_shipped_policy_names_the_default():
+    assert yaml.safe_load((REPO_ROOT / "policy/policy.yaml").read_text())["tests"] == {"dir": "src/bbtg"}
+
+
+@pytest.mark.parametrize("given, read", [("qa/blackbox/", "qa/blackbox"), (".github/tests", ".github/tests")])
+def test_req297_accepts(project_root, given, read):
+    write_policy(project_root, tests={"dir": given})
+    assert load_policy(project_root / "policy/policy.yaml").tests_dir == read
+
+
+REFUSED = [[], "", False, "src/bbtg", {"directory": "x"}, {"dir": None}, {"dir": ""}, {"dir": "  "}, {"dir": 3},
+           *({"dir": value} for value in (
+               "/abs", "a\\b", "a\nb", ".", "./a", "a/./b", "..", "a/../b", "a//b", "qa/blackbox//",
+               ".git", "a/.GIT", ".git.", "GIT~1", ".g\u200cit", ".bbtg", "a/.BBTG", ".bbtg-eval",
+               "src", "SRC", "src/main", "src/main/x", "qa/src/main", "SRC/Main"))]
+
+
+@pytest.mark.parametrize("tests", REFUSED)
+def test_req297_refused_before_any_session(make_ctx, project_root, fake_runtime, tests):
+    from harness.entry import run
+
+    write_policy(project_root, tests=tests)
+    ctx, runtime = make_ctx(), fake_runtime([])
+    with pytest.raises(ValueError, match="tests"):
+        run(ctx, runtime)
+    assert runtime.specs == [] and not ctx.state_dir.exists()
+
+
+def test_req297_cli_exits_with_2(workdir, project_root, capsys, monkeypatch):
+    from harness import cli
+
+    write_policy(project_root, tests={"dir": "src"})
+    monkeypatch.setattr(cli, "make_runtime", lambda name, model, outermost: object())
+    code = cli.main(["run", "--workdir", str(workdir), "--request", "r", "--project-root", str(project_root)])
+    assert code == 2
+    error = capsys.readouterr().err
+    assert error.startswith("bbtg: ") and "tests.dir" in error

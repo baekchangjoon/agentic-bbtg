@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from harness import safe_fs
+from harness.policy import _read_tests_dir
 
 # The working folder was written by an agent, including .git/config and .gitattributes. Git run
 # against it can execute commands named there (filters, fsmonitor, diff drivers). So every git
@@ -463,10 +464,14 @@ def check_placement(obs: Observation, build_tool: str) -> tuple[bool, list[str]]
 
 
 def _is_other_tests_dir(value: str, current: str) -> bool:
-    """Whether a value named in the final response could be used as tests.dir in place of the current one."""
-    value = value.removesuffix("/")
-    segments = value.split("/")
-    return (value != current and "\\" not in value and not any(part in ("", ".", "..") for part in segments)
+    """Whether a value named in the final response could be used as tests.dir in place of the current one: one the
+    policy accepts, and further not the current one, not a home path, not a build file's name and not under src/."""
+    try:
+        folder = _read_tests_dir({"dir": value})
+    except ValueError:
+        return False
+    segments = folder.split("/")
+    return (folder != current and not folder.startswith("~")
             and segments[0].lower() != "src" and segments[-1] not in NOT_A_FOLDER_NAME)
 
 

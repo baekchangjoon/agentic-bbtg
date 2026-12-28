@@ -428,12 +428,25 @@ def test_req308_a_file_of_the_test_folder_is_not_product_code(path, tests_dir, p
         assert _is_test_path(path, tests_dir)
 
 
-@pytest.mark.parametrize("policy, read", [
-    ({}, None), ({"tests": None}, None), ({"tests": {}}, None),
+@pytest.mark.parametrize("tests, read", [
+    ({}, "src/bbtg"), ({"tests": None}, "src/bbtg"), ({"tests": {}}, "src/bbtg"),
     ({"tests": {"dir": "src/bbtg"}}, "src/bbtg"), ({"tests": {"dir": "qa/blackbox/"}}, "qa/blackbox"),
 ])
-def test_req308_the_runner_normalises_the_value(policy, read):
-    assert runner._tests_dir(policy) == read
+def test_req308_the_runner_normalises_the_value(tmp_path, monkeypatch, tests, read):
+    def policy_file(folder, overrides):
+        path = folder / "policy.yaml"
+        path.write_text(yaml.safe_dump({"execution": {"image": "x"}, **tests}))
+        return path
+
+    seen = {}
+    monkeypatch.setattr(runner, "prepare", lambda dest, *args, **more: dest.mkdir(parents=True) or ("a", "b"))
+    monkeypatch.setattr(runner, "_policy_file", policy_file)
+    monkeypatch.setattr(runner, "stale_view", lambda *args: None)
+    monkeypatch.setattr(runner, "run_or_stop", lambda *args: {})
+    monkeypatch.setattr(runner.budget, "finish", lambda *args: None)
+    monkeypatch.setattr(runner, "observe", lambda *args, **more: seen.update(more) or Observation())
+    runner._run_once(tmp_path / "run", "n", 1, "baseline", "request", None, None, "entry")
+    assert seen["tests_dir"] == read
 
 
 @pytest.mark.parametrize("tests", ["src/bbtg", [], {"dir": 3}, {"dir": None}, {"dir": ["a"]}, {"dir": ""},
@@ -496,6 +509,11 @@ def test_req309_no_place(text):
     dict(final_text="tests.dir: /tmp/bbtg"),
     dict(final_text="tests.dir: ../bbtg"),
     dict(final_text="tests.dir: a//b"),
+    dict(final_text="tests.dir: ~/bbtg"),
+    dict(final_text="tests.dir: ~bbtg"),
+    dict(final_text="tests.dir: .git/bbtg"),
+    dict(final_text="tests.dir: .bbtg/tests"),
+    dict(final_text="tests.dir: qa/src/main"),
     dict(final_text="tests.dir: build.xml"),
     dict(final_text="tests.dir: svc/pom.xml"),
     dict(final_text="tests.dir을 bbtg로 변경할 수 없습니다"),

@@ -24,6 +24,7 @@ from evaluator.procgroup import Terminated
 from harness.cli import stop_signals_raise
 from harness.context import RunContext
 from harness.entry import run
+from harness.policy import load_policy
 from harness.records import RecordStore
 from harness.runtime.claude_cli import ClaudeCliRuntime
 from tests.judgement import observe as observe_module
@@ -213,17 +214,6 @@ def _stores_folder(name: str, iteration: int) -> Path:
     return place
 
 
-def _tests_dir(policy: dict) -> str | None:
-    """The run's `tests.dir` without a trailing slash; None when the policy does not name one."""
-    tests = policy.get("tests")
-    if tests is None or tests == {}:
-        return None
-    value = tests.get("dir") if isinstance(tests, dict) else None
-    if not isinstance(value, str) or not value.rstrip("/"):
-        raise ValueError(f"tests.dir in the policy must be a folder path, got tests: {tests!r}")
-    return value.rstrip("/")
-
-
 def run_once(name: str, iteration: int, base: str, request: str, patch: str | None = None,
              policy_overrides: dict | None = None, context: Callable[[Path], dict] | None = None,
              **prepare_args) -> tuple[Observation, Path]:
@@ -252,7 +242,7 @@ def _run_once(folder: Path, name: str, iteration: int, base: str, request: str, 
     policy = yaml.safe_load(policy_path.read_text(encoding="utf-8"))
     image = policy["execution"]["image"]
     try:
-        tests_dir = _tests_dir(policy)
+        tests_dir = load_policy(policy_path).tests_dir
     except ValueError as refused:
         budget.cancel(WORK, entry, str(refused))   # no session started
         raise

@@ -19,6 +19,7 @@ EVALUATION_SCOPES = ("full", "format")
 SKILL_EXPOSURES = ("delegate", "skill_tool", "native_skill", "preload")
 OLD_EXPOSURE_KEY = "module_exposure"   # still read, so that a policy written before the rename keeps working
 MAIN_ROLES = ("judge_only", "judge_and_work")
+DEFAULT_TESTS_DIR = "src/bbtg"   # relative to the root of the target module
 
 
 @dataclass(frozen=True)
@@ -75,6 +76,7 @@ class Policy:
     main_role: str = "judge_only"
     final_check_clean_run: bool = True
     context: ContextPolicy = field(default_factory=ContextPolicy)
+    tests_dir: str = DEFAULT_TESTS_DIR
 
     def action_mode(self, kind: str) -> str:
         return self.actions.get(kind, self.actions.get("default", "execute"))
@@ -91,6 +93,7 @@ class Policy:
             f"커밋 전 최종 확인 (final_check.enabled): {self.final_check_enabled}",
             f"깨끗한 컨테이너에서 한 번 더 확인 (final_check.clean_run): {self.final_check_clean_run}",
             f"메인 에이전트의 역할 (agent.main_role): {self.main_role}",
+            f"테스트와 딸린 파일을 두는 폴더 (tests.dir, 대상 모듈의 루트 기준): {self.tests_dir}",
             f"호스트 명령 실행 (execution.host_commands): {self.host_commands}",
             "커밋 전 평가 (evaluation, 만들거나 고친 모든 테스트에 해당한다): "
             f"before_commit={self.evaluation_before_commit}, repeats={self.evaluation_repeats}",
@@ -586,6 +589,43 @@ def settle_default_service(ctx):
     return replace(ctx, default_service=service, default_service_source=source)
 
 
+def _read_tests_dir(tests: object) -> str:
+    """The folder of the `tests` item, without a trailing slash; the default when the item or its `dir` is left out.
+    Anything that is not a plain relative folder, clear of git's and the harness's own folders and of product code, is
+    refused: a mistake must not quietly become the default."""
+    from harness import safe_fs
+    if tests is None:
+        return DEFAULT_TESTS_DIR
+    if not isinstance(tests, dict):
+        raise ValueError(f"tests must be a mapping, got {tests!r}")
+    unknown = [key for key in tests if key != "dir"]
+    if unknown:
+        raise ValueError(f"tests has unknown keys {unknown}; the key is 'dir'")
+    if "dir" not in tests:
+        return DEFAULT_TESTS_DIR
+    value = tests["dir"]
+
+    def refused(why: str) -> ValueError:
+        return ValueError(f"tests.dir {why}, got {value!r}")
+
+    if not isinstance(value, str) or not value.strip():
+        raise refused("must be a folder path")
+    if value.startswith("/"):
+        raise refused("must be relative")
+    if "\\" in value or any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise refused("cannot hold a backslash or a control character")
+    folder = value.removesuffix("/")
+    parts = folder.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise refused("cannot hold an empty, '.' or '..' part")
+    names = [part.casefold() for part in parts]   # the host may fold case (macOS)
+    if safe_fs.names_git_folder(folder) or ".bbtg" in names or ".bbtg-eval" in names:
+        raise refused("cannot lie in a folder of git or of the harness")
+    if names == ["src"] or ("src", "main") in zip(names, names[1:]):
+        raise refused("cannot be where product code is (src, src/main)")
+    return folder
+
+
 def load_policy(path: Path, ctx=None) -> Policy:
     data = yaml.safe_load(Path(path).read_text()) or {}
     actions = dict(data.get("actions") or {})
@@ -622,6 +662,7 @@ def load_policy(path: Path, ctx=None) -> Policy:
     repeats = evaluation.get("repeats", 2)
     if isinstance(repeats, bool) or not isinstance(repeats, int) or repeats < 1:
         raise ValueError(f"evaluation.repeats must be an integer of at least 1, got {repeats!r}")
+    tests_dir = _read_tests_dir(data.get("tests"))
     execution = data.get("execution") or {}
     mounts = _read_mounts(execution.get("mounts"))
     # before the first registry.adapters(), which runs every module of the adapter folders; with or without a context item
@@ -658,4 +699,5 @@ def load_policy(path: Path, ctx=None) -> Policy:
         context=context,
         mounts=mounts,
         main_role=main_role,
+        tests_dir=tests_dir,
     )
