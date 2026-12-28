@@ -68,7 +68,10 @@ RULES: dict[str, tuple[str, Callable | None]] = {
         rest_fixtures.check_stub,
     ),
     "coverage-per-test": (
-        "실행된 테스트 케이스마다 커버리지 결과 파일이 있다. 방식이 threshold면 합친 줄 커버리지가 "
+        "실행된 테스트 케이스마다 실행 기록이 든 커버리지 결과 파일이 있다. 실행 기록이 없는 결과 파일은 "
+        "pjacoco가 옆에 낸 같은 이름의 .json과 함께 읽는다. @Tag(rest-api)만 단 테스트에서 classCount와 "
+        "recordedProbes가 0이고 droppedProbes가 없으며 keySource에 control 말고 다른 것이 있으면 통과다. "
+        "droppedProbes가 1 이상이면 커버리지를 잃은 것으로 지적한다. 방식이 threshold면 합친 줄 커버리지가 "
         "기준값 이상이다.",
         None,
     ),
