@@ -1,5 +1,7 @@
 """The unit of cost and the limit in credits, with the scripted runtime standing in for a runtime that reports credits."""
+import os
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -209,24 +211,52 @@ def test_req291_an_excess_seen_after_the_end_is_told(credits, reason, workdir, p
     assert err.startswith("bbtg: ") and len(err.splitlines()) == 1 and reason in err
 
 
-def test_req289_the_first_stop_reason_stays(tmp_path):
-    reasons = [f"limit:reason-{number}" * 200 for number in range(16)]
-    barrier = threading.Barrier(len(reasons))
+def test_req289_the_first_stop_reason_stays(tmp_path, monkeypatch):
+    """Another process sets the marker at the last moment before this writer does."""
+    mine, theirs = "limit:max_credits", "limit:max_wall_minutes"
+    real_link, linked = os.link, []
 
-    def write(reason):
-        barrier.wait()
-        write_stop(tmp_path, reason)
+    def link_after_a_competitor(source, target):
+        linked.append(Path(source).read_text(encoding="utf-8"))
+        Path(target).write_text(theirs, encoding="utf-8")
+        real_link(source, target)
 
-    threads = [threading.Thread(target=write, args=(reason,)) for reason in reasons]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    first = read_stop(tmp_path)
-    assert first in reasons
-    write_stop(tmp_path, "limit:later")
-    assert read_stop(tmp_path) == first
+    monkeypatch.setattr(os, "link", link_after_a_competitor)
+    write_stop(tmp_path, mine)
+    assert read_stop(tmp_path) == theirs
+    assert linked == [mine]   # the reason was whole before it could be seen as the marker
     assert [path.name for path in tmp_path.iterdir()] == ["stop"]   # no temporary file is left
+
+
+def test_req289_writers_at_once_leave_one_whole_reason(tmp_path):
+    reasons = [f"limit:reason-{number}" * 200 for number in range(16)]
+    for round_number in range(30):
+        state_dir = tmp_path / str(round_number)
+        barrier, done, seen = threading.Barrier(len(reasons) + 1), threading.Event(), set()
+
+        def write(reason):
+            barrier.wait()
+            write_stop(state_dir, reason)
+
+        def watch():
+            barrier.wait()
+            while not done.is_set():
+                seen.add(read_stop(state_dir))
+            seen.add(read_stop(state_dir))
+
+        writers = [threading.Thread(target=write, args=(reason,)) for reason in reasons]
+        reader = threading.Thread(target=watch)
+        for thread in [reader, *writers]:
+            thread.start()
+        for thread in writers:
+            thread.join()
+        done.set()
+        reader.join()
+        seen.discard(None)
+        assert len(seen) == 1 and seen <= set(reasons)
+        write_stop(state_dir, "limit:later")
+        assert {read_stop(state_dir)} == seen
+        assert [path.name for path in state_dir.iterdir()] == ["stop"]
 
 
 def test_req289_the_policy_summary_names_max_credits(project_root):

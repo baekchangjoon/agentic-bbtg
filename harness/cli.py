@@ -114,6 +114,8 @@ def main(argv: list[str] | None = None) -> int:
     """Runs one request and prints its summary. Exit 0 only for a completed run that left nothing behind; 1 for any
     other run, also a completed one whose containers or host copies could not all be removed, or during whose
     cleanup a stop signal arrived (each told on stderr in a `bbtg:` line); 2 for a request refused before any session.
+    A cost limit found reached or uncountable only after the run had ended is told in a `bbtg:` line too and leaves
+    the exit code as it is.
 
     SIGTERM, SIGHUP and SIGINT to this process while the run lasts end it as interrupted: the agent's process group
     (the outer agent CLI, its tool servers, the CLIs of delegated sessions) is ended, the run's containers and host
