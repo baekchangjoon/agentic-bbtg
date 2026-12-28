@@ -4,15 +4,18 @@ all promise run over."""
 from __future__ import annotations
 
 import json
+import re
 import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler
 from socketserver import ThreadingTCPServer
 from urllib.parse import parse_qsl, urlencode
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -22,6 +25,7 @@ from harness.context_store.adapters._http import Limits
 from harness.context_store.adapters._outside import OutsideAdapter, utc
 from harness.context_store.adapters.github import GithubAdapter
 from harness.context_store.adapters.gitlab import GitlabAdapter
+from harness.context_store.adapters.jira import JiraCloudAdapter
 from harness.runtime.fake import FakeRuntime
 from harness.tools.executor import ToolExecutor, build_executor
 
@@ -433,6 +437,93 @@ def _fill_gitlab(fakes: Fakes) -> None:
                gitlab_note(61, 1, "guest", "2026-12-01T10:00:00.000Z")],
         closes={3: [gitlab_issue(4, "guest", "2026-12-26T13:30:00.000Z")]})
 
+# --- Jira -------------------------------------------------------------------------------------------------------------
+
+JIRA_API = "/rest/api/3"
+JIRA_ZONE = "America/Los_Angeles"   # the time zone of the account: Jira reads a time of a search in it
+
+
+def jira_time(moment: str, zone: str = JIRA_ZONE) -> str:
+    """`moment` as Jira writes it: in the zone of the account, with milliseconds and an offset without a colon."""
+    return utc(moment).astimezone(ZoneInfo(zone)).strftime("%Y-%m-%dT%H:%M:%S.000%z")
+
+
+def jira_adf(text: str) -> dict:
+    paragraph = {"type": "paragraph", "content": [{"type": "text", "text": text}]}
+    return {"type": "doc", "version": 1, "content": [paragraph]}
+
+
+def jira_person(account: str, type: str = "atlassian") -> dict:
+    return {"accountId": account, "displayName": f"이름 {account}", "accountType": type, "active": True}
+
+
+def jira_ticket(key: str, account: str, created: str, updated: str | None = None, **fields) -> dict:
+    return {"id": str(10000 + int(key.rpartition("-")[2])), "key": key,
+            "fields": {"summary": f"제목 {key}", "description": jira_adf(f"본문 {key}"), "creator": jira_person(account),
+                       "created": jira_time(created), "updated": jira_time(updated or created),
+                       "status": {"name": "To Do"}, "labels": [], "attachment": [], **fields}}
+
+
+def jira_comment(id: int, account: str, created: str, updated: str | None = None, **more) -> dict:
+    """What Jira answers for a comment: it has no key of the ticket."""
+    return {"id": str(id), "author": jira_person(account), "body": jira_adf(f"댓글 {id}"),
+            "created": jira_time(created), "updated": jira_time(updated or created), **more}
+
+
+def jira_serve(service: FakeOutside, tickets: list[dict], comments: dict[str, list[dict]] | None = None,
+               zone: str = JIRA_ZONE) -> None:
+    """Registers these rows at every address that gives them, and nothing else. The search reads the time of the query
+    by the minute, in `zone`, and answers two tickets at a time with a token for the next; the comments of a ticket come
+    two at a time as well, with the page size that was used in the answer."""
+    comments = comments or {}
+
+    def search(seen: Seen) -> Answer:
+        match = re.fullmatch(r'project = "([A-Z][A-Z0-9_]+)" AND updated >= "([0-9-]+ [0-9:]+)" ORDER BY updated DESC',
+                             seen.query["jql"])
+        if match is None:
+            return 400, {}, {"errorMessages": ["odd jql"]}
+        since = datetime.strptime(match[2], "%Y-%m-%d %H:%M").replace(tzinfo=ZoneInfo(zone))
+        found = sorted((row for row in tickets if row["key"].startswith(match[1] + "-")
+                        and utc(row["fields"]["updated"]) >= since),
+                       key=lambda row: utc(row["fields"]["updated"]), reverse=True)
+        start = int(seen.query.get("nextPageToken", "token-0").removeprefix("token-"))
+        page = found[start:start + 2]
+        return 200, {}, {"issues": page, **({"nextPageToken": f"token-{start + 2}"} if len(found) > start + 2
+                                            else {"isLast": True})}
+
+    def under(key: str) -> Callable[[Seen], Answer]:
+        def reply(seen: Seen) -> Answer:
+            rows = sorted(comments.get(key, []), key=lambda row: utc(row["created"]),
+                          reverse=seen.query.get("orderBy") == "-created")
+            start = int(seen.query.get("startAt", 0))
+            return 200, {}, {"startAt": start, "maxResults": 2, "total": len(rows), "comments": rows[start:start + 2]}
+        return reply
+
+    service.on("GET", f"{JIRA_API}/search/jql", search)
+    for row in tickets:
+        key = row["key"]
+        service.on("GET", f"{JIRA_API}/issue/{key}", (200, {}, row))
+        service.on("GET", f"{JIRA_API}/issue/{key}/comment", under(key))
+        for comment in comments.get(key, []):
+            service.on("GET", f"{JIRA_API}/issue/{key}/comment/{comment['id']}", (200, {}, comment))
+
+
+def _fill_jira(fakes: Fakes) -> None:
+    jira_serve(
+        fakes.outside,
+        tickets=[jira_ticket("ORD-12", "acc-dev-listed", "2026-12-24T09:00:00Z", "2026-12-26T12:00:00Z",
+                             status={"name": "Done"}, labels=["api-change"], attachment=[{"filename": "log.txt"}]),
+                 jira_ticket("ORD-15", "acc-guest", "2026-12-26T13:00:00Z", "2026-12-26T14:00:00Z"),
+                 jira_ticket("ORD-16", "acc-guest", "2026-12-26T15:00:00Z"),
+                 jira_ticket("ORD-9", "acc-guest", "2026-12-01T09:00:00Z")],
+        comments={"ORD-12": [jira_comment(10001, "acc-dev-listed", "2026-12-25T09:00:00Z", "2026-12-26T10:00:00Z"),
+                             jira_comment(10002, "acc-guest", SINCE),
+                             jira_comment(10003, "acc-guest", "2026-12-26T11:00:00Z"),
+                             jira_comment(10004, "acc-guest", "2026-12-26T11:30:00Z"),
+                             jira_comment(10005, "acc-guest", "2026-12-26T12:00:00Z")],
+                  "ORD-15": [jira_comment(10020, "acc-dev-listed", "2026-12-26T14:00:00Z")],
+                  "ORD-9": [jira_comment(10030, "acc-guest", "2026-12-01T10:00:00Z")]})
+
 
 CASES: dict[str, Case] = {
     "github": Case(
@@ -458,6 +549,21 @@ CASES: dict[str, Case] = {
         outside_ids=("merge_requests", "merge_requests/x", "merge_requests/３", "merge_requests/3/comments/55",
                      "merge_requests/3/notes", "merge_requests/3/notes/55/1", "merge_requests/3/closes_issues",
                      "issues/4/comments/60", "issues/4/notes/x", "issues/04x", "pulls/3", "group/name/issues/4")),
+    "jira": Case(
+        kind="jira",
+        entry=lambda fakes: {"base_url": fakes.outside.url, "project": "ORD", "user_env": "FAKE_JIRA_USER",
+                             "token_env": "FAKE_JIRA_TOKEN"},
+        env={"FAKE_JIRA_USER": "fake-user@example.test", "FAKE_JIRA_TOKEN": "fake-jira-token-0001"},
+        fill=_fill_jira,
+        build=lambda config, runtime, fakes, limits, clock: JiraCloudAdapter(config, runtime, limits=limits,
+                                                                              clock=clock),
+        required=("base_url", "project", "user_env", "token_env"),
+        main_id="issues/ORD-12", listed_author="acc-dev-listed", at_since_id="issues/ORD-12/comments/10002",
+        old_edited_id="issues/ORD-12/comments/10001", second_page_id="issues/ORD-12/comments/10003",
+        outside_ids=("issues", "issues/ORD", "issues/ORD-", "issues/ORD-x", "issues/ORD-１２", "issues/ORD-012",
+                     "issues/ORD-0", "issues/OTHER-5", "issues/ORD-12/comments", "issues/ORD-12/comment/10001",
+                     "issues/ORD-12/comments/x", "issues/ORD-12/comments/010001", "issues/ORD-12/comments/10002/1",
+                     "issues/ord-12", "issues/ORDER-12", "ORD-12", "browse/ORD-12", "comments/10001")),
 }
 
 
