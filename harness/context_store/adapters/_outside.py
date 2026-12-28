@@ -126,9 +126,20 @@ class Found:
         if self._since is not None and post.written_at < self._since or post.id in self._posts:
             return
         if len(self._posts) >= self._limit:
-            raise ValueError(f"조건에 맞는 글이 {self._limit}개를 넘어 목록을 주지 않는다. "
-                             "since:의 시각을 늦추거나 in:<id>로 좁혀야 한다.")
+            self._refuse()
         self._posts[post.id] = post
+
+    def check(self, posts: list[Post]) -> None:
+        """Refuses at once when these posts, added to what is held, would pass the limit. For an adapter that holds
+        the posts of one ticket back before it adds them: it need not read on to find that out."""
+        new = {post.id for post in posts if post.id not in self._posts
+               and (self._since is None or post.written_at >= self._since)}
+        if len(self._posts) + len(new) > self._limit:
+            self._refuse()
+
+    def _refuse(self) -> None:
+        raise ValueError(f"조건에 맞는 글이 {self._limit}개를 넘어 목록을 주지 않는다. "
+                         "since:의 시각을 늦추거나 in:<id>로 좁혀야 한다.")
 
 
 def _clean(text: str | None) -> str | None:

@@ -16,10 +16,12 @@ def test_req273_one_store_fails_and_the_other_is_read(open_store, fakes, second_
     else:
         fakes.outside.always = (failure, {"Retry-After": "30"} if failure == 429 else {}, {"message": BODY})
     store = open_store(case, fakes, second=second_fakes)
-    for ask in (lambda name: store.list(name, f"since:{SINCE}", None), lambda name: store.read(name, case.main_id)):
+    for reading, ask in ((False, lambda name: store.list(name, f"since:{SINCE}", None)),
+                         (True, lambda name: store.read(name, case.main_id))):
         fakes.outside.requests.clear()
         answer = ask(STORE)
         assert answer["ok"] is False and answer["error"] and BODY[:10] not in str(answer)
         assert answer.get("retry_after_s") == (30 if failure == 429 else None)
-        assert len(fakes.outside.requests) == (0 if failure == "unreachable" else 1)   # not tried again
+        asked = case.reads_of_a_missing_item if reading and failure == 404 else 1
+        assert len(fakes.outside.requests) == (0 if failure == "unreachable" else asked)   # not tried again
         assert ask(SECOND_STORE)["ok"] is True
