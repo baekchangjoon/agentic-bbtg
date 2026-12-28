@@ -30,6 +30,7 @@ class Limits:
     max_sessions: int | None = None
     max_delegate_depth: int | None = None
     max_wall_minutes: float | None = None
+    max_credits: float | None = None
 
 
 @dataclass(frozen=True)
@@ -101,7 +102,8 @@ class Policy:
             "커밋 전 평가 (evaluation, 만들거나 고친 모든 테스트에 해당한다): "
             f"before_commit={self.evaluation_before_commit}, repeats={self.evaluation_repeats}",
             "상한 (limits, 비어 있으면 제한 없음): "
-            f"max_cost={self.limits.max_cost}, max_sessions={self.limits.max_sessions}, "
+            f"max_cost={self.limits.max_cost}, max_credits={self.limits.max_credits}, "
+            f"max_sessions={self.limits.max_sessions}, "
             f"max_delegate_depth={self.limits.max_delegate_depth}, "
             f"max_wall_minutes={self.limits.max_wall_minutes}",
         ]
@@ -699,6 +701,10 @@ def load_policy(path: Path, ctx=None) -> Policy:
         raise ValueError(f"agent.{key} must be 'delegate' while agent.main_role is 'judge_only', "
                          f"got {exposure!r}")
     limits = Limits(**(data.get("limits") or {}))
+    most = limits.max_credits
+    if most is not None and (isinstance(most, bool) or not isinstance(most, (int, float))
+                             or not 0 < most < float("inf")):
+        raise ValueError(f"limits.max_credits must be a finite number above 0, got {most!r}")
     if main_role == "judge_only":
         # the main agent does no work itself: with no second session nothing could be done at all
         if limits.max_sessions is not None and limits.max_sessions < 2:

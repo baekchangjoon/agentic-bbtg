@@ -65,6 +65,7 @@ def _run(argv: list[str], env: dict, cwd: Path, stdin: str, timeout: float | Non
 class ClaudeCliRuntime:
     name = "claude"
     supports_native_skills = True
+    cost_unit = "usd"
 
     def __init__(self, model: str | None = None, runner: Runner | None = None, *, outermost: bool = False):
         """outermost: this runtime starts the run's outermost agent CLI, in a session of its own (see _run). Only the

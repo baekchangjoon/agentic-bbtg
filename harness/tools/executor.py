@@ -71,6 +71,7 @@ class ToolExecutor:
         self.notifier = notifier
         self.records = records
         self.policy = policy
+        self.cost_unit = getattr(runtime, "cost_unit", "usd")
         self.role = role_of(policy, agent)
         split = policy.main_role == "judge_only"
         # Where working sessions' commands run. With the roles split, nothing run there can commit.
@@ -103,7 +104,8 @@ class ToolExecutor:
         problem = validate_args(name, args)
         if problem:
             return {"ok": False, "error": problem}
-        reason = read_stop(self.ctx.state_dir) or check_limits(self.policy, self.records)
+        reason = read_stop(self.ctx.state_dir) or check_limits(
+            self.policy, self.records, cost_unit=self.cost_unit)
         if reason:
             return self._stopped(reason)
         handler = getattr(self, f"_tool_{name}", None)
@@ -147,7 +149,7 @@ class ToolExecutor:
                                           "return that it is needed"}
         child = AgentRef(uuid.uuid4().hex[:8], self.agent.agent_id, self.agent.depth + 1,
                          read_only=bool(skill and skill.read_only))
-        reason = check_limits(self.policy, self.records, new_session_depth=child.depth)
+        reason = check_limits(self.policy, self.records, new_session_depth=child.depth, cost_unit=self.cost_unit)
         if reason:
             return self._stopped(reason)
         self.records.append_session(child, skill.name if skill else None, None)

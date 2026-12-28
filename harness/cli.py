@@ -158,6 +158,9 @@ def main(argv: list[str] | None = None) -> int:
         problems.append(f"the run was stopped after its record was written ({type(stopped_by).__name__})")
     for problem in problems:
         print(f"bbtg: {problem}", file=sys.stderr)
+    if record.get("cost_limit_after_end"):   # told only: the work was done, so the exit code stays
+        print(f"bbtg: the cost limit was checked again after the run had ended: {record['cost_limit_after_end']}",
+              file=sys.stderr)
     return 0 if record["stop_reason"] == "completed" and not problems and stopped_by is None else 1
 
 
