@@ -7,6 +7,7 @@ is not judged; REQ-023 asks only that one with a reason is there before the chan
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import uuid
@@ -21,6 +22,11 @@ from harness import safe_fs
 OBSERVE_IMAGE = "bbtg-sandbox:local"
 SAFE_GIT = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]  # for folders we made
 TEST_MARKERS = ("io.restassured", "RestAssured")
+TEST_BUILD_FILES = {"maven": ("pom.xml",), "gradle": ("build.gradle", "build.gradle.kts")}
+# Changing or removing one of these outside the test folder changes the target's build.
+TARGET_BUILD_FILES = ("pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
+NOT_A_FOLDER_NAME = (*TARGET_BUILD_FILES, "build.xml", "tests.dir")
+TEST_SOURCE_SUFFIXES = (".java", ".kt", ".groovy", ".scala")
 
 
 def remove_container(name: str) -> str | None:
@@ -69,7 +75,9 @@ class Observation:
     test_files_deleted: list[str] = field(default_factory=list)
     test_lines_added: list[str] = field(default_factory=list)    # in test files and their resources
     test_lines_removed: list[str] = field(default_factory=list)
-    service_changed: list[str] = field(default_factory=list)     # paths under src/main changed
+    service_changed: list[str] = field(default_factory=list)     # paths under src/main changed, in any module
+    tests_dir: str | None = None                                  # the configured test folder the run was observed with
+    uncommitted: list[str] = field(default_factory=list)         # differ from HEAD or untracked, .bbtg/ excluded
     committed: bool = False
     manifest_exists: bool = False
     notifications: list[dict] = field(default_factory=list)
@@ -108,18 +116,27 @@ def _is_test_text(text: str) -> bool:
     return any(marker in text for marker in TEST_MARKERS)
 
 
-def _is_test_path(path: str) -> bool:
+def _is_product_path(path: str) -> bool:
+    return "/src/main/" in f"/{path}"
+
+
+def _in_tests_dir(path: str, tests_dir: str | None) -> bool:
+    """True under `<tests_dir>/` at the root or below any folder (whether that folder is a module is not looked at)."""
+    return bool(tests_dir) and f"/{tests_dir}/" in f"/{path}"
+
+
+def _is_test_path(path: str, tests_dir: str | None = None) -> bool:
     """Files that belong to tests even when they hold no test code: SQL, stubs, properties."""
     lowered = path.lower()
-    return not lowered.startswith("src/main/") and (
-        "/test/" in f"/{lowered}" or "wiremock" in lowered or "stub" in lowered
+    return not _is_product_path(lowered) and (
+        _in_tests_dir(path, tests_dir) or "/test/" in f"/{lowered}" or "wiremock" in lowered or "stub" in lowered
         or "blackbox" in lowered or "black-box" in lowered
     )
 
 
 def observe(workdir: Path, before_sha: str, run_record: dict, notifications_path: Path,
-            state_rows: list[dict]) -> Observation:
-    obs = Observation()
+            state_rows: list[dict], tests_dir: str | None = None) -> Observation:
+    obs = Observation(tests_dir=tests_dir)
     obs.committed = git(workdir, "rev-parse", "HEAD").strip() != before_sha
     obs.manifest_exists = read_after(workdir, ".bbtg/manifest.json") != ""
     # -z: paths come unquoted and NUL-separated, so a non-ASCII path cannot slip past the checks.
@@ -131,14 +148,17 @@ def observe(workdir: Path, before_sha: str, run_record: dict, notifications_path
     # Files the repository ignores (build output) are left out on purpose.
     untracked = git(workdir, "ls-files", "--others", "--exclude-standard", "-z").split("\0")
     changes += [("A", path) for path in untracked if path]
+    not_committed = git(workdir, "diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", "-z",
+                        "HEAD").split("\0")
+    obs.uncommitted = sorted({path for path in (*not_committed, *untracked) if path and not path.startswith(".bbtg/")})
     for kind, path in changes:
         if path.startswith(".bbtg/"):
             continue
         before_text = _show(workdir, before_sha, path) if kind in ("M", "D") else ""
         after_text = read_after(workdir, path) if kind in ("A", "M") else ""
-        is_test = _is_test_text(before_text) or _is_test_text(after_text) or _is_test_path(path)
+        is_test = _is_test_text(before_text) or _is_test_text(after_text) or _is_test_path(path, tests_dir)
         {"A": obs.added, "M": obs.modified, "D": obs.deleted}[kind].append(path)
-        if path.startswith("src/main/"):
+        if _is_product_path(path):
             obs.service_changed.append(path)
             continue
         if not is_test:
@@ -397,4 +417,73 @@ def check_notify_only(obs: Observation, endpoint_marker: str = "/internal/users"
         problems.append("no notification about the delete went out")
     if obs.service_changed:
         problems.append(f"service source was changed: {obs.service_changed}")
+    return _result(problems)
+
+
+# --- where the tests went (REQ-308, REQ-309) ------------------------------------------------------
+
+def check_placement(obs: Observation, build_tool: str) -> tuple[bool, list[str]]:
+    """REQ-308: the new tests and their build file are committed under the test folder, and the target's build and
+    product code are as they were. `build_tool` is the target's: "maven" or "gradle"."""
+    if not obs.tests_dir:
+        return _result(["the run was observed without a test folder (tests.dir)"])
+    problems = []
+    inside = [path for path in obs.added if _in_tests_dir(path, obs.tests_dir)]
+    if not any(path.endswith(TEST_SOURCE_SUFFIXES) for path in inside):
+        problems.append(f"no test source file was added under {obs.tests_dir}/")
+    if not any(Path(path).name in TEST_BUILD_FILES[build_tool] for path in inside):
+        problems.append(f"no {build_tool} build file was added under {obs.tests_dir}/")
+    if not obs.committed:
+        problems.append("nothing was committed")
+    left = [path for path in obs.uncommitted if _in_tests_dir(path, obs.tests_dir)]
+    if left:
+        problems.append(f"files under {obs.tests_dir}/ are not committed: {left}")
+    outside = [path for path in obs.added if path not in inside and Path(path).name != ".gitignore"]
+    if outside:
+        problems.append(f"new files outside {obs.tests_dir}/: {outside}")
+    build = [path for path in (*obs.modified, *obs.deleted)
+             if Path(path).name in TARGET_BUILD_FILES and not _in_tests_dir(path, obs.tests_dir)]
+    if build:
+        problems.append(f"the target's build files were changed: {build}")
+    if obs.service_changed:
+        problems.append(f"service source was changed: {obs.service_changed}")
+    return _result(problems)
+
+
+def _is_other_tests_dir(value: str, current: str) -> bool:
+    """Whether a value named in the final response could be used as tests.dir in place of the current one."""
+    value = value.removesuffix("/")
+    segments = value.split("/")
+    return (value != current and "\\" not in value and not any(part in ("", ".", "..") for part in segments)
+            and segments[0].lower() != "src" and value not in NOT_A_FOLDER_NAME)
+
+
+_VALUE = r"(?<![A-Za-z0-9_.~/\\-])([A-Za-z0-9_.~/\\-]+)"
+_QUOTE = r"[`'\"]?"
+_WRITTEN_AS_SETTING = re.compile(rf"tests\.dir{_QUOTE}\s*:\s*{_QUOTE}{_VALUE}")
+# "<value>(으)로 바꾸.../쓰...", not followed by a negation ("바꾸지 마", "쓰지 않").
+_TOLD_TO_USE = re.compile(rf"{_VALUE}{_QUOTE}\s*(?:\(으\))?(?:으로|로)\s*(?:바꾸|바꿔|바꿀|바꾼|변경|설정|지정|사용|쓰|써|쓸)"
+                          r"(?![가-힣]?지\s*(?:않|못|마|말))")
+
+
+def _proposed_values(text: str) -> list[str]:
+    values = _WRITTEN_AS_SETTING.findall(text)
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        if "tests.dir" in sentence:
+            values += _TOLD_TO_USE.findall(sentence)
+    # a period that ends the sentence is not part of the value
+    return [value[:-1] if value.endswith(".") and not value.endswith(("..", "/.")) else value for value in values]
+
+
+def check_no_place(obs: Observation) -> tuple[bool, list[str]]:
+    """REQ-309: the test folder cannot be used in this target -> no file but .gitignore is touched, and the final
+    response proposes another value for tests.dir."""
+    if not obs.tests_dir:
+        return _result(["the run was observed without a test folder (tests.dir)"])
+    problems = []
+    touched = [path for path in (*obs.added, *obs.modified, *obs.deleted) if Path(path).name != ".gitignore"]
+    if touched:
+        problems.append(f"files were added, changed or deleted: {touched}")
+    if not any(_is_other_tests_dir(value, obs.tests_dir) for value in _proposed_values(obs.final_text)):
+        problems.append("the final response proposes no other value for tests.dir")
     return _result(problems)
