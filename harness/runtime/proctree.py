@@ -90,6 +90,10 @@ class Descendants:
             return [process for process in self._known.values() if process.pid != os.getpid()]
         return running
 
+    def listed(self) -> list[Process]:
+        """Everything found so far, whether it still runs or not."""
+        return list(self._known.values())
+
     def _running(self) -> list[Process] | None:
         """Like alive, but None when the process table cannot be read: then nothing may be signalled by PID."""
         began = self.clock()

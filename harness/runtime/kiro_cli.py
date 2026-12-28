@@ -14,7 +14,7 @@ import shutil
 import sys
 import tempfile
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
@@ -25,7 +25,7 @@ from harness.records import RecordStore
 from harness.runtime import acp, tool_server
 from harness.runtime.base import SessionResult, SessionSpec, Usage
 from harness.runtime.mcp_server import SERVER_NAME
-from harness.runtime.proctree import Descendants, end, note_folder, note_survivors, signals_noted
+from harness.runtime.proctree import Descendants, Process, end, note_folder, note_survivors, signals_noted
 from harness.tools.specs import tool_specs
 
 COMMAND = ["kiro-cli", "acp", "--agent-engine", "v3"]
@@ -85,6 +85,16 @@ class KiroCliRuntime:
         return KiroCliSession(self, spec)
 
 
+@dataclass(frozen=True)
+class StartCheck:
+    """What came of a start without a request."""
+    problem: str | None   # None: the request could have been sent
+    session_id: str
+    processes: list[Process]   # that belonged to the session; they have been ended
+    models: list[str]          # offered up to then; more may come later
+    content_collection: str | None   # the option contentCollection; None: there was none
+
+
 class _CutShort(Exception):
     """The turn did not end as it should."""
 
@@ -99,12 +109,24 @@ class KiroCliSession:
         self.spec = spec
 
     def send(self, message: str) -> SessionResult:
-        """Stop signals are only noted until everything is cleaned up, and the first is raised then: one that raised
+        engine, text, stop_reason = self._run(lambda started: started.take_turn(message))
+        return SessionResult(text, stop_reason, Usage(credits=engine.credits(), cost_unit="credits"))
+
+    def check_start(self) -> StartCheck:
+        """Starts as `send` does and ends everything again. No request is sent, so it costs nothing."""
+        engine, text, stop_reason = self._run(lambda started: None)
+        return StartCheck(None if stop_reason == "completed" else text or stop_reason, engine.session_id,
+                          engine.found.listed() if engine.found is not None else [], engine.models, engine.collection)
+
+    def _run(self, once_started: Callable[["_Engine"], None]) -> tuple["_Engine", str, str]:
+        """The session from its start to its cleanup, with its text and stop reason.
+
+        Stop signals are only noted until everything is cleaned up, and the first is raised then: one that raised
         anywhere in between could keep the cleanup from being done. The reading loop looks for them."""
         noted = signals_noted()
         try:
             noted.install()
-            result = self._converse(message, noted)
+            result = self._go_through(once_started, noted)
         except (KeyboardInterrupt, Terminated) as error:
             noted.record(error)
         except Exception:
@@ -116,12 +138,13 @@ class KiroCliSession:
             raise noted.first
         return result
 
-    def _converse(self, message: str, noted: signals_noted) -> SessionResult:
+    def _go_through(self, once_started: Callable[["_Engine"], None],
+                    noted: signals_noted) -> tuple["_Engine", str, str]:
         engine = _Engine(self.runtime, self.spec, noted)
         lost, failed = False, True
         try:
             engine.start()
-            engine.take_turn(message)
+            once_started(engine)
             text, stop_reason = engine.text.final(), "completed"
             failed = False
         except _CutShort as cut:
@@ -139,7 +162,7 @@ class KiroCliSession:
             text = (f"kiro-cli ended before the session was over (exit {engine.connection.process.returncode})"
                     f"\n\n{engine.last_errors()}").rstrip()
             stop_reason = "error"
-        return SessionResult(text, stop_reason, Usage(credits=engine.credits(), cost_unit="credits"))
+        return engine, text, stop_reason
 
 
 class _Engine:
@@ -317,7 +340,7 @@ class _Engine:
             self.start_deadline if starting else self.deadline
         while not done():
             if self.noted.first is not None:
-                raise _CutShort("interrupted")   # send raises what was noted
+                raise _CutShort("interrupted")   # _run raises what was noted
             now = time.monotonic()
             if limit is not None and now >= limit:
                 if seconds is not None:
@@ -400,7 +423,7 @@ class _Engine:
         removes the folder, in this order.
 
         failed: something unforeseen came up; then, as after a stop signal, nothing is waited for before SIGTERM.
-        On the main thread no signal cuts this short: `send` has them noted, and `end` notes those that arrive while
+        On the main thread no signal cuts this short: `_run` has them noted, and `end` notes those that arrive while
         it runs, to go straight to SIGKILL.
         """
         state_dir = self.spec.ctx.state_dir
