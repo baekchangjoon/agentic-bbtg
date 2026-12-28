@@ -471,21 +471,21 @@ def jira_comment(id: int, account: str, created: str, updated: str | None = None
 
 
 def jira_serve(service: FakeOutside, tickets: list[dict], comments: dict[str, list[dict]] | None = None,
-               zone: str = JIRA_ZONE) -> None:
+               zone: str = JIRA_ZONE, project: str = "ORD") -> None:
     """Registers these rows at every address that gives them, and nothing else. The search reads the time of the query
     by the minute, in `zone`, and answers two tickets at a time with a token for the next; the comments of a ticket come
     two at a time as well, with the page size that was used in the answer."""
     comments = comments or {}
 
     def search(seen: Seen) -> Answer:
-        match = re.fullmatch(r'project = "([A-Z][A-Z0-9_]+)" AND updated >= "([0-9-]+ [0-9:]+)" ORDER BY updated DESC',
+        match = re.fullmatch(r'project = "([A-Z][A-Z0-9_]+)" AND updated >= "([0-9-]+ [0-9:]+)" ORDER BY updated ASC',
                              seen.query["jql"])
         if match is None:
             return 400, {}, {"errorMessages": ["odd jql"]}
         since = datetime.strptime(match[2], "%Y-%m-%d %H:%M").replace(tzinfo=ZoneInfo(zone))
         found = sorted((row for row in tickets if row["key"].startswith(match[1] + "-")
                         and utc(row["fields"]["updated"]) >= since),
-                       key=lambda row: utc(row["fields"]["updated"]), reverse=True)
+                       key=lambda row: utc(row["fields"]["updated"]), reverse=False)
         start = int(seen.query.get("nextPageToken", "token-0").removeprefix("token-"))
         page = found[start:start + 2]
         return 200, {}, {"issues": page, **({"nextPageToken": f"token-{start + 2}"} if len(found) > start + 2
@@ -500,6 +500,7 @@ def jira_serve(service: FakeOutside, tickets: list[dict], comments: dict[str, li
         return reply
 
     service.on("GET", f"{JIRA_API}/search/jql", search)
+    service.on("GET", f"{JIRA_API}/project/{project}", (200, {}, {"key": project, "name": "Orders"}))
     for row in tickets:
         key = row["key"]
         service.on("GET", f"{JIRA_API}/issue/{key}", (200, {}, row))
@@ -522,6 +523,7 @@ def _fill_jira(fakes: Fakes) -> None:
                              jira_comment(10004, "acc-guest", "2026-12-26T11:30:00Z"),
                              jira_comment(10005, "acc-guest", "2026-12-26T12:00:00Z")],
                   "ORD-15": [jira_comment(10020, "acc-dev-listed", "2026-12-26T14:00:00Z")],
+                  "ORD-16": [jira_comment(10040, "acc-guest", "2026-12-26T15:00:00Z")],
                   "ORD-9": [jira_comment(10030, "acc-guest", "2026-12-01T10:00:00Z")]})
 
 
@@ -559,7 +561,7 @@ CASES: dict[str, Case] = {
                                                                               clock=clock),
         required=("base_url", "project", "user_env", "token_env"),
         main_id="issues/ORD-12", listed_author="acc-dev-listed", at_since_id="issues/ORD-12/comments/10002",
-        old_edited_id="issues/ORD-12/comments/10001", second_page_id="issues/ORD-12/comments/10003",
+        old_edited_id="issues/ORD-12/comments/10001", second_page_id="issues/ORD-16/comments/10040",
         outside_ids=("issues", "issues/ORD", "issues/ORD-", "issues/ORD-x", "issues/ORD-１２", "issues/ORD-012",
                      "issues/ORD-0", "issues/OTHER-5", "issues/ORD-12/comments", "issues/ORD-12/comment/10001",
                      "issues/ORD-12/comments/x", "issues/ORD-12/comments/010001", "issues/ORD-12/comments/10002/1",

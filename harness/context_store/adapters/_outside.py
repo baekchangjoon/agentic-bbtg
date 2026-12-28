@@ -53,6 +53,7 @@ class Post:
     changed_at: datetime | None = None   # None: written_at is the revision
     writer: str = "person"               # "person" | "bot" | "service" (the service itself wrote it)
     author_is_name: bool = False         # `author` is a display name, which anyone may take
+    edited_by: str | None = None         # who last edited the text, when the service says so and it is not the author
 
     def __post_init__(self) -> None:
         for name in ("written_at", "edited_at", "changed_at"):
@@ -255,9 +256,14 @@ class OutsideAdapter:
             return False
         if post.author_is_name:
             return None
-        if self.authors_ignore_case and post.author is not None:
-            return post.author.casefold() in [name.casefold() for name in listed]
-        return post.author in listed
+        # A text that another person edited says what that person made of it: both must be listed.
+        return all(self._is_listed(name, listed) for name in (post.author, post.edited_by) if name is not None) \
+            and post.author is not None
+
+    def _is_listed(self, name: str, listed: list[str]) -> bool:
+        if self.authors_ignore_case:
+            return name.casefold() in [each.casefold() for each in listed]
+        return name in listed
 
     def _summary(self, post: Post) -> ItemSummary:
         return ItemSummary(id=post.id, kind=post.kind, title=_clean(post.title), author=_clean(post.author),
