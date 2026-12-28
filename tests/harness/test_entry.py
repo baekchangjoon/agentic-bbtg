@@ -487,6 +487,9 @@ def test_req193_the_mode_of_the_state_folder_itself_is_not_changed(make_ctx, fak
 
 def test_req193_a_read_only_state_folder_makes_a_recorded_failure_not_a_raised_one(make_ctx, fake_runtime):
     ctx = make_ctx()
+    # the policy names the service: the first load of a run keeps the default in the state folder (and refuses when it
+    # cannot, see test_context_policy), so a closed state folder is tested here with nothing to keep
+    write_policy(ctx.project_root, context={"service": "order-service"})
     (ctx.state_dir / "context" / "shared").mkdir(parents=True)
     for name in ("runs", "decisions"):   # the run writes into these, so they exist before the folder is closed
         (ctx.state_dir / name).mkdir()

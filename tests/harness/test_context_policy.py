@@ -1116,3 +1116,39 @@ def test_req193_the_none_outcome_is_accepted_only_in_its_exact_form(project_root
         kept.write_text(damage, encoding="utf-8")
         with pytest.raises(ValueError, match="trusted state"):
             load_policy(project_root / "policy/policy.yaml", ctx)
+
+
+def test_req193_a_state_folder_that_cannot_keep_the_value_refuses_the_load(project_root, make_ctx):
+    ctx = make_ctx()
+    write_policy(project_root, context={})
+    ctx.state_dir.mkdir(parents=True)
+    ctx.state_dir.chmod(0o555)
+    try:
+        with pytest.raises(ValueError, match="could not be kept in the state folder"):
+            load_policy(project_root / "policy/policy.yaml", ctx)
+    finally:
+        ctx.state_dir.chmod(0o755)
+
+
+def test_req193_a_read_only_state_folder_still_serves_the_value_already_kept(project_root, make_ctx):
+    ctx = make_ctx()
+    write_policy(project_root, context={})
+    first = load_policy(project_root / "policy/policy.yaml", ctx)
+    ctx.state_dir.chmod(0o555)   # a later session that cannot write
+    try:
+        assert load_policy(project_root / "policy/policy.yaml", ctx).context.service == first.context.service
+    finally:
+        ctx.state_dir.chmod(0o755)
+
+
+def test_req193_without_hard_links_the_value_is_kept_by_an_exclusive_create(project_root, make_ctx, monkeypatch):
+    def no_links(*args, **kwargs):
+        raise OSError(1, "Operation not permitted")
+    monkeypatch.setattr(os, "link", no_links)
+    ctx = make_ctx()
+    write_policy(project_root, context={})
+    assert load_policy(project_root / "policy/policy.yaml", ctx).context.service == "target-repo"
+    kept = ctx.state_dir / "default_service"
+    assert kept.stat().st_mode & 0o777 == 0o600
+    assert not list(ctx.state_dir.glob(".default_service.*"))
+    assert load_policy(project_root / "policy/policy.yaml", ctx).context.service == "target-repo"

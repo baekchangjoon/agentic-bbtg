@@ -599,14 +599,17 @@ def _settled_service(ctx) -> tuple[str | None, str]:
             found = {"service": None, "source": "none"}   # kept too: a manifest written later is not looked at
         try:
             _keep_once(path, json.dumps(found, ensure_ascii=False))
-        except OSError:
-            # A state folder that cannot be written (it is closed): the run cannot keep its records either, and it fails
-            # as a recorded failure there. The value is used for this load as it stands.
-            return found["service"], found["source"] if found["service"] else ""
+        except OSError as failure:
+            # Not kept: unless a valid file is there already (read back below), the value would not be pinned and later
+            # loads could drift, so the run does not go on with it.
+            kept_failure = failure
+        else:
+            kept_failure = None
         try:
             text = safe_fs.read_text(Path(ctx.state_dir), KEPT_SERVICE_FILE, 4096)
         except OSError as failure:
-            raise ValueError(f"the run's kept service name ({path}) cannot be read: {failure}; trusted state is damaged") from failure
+            raise ValueError(f"the run's service name could not be kept in the state folder ({path}): "
+                             f"{kept_failure or failure}") from failure
     try:
         kept = json.loads(text)
         if kept == {"service": None, "source": "none"}:
@@ -630,6 +633,13 @@ def _keep_once(path: Path, text: str) -> None:
             os.link(temporary, path)   # fails if another load kept its value first: that one stands
         except FileExistsError:
             pass
+        except OSError:   # a filesystem without hard links: an exclusive create instead
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            except FileExistsError:
+                return
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(text)
     finally:
         os.unlink(temporary)
 
