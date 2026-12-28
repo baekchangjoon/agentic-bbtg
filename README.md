@@ -305,18 +305,18 @@ context:
 
 - `repo_folder` 저장소는 정책에 하나만 둘 수 있고 이름은 `traces`여야 한다. `traces`에는 `access`, `version`, `write_needs_permission`을 적을 수 있다.
 - `access`는 `read_only` 또는 `read_write`이고, `traces` 말고는 반드시 적는다. `folder`는 쓸 수 없으므로 `read_write`를 적으면 거절된다.
-- 모르는 종류, 모르는 키, 이름이 겹치는 저장소는 정책을 읽을 때 거절된다.
-- `manifest`의 `service`에 적는 값은 정책의 `context.service`다. 정책에 없으면 대상의 `.bbtg/manifest.json`에 이미 적힌 `service`이고, 그것도 없으면 대상 저장소의 폴더 이름이다(64자까지. 실행을 시작할 때 한 번 정해지고 그 실행 동안 바뀌지 않는다. `git_repo`가 있으면 정책에 반드시 적는다. 임시 이름의 폴더에서 처음 실행하면 그 이름이 적히므로 그럴 때도 정책에 적는다). 정책 요약에 그 값이 나오고, 다른 값을 적은 `manifest`는 저장되지 않는다.
+- 모르는 종류, 모르는 키, 이름이 겹치는 저장소는 정책을 읽을 때 거절된다. 정책만 따로 검사하는 명령은 없다. `bbtg run`이 모델을 부르기 전에 정책을 읽으므로, 잘못된 정책은 비용 없이 오류 글과 함께 끝난다.
+- `manifest`의 `service`에 적는 값은 정책의 `context.service`다. 정책에 없으면 대상의 `.bbtg/manifest.json`에 이미 적힌 `service`이고, 그것도 없으면 대상 저장소의 폴더 이름이다(뒤의 둘은 64자까지 쓴다. 실행을 시작할 때 한 번 정해지고 그 실행 동안 바뀌지 않는다. `git_repo`가 있으면 정책에 반드시 적는다. 임시 이름의 폴더에서 처음 실행하면 그 이름이 적히므로 그럴 때도 정책에 적는다). 정책 요약에 그 값이 나오고, 다른 값을 적은 `manifest`는 저장되지 않는다. 이름에는 영문자, 숫자, `_`, `.`, `-`를 쓰고 `.`으로 시작하지 않는다.
 - `folder`의 `location`은 있는 폴더의 절대 경로다. 작업 폴더, 정책 파일, harness 코드와 겹치면 거절된다.
 - `git_repo`의 `location`은 `ssh://`, `git@host:path`, `https://` 주소나 호스트의 절대 경로다. 주소 안에 사용자 이름이나 비밀번호를 넣은 것, `-`로 시작하는 값, 그 밖의 전송 방식(`ext::`, `file://` 등)은 거절된다. 인증은 호스트의 git 설정을 쓰고, 묻는 일이 생기면 기다리지 않고 오류가 돌아온다. harness는 실행에서 처음 닿을 때 한 번 실행 상태 폴더에 사본을 받아 쓰고, 실행이 끝나면 지운다. 사본에서는 저장소가 담은 hook이 돌지 않고 서브모듈은 받지 않는다. 사본에는 작업 트리가 없고 글은 git 객체에서 바로 읽고 쓰므로 filter는 돌지 않는다. 호스트의 전역 git 설정에 둔 filter(예: git-lfs)도 돌지 않는다. LFS로 올린 파일은 포인터 글 그대로 읽힌다. 한 번의 쓰기가 커밋 하나와 push 하나다. `location`이 이 컴퓨터의 경로면 push할 때 그 저장소 자신의 hook(예: `pre-receive`)이 이 컴퓨터에서 돈다. 같은 항목을 다른 실행이 먼저 바꿨으면 쓰지 않고 충돌(`conflict`)과 지금의 글을 돌려준다.
-- 토큰이 필요한 종류는 토큰 값이 아니라 환경 변수의 이름을 적는다(예: `token_env: CONTEXT_REPO_TOKEN`). 그 이름은 `secrets.env_names`에 더해져 기록에서 값이 가려진다.
+- 토큰이 필요한 외부 어댑터에는 토큰 값이 아니라 환경 변수의 이름을 적는다(예: `token_env: CONTEXT_REPO_TOKEN`). 어댑터가 `config_schema`에 `token_env`를 선언했을 때만 받는다. 함께 들어 있는 세 종류는 받지 않는다. 그 이름은 `secrets.env_names`에 더해져 기록에서 값이 가려진다.
 - 정책 요약(에이전트가 받는 것)에는 저장소의 이름, 종류, 읽기 전용 여부만 나온다.
 
 ### 정책 옵션
 
 | 항목 | 기본값 | 동작 |
 |---|---|---|
-| `context.format_check` | `enforce` | `enforce`면 약속된 포맷에 어긋난 글은 저장되지 않고 어긋난 곳이 에이전트에게 돌아온다. `off`면 포맷을 보지 않는다. `off`인 동안에는 `git_repo`에 쓸 수 없다. |
+| `context.format_check` | `enforce` | `enforce`면 약속된 포맷에 어긋난 글은 저장되지 않고 어긋난 곳이 에이전트에게 돌아온다. `off`면 포맷을 보지 않는다. YAML이 따옴표 없는 `off`를 참·거짓 값으로 읽으므로 `"off"`로 적는다. `off`인 동안에는 `git_repo`에 쓸 수 없다. |
 | `context.on_invalid_traces` | `refuse_commit` | 커밋 전에 `.bbtg/` 아래에서 바뀐 파일을 한 번 더 검사한다. 어긋난 것이 있으면 `refuse_commit`은 커밋하지 않고, `leave_out`은 그 파일만 빼고 커밋하며 뺀 파일과 이유를 답과 커밋 기록의 줄에 남긴다. |
 | `write_needs_permission` (저장소마다) | `false` | `true`면 그 저장소에 쓰는 일이 `actions.write_context`를 따른다. `actions.write_context`를 적지 않으면 `actions.default`를 따른다. `notify_only`면 쓰지 않고 짧은 알림을 보내며 `permitted: false`를 돌려준다. |
 
@@ -374,14 +374,14 @@ description: "테스트가 어떤 엔드포인트를 다루지 않는지 찾는�
 export BBTG_CONTEXT_ADAPTER_PATHS=/opt/bbtg-adapters
 ```
 
-- 어댑터는 `harness/context_store/adapter.py`의 `StoreAdapter`를 따르는 클래스다. 클래스 속성으로 `kind`, `versions`, `writable`, `shared`, `secret_options`, `config_schema`, `adapter_version`을 두고, `detect`, `describe`, `list`, `read`, `write`, `baseline`을 구현한다. `harness/context_store/adapters/folder.py`가 가장 짧은 예다.
-- 저장소 밖의 폴더에는 모듈 하나(`x.py`)나 패키지(`x/__init__.py`)를 둔다. 패키지는 자기 하위 모듈을 상대 경로로 가져온다(`from .impl import X`). harness가 다른 모듈과 겹치지 않는 이름을 붙여 읽으므로 `import x.impl` 같은 절대 이름으로는 찾을 수 없다. `__init__.py`가 하위 모듈에서 가져온 어댑터 클래스도 등록된다.
+- 어댑터는 `harness/context_store/adapter.py`의 `StoreAdapter`를 따르는 클래스다. 클래스 속성으로 `kind`, `versions`, `writable`, `shared`, `secret_options`, `config_schema`, `adapter_version`을 두고, `detect`, `describe`, `list`, `read`, `write`, `baseline`을 구현한다. 생성자는 `__init__(self, config: StoreConfig, runtime: StoreRuntime)`이다. 메서드의 서명과 주고받는 값(`StoreConfig`, `StoreRuntime`, `StoreDescription`, `Item`, `ItemSummary`, `WriteResult`)은 모두 `harness.context_store.adapter`에 있다. `harness/context_store/adapters/folder.py`가 가장 짧은 예다.
+- 저장소 밖의 폴더에는 모듈 하나(`x.py`)나 패키지(`x/__init__.py`)를 둔다. 이름이 `_`로 시작하는 것은 읽지 않는다. 패키지는 자기 하위 모듈을 상대 경로로 가져온다(`from .impl import X`). harness가 다른 모듈과 겹치지 않는 이름을 붙여 읽으므로 `import x.impl` 같은 절대 이름으로는 찾을 수 없다. `__init__.py`가 하위 모듈에서 가져온 어댑터 클래스도 등록된다.
 - 정책에서 받는 키는 `config_schema`(JSON Schema)로 선언한다. 정책 읽기가 그것으로 검사한다.
 - `shared`는 여러 서비스가 함께 쓰는 저장소라는 표시다. `true`면 `manifest`의 자리가 `<service>/manifest.json`이 되고(`<service>`는 정책의 `context.service`), `context.service`가 없는 정책은 거절되며, `format_check: off`인 동안 그 저장소에 쓰는 일은 거절된다.
 - `secret_options`는 값을 드러내면 안 되는 설정 키의 목록이다(보통 `location`). 그 값은 오류 글과 요약에서 가려지고, 값이 절대 경로면 붙인 폴더와 같은 경로 검사를 받는다.
 - 같은 `(kind, version)`이 둘이면 시작할 때 오류가 난다. 정책에 `version`을 적지 않으면 그 종류의 어댑터들의 `detect`로 고르고, 하나가 아니면 오류가 난다.
 - 포맷 검사, 비밀 값 가리기, 읽기 전용 집행, 크기 제한은 어댑터 밖에서 한다.
-- `BBTG_CONTEXT_ADAPTER_PATHS`의 폴더는 정책을 읽을 때 한 번 검사된다. 절대 경로가 아니거나, 없거나, 작업 폴더, 실행 상태 폴더, `execution.mounts`의 폴더와 겹치거나 그 안을 지나는 경로는 거절된다. 어댑터 코드는 호스트의 harness 안에서 돈다.
+- `BBTG_CONTEXT_ADAPTER_PATHS`의 폴더는 정책을 읽을 때 한 번 검사된다. 절대 경로가 아니거나, 없거나, 작업 폴더, 실행 상태 폴더, `execution.mounts`의 폴더, 정책 파일이 있는 폴더, harness 코드와 겹치거나 에이전트가 쓰는 자리를 지나는 경로는 거절된다. 그 안의 링크와 하드 링크도 거절되므로 파일은 복사해서 둔다. 어댑터 코드는 호스트의 harness 안에서 돈다.
 
 ### 런타임 어댑터 더하기
 
