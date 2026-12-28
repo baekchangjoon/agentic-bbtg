@@ -34,6 +34,8 @@ ANSWER_LIMIT_S = 30   # the engine's own: past it, whatever did not answer it is
 DEFAULTS = {
     "steps": [["say", "끝"]],   # what happens in the turn, in order: see the _step_ methods
     "credits": [0.1],           # one entry of the report per number; None: no report
+    "unit": "credit",           # of the report
+    "file_credits": None,       # what the session file is told instead, also when the engine dies; None: the same
     "late_credits": None,       # seconds between the answer to the request and the report; None: the report comes first
     "stop_reason": "end_turn",
     "prompt_error": None,       # answer session/prompt with an error of this text
@@ -348,13 +350,20 @@ class Engine:
         self._keep({"type": "session_start", "agentType": "bbtg", "content": self.prompt})
 
     def _report(self, stop_reason: str) -> None:
-        if self.script["credits"] is None:
-            return
-        report = {"promptTurnSummaries": [{"unit": "credit", "unitPlural": "credits", "usage": used, "usedTools": []}
-                                          for used in self.script["credits"]],
-                  "elapsedTime": 1, "status": "aborted" if stop_reason == "cancelled" else "success"}
-        self._keep({"type": "usage_summary", **report})
-        self._info("turn_completion", **report)
+        status = "aborted" if stop_reason == "cancelled" else "success"
+        self._keep_credits(status)
+        if self.script["credits"] is not None:
+            self._info("turn_completion", **self._summary(self.script["credits"], status))
+
+    def _summary(self, credits: list[float], status: str) -> dict:
+        unit = self.script["unit"]
+        return {"promptTurnSummaries": [{"unit": unit, "unitPlural": f"{unit}s", "usage": used, "usedTools": []}
+                                        for used in credits], "elapsedTime": 1, "status": status}
+
+    def _keep_credits(self, status: str) -> None:
+        credits = self.script["credits"] if self.script["file_credits"] is None else self.script["file_credits"]
+        if credits is not None:
+            self._keep({"type": "usage_summary", **self._summary(credits, status)})
 
     def _keep(self, payload: dict) -> None:
         """What the engine leaves behind of a session, in its home folder."""
@@ -413,6 +422,8 @@ class Engine:
             raise Cancelled
 
     def _step_die(self) -> None:
+        if self.script["file_credits"] is not None:
+            self._keep_credits("aborted")
         os._exit(1)   # at once, leaving the tool server to itself
 
 

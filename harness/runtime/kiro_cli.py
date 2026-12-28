@@ -11,6 +11,7 @@ import json
 import math
 import os
 import shutil
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -148,6 +149,7 @@ class _Engine:
         self.spec = spec
         self.noted = noted
         self.own_folder: Path | None = None   # what this session made and removes
+        self.home: Path | None = None         # the CLI's, within it
         self.connection: acp.Connection | None = None
         self.found: Descendants | None = None
         self.deadline: float | None = None         # the run's
@@ -180,8 +182,8 @@ class _Engine:
         self.start_deadline = now + START_LIMIT_S if left is None or START_LIMIT_S < left else None
         if shutil.which(COMMAND[0]) is None:
             raise _CutShort("error", "kiro-cli was not found on PATH: install it, and log in with `kiro-cli login`")
-        home, scratch = self._make_folders()
-        self.connection = acp.Connection(COMMAND, {**os.environ, "KIRO_HOME": str(home)}, scratch,
+        self.home, scratch = self._make_folders()
+        self.connection = acp.Connection(COMMAND, {**os.environ, "KIRO_HOME": str(self.home)}, scratch,
                                          new_session=self.runtime.outermost)
         self.found = Descendants(self.connection.process.pid)
         self._ask("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
@@ -264,15 +266,29 @@ class _Engine:
     def take_turn(self, message: str) -> None:
         self.look_every = TURN_LOOK_S
         self.sent = True
-        answer = self._answer_to("session/prompt", {
-            "sessionId": self.session_id, "prompt": [{"type": "text", "text": message}]})
-        try:   # the report usually comes before the answer; an error is paid for too
-            self._read_until(lambda: self.reported, CREDITS_WAIT_S)
-        except acp.Closed:   # the turn is over all the same
-            pass
+        try:
+            answer = self._answer_to("session/prompt", {
+                "sessionId": self.session_id, "prompt": [{"type": "text", "text": message}]})
+        except _CutShort:
+            if self.noted.first is None:   # the time limit; a stop signal waits for nothing
+                self._cancel()
+            raise
+        self._wait_for_the_report()   # it usually comes before the answer; an error is paid for too
         reason = _result("session/prompt", answer).get("stopReason")
         if reason != "end_turn":
             raise _CutShort("error", f"kiro-cli ended the turn early: {reason}\n\n{self.text.final()}".rstrip())
+
+    def _cancel(self) -> None:
+        """Ends the turn, which has the engine report what it cost so far."""
+        self.found.update()   # what ends now may leave children that could no longer be found
+        self.connection.notify("session/cancel", {"sessionId": self.session_id})
+        self._wait_for_the_report()
+
+    def _wait_for_the_report(self) -> None:
+        try:
+            self._read_until(lambda: self.reported, CREDITS_WAIT_S)
+        except acp.Closed:   # the turn is over all the same
+            pass
 
     def credits(self) -> float | None:
         return self.spent if self.sent else 0.0
@@ -376,7 +392,8 @@ class _Engine:
     # --- the end -----------------------------------------------------------------------------------------------------
 
     def clean_up(self, failed: bool) -> None:
-        """Ends every process of the session, notes what could not be ended and removes the folder, in this order.
+        """Ends every process of the session, reads the credits no message told of, notes what could not be ended and
+        removes the folder, in this order.
 
         failed: something unforeseen came up; then, as after a stop signal, nothing is waited for before SIGTERM.
         On the main thread no signal cuts this short: `send` has them noted, and `end` notes those that arrive while
@@ -390,6 +407,8 @@ class _Engine:
                                     interrupted=failed or self.noted.first is not None)
                 if stopped is not None:
                     self.noted.record(stopped)
+                if self.sent and self.spent is None:
+                    self.spent = credits_from_session_file(self.home)
                 note_survivors(state_dir, left)
         finally:
             if self.own_folder is not None:
@@ -459,10 +478,30 @@ def _result(method: str, answer: dict) -> dict:
     return _dict(answer.get("result"))
 
 
+def credits_from_session_file(home: Path) -> float | None:
+    """What the engine wrote into its home folder about the cost of the session, which has one turn: the last
+    summary. None when there is none to be read; a line that was cut or is of another shape is passed over."""
+    found = None
+    try:
+        for path in home.glob("sessions/*/sess_*/messages.jsonl"):
+            with open(path, "rb") as lines:
+                for line in lines:
+                    try:
+                        payload = _dict(_dict(json.loads(line)).get("payload"))
+                    except (ValueError, RecursionError):
+                        continue
+                    if payload.get("type") == "usage_summary":
+                        found = _credits(payload.get("promptTurnSummaries"))
+    except OSError:
+        pass
+    return found
+
+
 def _credits(entries) -> float | None:
     """The sum of the entries in credits; None when there is none, for then the cost is not known."""
     used = [entry.get("usage") for entry in _dicts(entries) if entry.get("unit") == "credit"]
-    numbers = [float(one) for one in used if isinstance(one, (int, float)) and not isinstance(one, bool)]
+    numbers = [float(one) for one in used if isinstance(one, (int, float)) and not isinstance(one, bool)
+               and 0 <= one <= sys.float_info.max]   # neither nan nor what no float can hold
     return sum(numbers) if numbers else None
 
 

@@ -339,6 +339,28 @@ def test_an_interruption_during_the_turn_goes_on_after_the_cleanup(stand, make_c
     assert len(run.pids()) == 3 and run.left_running() == [] and run.left_folders() == []
 
 
+def test_an_interruption_while_the_credits_of_a_cut_turn_are_waited_for(stand, make_ctx, project_root, monkeypatch):
+    monkeypatch.setattr(kiro_cli, "CREDITS_WAIT_S", 60)
+    write_policy(project_root, limits={"max_wall_minutes": 0.1})
+    run, ctx = stand.play({"main": {"steps": [["sleep", 60]], "credits": None}}), make_ctx()
+    RecordStore(ctx.state_dir, ctx.run_id, []).append_session(MAIN_AGENT, "main", None)
+    told = []
+
+    def interrupt():
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline and not any(
+                '"session/cancel"' in path.read_text() for path in run.records_folder.glob("*/received.jsonl")):
+            time.sleep(0.05)
+        told.append(time.monotonic())
+        os.kill(os.getpid(), signal.SIGINT)
+
+    threading.Thread(target=interrupt, daemon=True).start()
+    with pytest.raises(KeyboardInterrupt):
+        KiroCliRuntime(outermost=True).start_session(make_spec(ctx)).send("x")
+    assert time.monotonic() - told[0] < 20 and len(run.sessions[0].sent("session/cancel")) == 1
+    assert run.left_running() == [] and run.left_folders() == []
+
+
 def test_an_interruption_raised_by_other_means_leads_through_the_cleanup(stand, make_ctx, monkeypatch):
     run = stand.play({"main": {"steps": [["sleep", 60]]}})
     before = [signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)]
@@ -371,6 +393,25 @@ def test_credits_that_never_come_are_unknown_and_the_work_is_still_done(stand, m
     stand.play({"main": {"credits": None}})
     result = KiroCliRuntime(outermost=True).start_session(make_spec(make_ctx())).send("x")
     assert (result.final_text, result.stop_reason, result.usage.credits) == ("끝", "completed", None)
+
+
+def test_req290_the_session_file_is_read_after_the_engine_has_ended(stand, make_ctx, monkeypatch):
+    """The real engine writes its credits also when its input is closed during a tool call."""
+    run = stand.play({"main": {"credits": None}})
+
+    def write_late(process, found, **options):
+        ending = ended(process, found, **options)
+        (file,) = next(run.left_folders()[0].rglob("home")).glob("sessions/*/sess_*/messages.jsonl")
+        with open(file, "a") as out:
+            out.write(json.dumps({"payload": {"type": "usage_summary", "promptTurnSummaries": [
+                {"unit": "credit", "usage": 0.4}]}}) + "\n")
+        return ending
+
+    ended = kiro_cli.end
+    monkeypatch.setattr(kiro_cli, "end", write_late)
+    monkeypatch.setattr(kiro_cli, "CREDITS_WAIT_S", 0.3)
+    result = KiroCliRuntime(outermost=True).start_session(make_spec(make_ctx())).send("x")
+    assert (result.stop_reason, result.usage.credits) == ("completed", 0.4) and run.left_folders() == []
 
 
 @pytest.mark.parametrize("change, reason, credits", [
