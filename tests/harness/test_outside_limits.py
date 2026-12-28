@@ -7,7 +7,8 @@ import time
 import pytest
 
 from harness.context_store.adapters._http import Budget, Http, Limits, OutsideError, Reply, link_next
-from tests.harness.outside_support import Drip, FakeClock
+from harness.context_store.adapters._outside import Found
+from tests.harness.outside_support import SINCE, STORE, Drip, FakeClock, each_http_case
 
 
 @pytest.fixture
@@ -192,3 +193,25 @@ def test_req177_a_host_with_several_silent_addresses_gets_one_limit(monkeypatch)
     with pytest.raises(OutsideError, match="0.3초"):
         Http("http://localhost:1", lambda budget: {}).get(Budget(Limits(request_s=0.3)), "/x")
     assert time.monotonic() - started < 1
+
+
+@each_http_case
+def test_req177_nothing_is_asked_for_after_the_item_past_the_limit(open_store, fakes, monkeypatch, case):
+    query = f"since:{SINCE}"
+    assert len(open_store(case, fakes).list(STORE, query, None)["items"]) > 3
+    for_all = len(fakes.outside.requests)
+    fakes.outside.requests.clear()
+    at_refusal = []
+    add = Found.add
+
+    def watched(found, post):
+        try:
+            add(found, post)
+        except ValueError:
+            at_refusal.append(len(fakes.outside.requests))
+            raise
+
+    monkeypatch.setattr(Found, "add", watched)
+    answer = open_store(case, fakes, limits=Limits(items=3)).list(STORE, query, None)
+    assert answer["ok"] is False and "3개" in answer["error"]
+    assert at_refusal == [len(fakes.outside.requests)] and at_refusal[0] < for_all

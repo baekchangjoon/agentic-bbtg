@@ -1,5 +1,5 @@
 """What the stores of outside services share: the words of a query, the scope, who is listed, the limit of a listing
-and the listing that is kept. A toy adapter stands in for the real ones, whose own cases the later tasks add here."""
+and the listing that is kept. A toy adapter stands in for the real ones, which are asked at the end."""
 from __future__ import annotations
 
 import json
@@ -24,7 +24,7 @@ from harness.policy import load_policy
 from harness.records import RecordStore
 from tests.harness.conftest import write_policy
 from tests.harness.context_support import fake_adapter_module
-from tests.harness.outside_support import FakeClock
+from tests.harness.outside_support import SINCE, STORE, FakeClock, each_case, each_http_case
 
 NINE = datetime(2026, 12, 26, 9, tzinfo=timezone.utc)
 FIRST = "channels/C1/messages/1"
@@ -428,3 +428,57 @@ def test_nothing_is_written():
 def test_the_shared_class_is_not_an_adapter_itself():
     assert registry._classes_of(_outside) == []
     assert registry._classes_of(SimpleNamespace(__name__=__name__, Toy=Toy, OutsideAdapter=OutsideAdapter)) == [Toy]
+
+
+# --- the kinds of stores ----------------------------------------------------------------------------------------------
+
+def listed_ids(answer: dict) -> set[str]:
+    assert answer["ok"] is True, answer
+    return {item["id"] for item in answer["items"]}
+
+
+def belongs(item_id: str, case) -> bool:
+    return item_id == case.main_id or item_id.startswith(f"{case.main_id}/")
+
+
+@each_http_case
+def test_req171_since_gives_what_was_written_then_or_later(open_store, fakes, case):
+    answer = open_store(case, fakes).list(STORE, f"since:{SINCE}", None)
+    found = listed_ids(answer)
+    assert case.at_since_id in found and not {case.old_edited_id, case.main_id} & found
+    assert not all(belongs(each, case) for each in found)
+    assert all(utc(item["written_at"]) >= utc(SINCE) for item in answer["items"])
+
+
+@each_http_case
+def test_req171_in_gives_the_item_and_what_belongs_to_it(open_store, fakes, case):
+    store = open_store(case, fakes)
+    found = listed_ids(store.list(STORE, f"in:{case.main_id}", None))
+    assert {case.main_id, case.at_since_id, case.old_edited_id} <= found   # whenever they were written
+    assert all(belongs(each, case) for each in found)
+    assert listed_ids(store.list(STORE, f"in:{case.at_since_id}", None)) == {case.at_since_id}
+
+
+@each_http_case
+def test_req171_both_words_together(open_store, fakes, case):
+    store = open_store(case, fakes)
+    inside = store.list(STORE, f"in:{case.main_id}", None)["items"]
+    both = listed_ids(store.list(STORE, f"since:{SINCE} in:{case.main_id}", None))
+    assert both == {item["id"] for item in inside if utc(item["written_at"]) >= utc(SINCE)}
+    assert case.at_since_id in both and not {case.main_id, case.old_edited_id} & both
+
+
+@each_http_case
+def test_req171_newest_first(open_store, fakes, case):
+    items = open_store(case, fakes).list(STORE, f"since:{SINCE}", None)["items"]
+    moments = [utc(item["written_at"]) for item in items]
+    assert len(set(moments)) > 1 and moments == sorted(moments, reverse=True)
+
+
+@each_case
+def test_req171_a_refused_query_sends_nothing(open_store, fakes, case):
+    store = open_store(case, fakes)
+    for query in (None, "", "alice", f"until:{SINCE}", "since:어제"):
+        answer = store.list(STORE, query, None)
+        assert answer["ok"] is False and "since:" in answer["error"] and "in:" in answer["error"]
+    assert fakes.calls() == 0

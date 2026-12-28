@@ -12,7 +12,7 @@ import pytest
 from harness.context_store.adapter import StoreBusy
 from harness.context_store.adapters._http import (Budget, Http, Limits, OutsideError, Reply, check_base_url, link_next,
                                                   segment)
-from tests.harness.outside_support import THREAD_PREFIX, Drip, FakeOutside
+from tests.harness.outside_support import SINCE, STORE, THREAD_PREFIX, Drip, FakeOutside, each_case, each_http_case
 
 TOKEN = "fake-token-value-0001"
 
@@ -37,13 +37,6 @@ def login():
     with FakeOutside() as service:
         service.on("POST", "/token", (200, {}, {"access_token": "fake-access-token"}))
         yield service
-
-
-@pytest.fixture
-def unused_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 def test_a_get_carries_the_query_and_the_headers_and_gives_the_json(outside, budget):
@@ -330,3 +323,22 @@ def test_the_fake_service_leaves_nothing_behind_after_a_failure():
     assert not [thread for thread in threading.enumerate() if thread.name.startswith(THREAD_PREFIX)]
     with pytest.raises(ConnectionRefusedError):
         socket.create_connection(("127.0.0.1", port), timeout=1)
+
+
+# --- the kinds of stores ----------------------------------------------------------------------------------------------
+
+@each_http_case
+def test_req162_everything_sent_was_a_get(open_store, fakes, case):
+    store = open_store(case, fakes)
+    for answer in (store.list(STORE, f"since:{SINCE}", None), store.list(STORE, f"in:{case.main_id}", None),
+                   store.read(STORE, case.main_id), store.read(STORE, case.at_since_id)):
+        assert answer["ok"] is True, answer
+    assert {seen.method for seen in fakes.outside.requests} == {"GET"}
+
+
+@each_case
+def test_req162_context_write_writes_nothing(open_run, fakes, case):
+    answer = open_run(case, fakes).call("context_write", {"store": STORE, "kind": "note", "id": "notes/a.json",
+                                                          "data": {"title": "x"}})
+    assert (answer["ok"], answer["written"]) == (False, False) and "read_only" in answer["error"]
+    assert fakes.calls() == 0

@@ -1,6 +1,6 @@
 """The policy side of the stores that read answers from outside services (Task 3 of the answers plan): a store that is
-switched off, a default version, and the environment variables an adapter names as secret. The fake adapters stand in
-for the real kinds, whose own cases the later tasks add to this file."""
+switched off, a default version, and the environment variables an adapter names as secret. Fake adapters stand in for
+the real kinds, which are asked at the end."""
 from __future__ import annotations
 
 import os
@@ -9,11 +9,13 @@ import pytest
 import yaml
 
 from harness.context import MAIN_AGENT
+from harness.context_store import registry
 from harness.context_store.service import ContextService
 from harness.policy import load_policy
 from harness.records import RecordStore
 from tests.harness.conftest import REPO_ROOT, write_policy
 from tests.harness.context_support import fake_adapter_module
+from tests.harness.outside_support import SINCE, STORE, each_case
 
 OUTSIDE_KINDS = {"github", "gitlab", "jira", "slack", "teams"}
 FAKE_TOKEN = "fake-token-value-0001"
@@ -253,3 +255,49 @@ def test_req274_the_value_of_such_a_variable_in_an_error_text_is_masked_in_the_a
     answer = service([entry("one", kind="fake_env", user_env="FAKE_USER")], [adapter]).list("one", None, None)
     assert answer["ok"] is False
     assert FAKE_USER not in str(answer) and "refused" in answer["error"]
+
+
+# --- the kinds of stores ----------------------------------------------------------------------------------------------
+
+@each_case
+def test_req161_the_store_is_shown(open_store, fakes, case):
+    store = open_store(case, fakes)
+    [shown] = [found for found in store.stores()["stores"] if found["name"] == STORE]
+    assert (shown["kind"], shown["read_only"], shown["write_formats"]) == (case.kind, True, [])
+    assert shown["item_kinds"] and "error" not in shown
+    assert "since:" in shown["query_help"] and "in:" in shown["query_help"]
+    picked = registry.pick(store.policy.context.store(STORE), store._runtime)   # what a real run would take
+    assert type(picked) is type(store._adapters[STORE])
+    assert fakes.calls() == 0
+
+
+@each_case
+def test_req161_the_summary_has_no_address(open_run, fakes, case):
+    summary = open_run(case, fakes, answer_authors=[case.listed_author]).policy.summary()
+    assert f"{STORE} ({case.kind}" in summary
+    options = [option if isinstance(option, list) else [option] for option in case.entry(fakes).values()]
+    values = [value for option in options for value in option]
+    assert not [value for value in (*values, case.listed_author) if str(value) in summary]
+
+
+@each_case
+def test_req162_read_write_is_refused(open_run, fakes, case):
+    with pytest.raises(ValueError, match="cannot be read_write"):
+        open_run(case, fakes, access="read_write")
+
+
+@each_case
+def test_req274_what_must_be_there(open_run, fakes, case):
+    open_run(case, fakes)
+    for key in case.required:
+        with pytest.raises(ValueError, match=key):
+            open_run(case, fakes, without=(key,))
+
+
+@each_case
+def test_req160_a_store_that_is_off_is_never_called(open_store, fakes, case):
+    store = open_store(case, fakes, enabled=False)
+    assert STORE not in [found["name"] for found in store.stores()["stores"]]
+    for answer in (store.list(STORE, f"since:{SINCE}", None), store.read(STORE, case.main_id)):
+        assert answer["ok"] is False and f"there is no store '{STORE}'" in answer["error"]
+    assert fakes.calls() == 0
