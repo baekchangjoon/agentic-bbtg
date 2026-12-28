@@ -191,13 +191,15 @@ def check_staged_traces(run: Callable[..., object], read_output: Callable[..., b
     if top is None:
         return tree, unlisted
     fields = top.decode("utf-8", errors="surrogateescape").split("\0")
-    names = [fields[index + 1] for index in range(0, len(fields) - 1, 2) if fields[index]]
+    changed = [(fields[index], fields[index + 1]) for index in range(0, len(fields) - 1, 2) if fields[index]]
     problems: list[TracesProblem] = []
     entries: list[tuple[str, str, str, str]] = []
-    for name in names:
+    for status, name in changed:
         if not names_traces(name):
             continue
         if name != TRACES_FOLDER:
+            if status == "D":
+                continue   # nothing is left under that name
             problems.append(TracesProblem(name, f"the name is a variant of {TRACES_FOLDER}: the traces folder is "
                                                 f"{TRACES_FOLDER} exactly (on some hosts the two are one folder)"))
             continue

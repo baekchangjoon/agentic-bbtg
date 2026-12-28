@@ -161,6 +161,15 @@ def test_req186_an_item_longer_than_one_read_is_a_problem_and_one_as_long_is_not
     assert str(READ_LIMIT) in problems[0].problem and str(READ_LIMIT + 1) in problems[0].problem
 
 
+def test_req186_the_removal_of_a_variant_of_the_folders_name_is_not_a_problem(repo):
+    path = repo()
+    put(path, ".BBTG/x.txt", "x")
+    commit(path)
+    (path / ".BBTG/x.txt").unlink()
+    stage(path)
+    assert check(path)[1] == []
+
+
 @pytest.mark.parametrize("relative", [".bbtg/other.txt", ".bbtg/notes/deep/x.json", ".bbtg/notes/x.txt",
                                       ".bbtg/runs/x.txt", ".bbtg/notes/.json"])
 def test_req186_a_place_not_agreed_is_a_problem_and_its_removal_is_not(repo, relative):
