@@ -203,7 +203,7 @@ def test_req287_credits_after_the_response_are_waited_for(bbtg):
 
 def test_the_time_limit_ends_the_session(bbtg, project_root):
     write_policy(project_root, limits={"max_wall_minutes": 0.07})   # 4.2 s
-    run = bbtg({"main": {"steps": [["sleep", 30]]}})
+    run = bbtg({"main": {"steps": [["sleep", 30]], "credits": None}})
     assert run.exit_code == 1 and run.record["stop_reason"] == "limit:max_wall_minutes"
     assert run.sessions[0].sent("session/prompt")   # it was in the turn
     assert [row["usage"]["credits"] for row in run.rows("session_end")] == [None]
