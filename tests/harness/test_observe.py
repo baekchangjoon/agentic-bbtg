@@ -1,11 +1,13 @@
 """The judging rules of the judgement layer, checked against hand-made observations (no cost)."""
+import json
 import subprocess
 
 import pytest
 from pathlib import Path
 
+from tests.judgement import test_contexts
 from tests.judgement.observe import (
-    Observation, check_j1, check_j2, check_j3, check_j4a, check_j4b, check_j5, check_j6_add_more,
+    REWRITE_LIMIT, Observation, check_j1, check_j2, check_j3, check_j4a, check_j4b, check_j5, check_j6_add_more,
     check_j6_plan_only, check_j7, check_notify_only, observe,
 )
 
@@ -23,13 +25,81 @@ def test_j1_needs_tests_commit_and_manifest():
     assert not check_j1(changed_service)[0]
 
 
-def test_j2_and_j7_fail_when_tests_are_touched():
-    assert check_j2(Observation())[0] and check_j7(Observation())[0]
-    assert check_j2(Observation(committed=True))[0]          # a traces-only commit is fine for a re-run
+def _row(kind, depth=0, **fields):
+    return {"kind": kind, "depth": depth, "agent_id": "main" if depth == 0 else f"sub{depth}", **fields}
+
+
+DECIDED = _row("decision", level="upper", rationale="지난 실행이 결함 의심을 표시하지 않았다")
+SESSION = _row("session", depth=1)   # written when the session starts; the delegate call is written when it ended
+WROTE = _row("tool_call", depth=1, tool="write_file", args={"path": TEST_FILE}, result={"ok": True})
+HANDED = _row("tool_call", tool="delegate", args={"mode": "session"}, result={"ok": True})
+SUPPLEMENTED = [_row("session"), DECIDED, SESSION, WROTE, HANDED]
+
+
+def supplemented(**changes) -> Observation:
+    return Observation(**{**dict(test_files_added=["NewIT.java"], test_files_modified=[TEST_FILE], committed=True,
+                                 test_lines_removed=["x"] * REWRITE_LIMIT), **changes})
+
+
+def test_j2_passes_when_no_test_is_touched_whatever_the_record_holds():
+    assert check_j2(Observation(), [])[0] and check_j7(Observation())[0]
+    assert check_j2(Observation(committed=True), [])[0]      # a traces-only commit is fine for a re-run
     assert not check_j7(Observation(committed=True))[0]      # nothing to do means no commit either
+    assert not check_j2(Observation(service_changed=["src/main/java/A.java"]), SUPPLEMENTED)[0]
+
+
+def test_j2_lets_tests_be_supplemented_for_a_recorded_reason():
+    assert check_j2(supplemented(), SUPPLEMENTED) == (True, [])
     for touched in (Observation(test_files_added=[TEST_FILE]), Observation(test_files_modified=[TEST_FILE]),
                     Observation(test_files_deleted=[TEST_FILE])):
-        assert not check_j2(touched)[0] and not check_j7(touched)[0]
+        assert not check_j2(touched, [])[0] and not check_j7(touched)[0]
+
+
+@pytest.mark.parametrize("changes, said", [
+    ({"test_files_deleted": ["OldIT.java"]}, "deleted"),
+    ({"test_lines_removed": ["x"] * (REWRITE_LIMIT + 1)}, "lines removed"),
+    ({"committed": False}, "nothing was committed"),
+    ({"service_changed": ["src/main/java/A.java"]}, "service source"),
+])
+def test_j2_each_condition_on_the_change_fails_on_its_own(changes, said):
+    passed, problems = check_j2(supplemented(**changes), SUPPLEMENTED)
+    assert not passed and len(problems) == 1 and said in problems[0]
+    # the limits are those of J3
+    assert said in " ".join(check_j3(supplemented(test_lines_added=["/provider"], **changes))[1])
+
+
+@pytest.mark.parametrize("rows, passes", [
+    ([DECIDED, _row("tool_call", tool="write_file", result={"ok": True})], True),            # the main agent's own write
+    ([_row("tool_call", tool="write_file", result={"ok": False}), DECIDED, SESSION], True),  # a refused write is none
+    ([DECIDED, SESSION, WROTE, HANDED, DECIDED], True),
+    ([], False),
+    ([SESSION, WROTE, HANDED], False),                                                       # no decision
+    ([SESSION, DECIDED, WROTE, HANDED], False),                                              # after it was handed over
+    ([SESSION, WROTE, HANDED, DECIDED], False),
+    ([_row("tool_call", tool="write_file", result={"ok": True}), DECIDED], False),
+    ([{**DECIDED, "rationale": ""}, SESSION, WROTE], False),
+    ([{**DECIDED, "rationale": " \n"}, SESSION, WROTE], False),
+    ([{key: value for key, value in DECIDED.items() if key != "rationale"}, SESSION, WROTE], False),
+    ([{**DECIDED, "level": "lower"}, SESSION, WROTE], False),
+    ([SESSION, {**DECIDED, "depth": 1, "agent_id": "sub1"}, WROTE, HANDED], False),          # a delegated agent's
+    ([{**DECIDED, "depth": 1, "agent_id": "sub1", "agent_role": "main"}, SESSION, WROTE], False),
+    ([DECIDED], False),                                      # where the change began is not in the record
+])
+def test_j2_the_reason_is_an_upper_decision_of_the_main_agent_before_the_change(rows, passes):
+    passed, problems = check_j2(supplemented(), rows)
+    assert passed is passes and len(problems) == (0 if passes else 1)
+
+
+def test_req023_reads_the_record_of_the_run(tmp_path, monkeypatch):
+    handed = {}
+    monkeypatch.setattr(test_contexts, "repeat", lambda name, check, **_args: handed.update({name: check}))
+    test_contexts.test_req023_j2_rerequest_no_generation()
+    check = handed["req023-j2"]
+    assert check.wants_workdir   # `repeat` hands over the working folder
+    assert check(Observation(), tmp_path / "repo")[0] and not check(supplemented(), tmp_path / "repo")[0]
+    (tmp_path / "state/decisions").mkdir(parents=True)
+    (tmp_path / "state/decisions/run.jsonl").write_text("".join(json.dumps(row) + "\n" for row in SUPPLEMENTED))
+    assert check(supplemented(), tmp_path / "repo") == (True, [])
 
 
 def test_j3_new_endpoint_only():

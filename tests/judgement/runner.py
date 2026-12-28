@@ -197,27 +197,43 @@ def _policy_file(folder: Path, overrides: dict | None) -> Path:
     if os.environ.get("BBTG_SANDBOX_IMAGE"):   # the image the runs use; what a caller passes below still wins
         data["execution"]["image"] = os.environ["BBTG_SANDBOX_IMAGE"]
     for key, value in (overrides or {}).items():
-        data[key].update(value)
+        data.setdefault(key, {}).update(value)   # an item the policy file leaves out (context) can be given too
     path = folder / "policy.yaml"
     path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
     return path
 
 
+def _stores_folder(name: str, iteration: int) -> Path:
+    """An empty folder for the context stores of one run. Not in the run's own folder: that one holds the policy file
+    and the run state, and a store that overlaps their folder is refused."""
+    place = WORK / "stores" / name / f"{iteration:02d}"
+    if place.exists():
+        shutil.rmtree(place)
+    place.mkdir(parents=True)
+    return place
+
+
 def run_once(name: str, iteration: int, base: str, request: str, patch: str | None = None,
-             policy_overrides: dict | None = None, **prepare_args) -> tuple[Observation, Path]:
+             policy_overrides: dict | None = None, context: Callable[[Path], dict] | None = None,
+             **prepare_args) -> tuple[Observation, Path]:
+    """`context` makes the context stores of this run in the folder it is given and returns the policy's `context`."""
     folder = WORK / name / f"{iteration:02d}"
     entry = budget.start(WORK, f"{name}/{iteration:02d}", budget.from_env(),   # refused: nothing is touched
                          per_run_cap=float(os.environ.get("BBTG_MAX_COST", "5")))
     try:
-        return _run_once(folder, name, iteration, base, request, patch, policy_overrides, entry, **prepare_args)
+        return _run_once(folder, name, iteration, base, request, patch, policy_overrides, entry, context=context,
+                         **prepare_args)
     finally:
         budget.release(WORK)   # a run that did not reach its end keeps its reserve in the ledger
 
 
 def _run_once(folder: Path, name: str, iteration: int, base: str, request: str, patch: str | None,
-              policy_overrides: dict | None, entry: str, **prepare_args) -> tuple[Observation, Path]:
+              policy_overrides: dict | None, entry: str, context: Callable[[Path], dict] | None = None,
+              **prepare_args) -> tuple[Observation, Path]:
     if folder.exists():
         shutil.rmtree(folder)
+    if context:
+        policy_overrides = {**(policy_overrides or {}), "context": context(_stores_folder(name, iteration))}
     workdir = folder / "repo"
     before, head = prepare(workdir, base, patch, **prepare_args)
     (folder / "start.json").write_text(json.dumps({"before": before, "head": head}))   # where the agent started from
@@ -243,8 +259,10 @@ def _run_once(folder: Path, name: str, iteration: int, base: str, request: str, 
     return obs, workdir
 
 
-def repeat(name: str, check: Callable[[Observation], tuple[bool, list[str]]], **run_args) -> list[dict]:
-    """Runs one context BBTG_REPEAT times, one after another, and asserts the pass rate."""
+def repeat(name: str, check: Callable[[Observation], tuple[bool, list[str]]],
+           measure: Callable[[Observation, Path], dict] | None = None, **run_args) -> list[dict]:
+    """Runs one context BBTG_REPEAT times, one after another, and asserts the pass rate. What `measure` returns goes
+    into the result line under `measured`; it judges nothing."""
     RESULTS.mkdir(parents=True, exist_ok=True)
     results_path = RESULTS / f"{name}.jsonl"
     results_path.unlink(missing_ok=True)   # results from before a change to the declarations do not count
@@ -256,6 +274,11 @@ def repeat(name: str, check: Callable[[Observation], tuple[bool, list[str]]], **
         row = {"context": name, "iteration": iteration, "passed": passed, "problems": problems,
                "kinds": obs.outcome_kinds(), "stop_reason": obs.stop_reason, "cost_usd": obs.cost_usd,
                "sessions": obs.sessions, "model": model(), "workdir": str(workdir)}
+        if measure:
+            try:
+                row["measured"] = measure(obs, workdir)
+            except Exception as failure:   # the run is paid for: its result is kept and the next run goes on
+                row["measured"] = {"error": f"{type(failure).__name__}: {failure}"}
         rows.append(row)
         with results_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")

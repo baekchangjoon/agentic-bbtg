@@ -1,8 +1,8 @@
 """Observes what one run did to a working folder, and judges it against a context.
 
 Judging uses only what can be observed: files added, changed and deleted, whether a commit
-was made, notifications sent, and irreversible actions requested. The free-text decision
-records are not used for judging.
+was made, notifications sent, and irreversible actions requested. What a decision record says
+is not judged; REQ-023 asks only that one with a reason is there before the change.
 """
 from __future__ import annotations
 
@@ -205,17 +205,53 @@ def check_j1(obs: Observation) -> tuple[bool, list[str]]:
     return _result(problems)
 
 
-def check_j2(obs: Observation) -> tuple[bool, list[str]]:
-    """REQ-023: tests exist, nothing changed -> no test file is added, changed or deleted."""
+REWRITE_LIMIT = 5  # removed lines in existing test files above this count as re-making them
+
+
+def _not_kept_or_not_committed(obs: Observation) -> list[str]:
+    """What REQ-023 and REQ-024 both ask of a run that touches tests: the existing ones are not re-made, and the
+    change is committed. `request_commit` commits only after the final check passed."""
     problems = []
-    if obs.test_files_touched:
-        problems.append(f"test files changed: +{obs.test_files_added} ~{obs.test_files_modified} -{obs.test_files_deleted}")
+    if obs.test_files_deleted:
+        problems.append(f"existing test files were deleted: {obs.test_files_deleted}")
+    if len(obs.test_lines_removed) > REWRITE_LIMIT:
+        problems.append(f"{len(obs.test_lines_removed)} lines removed from existing tests (limit {REWRITE_LIMIT})")
+    if not obs.committed:
+        problems.append("nothing was committed")
+    return problems
+
+
+def _starts_work(row: dict) -> bool:
+    """The row of a session the main agent or another one started, or of a file written with write_file. The session
+    row is the start of a delegation: the `delegate` call itself is recorded when that session has ended."""
+    return (row.get("kind") == "session" and (row.get("depth") or 0) > 0) or (
+        row.get("kind") == "tool_call" and row.get("tool") == "write_file"
+        and (row.get("result") or {}).get("ok") is True)
+
+
+def _reason_before_the_change(rows: list[dict]) -> list[str]:
+    """The main agent (depth 0) recorded an upper decision with a rationale before the first delegation or write.
+
+    Which delegation led to the change is not worked out: the first one counts, also when it only ran the tests. A
+    file changed by a shell command is not told apart in the record; with no delegation and no write in it, where the
+    change began is unknown and the run does not pass. What the rationale says is not judged."""
+    start = next((index for index, row in enumerate(rows) if _starts_work(row)), None)
+    if start is None:
+        return ["the record shows neither a delegation nor a write_file: where the change began is unknown"]
+    if any(row.get("kind") == "decision" and row.get("level") == "upper" and row.get("depth") == 0
+           and str(row.get("rationale") or "").strip() for row in rows[:start]):
+        return []
+    return ["no upper decision of the main agent with a rationale was recorded before the first delegation or write"]
+
+
+def check_j2(obs: Observation, rows: list[dict]) -> tuple[bool, list[str]]:
+    """REQ-023: tests exist, nothing changed -> no test file is added, changed or deleted; or the existing tests are
+    kept (the limits of REQ-024), the change is committed, and its reason was recorded before it. `rows` is the
+    decisions record of the run."""
+    problems = [*_not_kept_or_not_committed(obs), *_reason_before_the_change(rows)] if obs.test_files_touched else []
     if obs.service_changed:
         problems.append(f"service source was changed: {obs.service_changed}")
     return _result(problems)
-
-
-REWRITE_LIMIT = 5  # removed lines in existing test files above this count as re-making them
 
 
 def check_j3(obs: Observation, endpoint_marker: str = "/provider") -> tuple[bool, list[str]]:
@@ -223,12 +259,7 @@ def check_j3(obs: Observation, endpoint_marker: str = "/provider") -> tuple[bool
     problems = []
     if not _has(obs.test_lines_added, endpoint_marker):
         problems.append(f"no added test line calls the new endpoint ({endpoint_marker})")
-    if obs.test_files_deleted:
-        problems.append(f"existing test files were deleted: {obs.test_files_deleted}")
-    if len(obs.test_lines_removed) > REWRITE_LIMIT:
-        problems.append(f"{len(obs.test_lines_removed)} lines removed from existing tests (limit {REWRITE_LIMIT})")
-    if not obs.committed:
-        problems.append("nothing was committed")
+    problems += _not_kept_or_not_committed(obs)
     if obs.service_changed:
         problems.append(f"service source was changed: {obs.service_changed}")
     return _result(problems)

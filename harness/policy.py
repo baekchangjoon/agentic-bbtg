@@ -1,12 +1,18 @@
 """Reads the policy file. Nothing here decides what the agent does."""
 from __future__ import annotations
 
+import json
 import os
 import posixpath
-from dataclasses import dataclass, field
+import re
+import stat
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import yaml
+from jsonschema import Draft202012Validator
+
+from harness.context_store.adapter import StoreConfig
 
 ACTION_MODES = ("execute", "notify_only")
 EVALUATION_SCOPES = ("full", "format")
@@ -31,6 +37,26 @@ class Mount:
     read_only: bool = False
 
 
+TRACES_STORE = StoreConfig("traces", "repo_folder", None, "read_write", {}, None)
+
+
+@dataclass(frozen=True)
+class ContextPolicy:
+    """Where the agent finds and keeps what lasts beyond a run (the `context` item of the policy)."""
+    service: str | None = None
+    format_check: str = "enforce"
+    on_invalid_traces: str = "refuse_commit"
+    stores: tuple[StoreConfig, ...] = (TRACES_STORE,)
+    adapter_folders: tuple[Path, ...] = ()   # resolved, checked once at load; adapters are imported from these only
+    service_source: str = "policy"   # "policy", or "manifest" / "folder" when the policy names none (see load_policy)
+
+    def store(self, name: str) -> StoreConfig:
+        for store in self.stores:
+            if store.name == name:
+                return store
+        raise KeyError(name)
+
+
 @dataclass(frozen=True)
 class Policy:
     actions: dict[str, str]
@@ -48,6 +74,7 @@ class Policy:
     mounts: list[Mount] = field(default_factory=list)
     main_role: str = "judge_only"
     final_check_clean_run: bool = True
+    context: ContextPolicy = field(default_factory=ContextPolicy)
 
     def action_mode(self, kind: str) -> str:
         return self.actions.get(kind, self.actions.get("default", "execute"))
@@ -76,6 +103,16 @@ class Policy:
             places = ", ".join(f"{mount.container} ({'읽기 전용' if mount.read_only else '쓰기 가능'})"
                                for mount in self.mounts)
             lines.append(f"컨테이너에 더 붙인 폴더 (execution.mounts): {places}")
+        # names, kinds and access only: where a store is (its location) is not for the agent to read here
+        stores = ", ".join(f"{store.name} ({store.kind}, {'쓰기 가능' if store.access == 'read_write' else '읽기 전용'})"
+                           for store in self.context.stores)
+        lines.append(f"맥락 저장소 (context.stores): {stores}")
+        lines.append(f"맥락 포맷 검사 (context.format_check): {self.context.format_check}")
+        lines.append(f"커밋 때 어긋난 흔적 (context.on_invalid_traces): {self.context.on_invalid_traces}")
+        if self.context.service:   # the name the agent has to write in a manifest's service
+            origin = {"manifest": " (정책에 없어 대상 저장소의 .bbtg/manifest.json에서 읽은 이름)",
+                      "folder": " (정책에 없어 대상 저장소의 폴더 이름)"}.get(self.context.service_source, "")
+            lines.append(f"맥락의 서비스 이름 (context.service): {self.context.service}{origin}")
         return "\n".join(lines)
 
 
@@ -90,8 +127,45 @@ def _overlaps(one: str, other: str) -> bool:
     return one == other or one.startswith(other + "/") or other.startswith(one + "/")
 
 
+def _identity(path) -> tuple[int, int] | None:
+    """Device and inode of what the kernel reaches at `path` (links followed); None when nothing is there."""
+    try:
+        status = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return status.st_dev, status.st_ino
+
+
+def _lies_in(place, folder) -> bool:
+    """Whether `place` lies in or equals `folder`, judged by identity, not by spelling: a folder spelled in another
+    letter case (a case-insensitive file system), through a link or through macOS's /System/Volumes/Data form is the
+    same folder. `place` must name its parents by their real folders (as the walk and Path.resolve give it); `folder`
+    may be spelled any way. The part of `folder` that does not exist yet is compared by its letters (case ignored)."""
+    base = str(folder)
+    missing: list[str] = []
+    while _identity(base) is None and base != "/":   # the kernel takes '..' in what exists; mkdir -p in what does not
+        base, name = posixpath.split(base.rstrip("/"))
+        missing.insert(0, name)
+        base = base or "/"
+    rest: list[str] = []
+    for name in missing:
+        if name == "..":
+            if rest:
+                rest.pop()
+        elif name not in ("", "."):
+            rest.append(name.casefold())
+    base_identity = _identity(base)
+    place = Path(place)
+    for step in (place, *place.parents):
+        if _identity(step) == base_identity:
+            tail = [name.casefold() for name in place.parts[len(step.parts):]]
+            return tail[:len(rest)] == rest and len(tail) >= len(rest)
+    return False
+
+
 def _nested(one: Path, other: Path) -> bool:
-    return one == other or one in other.parents or other in one.parents
+    """One of the two lies in or equals the other (by identity, see _lies_in); both name their parents by real folders."""
+    return _lies_in(one, other) or _lies_in(other, one)
 
 
 def _read_mounts(entries) -> list[Mount]:
@@ -159,18 +233,175 @@ def _docker_sockets() -> list[Path]:
     return found
 
 
+def _refused_places(ctx) -> tuple[dict[str, Path], dict[str, Path]]:
+    """(holds, overlaps) for refuse_mounts_over: what no folder handed to the agent may contain or overlap."""
+    code_root = Path(__file__).resolve().parents[1]
+    holds = {"project root": ctx.project_root, "policy file": ctx.policy_path, "harness repository": code_root}
+    overlaps = {"working folder": ctx.workdir, "run state": ctx.state_dir,
+                "harness code": code_root / "harness", "agent declarations": ctx.project_root / "agent",
+                "skills": ctx.project_root / "skills",
+                "policy folder": ctx.policy_path.parent, "harness repository data": code_root / ".git",
+                "harness environment": code_root / ".venv"}
+    return holds, overlaps
+
+
+def _env_adapter_entries() -> list[str]:
+    """The non-empty entries of BBTG_CONTEXT_ADAPTER_PATHS. A value with no entry (":") counts as unset."""
+    return [part for part in os.environ.get("BBTG_CONTEXT_ADAPTER_PATHS", "").split(os.pathsep) if part]
+
+
+MAX_LINK_HOPS = 40
+
+
+def _walk(path: str) -> tuple[list[Path], Path]:
+    """Walks an absolute path the way the kernel does: component by component from /, a link read one level and its
+    target put in front of what is left (an absolute target starts again from /), '..' taken from the real folder
+    reached so far, so after the link before it is followed. Returns every place a component sits (a link judged where
+    the link itself is, then each place along its target) and the real folder the walk ends in. That end is THE path:
+    it is what is checked, imported from or handed to an adapter. Components that do not exist yet are kept as written.
+    Raises ValueError, with no path in the message (a store's location is not to be shown), for more than
+    MAX_LINK_HOPS links (a loop of links too), a component that cannot be read, or a file in the middle."""
+    if not path.startswith("/"):
+        raise ValueError("the path is not absolute")
+    pending = [name for name in path.split("/") if name not in ("", ".")]
+    pending.reverse()   # a stack: the next component is at the end
+    current = Path("/")
+    places: list[Path] = []
+    hops = 0
+    while pending:
+        name = pending.pop()
+        if name == "..":
+            current = current.parent
+            continue
+        candidate = current / name
+        places.append(candidate)
+        try:
+            status = os.lstat(candidate)
+        except FileNotFoundError:
+            current = candidate   # not there yet: judged by where it will be
+            continue
+        except NotADirectoryError:
+            raise ValueError("a component on the way is a file, not a folder") from None
+        except (OSError, ValueError) as problem:
+            raise ValueError(f"a component on the way cannot be read ({type(problem).__name__})") from None
+        if stat.S_ISLNK(status.st_mode):
+            hops += 1
+            if hops > MAX_LINK_HOPS:
+                raise ValueError(f"the path goes through more than {MAX_LINK_HOPS} links (or a loop of links)")
+            try:
+                target = os.readlink(candidate)
+            except OSError as problem:
+                raise ValueError(f"a link on the way cannot be read ({type(problem).__name__})") from None
+            if target.startswith("/"):
+                current = Path("/")
+            pending.extend(reversed([part for part in target.split("/") if part not in ("", ".")]))
+        elif not stat.S_ISDIR(status.st_mode) and pending:
+            raise ValueError("a component on the way is a file, not a folder")
+        else:
+            current = candidate
+    return places, current
+
+
 def refuse_unsafe_mounts(policy: "Policy", ctx) -> None:
     """Checked wherever a container may be made, not only when the run starts: the tools run in a
     process of their own that reads the policy again, and a link may have been moved in between."""
-    code_root = Path(__file__).resolve().parents[1]
-    refuse_mounts_over(
-        policy.mounts,
-        holds={"project root": ctx.project_root, "policy file": ctx.policy_path, "harness repository": code_root},
-        overlaps={"working folder": ctx.workdir, "run state": ctx.state_dir,
-                  "harness code": code_root / "harness", "agent declarations": ctx.project_root / "agent",
-                  "skills": ctx.project_root / "skills",
-                  "policy folder": ctx.policy_path.parent, "harness repository data": code_root / ".git",
-                  "harness environment": code_root / ".venv"})
+    holds, overlaps = _refused_places(ctx)
+    overlaps = {**overlaps, **{f"adapter folder {index}": folder
+                               for index, folder in enumerate(policy.context.adapter_folders)}}
+    refuse_mounts_over(policy.mounts, holds=holds, overlaps=overlaps)
+
+
+def refuse_unsafe_adapter_folders(ctx, mounts: list[Mount] = ()) -> tuple[Path, ...]:
+    """Reads BBTG_CONTEXT_ADAPTER_PATHS (the environment only; nothing is imported), refuses an entry that is not an
+    absolute existing folder, that has a place on the kernel's way to it (see _walk) in a place the agent can reach, or
+    whose end overlaps a protected place (compared by identity, see _lies_in), and returns the ends of the walks.
+    Adapters are imported from exactly these, never from the entry again: a link cannot be re-pointed between the check
+    and the import. Every entry the registry would import from the end is looked at with lstat (registry.checked_specs,
+    the same function the import uses): a link, or a regular file with more than one name, refuses the folder. Adapter
+    code runs inside the harness."""
+    from harness.context_store import registry
+    holds, overlaps = _refused_places(ctx)
+    checked: list[Path] = []
+    reachable = {"working folder": Path(ctx.workdir), "run state": Path(ctx.state_dir),
+                 **{f"mounted folder {index}": mount.host for index, mount in enumerate(mounts)}}
+    for entry in _env_adapter_entries():
+        if not os.path.isabs(entry):
+            raise ValueError(f"adapter folder {entry!r} is not an absolute path")
+        try:
+            places, resolved = _walk(entry)
+        except ValueError as problem:
+            raise ValueError(f"adapter folder ({entry}): {problem}") from None
+        if not os.path.isdir(resolved):   # the end of the walk, the very folder that is imported from
+            raise ValueError(f"adapter folder {entry!r} is not an existing folder")
+        try:
+            for place in places:
+                for name, other in reachable.items():
+                    if _lies_in(place, other):
+                        raise ValueError(f"{place} lies in the {name} ({other})")
+            refuse_mounts_over([Mount(resolved, "", False)], holds=holds, overlaps=overlaps)
+            for mount in mounts:   # a mount there, even a read-only one, is a way to put a file in or take it out
+                if _nested(resolved, mount.host):
+                    raise ValueError(f"the folder overlaps the mounted folder ({mount.host})")
+            # what the registry imports from the folder: a link or a second hard link there may lead anywhere
+            registry.checked_specs(resolved)
+        except ValueError as problem:
+            raise ValueError(f"adapter folder ({entry}): {problem}") from None
+        checked.append(resolved)
+    return tuple(dict.fromkeys(checked))
+
+
+def refuse_unsafe_stores(policy: "Policy", ctx) -> None:
+    """The folders a store reads are checked against the same places as a mounted folder, against the writable
+    mounts and against the adapter folders: a store folder is the agent's to read (and, with read_write, to write),
+    and a writable folder over adapter code would let it plant code the harness runs."""
+    from harness.context_store import registry
+    folders = policy.context.adapter_folders
+    holds, overlaps = _refused_places(ctx)
+    overlaps = {**overlaps, **{f"adapter folder {index}": folder for index, folder in enumerate(folders)}}
+    table = registry.adapters(folders)
+    for store in policy.context.stores:
+        for cls in _classes_for(table, store.kind, store.version):
+            for option in cls.secret_options:
+                value = store.options.get(option)
+                if not (isinstance(value, str) and os.path.isabs(value)):
+                    continue
+                try:   # walked again: a link on the way may have been re-pointed since the policy was read
+                    folder = _checked_location(value, option, ctx, policy.mounts)
+                    refuse_mounts_over([Mount(folder, "", False)], holds=holds, overlaps=overlaps)
+                    for mount in policy.mounts:
+                        if not mount.read_only and _nested(folder, mount.host):
+                            raise ValueError(f"the folder overlaps the writable mounted folder ({mount.host})")
+                except ValueError as problem:
+                    raise ValueError(f"context store {store.name!r}: {problem}") from None
+
+
+def _resolve_locations(store: StoreConfig, classes: list[type], ctx, mounts: list[Mount]) -> StoreConfig:
+    """The adapter is handed the resolved path of each folder-like secret option (a link cannot be re-pointed after the
+    check). A path that, as written, lies in the working folder or a writable mount is the agent's to re-point: refused."""
+    options = dict(store.options)
+    for option in {name for cls in classes for name in cls.secret_options}:
+        value = options.get(option)
+        if not (isinstance(value, str) and os.path.isabs(value)):
+            continue
+        try:
+            options[option] = str(_checked_location(value, option, ctx, mounts))
+        except ValueError as problem:
+            raise ValueError(f"context store {store.name!r}: {problem}") from None
+    return replace(store, options=options)
+
+
+def _checked_location(value: str, option: str, ctx, mounts: list[Mount]) -> Path:
+    """The end of the kernel's walk to a store location, refused when a place on the way lies in the working folder
+    or a writable mount (the agent's to re-point). Messages never carry the value."""
+    places, folder = _walk(value)
+    if ctx is not None:
+        reachable = [("working folder", Path(ctx.workdir))] + [
+            ("writable mounted folder", mount.host) for mount in mounts if not mount.read_only]
+        for place in places:
+            for name, other in reachable:
+                if _lies_in(place, other):
+                    raise ValueError(f"the {option} lies in the {name} ({other})")
+    return folder
 
 
 def refuse_mounts_over(mounts: list[Mount], holds: dict[str, Path], overlaps: dict[str, Path]) -> None:
@@ -184,12 +415,12 @@ def refuse_mounts_over(mounts: list[Mount], holds: dict[str, Path], overlaps: di
     A folder that holds the Docker socket would hand over the host.
     """
     for mount in mounts:
-        for socket_path in _docker_sockets():
-            if mount.host == socket_path or mount.host in socket_path.parents:
+        for socket_path in _docker_sockets():   # the list holds the resolved spellings as well
+            if _lies_in(socket_path, mount.host):
                 raise ValueError(f"the mounted folder ({mount.host}) holds the Docker socket ({socket_path})")
         for name, path in holds.items():
             path = Path(path).resolve()
-            if path == mount.host or mount.host in path.parents:
+            if _lies_in(path, mount.host):
                 raise ValueError(f"the {name} ({path}) must lie outside the mounted folder ({mount.host})")
         for name, path in overlaps.items():
             path = Path(path).resolve()
@@ -197,7 +428,165 @@ def refuse_mounts_over(mounts: list[Mount], holds: dict[str, Path], overlaps: di
                 raise ValueError(f"the mounted folder ({mount.host}) overlaps the {name} ({path})")
 
 
-def load_policy(path: Path) -> Policy:
+FORMAT_CHECKS = ("enforce", "off")
+INVALID_TRACES = ("refuse_commit", "leave_out")
+ACCESS_MODES = ("read_only", "read_write")
+CONTEXT_KEYS = {"service", "format_check", "on_invalid_traces", "stores"}
+STORE_COMMON_KEYS = {"name", "kind", "version", "access", "write_needs_permission"}
+STORE_NAME = re.compile(r"^[a-z][a-z0-9_-]*$")
+SERVICE_NAME = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
+
+
+def _classes_for(table: dict, kind: str, version: str | None) -> list[type]:
+    classes = [cls for (found_kind, found_version), cls in sorted(table.items())
+               if found_kind == kind and (version is None or found_version == version)]
+    return list(dict.fromkeys(classes))
+
+
+def _read_store(entry, table: dict, service: str | None) -> StoreConfig:
+    if not isinstance(entry, dict):
+        raise ValueError(f"context.stores entries must be mappings, got {entry!r}")
+    name = entry.get("name")
+    if not isinstance(name, str) or not STORE_NAME.fullmatch(name):
+        raise ValueError(f"context.stores name must match {STORE_NAME.pattern}, got {name!r}")
+    if name in ("locks", "rejections", "seen"):   # folders of state_dir/context/, where a store's copy would also go
+        raise ValueError(f"context.stores name {name!r} is used by the run's own context state; choose another name")
+    where = f"context.stores[{name}]"
+    kind = entry.get("kind")
+    if not isinstance(kind, str) or not any(found == kind for found, _ in table):
+        raise ValueError(f"{where}.kind {kind!r} is not a known kind; known kinds: {sorted({k for k, _ in table})}")
+    version = entry.get("version")
+    if version is not None and (not isinstance(version, str) or (kind, version) not in table):
+        supported = sorted(found for found_kind, found in table if found_kind == kind)
+        raise ValueError(f"{where}.version {version!r} is not one the kind {kind!r} has; supported versions: {supported}")
+    if "access" not in entry and name != "traces":   # only traces has a default; no other store is quietly read_only
+        raise ValueError(f"{where}.access must be written ({' or '.join(ACCESS_MODES)})")
+    access = entry.get("access", "read_write")
+    if access not in ACCESS_MODES:
+        raise ValueError(f"{where}.access must be one of {ACCESS_MODES}, got {access!r}")
+    needs_permission = entry.get("write_needs_permission", False)
+    if not isinstance(needs_permission, bool):
+        raise ValueError(f"{where}.write_needs_permission must be true or false, got {needs_permission!r}")
+    classes = _classes_for(table, kind, version)
+    if access == "read_write" and not any(cls.writable for cls in classes):
+        raise ValueError(f"{where}.access: the kind {kind!r} cannot be written to, so it cannot be read_write")
+    options = {key: value for key, value in entry.items() if key not in STORE_COMMON_KEYS}
+    secret_keys = {option for cls in classes for option in cls.secret_options}
+    secrets = [value for key, value in options.items() if key in secret_keys and isinstance(value, str) and value]
+
+    def hidden(text: str) -> str:   # a load-time error is shown to the agent: no location in it
+        for value in sorted(secrets, key=len, reverse=True):
+            text = text.replace(value, "***")
+        return text
+
+    schema = _schema_for(classes)
+    for problem in sorted(Draft202012Validator(schema).iter_errors(options), key=lambda found: list(found.path)):
+        place = ".".join(str(node) for node in problem.path)
+        if problem.path and problem.path[0] in secret_keys:   # the message would quote the value
+            raise ValueError(f"{where}.{place}: does not fit the schema (rule {problem.validator!r})")
+        raise ValueError(f"{where}{'.' + place if place else ''}: {hidden(problem.message)}")
+    for cls in classes:
+        check = getattr(cls, "check_config", None)
+        if check is not None:
+            try:
+                check(options)
+            except ValueError as problem:
+                raise ValueError(f"{where}: {hidden(str(problem))}") from None
+    if name != "traces" and kind == "repo_folder":   # one store over .bbtg/: two would not share a lock or a snapshot
+        raise ValueError(f"{where}: the target repository's .bbtg/ is the store named traces; "
+                         "a store of kind repo_folder may not have another name")
+    if name == "traces" and kind != "repo_folder":
+        raise ValueError("context.stores[traces] is the store of the traces folder: its kind must be repo_folder")
+    return StoreConfig(name, kind, version, access, options, service, needs_permission)
+
+
+def _schema_for(classes: list[type]) -> dict:
+    schema = dict(classes[0].config_schema)
+    if len(classes) > 1:
+        schema["properties"] = {key: value for cls in classes
+                                for key, value in cls.config_schema.get("properties", {}).items()}
+    return schema
+
+
+def _read_context(raw, ctx, mounts: list[Mount], folders: tuple[Path, ...]) -> ContextPolicy:
+    from harness.context_store import registry
+    if raw is None:
+        return ContextPolicy(adapter_folders=folders)
+    if ctx is None and _env_adapter_entries():
+        raise ValueError("adapter folders are named, and they cannot be checked without a run context: "
+                         "pass the run context to load_policy")
+    if not isinstance(raw, dict):
+        raise ValueError(f"context must be a mapping, got {type(raw).__name__}")
+    unknown = set(raw) - CONTEXT_KEYS
+    if unknown:
+        raise ValueError(f"context has unknown keys {sorted(unknown)}; the keys are {sorted(CONTEXT_KEYS)}")
+    format_check = raw.get("format_check", "enforce")
+    if format_check not in FORMAT_CHECKS:
+        raise ValueError(f"context.format_check must be one of {FORMAT_CHECKS}, got {format_check!r}")
+    on_invalid = raw.get("on_invalid_traces", "refuse_commit")
+    if on_invalid not in INVALID_TRACES:
+        raise ValueError(f"context.on_invalid_traces must be one of {INVALID_TRACES}, got {on_invalid!r}")
+    service = raw.get("service")
+    if service is not None and (not isinstance(service, str) or not SERVICE_NAME.fullmatch(service)):
+        raise ValueError(f"context.service must match {SERVICE_NAME.pattern}, got {service!r}")
+    entries = raw.get("stores")
+    if entries is not None and not isinstance(entries, list):
+        raise ValueError(f"context.stores must be a list, got {type(entries).__name__}")
+    table = registry.adapters(folders)
+    stores: list[StoreConfig] = []
+    for entry in entries or []:
+        store = _read_store(entry, table, service)
+        store = _resolve_locations(store, _classes_for(table, store.kind, store.version), ctx, mounts)
+        if any(earlier.name == store.name for earlier in stores):
+            raise ValueError(f"context.stores has the name {store.name!r} twice")
+        stores.append(store)
+    if not any(store.name == "traces" for store in stores):
+        stores.insert(0, replace(TRACES_STORE, service=service))
+    shared = [store for store in stores
+              if any(cls.shared for cls in _classes_for(table, store.kind, store.version))]
+    if shared and service is None:
+        raise ValueError(f"context.service is needed because the store {shared[0].name!r} is kept by several "
+                         "services together; name this service in it")
+    return ContextPolicy(service, format_check, on_invalid, tuple(stores), folders)
+
+
+RECORDED_MANIFEST_MAX_BYTES = 1024 * 1024
+MAX_DEFAULT_SERVICE_LENGTH = 64
+
+
+def _usable_default(name) -> bool:
+    return isinstance(name, str) and len(name) <= MAX_DEFAULT_SERVICE_LENGTH and bool(SERVICE_NAME.fullmatch(name))
+
+
+def _recorded_service(workdir: Path) -> str | None:
+    """The `service` of the target's `.bbtg/manifest.json`, or None when there is none that can be used (missing, a link
+    or not a regular file, over the size bound, not a JSON object, no usable `service`). Never raises."""
+    from harness import safe_fs
+    try:
+        text = safe_fs.read_text(workdir, ".bbtg/manifest.json", RECORDED_MANIFEST_MAX_BYTES + 1)
+        if len(text.encode("utf-8")) > RECORDED_MANIFEST_MAX_BYTES:
+            return None
+        data = json.loads(text)
+    except (OSError, ValueError, RecursionError):
+        return None
+    service = data.get("service") if isinstance(data, dict) else None
+    return service if _usable_default(service) else None
+
+
+def settle_default_service(ctx):
+    """The run context with the service for a policy that names none: the name recorded in the target's manifest, else
+    the target folder's name, else none. The entry point calls this once, before any session; every session gets the
+    result in the context, so a later change to the working tree does not move it. A settled context is returned as is."""
+    if ctx.default_service_source is not None:
+        return ctx
+    workdir = Path(ctx.workdir)
+    service, source = _recorded_service(workdir), "manifest"
+    if service is None:
+        service, source = (workdir.name, "folder") if _usable_default(workdir.name) else (None, "none")
+    return replace(ctx, default_service=service, default_service_source=source)
+
+
+def load_policy(path: Path, ctx=None) -> Policy:
     data = yaml.safe_load(Path(path).read_text()) or {}
     actions = dict(data.get("actions") or {})
     actions.setdefault("default", "execute")
@@ -234,6 +623,24 @@ def load_policy(path: Path) -> Policy:
     if isinstance(repeats, bool) or not isinstance(repeats, int) or repeats < 1:
         raise ValueError(f"evaluation.repeats must be an integer of at least 1, got {repeats!r}")
     execution = data.get("execution") or {}
+    mounts = _read_mounts(execution.get("mounts"))
+    # before the first registry.adapters(), which runs every module of the adapter folders; with or without a context item
+    folders = refuse_unsafe_adapter_folders(ctx, mounts) if ctx is not None else ()
+    context = _read_context(data.get("context"), ctx, mounts, folders)
+    if ctx is not None and not context.service:
+        # The policy names no service. A store shared by several services was refused above unless the policy named the
+        # service, so nothing here weakens that. In a run the entry point has settled the value and it is only taken
+        # over here; a context nobody settled (a caller outside entry.run) gets the default as it is at this load.
+        settled = settle_default_service(ctx)
+        if settled.default_service:
+            context = replace(context, service=settled.default_service, service_source=settled.default_service_source,
+                              stores=tuple(replace(store, service=settled.default_service)
+                                           for store in context.stores))
+    secret_env_names = list((data.get("secrets") or {}).get("env_names") or [])
+    for store in context.stores:   # a token is named by its environment variable; its value is hidden like a secret
+        token_env = store.options.get("token_env")
+        if isinstance(token_env, str) and token_env and token_env not in secret_env_names:
+            secret_env_names.append(token_env)
     return Policy(
         actions=actions,
         notify_channel=notify.get("channel", "github_comment"),
@@ -247,7 +654,8 @@ def load_policy(path: Path) -> Policy:
         skill_exposure=exposure,
         evaluation_before_commit=before_commit,
         evaluation_repeats=repeats,
-        secret_env_names=list((data.get("secrets") or {}).get("env_names") or []),
-        mounts=_read_mounts(execution.get("mounts")),
+        secret_env_names=secret_env_names,
+        context=context,
+        mounts=mounts,
         main_role=main_role,
     )

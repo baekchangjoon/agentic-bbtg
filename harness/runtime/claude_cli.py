@@ -83,23 +83,27 @@ class ClaudeCliSession:
         self.spec = spec
 
     def _mcp_config(self) -> dict:
+        policy = load_policy(self.spec.ctx.policy_path, self.spec.ctx)
         env = {
             "BBTG_CTX": self.spec.ctx.to_json(),
             "BBTG_AGENT": self.spec.agent.to_json(),
             "BBTG_RUNTIME": self.runtime.name,
             "BBTG_MODEL": self.runtime.model or "",
             "PYTHONPATH": str(CODE_ROOT),
+            # The policy is read by the entry point and, apart from it, by each session's tool server.
+            # the folders as they were checked (resolved): nothing is resolved a second time from a path the agent may re-point
+            "BBTG_CONTEXT_ADAPTER_PATHS": os.pathsep.join(str(folder) for folder in policy.context.adapter_folders),
             # Names only, never values: the server refuses to start if it cannot see one of
             # these, because it could then not mask that secret in records and notifications.
             "BBTG_SECRET_NAMES": ",".join(
-                name for name in load_policy(self.spec.ctx.policy_path).secret_env_names if os.environ.get(name)),
+                name for name in policy.secret_env_names if os.environ.get(name)),
         }
         server = {"command": sys.executable, "args": ["-m", "harness.runtime.mcp_server"], "env": env}
         return {"mcpServers": {SERVER_NAME: server}}
 
     def _remaining_budget(self) -> float | None:
         ctx = self.spec.ctx
-        max_cost = load_policy(ctx.policy_path).limits.max_cost
+        max_cost = load_policy(ctx.policy_path, ctx).limits.max_cost
         if max_cost is None:
             return None
         spent = total_usage(RecordStore(ctx.state_dir, ctx.run_id, []).read_all())["cost_usd"]
@@ -107,7 +111,7 @@ class ClaudeCliSession:
 
     def _native_skills(self) -> bool:
         """Skills go to the main session only, through the runtime's own skill feature."""
-        policy = load_policy(self.spec.ctx.policy_path)
+        policy = load_policy(self.spec.ctx.policy_path, self.spec.ctx)
         return policy.skill_exposure == "native_skill" and self.spec.agent.depth == 0
 
     def _write_skill_plugin(self, scratch: Path) -> Path:
@@ -125,7 +129,7 @@ class ClaudeCliSession:
         return plugin
 
     def _argv(self, config_path: Path, plugin: Path | None = None) -> list[str]:
-        policy = load_policy(self.spec.ctx.policy_path)
+        policy = load_policy(self.spec.ctx.policy_path, self.spec.ctx)
         names = [f"mcp__{SERVER_NAME}__{tool.name}" for tool in tool_specs(policy, self.spec.agent)]
         if plugin is not None:
             names.append("Skill")
@@ -153,7 +157,7 @@ class ClaudeCliSession:
         """The runtime's skill tool does not pass through the tool executor; record its use here."""
         result, uses = _split_stream(output)
         ctx = self.spec.ctx
-        records = RecordStore(ctx.state_dir, ctx.run_id, load_policy(ctx.policy_path).secret_values())
+        records = RecordStore(ctx.state_dir, ctx.run_id, load_policy(ctx.policy_path, ctx).secret_values())
         for used, earlier, total in uses:
             # The record is written after the session, so its place among the other tool calls is kept here.
             records.append_tool_call(self.spec.agent, "Skill", used,
@@ -169,7 +173,7 @@ class ClaudeCliSession:
             config_path.write_text(json.dumps(self._mcp_config(), ensure_ascii=False), encoding="utf-8")
             env = {**os.environ, "MCP_TOOL_TIMEOUT": LONG_TIMEOUT_MS, "MCP_TIMEOUT": "60000"}
             ctx = self.spec.ctx
-            left = remaining_wall_seconds(load_policy(ctx.policy_path), RecordStore(ctx.state_dir, ctx.run_id, []))
+            left = remaining_wall_seconds(load_policy(ctx.policy_path, ctx), RecordStore(ctx.state_dir, ctx.run_id, []))
             extra = {} if left is None else {"timeout": max(1.0, left)}
             plugin = self._write_skill_plugin(scratch) if self._native_skills() else None
             code, output = self.runtime.runner(self._argv(config_path, plugin), env, scratch, message, **extra)

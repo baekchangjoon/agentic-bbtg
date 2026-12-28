@@ -3,6 +3,8 @@
 The other harness tests run with agent.main_role: judge_and_work, where every session has every
 tool, so that they can exercise one tool at a time. These run with the shipped default.
 """
+from pathlib import Path
+
 import pytest
 import yaml
 
@@ -78,7 +80,8 @@ def test_req103_judge_and_work_gives_every_session_every_tool(project_root):
 def test_req099_main_agent_is_offered_no_tool_that_writes(judge_only):
     policy = load_policy(judge_only / "policy/policy.yaml")
     assert names(policy, MAIN) == {"read_file", "list_files", "run_command", "delegate", "record_decision",
-                                   "request_action", "notify", "request_commit"}
+                                   "request_action", "notify", "request_commit",
+                                   "context_stores", "context_list", "context_read"}
 
 
 def test_req099_main_agent_calling_write_file_is_refused(sessions):
@@ -136,12 +139,56 @@ def test_req099_the_read_only_container_gets_no_policy_mounts(judge_only, make_c
     assert not (cache / "from-main").exists() and (cache / "from-worker").exists()
 
 
+def test_req099_the_containers_are_started_with_git_read_only_and_a_git_container_without_network_or_mounts(
+        judge_only, make_ctx, fake_runtime, tmp_path, monkeypatch):
+    """No Docker: the `docker run` arguments each container is started with. Under judge_only the work container gets
+    the target's .git read-only over /work/.git, and the container where the harness runs git has no network and
+    none of the policy's mounts; so a filter.*.clean the agent puts into the target's git config cannot reach a
+    folder outside the working folder or the network from there."""
+    import subprocess as subprocess_module
+
+    from harness import sandbox as sandbox_module
+
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    write_policy(judge_only, agent={"main_role": "judge_only"},
+                 mounts=[{"host": str(cache), "container": "/root/.m2"}])
+    ctx = make_ctx()
+    (ctx.workdir / ".git").is_dir() or pytest.fail("the working folder is not a clone")
+    runs: list[list[str]] = []
+
+    def fake_docker(*args, timeout=None):
+        if args[0] == "run":
+            runs.append(list(args))
+            return subprocess_module.CompletedProcess(["docker", *args], 0, "id\n", "")
+        return subprocess_module.CompletedProcess(["docker", *args], 1, "", "")   # inspect: not running yet
+
+    monkeypatch.setattr(sandbox_module, "_docker", fake_docker)
+    main = build_executor(ctx, MAIN, fake_runtime([]), None)
+    worker = build_executor(ctx, WORKER, fake_runtime([]), None)
+    worker.sandbox.ensure()
+    main.git_sandbox.ensure()
+    assert main.git_sandbox is not main.sandbox and main.git_sandbox.kind == "git"
+    work, git_run = runs
+
+    workdir = Path(ctx.workdir).resolve()
+    volumes = [work[index + 1] for index, value in enumerate(work) if value == "-v"]
+    assert f"{workdir}:/work" in volumes and f"{workdir / '.git'}:/work/.git:ro" in volumes, work
+    assert any(f"source={cache}" in value for value in work), work   # the policy's mount is the work container's
+
+    assert git_run[git_run.index("--network") + 1] == "none", git_run
+    assert "--mount" not in git_run and not any(str(cache) in value for value in git_run), git_run
+    git_volumes = [git_run[index + 1] for index, value in enumerate(git_run) if value == "-v"]
+    assert git_volumes == [f"{workdir}:/work"], git_run
+
+
 # --- REQ-100: a working session does the work but cannot commit or ask for permission ---------
 
 def test_req100_working_session_is_offered_the_working_tools_only(judge_only):
     policy = load_policy(judge_only / "policy/policy.yaml")
     assert names(policy, WORKER) == {"read_file", "write_file", "list_files", "run_command", "delegate",
-                                     "record_decision", "notify"}
+                                     "record_decision", "notify",
+                                     "context_stores", "context_list", "context_read", "context_write"}
 
 
 def test_req100_working_session_cannot_commit_or_ask_for_an_action(sessions):
@@ -256,7 +303,8 @@ def test_req101_own_session_skill_starts_a_new_session(judge_only, make_ctx, fak
 
 def test_req102_read_only_session_is_offered_reading_tools_only(judge_only):
     policy = load_policy(judge_only / "policy/policy.yaml")
-    assert names(policy, READER) == {"read_file", "list_files", "run_command", "record_decision"}
+    assert names(policy, READER) == {"read_file", "list_files", "run_command", "record_decision",
+                                     "context_stores", "context_list", "context_read"}
 
 
 def test_req102_session_of_a_read_only_skill_is_read_only(judge_only, make_ctx, fake_runtime):
@@ -652,6 +700,12 @@ def test_req107_with_the_roles_split_the_commit_passes_both_runs_or_is_refused(j
 
 # --- REQ-108: a test that fails because of a defect of the target is marked and run with the others ----------
 
+def _defect_item_schema() -> dict:
+    import json
+    schema = json.loads((REPO_ROOT / "harness/context_store/formats/bbtg.manifest.v1.json").read_text(encoding="utf-8"))
+    return schema["properties"]["suspected_defects"]["items"]
+
+
 @pytest.mark.parametrize("path", ["agent/main.md", "agent/context/main-judge-and-work.md"])
 def test_req108_declaration_says_a_failing_test_is_marked_and_run_with_the_others(path):
     """One rule for every kind of test (2026-12-24): marked, kept running, reported; nothing waits for a permission."""
@@ -669,7 +723,10 @@ def test_req108_declaration_says_a_failing_test_is_marked_and_run_with_the_other
     assert "대신 보냈다는 뜻" not in report
     for gone in ("예외는 하나다", "따로 두지 않는다", "따로 둔 것 말고는", '"set_apart_for_defects"'):
         assert gone not in text, (path, gone)
-    assert '"suspected_defects"' in text and '"basis"' in text
+    # since REQ-250 the declaration names the key and the Schema holds the basis of each item
+    assert "`suspected_defects`" in text and "`harness/context_store/formats/bbtg.manifest.v1.json`" in text
+    assert "`basis`" in text, path   # the names of the basis values are told in the declaration itself
+    assert "basis" in _defect_item_schema()["required"]
 
 
 def test_req108_skills_ask_for_the_basis_of_an_expectation():
@@ -682,14 +739,15 @@ def test_req108_skills_ask_for_the_basis_of_an_expectation():
 
 @pytest.mark.parametrize("path", ["agent/main.md", "agent/context/main-judge-and-work.md"])
 def test_req108_manifest_example_holds_every_part_the_rule_asks_for(path):
-    """The rule asks for the class, expected and actual, basis, reason; the example must show where they go."""
+    """The rule asks for the class, expected and actual, basis, reason; the format must have a place for each.
+    Since REQ-250 that place is the Schema of the manifest, which the declaration names; it holds no example."""
     text = (REPO_ROOT / path).read_text(encoding="utf-8")
-    example = text[text.index('"suspected_defects"'):]
-    example = example[:example.index("]")]
-    for key in ('"class"', '"endpoint"', '"behavior"', '"expected"', '"actual"', '"basis"', '"reason"'):
-        assert key in example, key
-    for key in ('"how_to_run"', '"permitted"'):   # the marked tests run in the normal command; nothing waits
-        assert key not in example, key
+    assert "`harness/context_store/formats/bbtg.manifest.v1.json`" in text
+    item = _defect_item_schema()["properties"]
+    for key in ("class", "endpoint", "behavior", "expected", "actual", "basis", "reason"):
+        assert key in item, key
+    for key in ("how_to_run", "permitted"):   # the marked tests run in the normal command; nothing waits
+        assert key not in item, key
     assert "@Disabled" in text and "확인용 명령에서도 돈다" in text   # what the mark may not be
 
 

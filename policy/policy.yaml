@@ -69,3 +69,37 @@ format_rules: []
 # 값이 기록에 남으면 안 되는 환경 변수의 이름. 값은 여기에 적지 않는다.
 secrets:
   env_names: []
+
+# 맥락 저장소. 에이전트가 context_stores, context_list, context_read로 읽고 context_write로 쓰는 곳이다.
+# 이 항목을 적지 않으면 traces(작업 폴더의 .bbtg/) 하나만 있다.
+#   service            여러 서비스가 함께 쓰는 저장소 안에서 이 서비스를 가리키는 이름. git_repo 저장소가 있으면 반드시 적는다.
+#                      적지 않고 git_repo도 없으면 대상의 .bbtg/manifest.json에 이미 적힌 service가 쓰이고, 그것도 없으면 대상 저장소의 폴더 이름이 쓰인다
+#                      (어느 쪽인지 정책 요약에 나온다. 이 둘은 64자까지 쓴다. 실행을 시작할 때 한 번 정해지고 그 실행 동안 바뀌지 않는다). 임시 이름의 폴더에서 처음 실행하면 그 이름이 적히므로, 그럴 때는 여기에 적는다
+#   format_check       enforce(기본): 약속된 포맷에 어긋난 글은 저장되지 않는다. "off"(따옴표를 붙인다): 포맷을 보지 않는다(그동안 git_repo에는 쓸 수 없다)
+#   on_invalid_traces  커밋 전에 .bbtg/ 아래에서 바뀐 것을 검사한다. 걸리는 것은 약속된 포맷에 어긋난 manifest나 note,
+#                      이번 실행의 것이 아닌 runs/·decisions/ 파일의 변경, 약속에 없는 자리의 파일이다.
+#                      걸리면 refuse_commit(기본, 커밋하지 않는다) 또는 leave_out(걸린 파일만 빼고 커밋하고, 뺀 것과 이유를 남긴다)
+#   stores             저장소의 목록. 항목마다 name, kind, access(read_only 또는 read_write. traces 말고는 반드시 적는다),
+#                      version(선택, 바깥 포맷의 버전), write_needs_permission(선택, 기본 false), 그리고 종류별 키
+#     repo_folder  작업 폴더의 .bbtg/. 정책에 하나만 둘 수 있고 이름은 traces여야 한다. traces에는 access, version, write_needs_permission을 적을 수 있다
+#     folder       호스트의 폴더를 읽기만 한다. location: 있는 폴더의 절대 경로
+#     git_repo     여러 서비스가 함께 쓰는 git 저장소. location: ssh://, git@host:path, https:// 주소 또는 호스트의 절대 경로
+#                  (주소 안에 사용자 이름이나 비밀번호를 넣지 않는다. 인증은 호스트의 git 설정을 쓴다), branch: 기본 main
+# write_needs_permission: true인 저장소에 쓰는 일은 actions.write_context(execute 또는 notify_only)를 따른다.
+# 정책 요약에는 저장소의 이름, 종류, 읽기 전용 여부만 나오고 위치는 나오지 않는다.
+# 예:
+# context:
+#   service: order-service
+#   format_check: enforce
+#   on_invalid_traces: refuse_commit
+#   stores:
+#     - name: shared
+#       kind: git_repo
+#       location: git@github.com:example/bbtg-context.git
+#       branch: main
+#       access: read_write
+#       write_needs_permission: false
+#     - name: docs
+#       kind: folder
+#       location: /abs/path/to/docs
+#       access: read_only

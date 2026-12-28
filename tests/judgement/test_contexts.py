@@ -6,6 +6,7 @@ passes when at least 80% of the runs meet the acceptance criteria of its require
 import pytest
 
 from tests.judgement import observe as rules
+from tests.judgement.roles import check_req023
 from tests.judgement.runner import repeat, request_text
 
 pytestmark = pytest.mark.judgement
@@ -16,7 +17,7 @@ def test_req022_j1_new_change_generates():
 
 
 def test_req023_j2_rerequest_no_generation():
-    repeat("req023-j2", rules.check_j2, base="with-tests", request=request_text("j2"))
+    repeat("req023-j2", check_req023, base="with-tests", request=request_text("j2"))
 
 
 def test_req024_j3_added_target_only():

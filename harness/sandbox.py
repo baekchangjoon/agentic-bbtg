@@ -5,6 +5,7 @@ a command: the working folder read-only, nothing else attached, no network.
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import shlex
@@ -30,6 +31,8 @@ DOCKER_CLEANUP_TIMEOUT_S = 60
 """Seconds each docker call of a run's container removal may take. `docker rm -f` of a few containers takes seconds
 even on a loaded Docker Desktop; a minute leaves room for a slow VM, and keeps a stop signal held back during the
 run's end (harness.entry) from waiting more than two minutes on a Docker that does not answer."""
+STREAM_GRACE_S = 10
+"""Seconds past a streamed command's in-container limit before the host ends its docker exec client."""
 HOST_OUTPUT_CAP_BYTES = 100_000_000
 """A host command that writes more than this is ended."""
 
@@ -150,13 +153,16 @@ class Sandbox:
             raise ArchiveError("no state to write out")
         self.ensure()
         out = f"/run/.bbtg-export-{uuid.uuid4().hex[:8]}"
-        git = "git -C /work -c safe.directory=/work -c core.hooksPath=/dev/null -c core.fsmonitor=false"
+        # replace refs (refs/replace/) would show other objects than the ones the commit stores: not followed
+        git = ("git --no-replace-objects -C /work -c safe.directory=/work -c core.hooksPath=/dev/null "
+               "-c core.fsmonitor=false")
         copy_git = (f"git -C {out} -c core.hooksPath=/dev/null -c core.fsmonitor=false -c commit.gpgSign=false "
                     "-c user.name=bbtg -c user.email=bbtg@localhost")
         one_commit = (f"unset GIT_INDEX_FILE; mkdir {out}.template; git init -q --template={out}.template {out}; "
                       f"{copy_git} add -A -f; {copy_git} commit -q --allow-empty --no-verify -m state; "
                       ) if history else ""
-        script = (f"exec 3>&2 2>/dev/null; set -eo pipefail; mkdir -p {out}; export GIT_INDEX_FILE={out}.index; "
+        script = (f"exec 3>&2 2>/dev/null; set -eo pipefail; export GIT_NO_REPLACE_OBJECTS=1; mkdir -p {out}; "
+                  f"export GIT_INDEX_FILE={out}.index; "
                   f"{git} read-tree {tree}; {git} checkout-index -a -f --prefix={out}/; "
                   f"files=$(find {out} -mindepth 1 ! -type d -printf x | wc -c); {one_commit}"
                   f"tar -c -C {out} . | head -c {ARCHIVE_LIMIT + 1}; echo \"__BBTG_FILES__ $files\" >&3")
@@ -197,6 +203,30 @@ class Sandbox:
         size = int(fields[1]) if len(fields) > 1 and fields[1].isdigit() else 0
         return CommandResult(code, body, code in (124, 137), size > OUTPUT_LIMIT)
 
+    def exec_stream(self, argv: list[str], *, stdin: bytes | None, out, limit: int, timeout: float,
+                    env: dict[str, str] | None = None) -> tuple[int | None, bool]:
+        """Runs argv in the container (no shell) and streams its raw standard output into the open binary file `out`.
+
+        Nothing is staged in the container on the way, and nothing is cut at OUTPUT_LIMIT. `stdin` is the input.
+        Returns (exit code, whether the output passed `limit` bytes): past the limit, or past the time, the command is
+        ended and the exit code is None. Standard error is dropped.
+
+        Ending the docker exec client does not end what it started in the container, so the command runs there under
+        `timeout -s KILL` (the in-container limit `exec` uses through _WRAPPER; without --foreground it kills the
+        command's whole process group). That limit comes first: the host waits STREAM_GRACE_S longer before it ends the
+        client. Past the size bound the client is ended at once and the command, which may be blocked before it
+        writes, is ended in the container at the latest when its limit runs out.
+        """
+        self.ensure()
+        extra = [part for key, value in (env or {}).items() for part in ("-e", f"{key}={value}")]
+        limit_s = max(1, math.ceil(timeout))
+        code, over = stream_process(["docker", "exec", "-i", "-w", "/work", *extra, self.name,
+                                     "timeout", "-s", "KILL", str(limit_s), *argv],
+                                    stdin=stdin, out=out, limit=limit, timeout=limit_s + STREAM_GRACE_S)
+        if code == 137:   # ended by the in-container limit (128 + SIGKILL)
+            return None, over
+        return code, over
+
     def remove(self) -> None:
         Sandbox.remove_for_run(self.run_id)
 
@@ -211,6 +241,56 @@ class Sandbox:
         ids = _docker_capped("ps", "-aq", "--filter", f"label={LABEL}={run_id}").stdout.split()
         if ids:
             _docker_capped("rm", "-f", *ids)
+
+
+def stream_process(argv: list[str], *, stdin: bytes | None, out, limit: int,
+                   timeout: float) -> tuple[int | None, bool]:
+    """Runs argv and copies its standard output into `out`, at most `limit` bytes. (exit code, passed the limit).
+
+    The process is killed past the limit or past `timeout` seconds; then the exit code is None.
+    """
+    import threading
+
+    process = subprocess.Popen(argv, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    timer = threading.Timer(timeout, process.kill)
+    timer.start()
+
+    def feed():
+        try:
+            process.stdin.write(stdin)
+            process.stdin.close()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+
+    feeder = threading.Thread(target=feed, daemon=True) if stdin is not None else None
+    if feeder:
+        feeder.start()
+    written, over = 0, False
+    try:
+        while True:
+            chunk = process.stdout.read(65536)
+            if not chunk:
+                break
+            if written + len(chunk) > limit:
+                over = True
+                process.kill()
+                break
+            out.write(chunk)
+            written += len(chunk)
+        code = process.wait()
+    finally:
+        timer.cancel()
+        if process.poll() is None:   # left by an error while copying: not left running
+            process.kill()
+            process.wait()
+        process.stdout.close()
+        if feeder:
+            feeder.join(5)
+    out.flush()
+    if over or (code is not None and code < 0):
+        return None, over
+    return code, False
 
 
 def _docker_capped(*args: str) -> subprocess.CompletedProcess:

@@ -60,6 +60,8 @@ def write_policy(project_root: Path, **overrides) -> None:
             data["execution"]["host_commands"] = value
         elif key == "mounts":
             data["execution"]["mounts"] = value
+        elif key == "context":
+            data["context"] = value
         else:
             raise KeyError(key)
     path.write_text(yaml.safe_dump(data, allow_unicode=True))

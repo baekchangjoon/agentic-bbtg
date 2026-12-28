@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "bbtg.run.v1",
+  "title": "bbtg.run v1",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["format", "format_version", "decisions_format"],
+  "properties": {
+    "format": {"const": "bbtg.run"},
+    "format_version": {"const": 1},
+    "decisions_format": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version"],
+      "properties": {"name": {"type": "string"}, "version": {"type": "integer"}}
+    },
+    "run_id": {"type": "string"},
+    "request": {},
+    "trigger": {},
+    "runtime": {"type": ["string", "null"]},
+    "started_at": {"type": "string"},
+    "ended_at": {"type": ["string", "null"]},
+    "stop_reason": {"type": "string"},
+    "skill_exposure": {"type": "object"},
+    "usage": {"type": ["object", "null"]},
+    "final_text": {"type": "string"},
+    "error": {"type": ["string", "null"]},
+    "host_copies_left_behind": {},
+    "cleanup_error": {"type": ["string", "null"]},
+    "signals_held_back": {"type": "array"},
+    "traces_published": {"type": "boolean"}
+  }
+}
