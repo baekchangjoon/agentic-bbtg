@@ -1380,3 +1380,50 @@ def test_req226_a_nested_class_takes_the_tags_the_class_around_it_inherits(tmp_p
 def test_req226_a_file_that_was_not_read_completely_gives_no_pass(tmp_path):
     repo = repo_with(tmp_path, REST_SOURCE.replace("void two() {}", "void two() { int = ; }"))
     assert rest_cases_of(repo, TEST_GLOB) == set()
+
+
+# ----- class folders of several services -----
+
+def second_service(folder: Path) -> Path:
+    """Another service's class folder: `fixture.B` as it is, and a `fixture.A` of the same name whose bytes
+    differ (its SourceFile attribute), as two services of one repository have."""
+    (folder / "fixture").mkdir(parents=True)
+    (folder / "fixture" / "B.class").write_bytes((CLASSES / "fixture" / "B.class").read_bytes())
+    own = (CLASSES / "fixture" / "A.class").read_bytes()
+    other = own.replace(b"A.java", b"Z.java")
+    assert other != own
+    (folder / "fixture" / "A.class").write_bytes(other)
+    return folder
+
+
+@pytest.mark.docker
+def test_req228_class_folders_with_different_classes_of_one_name_are_reported_together(tmp_path):
+    tool = jacoco.Jacoco.prepare(tmp_path / "evaluated")
+    other = second_service(tmp_path / "service-two")
+    inspection = tool.inspect(FIXTURE, [ONE_EXEC, TWO_EXEC], [[0, 1], [0]], [CLASSES, other])
+    # A 6 and B 7 lines in the first folder; of the second only its own A (6 lines, never run) is added
+    assert inspection.lines == [LineCounts(11, 8), LineCounts(3, 16)]
+
+
+@pytest.mark.docker
+def test_req228_different_classes_of_one_name_inside_one_folder_say_what_to_do(tmp_path):
+    tool = jacoco.Jacoco.prepare(tmp_path / "evaluated")
+    services = tmp_path / "services"
+    shutil.copytree(CLASSES, services / "one")
+    second_service(services / "two")
+    with pytest.raises(ToolError, match="different class with same name") as error:
+        tool.inspect(FIXTURE, [ONE_EXEC], [[0]], [services])
+    assert "서비스마다 클래스 폴더를 따로" in str(error.value)
+    assert "[INFO]" not in str(error.value)
+
+
+def test_req228_a_failed_report_names_its_cause_and_not_its_progress_lines():
+    log = ("[INFO] Loading execution data file /cov/./a.exec.\n" * 50
+           + "Exception in thread \"main\" java.io.IOException: Error while analyzing A.class.\n"
+           + "\tat org.jacoco.Foo.bar(Foo.java:1)\n"
+           + "Caused by: java.lang.IllegalStateException: Can't add different class with same name: fixture/A\n"
+           + "\t... 11 more\n")
+    cause = jacoco._cause(log)
+    assert cause.startswith("Exception in thread") and "Can't add different class with same name: fixture/A" in cause
+    assert "[INFO]" not in cause and "Foo.java" not in cause
+    assert jacoco._cause("[INFO] only progress") == "[INFO] only progress"

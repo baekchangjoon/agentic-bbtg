@@ -827,3 +827,14 @@ def test_req136_no_sentence_says_the_check_of_a_commit_always_runs_in_the_contai
     if path == "agent/main.md":
         line = next(line for line in text.splitlines() if line.startswith("- `request_commit`의 확인용 명령은"))
         assert "`where`가 `host`가 아니면" in line and "호스트" in line
+
+
+def test_req230_the_form_of_the_test_definition_is_for_files_written_or_changed_now():
+    """An existing test is not changed only because it does not have the form (kind tag, coverage per case)."""
+    definition = (REPO_ROOT / "agent/context/test-definition.md").read_text(encoding="utf-8")
+    common = definition.split("## REST Assured API 테스트")[0]
+    assert "이번에 만들거나 고치는 테스트 파일에 적용한다" in common
+    for path in ("agent/main.md", "agent/context/main-judge-and-work.md"):
+        text = (REPO_ROOT / path).read_text(encoding="utf-8")
+        line = next(line for line in text.splitlines() if "이미 있는 테스트를 이유 없이 다시 만들지 않는다" in line)
+        assert "형식(종류 태그, 케이스별 커버리지 등)에 맞지 않는다는 것만으로는" in line, path
