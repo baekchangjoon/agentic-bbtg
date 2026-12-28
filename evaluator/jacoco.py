@@ -95,13 +95,16 @@ stage_folders() {
   mkdir "$scratch/staged" || return 1
   for ((at = 1; at < ${#classes[@]}; at += 2)); do
     mkdir "$scratch/staged/$at" || return 1
+    find -L "${classes[$at]}" -type f -print0 >"$scratch/files" || return 1
+    broken=$(find -L "${classes[$at]}" -type l) || return 1
+    if [ -n "$broken" ]; then echo "java.io.IOException: broken link in the class folder: $broken"; return 1; fi
     last=
     while IFS= read -r -d '' file; do
       inside=${file#"${classes[$at]}"/}
       folder="$scratch/staged/$at/$inside"; folder=${folder%/*}
       if [ "$folder" != "$last" ]; then mkdir -p "$folder" || return 1; last=$folder; fi
       ln -s "$file" "$scratch/staged/$at/$inside" || return 1
-    done < <(find -L "${classes[$at]}" -type f -print0)
+    done <"$scratch/files"
   done
   ( set -o pipefail; cd "$scratch/staged" || exit 1
     for ((at = 1; at < ${#classes[@]}; at += 2)); do find "$at" -type l -print0 | xargs -0 -r sha256sum || exit 1; done |
@@ -111,7 +114,11 @@ stage_folders() {
 }
 report_by_folder() {
   parts=()
-  if [ ! -d "$scratch/staged" ]; then stage_folders >"$scratch/part.log" 2>&1 || return 1; fi
+  if [ "$staged" = 0 ]; then
+    rm -rf "$scratch/staged"
+    stage_folders >"$scratch/part.log" 2>&1 || return 1
+    staged=1
+  fi
   for ((at = 1; at < ${#classes[@]}; at += 2)); do
     java -jar "$jar" report "${members[@]}" --classfiles "$scratch/staged/$at" --csv "$scratch/part-$at.csv" \
       >"$scratch/part.log" 2>&1 && [ -f "$scratch/part-$at.csv" ] || return 1
@@ -152,6 +159,7 @@ fi
 [ "$#" -gt 0 ] && shift
 job=0
 by_folder=0
+staged=0
 while [ "$#" -gt 0 ]; do
   members=()
   while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
