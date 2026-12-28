@@ -59,7 +59,7 @@ def test_req163_what_an_item_holds(store):
     assert review["attributes"] == {"edited_at": None, "url": f"{GITHUB_WEB}/pull/12#pullrequestreview-9",
                                     "state": "APPROVED"}
     line = store.read(STORE, "pulls/12/review_comments/77")
-    assert (line["text"], line["written_at"]) == ("줄 댓글 77", LATER)
+    assert (line["text"], line["written_at"]) == ("줄 댓글 77", "2026-12-26T11:00:00Z")
     for item in (comment, review, line):
         assert item["links"] == [{"rel": "parent", "id": "pulls/12"}]
     assert store.read(STORE, "issues/7/comments/88")["links"] == [{"rel": "parent", "id": "issues/7"}]
@@ -70,6 +70,77 @@ def test_req163_what_an_item_holds(store):
 def test_req174_a_merged_pull_request_is_merged(store, fakes, state, merged_at, expected):
     github_serve(fakes.outside, [github_body(3, "guest", LATER, pull=True, state=state, merged_at=merged_at)])
     assert store.read(STORE, "pulls/3")["attributes"]["state"] == expected
+
+
+# --- a comment of a review is seen by others when the review is submitted ---------------------------------------------
+
+DRAFTED = "2026-12-26T08:00:00Z"
+
+
+def times(store, item_id: str) -> tuple[str, str | None]:
+    """written_at and edited_at of a comment, the first of them the same in both listings and the envelope."""
+    item = store.read(STORE, item_id)
+    assert item["ok"] is True, item
+    for query in (f"since:{SINCE}", f"in:{item['links'][0]['id']}", f"in:{item_id}"):
+        [listed] = [each for each in store.list(STORE, query, None)["items"] if each["id"] == item_id]
+        assert listed["written_at"] == item["written_at"]
+    return item["written_at"], item["attributes"]["edited_at"]
+
+
+@pytest.mark.parametrize("updated, edited_at", [
+    (LATER, None), ("2026-12-26T09:30:00Z", None), ("2026-12-26T12:00:00Z", "2026-12-26T12:00:00Z")])
+def test_req163_a_review_comment_is_written_when_its_review_is_submitted(store, fakes, updated, edited_at):
+    github_serve(fakes.outside, [github_body(3, "x", DRAFTED, LATER, pull=True)],
+                 review_comments=[github_review_comment(2, 3, "x", DRAFTED, updated, review=4)],
+                 reviews=[github_review(4, 3, "x", LATER)])
+    assert times(store, "pulls/3/review_comments/2") == (LATER, edited_at)
+
+
+@pytest.mark.parametrize("review", [None, 4], ids=["no review", "a review that is not found"])
+def test_req163_a_review_comment_without_its_review_is_written_when_created(store, fakes, review):
+    github_serve(fakes.outside, [github_body(3, "x", DRAFTED, pull=True)],
+                 review_comments=[github_review_comment(2, 3, "x", LATER, review=review)])
+    assert times(store, "pulls/3/review_comments/2") == (LATER, None)
+
+
+def test_req163_a_reply_written_after_the_review_keeps_its_own_time(store, fakes):
+    github_serve(fakes.outside, [github_body(3, "x", DRAFTED, pull=True)],
+                 review_comments=[github_review_comment(2, 3, "x", LATER, review=4)],
+                 reviews=[github_review(4, 3, "x", SINCE)])
+    assert times(store, "pulls/3/review_comments/2") == (LATER, None)
+
+
+def test_a_comment_of_a_review_that_was_not_submitted_is_no_item(store, fakes):
+    github_serve(fakes.outside, [github_body(3, "x", DRAFTED, LATER, pull=True)],
+                 review_comments=[github_review_comment(2, 3, "x", LATER, review=4)],
+                 reviews=[github_review(4, 3, "x", None)])
+    missing(store, "pulls/3/review_comments/2")
+    assert kinds(store.list(STORE, f"since:{SINCE}", None)) == {}
+    assert set(kinds(store.list(STORE, "in:pulls/3", None))) == {"pulls/3"}
+
+
+def test_the_reviews_of_a_pull_request_are_asked_for_once(store, fakes):
+    # neither pull request is among the changed ones
+    github_serve(fakes.outside, [github_body(number, "x", DRAFTED, pull=True) for number in (3, 5)],
+                 review_comments=[github_review_comment(id, number, "x", DRAFTED, LATER, review=4)
+                                  for id, number in ((1, 3), (2, 3), (6, 5))],
+                 reviews=[github_review(4, 3, "x", LATER)])
+    found = kinds(store.list(STORE, f"since:{SINCE}", None))
+    assert set(found) == {"pulls/3/review_comments/1", "pulls/3/review_comments/2", "pulls/3/reviews/4"}
+    paths = [seen.path.removeprefix(GITHUB_REPO) for seen in fakes.outside.requests]
+    assert [path for path in paths if path.endswith("/reviews")] == ["/pulls/3/reviews", "/pulls/5/reviews"]
+
+
+def test_one_review_comment_costs_one_more_request(store, fakes):
+    assert store.read(STORE, "pulls/12/review_comments/77")["ok"] is True
+    assert [seen.path.removeprefix(GITHUB_REPO) for seen in fakes.outside.requests] == [
+        "/pulls/comments/77", "/pulls/12/reviews/9"]
+
+
+def test_a_review_comment_is_not_given_when_its_review_cannot_be_read(store, fakes):
+    fakes.outside.on("GET", GITHUB_REPO + "/pulls/12/reviews/9", (500, {}, {}))
+    answer = store.read(STORE, "pulls/12/review_comments/77")
+    assert answer["ok"] is False and "HTTP 500" in answer["error"]
 
 
 def test_a_review_that_was_not_submitted_is_no_item(store):
@@ -95,8 +166,11 @@ def test_req274_without_token_env_no_authorization_is_sent(open_store, fakes):
 def test_reviews_are_asked_for_of_the_changed_pull_requests_only(store, fakes):
     store.list(STORE, f"since:{SINCE}", None)
     assert [seen.path.removeprefix(GITHUB_REPO) for seen in fakes.outside.requests] == [
-        "/issues", "/issues/comments", "/pulls/comments", "/pulls/12/reviews"]
-    assert fakes.outside.requests[0].query["state"] == "all"
+        "/issues", "/issues/comments", "/issues/comments", "/pulls/12/reviews", "/pulls/comments"]
+    assert {seen.query["per_page"] for seen in fakes.outside.requests} == {"100"}
+    query = fakes.outside.requests[0].query
+    # oldest change first: what changes while the pages are read comes again at the end
+    assert (query["state"], query["sort"], query["direction"]) == ("all", "updated", "asc")
 
 
 def test_req163_only_issues_when_only_issues_are_on(open_store, fakes):

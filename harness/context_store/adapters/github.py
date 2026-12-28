@@ -9,13 +9,15 @@ import re
 import time
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
-from typing import ClassVar
+from functools import partial
+from typing import ClassVar, TypeVar
 
 from harness.context_store.adapter import StoreConfig, StoreRuntime
 from harness.context_store.adapters._http import Budget, Http, Limits, OutsideError, check_base_url, link_next, segment
 from harness.context_store.adapters._outside import (COMMON_PROPERTIES, Found, OutsideAdapter, Post, env_value, iso,
                                                      utc)
 
+Made = TypeVar("Made")
 BASE_URL = "https://api.github.com"
 INCLUDE = {"pulls": "pull_requests", "issues": "issues"}   # first word of an id -> its word in the policy
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -23,6 +25,7 @@ ITEM_ID = re.compile(r"pulls/[0-9]+(/(comments|reviews|review_comments)/[0-9]+)?
 ID_SHAPES = ("pulls/12, pulls/12/comments/345, pulls/12/reviews/9, pulls/12/review_comments/77, "
              "issues/7, issues/7/comments/88")
 BEFORE_GITHUB = datetime(2000, 1, 1, tzinfo=timezone.utc)
+Reviews = dict[int, Post | None]   # by the number of the review; None: not submitted yet
 NOT_UNDERSTOOD = "서비스의 답을 알아볼 수 없다. 이 저장소가 아는 GitHub REST API의 모양이 아니다."
 
 
@@ -79,42 +82,49 @@ class GithubAdapter(OutsideAdapter):
     def collect_since(self, budget: Budget, since: datetime, found: Found) -> None:
         # GitHub documents its `since` as "updated after": a second earlier, so that the moment itself is in.
         changed = {"since": iso(max(since, BEFORE_GITHUB).replace(microsecond=0) - timedelta(seconds=1))}
+        reviews: dict[str, Reviews] = {}   # by the id of the pull request
         pulls = []
-        for post in self._posts_at(budget, "/issues", _body, state="all", sort="updated", **changed):
+        # The oldest change first: what changes while the pages are read comes (again) at the end.
+        for post in self._posts_at(budget, "/issues", _body, state="all", sort="updated", direction="asc", **changed):
             if self._is_on(post.id):
                 found.add(post)
-                if post.kind == "pull_request" and post.id not in pulls:   # it may move to a later page meanwhile
+                if post.kind == "pull_request":
                     pulls.append(post.id)
         for post in self._posts_at(budget, "/issues/comments", _comment, **changed):
             if self._is_on(post.id):
                 found.add(post)
-        if "pull_requests" in self._include:
-            for post in self._posts_at(budget, "/pulls/comments", _review_comment, **changed):
-                found.add(post)
         for pull in pulls:
-            for post in self._posts_at(budget, f"/{pull}/reviews", _review):
-                found.add(post)
+            if pull not in reviews:
+                reviews[pull] = self._reviews(budget, pull, found)
+        if "pull_requests" in self._include:
+            for row in self._rows(budget, "/pulls/comments", **changed):
+                pull = _understood(_pull_of, row)
+                if pull not in reviews:
+                    reviews[pull] = self._reviews(budget, pull, found)
+                self._add_review_comment(row, reviews[pull], found)
 
     def collect_inside(self, budget: Budget, item_id: str, found: Found) -> None:
         post = self.fetch(budget, item_id)
         found.add(post)
         if post.parent is not None:
             return
-        number = item_id.split("/")[1]
-        belonging = [(f"/issues/{number}/comments", _comment)]
+        for each in self._posts_at(budget, f"/issues/{item_id.split('/')[1]}/comments", _comment):
+            found.add(each)
         if post.kind == "pull_request":
-            belonging += [(f"/pulls/{number}/comments", _review_comment), (f"/pulls/{number}/reviews", _review)]
-        for path, make in belonging:
-            for each in self._posts_at(budget, path, make):
-                found.add(each)
+            reviews = self._reviews(budget, item_id, found)
+            for row in self._rows(budget, f"/{item_id}/comments"):
+                self._add_review_comment(row, reviews, found)
 
     def fetch(self, budget: Budget, item_id: str) -> Post:
         _, number, word, own = (*item_id.split("/"), "", "")[:4]
         path, make = {"": (f"/issues/{number}", _body),
                       "comments": (f"/issues/comments/{own}", _comment),
-                      "review_comments": (f"/pulls/comments/{own}", _review_comment),
+                      "review_comments": (f"/pulls/comments/{own}", partial(_review_comment, reviews={})),
                       "reviews": (f"/pulls/{number}/reviews/{own}", _review)}[word]
-        post = _understood(make, self._http.get(budget, self._repo + path).data)
+        row = self._http.get(budget, self._repo + path).data
+        post = _understood(make, row)
+        if post is not None and post.id == item_id and word == "review_comments":
+            post = _understood(partial(_review_comment, reviews=self._review_of(budget, row)), row)
         if post is None or post.id != item_id:
             raise FileNotFoundError(f"{item_id}라는 항목이 없다")
         return post
@@ -124,16 +134,45 @@ class GithubAdapter(OutsideAdapter):
     def _is_on(self, item_id: str) -> bool:
         return INCLUDE[item_id.split("/")[0]] in self._include
 
-    def _posts_at(self, budget: Budget, path: str, make: Callable[[dict], Post | None], **query: str) -> Iterator[Post]:
-        """The posts of a listing. A page is asked for when the ones before it are used up."""
+    def _reviews(self, budget: Budget, pull: str, found: Found) -> Reviews:
+        """The reviews of a pull request, which are added to `found` as well."""
+        reviews: Reviews = {}
+        for row in self._rows(budget, f"/{pull}/reviews"):
+            number, post = _understood(lambda row: (_number(row["id"]), _review(row)), row)
+            reviews[number] = post
+            if post is not None:
+                found.add(post)
+        return reviews
+
+    def _review_of(self, budget: Budget, comment: dict) -> Reviews:
+        """The one review a review comment belongs to; empty if it has none or GitHub does not find it."""
+        number = _review_number(comment)
+        if number is None:
+            return {}
+        try:
+            row = self._http.get(budget, f"{self._repo}/{_pull_of(comment)}/reviews/{number}").data
+        except OutsideError as failure:
+            if failure.status != 404:
+                raise
+            return {}
+        return {number: _understood(_review, row)}
+
+    def _add_review_comment(self, row: object, reviews: Reviews, found: Found) -> None:
+        post = _understood(partial(_review_comment, reviews=reviews), row)
+        if post is not None:
+            found.add(post)
+
+    def _posts_at(self, budget: Budget, path: str, make: Callable[[dict], Post], **query: str) -> Iterator[Post]:
+        for row in self._rows(budget, path, **query):
+            yield _understood(make, row)
+
+    def _rows(self, budget: Budget, path: str, **query: str) -> Iterator[object]:
+        """What a listing holds. A page is asked for when the ones before it are used up."""
         reply = self._http.get(budget, self._repo + path, {**query, "per_page": "100"})
         while True:
             if not isinstance(reply.data, list):
                 raise OutsideError(NOT_UNDERSTOOD)
-            for row in reply.data:
-                post = _understood(make, row)
-                if post is not None:
-                    yield post
+            yield from reply.data
             following = link_next(reply)
             if following is None:
                 return
@@ -142,7 +181,7 @@ class GithubAdapter(OutsideAdapter):
 
 # --- GitHub's JSON as posts -------------------------------------------------------------------------------------------
 
-def _understood(make: Callable[[dict], Post | None], row: object) -> Post | None:
+def _understood(make: Callable[[dict], Made], row: object) -> Made:
     try:
         return make(row)
     except (AttributeError, KeyError, TypeError, ValueError):
@@ -164,24 +203,32 @@ def _comment(row: dict) -> Post:
     """A comment on the page of an issue or a pull request. Only its web address tells which of the two."""
     number = _last_number(row["issue_url"])
     page = re.search(rf"/(pull|issues)/{number}(#|$)", row["html_url"])
-    return _below(f"{'pulls' if page[1] == 'pull' else 'issues'}/{number}", "comments", row)
+    return _below(f"{'pulls' if page[1] == 'pull' else 'issues'}/{number}", "comments", utc(row["created_at"]), row)
 
 
-def _review_comment(row: dict) -> Post:
-    return _below(f"pulls/{_last_number(row['pull_request_url'])}", "review_comments", row)
+def _review_comment(row: dict, reviews: Reviews) -> Post | None:
+    """`created_at` is when it was drafted. Others see it from when its review is submitted, so that is when it was
+    written; None before that. If `reviews` does not have its review, `created_at` is all there is."""
+    written_at, number = utc(row["created_at"]), _review_number(row)
+    if number in reviews:
+        review = reviews[number]
+        if review is None:
+            return None
+        written_at = max(written_at, review.written_at)
+    return _below(_pull_of(row), "review_comments", written_at, row)
 
 
-def _below(parent: str, word: str, row: dict) -> Post:
-    written_at, updated_at = utc(row["created_at"]), _moment(row, "updated_at")
+def _below(parent: str, word: str, written_at: datetime, row: dict) -> Post:
+    updated_at = _moment(row, "updated_at")
     return Post(id=f"{parent}/{word}/{_number(row['id'])}", kind="comment", parent=parent, written_at=written_at,
-                edited_at=None if updated_at == written_at else updated_at, **_common(row))
+                edited_at=updated_at if updated_at is not None and updated_at > written_at else None, **_common(row))
 
 
 def _review(row: dict) -> Post | None:
     """None for a review that is not submitted yet: only its author sees it."""
     if row.get("submitted_at") is None:
         return None
-    parent = f"pulls/{_last_number(row['pull_request_url'])}"
+    parent = _pull_of(row)
     return Post(id=f"{parent}/reviews/{_number(row['id'])}", kind="review", parent=parent,
                 written_at=utc(row["submitted_at"]), state=_text(row, "state"), **_common(row))
 
@@ -207,6 +254,15 @@ def _number(value: object) -> int:
     if type(value) is not int:   # True is an int as well
         raise TypeError
     return value
+
+
+def _review_number(row: dict) -> int | None:
+    value = row.get("pull_request_review_id")
+    return value if type(value) is int else None
+
+
+def _pull_of(row: dict) -> str:
+    return f"pulls/{_last_number(row['pull_request_url'])}"
 
 
 def _last_number(url: str) -> str:
