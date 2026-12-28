@@ -3,6 +3,8 @@ import json
 import os
 import shutil
 import signal
+import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -10,8 +12,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.harness.conftest import write_policy
-from tests.harness.kiro_standin import NOT_LOGGED_IN, run_bbtg
+from tests.harness.conftest import REPO_ROOT, write_policy
+from tests.harness.kiro_standin import NOT_LOGGED_IN, install, run_bbtg
 
 DECISION = ["call", "record_decision", {"subject": "범위", "background": "시험", "rationale": "근거", "chosen": "하나만"}]
 LIST = ["call", "list_files", {"path": "."}]
@@ -375,3 +377,44 @@ def test_req294_a_turn_that_does_not_end_well_is_an_error(change, reason, credit
     run = bbtg({"main": change})
     assert run.exit_code == 1 and run.record["stop_reason"] == "error" and reason in run.record["final_text"]
     assert [row["usage"]["credits"] for row in run.rows("session_end")] == [credits]
+
+
+APPROVED = {"BBTG_JUDGEMENT": "1", "BBTG_MAX_CREDITS": "5", "BBTG_MAX_MINUTES": "10", "BBTG_KIRO_CONTEXT": "j3"}
+
+
+def test_req296_nothing_starts_without_the_approved_limits(tmp_path):
+    """The paid test itself, never with all it needs. Were its lock broken, it would meet stand-ins only."""
+    refused = [(name, value) for name, values in (
+        ("BBTG_MAX_CREDITS", (None, "", "many", "0", "-1", "nan", "inf")),
+        ("BBTG_MAX_MINUTES", (None, "", "long", "0", "-1", "nan", "inf")),
+        ("BBTG_KIRO_CONTEXT", (None, "", "j99"))) for value in values]
+    env, records = install(tmp_path, {})
+    started = tmp_path / "started"
+    for name in ("claude", "docker", "git"):   # git makes the working copy
+        command = tmp_path / "fake-bin" / name
+        command.write_text(f'#!/bin/sh\necho {name} "$@" >> "{started}"\nexit 1\n')
+        command.chmod(0o755)
+    env = {name: value for name, value in env.items() if name not in APPROVED}
+    folder = REPO_ROOT / "tests/judgement/work/kiro-runtime"
+    copies = sorted(folder.glob("*"))
+
+    def paid_test(given):
+        return subprocess.Popen(
+            [sys.executable, "-m", "pytest", "tests/judgement/test_kiro_runtime.py", "-q", "-rs", "-p", "no:cacheprovider"],
+            cwd=REPO_ROOT, env={**env, **{name: value for name, value in given.items() if value is not None}},
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    runs = [paid_test({**APPROVED, "BBTG_JUDGEMENT": None})]
+    try:
+        runs += [paid_test({**APPROVED, name: value}) for name, value in refused]
+        skipped, *failed = [run.communicate(timeout=120)[0] for run in runs]
+    finally:
+        for run in runs:
+            run.kill()
+            run.wait()
+    assert runs[0].returncode == 0 and "1 skipped" in skipped and "set BBTG_JUDGEMENT=1" in skipped
+    for (name, _), run, told in zip(refused, runs[1:], failed, strict=True):
+        assert run.returncode == 1 and "1 failed" in told, told
+        assert f"nothing was started: {name} must be" in told
+    assert not started.exists() and list(records.iterdir()) == []
+    assert sorted(folder.glob("*")) == copies
