@@ -10,6 +10,14 @@ from pathlib import Path
 from typing import ClassVar, Protocol
 
 
+class StoreBusy(Exception):
+    """An outside service asks to wait (rate limit, maintenance). `retry_after_s` is how long, if it said."""
+
+    def __init__(self, message: str, retry_after_s: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after_s = retry_after_s
+
+
 @dataclass(frozen=True)
 class StoreConfig:
     name: str
@@ -35,6 +43,10 @@ class ItemSummary:
     title: str | None
     author: str | None
     written_at: str | None
+    # Only for stores whose items people write in an outside service (`outside = True`): whether the author is on the
+    # list of answer authors (None if unknown), and whether `author` is a display name rather than a login.
+    author_listed: bool | None = None
+    author_is_name: bool = False
 
 
 @dataclass(frozen=True)
@@ -56,6 +68,10 @@ class Item:
     # The outer format of text that is not of a promised kind (e.g. the API version of an issue tracker). None if unknown.
     format_name: str | None = None
     format_version: str | None = None
+    author_listed: bool | None = None
+    author_is_name: bool = False
+    # Of an outside store: edited_at, url, author_name, state, labels, attachments (the common layer keeps these only).
+    attributes: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -91,6 +107,11 @@ class StoreAdapter(Protocol):
     secret_options: ClassVar[tuple[str, ...]]   # option keys to hide in error texts and summaries, usually ("location",)
     config_schema: ClassVar[dict]
     adapter_version: ClassVar[str]
+    # Optional class values: `outside` (items are written by people in an outside service; absent means False),
+    # `env_options` (option keys read from environment variables; absent means none), `default_version`.
+    outside: ClassVar[bool]
+    env_options: ClassVar[tuple[str, ...]]
+    default_version: ClassVar[str]
 
     def __init__(self, config: StoreConfig, runtime: StoreRuntime) -> None: ...
 

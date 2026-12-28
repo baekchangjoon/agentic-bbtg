@@ -22,7 +22,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 from harness.context import AgentRef, RunContext
 from harness.context_store import formats, registry
-from harness.context_store.adapter import Item, ItemSummary, StoreAdapter, StoreConfig, StoreRuntime
+from harness.context_store.adapter import Item, ItemSummary, StoreAdapter, StoreBusy, StoreConfig, StoreRuntime
 from harness.context_store.limits import LIST_PAGE, READ_LIMIT
 from harness.context_store.locks import LockBusy, store_lock
 from harness.context_store.paths import check_item_id, slot
@@ -34,6 +34,11 @@ BUSY_TEXT = "다른 세션이 쓰는 중이다. 잠시 뒤에 다시 부르면 �
 BODY_KEYS = ("data", "text")
 _MIN_PIECE = 3   # parts of an address shorter than this are not hidden on their own (the whole value always is)
 _SAFE_AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+ATTRIBUTE_KEYS = ("edited_at", "url", "author_name", "state", "labels", "attachments")
+ATTRIBUTE_TEXT_LIMIT = 2000
+ATTRIBUTE_LIST_LIMIT = 50
+_ATTRIBUTE_LISTS = ("labels", "attachments")
+_ATTRIBUTES_KEPT_IN_RECORD = ("edited_at", "url")   # the others become measures
 _RECORD_TEXT_LIMIT = 200   # characters of an error's place or problem the decisions record keeps
 _WRITE_ARG_KEYS = ("store", "kind", "id", "based_on")
 _WRITE_RESULT_KEYS = ("ok", "written", "id", "revision", "conflict", "permitted", "notified", "rejections_for_item",
@@ -74,6 +79,24 @@ def _errors_view(errors: object, redact: Callable, keep_problem: bool = False) -
     return view
 
 
+def _measured(value: object) -> object:
+    return value if value is None else _digest(value)
+
+
+def _outside_view(found: dict) -> dict:
+    """An item (envelope or listing entry) of an outside store as the record keeps it: the text a person wrote in the
+    outside service (title, a display name, state, labels, attachment names) only as a measure."""
+    view = dict(found)
+    if "title" in view:
+        view["title"] = _measured(view["title"])
+    if view.get("author_is_name") is True and "author" in view:
+        view["author"] = _measured(view["author"])
+    if isinstance(view.get("attributes"), dict):
+        view["attributes"] = {key: value if key in _ATTRIBUTES_KEPT_IN_RECORD else _measured(value)
+                              for key, value in view["attributes"].items()}
+    return view
+
+
 def _current_view(envelope: dict) -> dict:
     """The current item of a conflict as the record keeps it: where it is, its revision, and its body's measure."""
     source = envelope.get("source") if isinstance(envelope.get("source"), dict) else {}
@@ -109,6 +132,11 @@ def _store_view(store):
 
 def _envelope_view(envelope: dict, redact: Callable) -> dict:
     view = {key: value for key, value in envelope.items() if key not in BODY_KEYS and key != "current"}
+    if "author_listed" in view:   # only an outside store's envelope has it
+        view = _outside_view(view)
+    if isinstance(view.get("items"), list):
+        view["items"] = [_outside_view(found) if isinstance(found, dict) and "author_listed" in found else found
+                         for found in view["items"]]
     format_ = envelope.get("format")
     if isinstance(format_, dict) and "errors" in format_:
         view["format"] = {**format_, "errors": _errors_view(format_["errors"], redact),
@@ -226,9 +254,30 @@ def _decode_cursor(cursor: str) -> tuple:
     return _order_key(payload[0], payload[1])
 
 
-def _summary_dict(summary: ItemSummary) -> dict:
-    return {"id": summary.id, "kind": summary.kind, "title": summary.title, "author": summary.author,
-            "written_at": summary.written_at}
+def _summary_dict(summary: ItemSummary, outside: bool = False) -> dict:
+    entry = {"id": summary.id, "kind": summary.kind, "title": summary.title, "author": summary.author,
+             "written_at": summary.written_at}
+    if outside:
+        entry["author_listed"] = summary.author_listed
+        if summary.author_is_name:
+            entry["author_is_name"] = True
+    return entry
+
+
+def _attributes(raw: dict) -> dict:
+    """The agreed attributes of an item from an outside service, each of its agreed type and cut; the rest is left
+    out, and so is a value of the wrong type (a list with a member that is not text goes whole). `raw` is not changed."""
+    found: dict = {}
+    for key in ATTRIBUTE_KEYS:
+        value = raw.get(key)
+        if key == "edited_at" and value is None and key in raw:
+            found[key] = None
+        elif key in _ATTRIBUTE_LISTS:
+            if isinstance(value, list) and all(isinstance(member, str) for member in value):
+                found[key] = [member[:ATTRIBUTE_TEXT_LIMIT] for member in value[:ATTRIBUTE_LIST_LIMIT]]
+        elif isinstance(value, str):
+            found[key] = value[:ATTRIBUTE_TEXT_LIMIT]
+    return found
 
 
 def _write_json(path: Path, value: object) -> None:
@@ -342,6 +391,9 @@ class ContextService:
     def _failure(self, failure: BaseException, config: StoreConfig | None, item_id: str | None = None) -> dict:
         if isinstance(failure, LockBusy):
             return {"ok": False, "error": BUSY_TEXT, "retry_after_s": RETRY_AFTER_S}
+        if isinstance(failure, StoreBusy):
+            after = RETRY_AFTER_S if failure.retry_after_s is None else failure.retry_after_s
+            return {"ok": False, "error": self._hide(str(failure), config), "retry_after_s": after}
         if isinstance(failure, FileNotFoundError) and item_id is not None and config is not None:
             return {"ok": False, "error": self._hide(f"there is no item {item_id!r} in the store {config.name!r}",
                                                      config)}
@@ -411,6 +463,7 @@ class ContextService:
         try:
             config = self._config(store)
             adapter = self._adapter(config)
+            outside = bool(getattr(adapter, "outside", False))
             list_page = getattr(adapter, "list_page", None)
             if callable(list_page):
                 page = list_page(query, cursor)
@@ -425,7 +478,7 @@ class ContextService:
                     ordered = [found for found in ordered if _order_key(found.written_at, found.id) > after]
                 items = ordered[:LIST_PAGE]
                 next_cursor = _encode_cursor(items[-1]) if len(ordered) > LIST_PAGE else None
-            return {"ok": True, "store": config.name, "items": [_summary_dict(found) for found in items],
+            return {"ok": True, "store": config.name, "items": [_summary_dict(found, outside) for found in items],
                     "next_cursor": next_cursor}
         except Exception as failure:
             return self._failure(failure, config)
@@ -478,6 +531,12 @@ class ContextService:
             body = {"data": reading.data} if reading.data is not None else {"text": reading.text}
         else:
             format_, body = unmarked, {"text": raw}
+        outside_keys: dict = {}
+        if getattr(adapter, "outside", False):
+            outside_keys["author_listed"] = item.author_listed
+            if item.author_is_name:
+                outside_keys["author_is_name"] = True
+            outside_keys["attributes"] = _attributes(item.attributes or {})
         return {
             "store": config.name,
             "id": item.id,
@@ -485,6 +544,7 @@ class ContextService:
             "title": item.title,
             "author": item.author,
             "written_at": item.written_at,
+            **outside_keys,
             "format": format_,
             "source": {"adapter": config.kind, "adapter_version": getattr(adapter, "adapter_version", None),
                        "revision": item.revision},

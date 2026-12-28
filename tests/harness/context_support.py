@@ -259,12 +259,15 @@ def _maybe_raise(method):
 def _item(row, revision=None):
     return Item(id=row["id"], kind=row.get("kind", "note"), title=row.get("title"), author=row.get("author"),
                 written_at=row.get("written_at"), revision=row.get("revision", revision), raw=row.get("raw", ""),
-                links=row.get("links", []), format_name=row.get("format_name"), format_version=row.get("format_version"))
+                links=row.get("links", []), format_name=row.get("format_name"), format_version=row.get("format_version"),
+                author_listed=row.get("author_listed"), author_is_name=row.get("author_is_name", False),
+                attributes=row.get("attributes"))
 
 
 def _summary(row):
     return ItemSummary(id=row["id"], kind=row.get("kind", "note"), title=row.get("title"), author=row.get("author"),
-                       written_at=row.get("written_at"))
+                       written_at=row.get("written_at"), author_listed=row.get("author_listed"),
+                       author_is_name=row.get("author_is_name", False))
 
 
 class _Base:
@@ -274,6 +277,7 @@ class _Base:
     secret_options = {secret_options!r}
     config_schema = {config_schema!r}
     adapter_version = {adapter_version!r}
+    outside = {outside!r}
     served_by = None
 
     def __init__(self, config, runtime):
@@ -371,7 +375,8 @@ def fake_adapter_module(tmp_path: Path, *, kind: str = "fake_ro", versions: tupl
                         config_schema: dict | None = None, detect: dict[str, bool] | bool = True,
                         items: list[dict] | None = None, raises: dict[str, tuple[str, str]] | None = None,
                         adapter_version: str = "0.0.1", module_name: str | None = None,
-                        page_size: int | None = None, query_help: str | None = None) -> Path:
+                        page_size: int | None = None, query_help: str | None = None,
+                        outside: bool = False) -> Path:
     """Writes one adapter module (one class per version) into tmp_path and returns the folder, to be handed to
     `registry.adapters([folder])`. Never writes into the source tree.
 
@@ -382,7 +387,8 @@ def fake_adapter_module(tmp_path: Path, *, kind: str = "fake_ro", versions: tupl
     raise that builtin exception; the methods are init, describe, list, read, write and baseline.
     page_size: when given, the adapter also has `list_page(query, cursor)` giving pages of that many items in the
     preset's order (cursor = the next offset). query_help: describe().query_help, with "{location}" replaced by
-    options["location"] (to see that the common layer hides it).
+    options["location"] (to see that the common layer hides it). outside: the class value `outside`; rows may then
+    carry author_listed, author_is_name and attributes.
     A writable fake keeps its items in the JSON file named by options["state_file"], so that separate processes see
     the same state; an adapter that serves version v says so in describe().query_help ("fake <v>").
     """
@@ -398,6 +404,6 @@ def fake_adapter_module(tmp_path: Path, *, kind: str = "fake_ro", versions: tupl
     source = FAKE_ADAPTER_TEMPLATE.format(kind=kind, items=items or [], raises=raises or {}, detect=detect_by_version,
                                           writable=writable, shared=shared, secret_options=secret_options,
                                           config_schema=schema, adapter_version=adapter_version, classes=classes,
-                                          page_size=page_size, query_help=query_help)
+                                          page_size=page_size, query_help=query_help, outside=outside)
     (folder / f"{module_name or kind}.py").write_text(source, encoding="utf-8")
     return folder
