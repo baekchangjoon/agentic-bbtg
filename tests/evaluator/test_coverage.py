@@ -1400,9 +1400,10 @@ def second_service(folder: Path) -> Path:
 def test_req228_class_folders_with_different_classes_of_one_name_are_reported_together(tmp_path):
     tool = jacoco.Jacoco.prepare(tmp_path / "evaluated")
     other = second_service(tmp_path / "service-two")
-    inspection = tool.inspect(FIXTURE, [ONE_EXEC, TWO_EXEC], [[0, 1], [0]], [CLASSES, other])
-    # A 6 and B 7 lines in the first folder; of the second only its own A (6 lines, never run) is added
-    assert inspection.lines == [LineCounts(11, 8), LineCounts(3, 16)]
+    inspection = tool.inspect(FIXTURE, [ONE_EXEC, TWO_EXEC, "empty.exec"], [[0, 1], [0], [2]], [CLASSES, other])
+    # A 6 and B 7 lines in the first folder; of the second only its own A (6 lines, never run) is added:
+    # 19 lines in every job, also in the one where neither A ran
+    assert inspection.lines == [LineCounts(11, 8), LineCounts(3, 16), LineCounts(0, 19)]
 
 
 @pytest.mark.docker
@@ -1427,3 +1428,54 @@ def test_req228_a_failed_report_names_its_cause_and_not_its_progress_lines():
     assert cause.startswith("Exception in thread") and "Can't add different class with same name: fixture/A" in cause
     assert "[INFO]" not in cause and "Foo.java" not in cause
     assert jacoco._cause("[INFO] only progress") == "[INFO] only progress"
+    assert jacoco._cause("Error while analyzing \x1b[31mA.class") == "Error while analyzing \\x1b[31mA.class"
+
+
+FAKE_JAVA_BY_FOLDER = """
+case "$*" in
+  *execinfo*) for name in "$@"; do case "$name" in ./*) echo "CLASS ID         HITS/PROBES   CLASS NAME";; esac; done; exit 0;;
+esac
+folders=0; csv=
+while [ "$#" -gt 0 ]; do
+  case "$1" in --classfiles) folders=$((folders + 1)); folder=$2;; --csv) csv=$2;; esac
+  shift
+done
+if [ "$folders" -gt 1 ]; then echo "java.lang.IllegalStateException: Can't add different class with same name: x"; exit 1; fi
+%s
+"""
+
+
+def two_folders(tmp_path: Path) -> list[Path]:
+    folders = [tmp_path / "one", tmp_path / "two"]
+    for folder in folders:
+        folder.mkdir()
+        (folder / "X.class").write_text(folder.name)
+    return folders
+
+
+@pytest.mark.parametrize("fails_from_job", [0, 1], ids=["first-job", "later-job"])
+def test_req228_a_folder_that_fails_on_its_own_is_the_cause_that_is_told(tmp_path, direct_tool, fails_from_job):
+    count = tmp_path / "count"
+    tool = direct_tool(FAKE_JAVA_BY_FOLDER % f"""
+echo x >>'{count}'
+if [ "$(wc -l <'{count}')" -gt {2 * fails_from_job} ]; then echo "java.io.IOException: broken $folder"; exit 1; fi
+printf 'GROUP,LINE_MISSED,LINE_COVERED\\ng,1,2\\n' >"$csv"
+""")
+    with pytest.raises(ToolError, match="java.io.IOException: broken") as error:
+        tool.inspect(tmp_path, ["a.exec", "b.exec"], [[0], [1]], two_folders(tmp_path))
+    assert "same name" not in str(error.value)
+
+
+def test_req228_a_malformed_report_of_the_second_folder_is_an_error(tmp_path, direct_tool):
+    tool = direct_tool(FAKE_JAVA_BY_FOLDER % """
+case "$csv" in *part-1.csv) row=g,1,2;; *) row=g,1;; esac
+printf 'GROUP,LINE_MISSED,LINE_COVERED\\n%s\\n' "$row" >"$csv"
+""")
+    with pytest.raises(ToolError, match="열의 수가 다르다"):
+        tool.inspect(tmp_path, ["a.exec"], [[0]], two_folders(tmp_path))
+
+
+def test_req228_classes_given_several_times_are_all_kept():
+    from evaluator.cli import parse_args
+    args = parse_args(["full", "--files", "x", "--command", "true", "--classes", "a", "b", "--classes", "c"])
+    assert args.classes == [Path("a"), Path("b"), Path("c")]

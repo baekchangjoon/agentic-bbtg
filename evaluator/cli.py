@@ -85,7 +85,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     full_mode.add_argument("--fault", type=fault_setting, action="append", default=[],
                            help="결함 주입 <이름>=<값>. 여러 번 줄 수 있다")
     full_mode.add_argument("--coverage-dir", type=Path, help="기본은 작업 폴더 아래 .bbtg-eval/coverage")
-    full_mode.add_argument("--classes", type=Path, nargs="+", default=[], help="대상의 클래스 폴더")
+    full_mode.add_argument("--classes", type=Path, action="extend", nargs="+", default=[],
+                           help="대상의 클래스 폴더. 여러 개를 이어 적거나 여러 번 줄 수 있다")
     return parser.parse_args(argv)
 
 
