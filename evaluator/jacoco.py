@@ -61,8 +61,9 @@ PASSED_ENVIRONMENT = ("PATH", "JAVA_HOME", "HOME", "LANG", "LC_ALL")
 # from the header's, or a non-numeric value in those columns rejects the whole report.
 # JaCoCo refuses class folders that hold different classes of one name (two services of one repository).
 # When the `report` over all folders fails and there is more than one, each folder gets its own `report`
-# and the sums are added, for this job and, once that worked, for the ones after it. A row that is the
-# same in several of those reports is counted once: it is a class both folders hold.
+# and the sums are added, for this job and, once that worked, for the ones after it. Those reports read
+# folders of links in the scratch folder, where a file with the same bytes as one of an earlier folder is
+# left out: a class both folders hold is counted once, two different classes of one name are both counted.
 # The raw text goes to a folder under <raw parent> (an argument: Python's own scratch folder, or the
 # container's /tmp), which is removed with it on every path. `ulimit -S -f 524288` (512 MiB, in 1 KiB
 # blocks) applies only around the `execinfo` calls: about 5.7 million class lines, far more than 5000
@@ -82,20 +83,37 @@ count_sections() {
 }
 reduce_report() {
   awk -F, 'index($0, "\"") > 0 { bad = 1; exit }
-           FNR == 1 { file++; n = NF; missed_at = ""; covered_at = ""
+           FNR == 1 { n = NF; missed_at = ""; covered_at = ""
                       for (i = 1; i <= NF; i++) { if ($i == "LINE_MISSED") missed_at = i; if ($i == "LINE_COVERED") covered_at = i }
                       if (missed_at == "" || covered_at == "") { failed = 1; exit }
                       next }
            { if (NF != n || $missed_at !~ /^[0-9]+$/ || $covered_at !~ /^[0-9]+$/ || length($missed_at) > 12 || length($covered_at) > 12) { bad = 1; exit }
-             rows++
-             if (++here[file, $0] <= counted[$0]) next
-             counted[$0]++; missed += $missed_at; covered += $covered_at }
+             rows++; missed += $missed_at; covered += $covered_at }
            END { if (failed) print "malformed header"; else if (bad) print "malformed row"; else if (rows == 0) print "empty"; else printf "lines %.0f %.0f\n", missed, covered }' "$@"
+}
+stage_folders() {
+  mkdir "$scratch/staged" || return 1
+  for ((at = 1; at < ${#classes[@]}; at += 2)); do
+    mkdir "$scratch/staged/$at" || return 1
+    last=
+    while IFS= read -r -d '' file; do
+      inside=${file#"${classes[$at]}"/}
+      folder="$scratch/staged/$at/$inside"; folder=${folder%/*}
+      if [ "$folder" != "$last" ]; then mkdir -p "$folder" || return 1; last=$folder; fi
+      ln -s "$file" "$scratch/staged/$at/$inside" || return 1
+    done < <(find -L "${classes[$at]}" -type f -print0)
+  done
+  ( set -o pipefail; cd "$scratch/staged" || exit 1
+    for ((at = 1; at < ${#classes[@]}; at += 2)); do find "$at" -type l -print0 | xargs -0 -r sha256sum || exit 1; done |
+      awk '{ hash = substr($0, 1, 64); path = substr($0, 67); folder = path; sub(/\/.*/, "", folder)
+             if (hash in first && first[hash] != folder) print path; else first[hash] = folder }' |
+      tr '\n' '\0' | xargs -0 -r rm -f -- )
 }
 report_by_folder() {
   parts=()
+  if [ ! -d "$scratch/staged" ]; then stage_folders >"$scratch/part.log" 2>&1 || return 1; fi
   for ((at = 1; at < ${#classes[@]}; at += 2)); do
-    java -jar "$jar" report "${members[@]}" --classfiles "${classes[$at]}" --csv "$scratch/part-$at.csv" \
+    java -jar "$jar" report "${members[@]}" --classfiles "$scratch/staged/$at" --csv "$scratch/part-$at.csv" \
       >"$scratch/part.log" 2>&1 && [ -f "$scratch/part-$at.csv" ] || return 1
     parts+=("$scratch/part-$at.csv")
   done
@@ -150,7 +168,7 @@ while [ "$#" -gt 0 ]; do
     fi
     if [ "$status" -ne 0 ] && [ "${#classes[@]}" -gt 2 ]; then
       if report_by_folder; then status=0; by_folder=1
-      elif [ "$by_folder" = 1 ]; then cp "$scratch/part.log" "$output_folder/report-$job.log"; fi
+      else cp "$scratch/part.log" "$output_folder/report-$job.log"; fi
     fi
     echo "$status" >"$output_folder/report-$job.rc"
     if [ "$status" -eq 0 ]; then
@@ -378,6 +396,7 @@ def _cause(log: str) -> str:
     said = [line.strip() for line in log.splitlines()
             if line.strip() and not line.startswith("[INFO]") and not line.lstrip().startswith(("at ", "... "))]
     text = " ".join(" ".join(said or log.splitlines()).split())[:600]
+    text = "".join(character if character.isprintable() else repr(character)[1:-1] for character in text)
     if "different class with same name" in text:
         text += (" (한 클래스 폴더 안에 이름이 같고 내용이 다른 클래스가 있다. 서비스마다 클래스 폴더를 따로 "
                  "--classes에 준다)")
