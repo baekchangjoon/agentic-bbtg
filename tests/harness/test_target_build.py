@@ -20,14 +20,16 @@ PLACED = Observation(tests_dir="src/bbtg", committed=True,
                      added=["src/bbtg/pom.xml", "src/bbtg/src/test/java/GetIT.java"])
 
 
-def write_report(copy: Path, tests: int, folder: str = "target/surefire-reports") -> None:
+def write_report(copy: Path, tests: int, folder: str = "target/surefire-reports", broken: dict | None = None) -> None:
+    """Test cases t0, t1, ...; `broken` maps a name to the element that says how it ended (failure, error)."""
     (copy / folder).mkdir(parents=True, exist_ok=True)
-    cases = "".join(f'<testcase classname="A" name="t{index}"/>' for index in range(tests))
+    ends = {f"t{index}": "" for index in range(tests)} | {name: f"<{end}/>" for name, end in (broken or {}).items()}
+    cases = "".join(f'<testcase classname="A" name="{name}">{end}</testcase>' for name, end in ends.items())
     (copy / folder / "TEST-A.xml").write_text(f"<testsuite>{cases}</testsuite>")
 
 
 class Docker:
-    """Stands in for the container: `ends` says per build (exit code, tests in its report), a text for a container
+    """Stands in for the container: `ends` says per build (exit code, tests in its report[, the broken ones]), a text for a container
     that printed only that, None for one that did not end in time, or an exception to raise."""
 
     def __init__(self, monkeypatch, *ends):
@@ -46,9 +48,9 @@ class Docker:
             return None, ""
         if isinstance(end, str):
             return 125, end
-        code, tests = end
+        code, tests, *broken = end
         if tests:
-            write_report(copy, tests)
+            write_report(copy, tests, broken=broken[0] if broken else None)
         return 0, f"[ERROR] some output\n{target_build.ENDED} {code}\n"
 
 
@@ -93,6 +95,40 @@ def test_req308_the_exit_code_and_the_number_of_tests_are_compared(world, monkey
 def test_req308_a_build_that_failed_before_too_is_no_change(world, monkeypatch):
     Docker(monkeypatch, (1, 3), (1, 3))
     assert target_build.placement_and_build("one", "maven")(PLACED, world) == (True, [])
+
+
+@pytest.mark.parametrize("start, end, named", [
+    ({"t0": "failure"}, {"t0": "failure", "t1": "failure"}, ["A#t1"]),
+    ({"t0": "failure"}, {"t0": "failure", "t1": "error"}, ["A#t1"]),
+    ({"t0": "failure"}, {"t1": "failure"}, ["A#t1"]),
+    ({"t0": "failure"}, {"t0": "error"}, []),
+    ({"t0": "failure", "t1": "error"}, {"t0": "failure"}, []),
+], ids=["fails", "errors", "another one", "in both", "one less"])
+def test_req308_a_newly_failing_test_is_named_when_the_build_failed_before_too(world, monkeypatch, start, end, named):
+    Docker(monkeypatch, (1, 3, start), (1, 3, end))
+    passed, problems = target_build.placement_and_build("one", "maven")(PLACED, world)
+    assert passed is (not named) and len(problems) == len(named)
+    for name, problem in zip(named, problems):
+        assert name in problem and "A#t0" not in problem
+    kept = json.loads((world.parent / "target-build.json").read_text(encoding="utf-8"))
+    assert kept["start"]["failing"] == sorted(f"A#{name}" for name in start)
+    assert kept["finished"]["failing"] == sorted(f"A#{name}" for name in end)
+
+
+def test_req308_the_newly_failing_tests_named_are_bounded(world, monkeypatch):
+    Docker(monkeypatch, (1, 50, {"t0": "failure"}), (1, 50, {f"t{index}": "failure" for index in range(50)}))
+    problem, = target_build.placement_and_build("one", "maven")(PLACED, world)[1]
+    assert problem.count("A#t") == target_build.NAMES_TOLD and "49 tests" in problem
+
+
+@pytest.mark.parametrize("end, words", [((0, 3), None), ((0, 5), "5 tests")], ids=["same", "changed"])
+def test_req308_evidence_that_cannot_be_written_does_not_lose_the_verdict(world, monkeypatch, capsys, end, words):
+    Docker(monkeypatch, (0, 3), end)
+    (world.parent / "target-build.json").mkdir()   # writing the file raises an OSError
+    passed, problems = target_build.placement_and_build("one", "maven")(PLACED, world)
+    assert passed is (words is None) and len(problems) == (0 if words is None else 1)
+    assert words is None or words in problems[0]
+    assert "target-build.json" in capsys.readouterr().err
 
 
 def test_req308_the_problems_of_the_placement_are_told_as_well(world, monkeypatch):
@@ -165,7 +201,7 @@ def test_req308_the_start_is_built_once_per_target_and_never_in_the_folders_them
     assert check(PLACED, world) == (True, []) and check(PLACED, world) == (True, [])
     assert len(docker.started) == 3   # one start, two finished folders
     assert len({run["copy"] for run in docker.started}) == 3 and world not in {run["copy"] for run in docker.started}
-    assert (world / "target/surefire-reports/TEST-A.xml").read_text().count("testcase") == 9
+    assert (world / "target/surefire-reports/TEST-A.xml").read_text().count("<testcase") == 9
 
 
 def test_req308_reports_that_were_there_before_the_build_are_not_counted(world, monkeypatch):
@@ -218,12 +254,15 @@ def test_req308_a_report_that_cannot_be_read_is_not_a_number_of_tests(world, mon
         target_build.start_result("one", "maven")
 
 
-# The build of the tiny example: needs JDK 17 and writes one test case per line of the file `cases`.
+# The build of the tiny example: needs JDK 17 and writes one test case per line of the file `cases`: its name, then
+# "failure" when it fails. It ends with 1 when one failed.
 BUILD = """java -version 2>&1 | grep -q '"17' || exit 9
 [ ! -e target/left ] || exit 8
 mkdir -p target/surefire-reports
-{ echo '<testsuite>'; while read -r name; do echo "<testcase classname='A' name='$name'/>"; done < cases
+{ echo '<testsuite>'; while read -r name end; do
+    echo "<testcase classname='A' name='$name'>${end:+<$end/>}</testcase>"; done < cases
   echo '</testsuite>'; } > target/surefire-reports/TEST-A.xml
+! grep -q failure cases
 """
 
 
@@ -235,14 +274,18 @@ def test_req308_the_comparison_in_a_real_container(world, monkeypatch):
     baseline = target_build.precheck_targets.baseline(TARGET)
     for folder in (baseline, world):
         (folder / "build.sh").write_text(BUILD)
-        (folder / "cases").write_text("a\nb\n")
+        (folder / "cases").write_text("a\nb failure\n")   # the start build fails already
     (world / "target").mkdir()
     (world / "target/left").write_text("build output of the agent's own build")
     check = target_build.placement_and_build("one", "maven")
     assert check(PLACED, world) == (True, [])
     assert (world / "target/left").exists() and not (world / "target/surefire-reports").exists()
 
-    (world / "cases").write_text("a\nb\nc\n")
+    (world / "cases").write_text("a failure\nb failure\n")   # the same exit code and number of tests
+    passed, problems = check(PLACED, world)
+    assert not passed and len(problems) == 1 and "A#a" in problems[0] and "A#b" not in problems[0]
+
+    (world / "cases").write_text("a\nb failure\nc\n")
     passed, problems = check(PLACED, world)
     assert not passed and len(problems) == 1 and "3 tests" in problems[0]
 

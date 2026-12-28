@@ -1,8 +1,8 @@
 """Does a target's usual build end as it did before a run (REQ-308)?
 
 The build is run in a container of its own on a copy: once for the commit the runs of a target start from (kept for
-the session), and once for each finished working folder. The exit code and the number of tests in the reports that
-build wrote are compared. The copy is taken as git sees the folder: what the repository ignores (build output, also
+the session), and once for each finished working folder. The exit code, the number of tests and the failing tests in
+the reports that build wrote are compared. The copy is taken as git sees the folder: what the repository ignores (build output, also
 that of the agent's own builds) is removed from it first.
 
 A failure of the comparison itself (no container, the time limit) is NotCompared, never a changed build. What both
@@ -35,6 +35,7 @@ MARK = f"bbtg-target-build={os.getpid()}"   # the label of this process's contai
 ENDED = "__BUILD_ENDED__"
 NOT_COMPARED = "the target's usual build was not compared"
 OUTPUT_KEPT = 20_000
+NAMES_TOLD, NAME_CHARS = 10, 200   # of newly failing tests in a problem; target-build.json holds them all
 
 
 class NotCompared(RuntimeError):
@@ -45,6 +46,7 @@ class NotCompared(RuntimeError):
 class BuildResult:
     exit_code: int
     tests: int     # test cases in the reports the build wrote
+    failing: tuple[str, ...]   # the names of the tests that failed or errored, sorted
     output: str    # its tail
 
 
@@ -90,7 +92,8 @@ def _build(source: Path, target: Target, build_tool: str, cache: Path, own_cache
         cases, unreadable = reports.read_cases(reports.new_reports(copy, before), root=copy)
         if unreadable:
             raise NotCompared(f"a test report could not be read: {unreadable[0][1]}")
-        return BuildResult(int(ended[-1]), len(cases), text[-OUTPUT_KEPT:])
+        failing = sorted(name for name, status in reports.fold(cases).items() if status in ("failed", "error"))
+        return BuildResult(int(ended[-1]), len(cases), tuple(failing), text[-OUTPUT_KEPT:])
     finally:
         warning = remove_container(container) if started else None
         if warning:
@@ -132,16 +135,25 @@ def finished_result(name: str, build_tool: str, workdir: Path) -> BuildResult:
 
 
 def compare(name: str, build_tool: str, workdir: Path) -> list[str]:
-    """What is wrong with the target's usual build in a finished working folder; nothing when it ends as before."""
+    """What is wrong with the target's usual build in a finished working folder; nothing when it ends as before. A test
+    that failed at the start too is no problem.
+
+    A stop during the finished build (KeyboardInterrupt) leaves no result line for a run that is paid for. The run's
+    observation.json and its working folder are there by then: they allow judging it again without a model.
+    """
     start = finished = failure = None
     try:
         start = start_result(name, build_tool)
         finished = finished_result(name, build_tool, workdir)
     except Exception as problem:   # the run is paid for: its result line is kept
         failure = str(problem) if isinstance(problem, NotCompared) else f"{type(problem).__name__}: {problem}"
-    (Path(workdir).parent / "target-build.json").write_text(json.dumps(
-        {"command": COMMANDS[build_tool], "start": start and asdict(start), "finished": finished and asdict(finished),
-         "not_compared": failure}, ensure_ascii=False, indent=2), encoding="utf-8")
+    evidence = {"command": COMMANDS[build_tool], "start": start and asdict(start),
+                "finished": finished and asdict(finished), "not_compared": failure}
+    kept = Path(workdir).parent / "target-build.json"
+    try:
+        kept.write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError as unwritten:   # the verdict does not depend on it
+        print(f"{kept} could not be written: {unwritten}", file=sys.stderr)
     if failure is not None:
         return [f"{NOT_COMPARED}: {failure}"]
     problems = []
@@ -150,6 +162,11 @@ def compare(name: str, build_tool: str, workdir: Path) -> list[str]:
                         f"before the run with {start.exit_code}")
     if finished.tests != start.tests:
         problems.append(f"the target's usual build runs {finished.tests} tests, before the run {start.tests}")
+    newly = [name for name in finished.failing if name not in start.failing]
+    if newly:
+        told = ", ".join(name[:NAME_CHARS] for name in newly[:NAMES_TOLD])
+        more = f" and {len(newly) - NAMES_TOLD} more" if len(newly) > NAMES_TOLD else ""
+        problems.append(f"{len(newly)} tests of the target fail that did not before the run: {told}{more}")
     return problems
 
 

@@ -2,6 +2,7 @@
 import shutil
 
 import pytest
+import yaml
 
 from harness import entry
 from harness.context import MAIN_AGENT
@@ -92,6 +93,22 @@ def test_the_runner_reads_a_context_item_with_adapter_folders_named(monkeypatch,
     else:
         runner._run_once(*args)
         assert len(started) == 1 and cancelled == []
+
+
+def test_a_policy_that_is_no_yaml_gives_the_reserve_back_before_any_session(monkeypatch, tmp_path):
+    """Not only a ValueError of load_policy: whatever it raises, no session has started."""
+    def unreadable(path, ctx):
+        raise yaml.YAMLError("not YAML")
+
+    started, cancelled = [], []
+    monkeypatch.setattr(runner, "prepare", lambda dest, *args, **more: dest.mkdir(parents=True) or ("a", "b"))
+    monkeypatch.setattr(runner, "load_policy", unreadable)
+    monkeypatch.setattr(runner, "stale_view", lambda *args: started.append("container"))
+    monkeypatch.setattr(runner, "run_or_stop", lambda *args: started.append("session"))
+    monkeypatch.setattr(runner.budget, "cancel", lambda work, entry, why: cancelled.append((entry, why)))
+    with pytest.raises(yaml.YAMLError):
+        runner._run_once(tmp_path / "run", "n", 1, "baseline", "request", None, None, "entry")
+    assert started == [] and cancelled == [("entry", "not YAML")]
 
 
 def test_req303_the_start_is_recorded_once_before_the_first_session(make_ctx, fake_runtime, monkeypatch):
