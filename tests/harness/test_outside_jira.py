@@ -605,12 +605,49 @@ def test_req165_a_ticket_with_adf_gives_its_text(store, fakes):
     (doc(text(word("a", "odd-value", None))), "a"),
     (doc(text({"type": "mention", "attrs": {"text": "Alice"}})), "@Alice"),
     (doc(text({"type": "mention", "attrs": {"text": "@Alice"}})), "@Alice"),
-    (doc(text({"type": "mention", "attrs": {"id": "acc-1"}})), ""),
+    (doc(text({"type": "mention", "attrs": {"id": "acc-1"}})), "@acc-1"),
+    (doc(text({"type": "mention", "attrs": {"id": 5}})), ""),
+    (doc(text({"type": "mention"})), ""),
     (doc(text(word("x "), {"type": "inlineCard", "attrs": {"url": "https://x.test/a"}})), "x https://x.test/a"),
     (doc({"type": "blockCard", "attrs": {"url": "https://x.test/a"}}, text(word("b"))), "https://x.test/a\nb"),
     (doc(text({"type": "emoji", "attrs": {"shortName": ":smile:", "text": "😄"}})), "😄"),
     (doc(text({"type": "emoji", "attrs": {"shortName": ":smile:"}})), ":smile:"),
-    (doc({"type": "mediaSingle", "content": [{"type": "media", "attrs": {"id": "m"}}]}, text(word("a"))), "a"),
+    (doc({"type": "mediaSingle", "content": [{"type": "media", "attrs": {"id": "m"}}]}, text(word("a"))),
+     "[그림]\na"),
+    (doc({"type": "mediaSingle", "content": [{"type": "media", "attrs": {"alt": "오류 화면"}}]}), "[그림: 오류 화면]"),
+    (doc(text({"type": "mediaInline", "attrs": {"alt": 5}})), "[그림]"),
+    (doc(text(word("취소됨", {"type": "strike"}), word(" 남음"))), "~~취소됨~~ 남음"),
+    (doc(text(word("x", {"type": "strike"}, link("https://x.test")))), "~~x~~ (https://x.test)"),
+    (doc(text(text(text(word("한 일")), type="taskItem", attrs={"state": "DONE"}),
+              text(word("할 일"), type="taskItem", attrs={"state": "TODO"}),
+              text(word("무엇"), type="taskItem"), type="taskList")), "- [x] 한 일\n- [ ] 할 일\n- [ ] 무엇"),
+    (doc(text(text(text(word("긴 일")), type="blockTaskItem", attrs={"state": "DONE"}), type="taskList")),
+     "- [x] 긴 일"),
+    (doc(text(text(word("정함"), type="decisionItem"), type="decisionList")), "- 정함"),
+    (doc(text(text(text(word("a")), type="listItem"), text(text(word("b")), type="listItem"), type="orderedList",
+              attrs={"order": 3})), "3. a\n4. b"),
+    (doc(text(text(text(word("a")), type="listItem"), type="orderedList", attrs={"order": "odd-value"})), "1. a"),
+    (doc(text(text(text(word("a")), type="listItem"), type="orderedList", attrs={"order": True})), "1. a"),
+    (doc(text(text(text(word("a")), type="listItem"), type="orderedList", attrs={"order": -4})), "1. a"),
+    (doc(text(text(text(word("a")), text(text(text(word("b")), type="listItem"), type="orderedList"),
+                   type="listItem"), type="orderedList", attrs={"order": 9})), "9. a\n   1. b"),
+    (doc({"type": "expand", "attrs": {"title": "자세히"}, "content": [text(word("안쪽"))]}, text(word("뒤"))),
+     "자세히\n안쪽\n뒤"),
+    (doc({"type": "nestedExpand", "attrs": {"title": 5}, "content": [text(word("안쪽"))]}), "안쪽"),
+    (doc({"type": "expand", "attrs": {"title": "제목만"}}), "제목만"),
+    (doc(text(word("상태 "), {"type": "status", "attrs": {"text": "진행 중", "color": "blue"}})), "상태 진행 중"),
+    (doc(text({"type": "status", "attrs": {"text": 5}})), ""),
+    (doc(text({"type": "date", "attrs": {"timestamp": "1766707200000"}})), "2025-12-26"),
+    (doc(text({"type": "date", "attrs": {"timestamp": 1766707200000}})), "2025-12-26"),
+    (doc(text({"type": "date", "attrs": {"timestamp": "odd-value"}})), ""),
+    (doc(text({"type": "date", "attrs": {"timestamp": "9" * 30}})), ""),
+    (doc(text({"type": "date", "attrs": {"timestamp": True}})), ""),
+    (doc(text({"type": "date"})), ""),
+    (doc({"type": "blockCard", "attrs": {"data": {"url": "https://x.test/d"}}}), "https://x.test/d"),
+    (doc(text({"type": "inlineCard", "attrs": {"data": {"url": "https://x.test/d"}}})), "https://x.test/d"),
+    (doc(text({"type": "inlineCard", "attrs": {"url": "https://x.test/a", "data": {"url": "https://x.test/d"}}})),
+     "https://x.test/a"),
+    (doc(text({"type": "inlineCard", "attrs": {"data": "odd-value"}})), ""),
     (doc(text({"type": "unknownInline", "content": [word("안"), word("쪽")]}, word("!"))), "안쪽!"),
     (doc({"type": "unknownBlock", "content": [text(word("안쪽"))]}), "안쪽"),
     (doc(text(word("a")), {"type": "rule"}, text(word("b"))), "a\n\nb"),
@@ -619,7 +656,7 @@ def test_req165_a_ticket_with_adf_gives_its_text(store, fakes):
     (doc(text(text(word("x")), type="panel", attrs={"panelType": "info"})), "x"),
     (doc(text(text(text(word("a")), text(text(text(word("b")), type="listItem"), type="orderedList"),
                    type="listItem"), text(text(word("c")), type="listItem"), type="bulletList")),
-     "- a\n  - b\n- c"),
+     "- a\n  1. b\n- c"),
     (doc(text(word("a")), {"type": "codeBlock", "content": [word("x = 1\ny = 2")]}, text(word("b"))),
      "a\n\nx = 1\ny = 2\n\nb"),
     (doc({"type": "codeBlock"}, text(word("b"))), "b"),
@@ -638,16 +675,20 @@ def test_adf_nested_very_deep_does_not_crash():
     for _ in range(5000):
         node = {"type": "blockquote", "content": [node]}
     result = adf_to_text(doc(text(word("top")), node))
-    assert isinstance(result, str) and result.startswith("top")
+    assert isinstance(result, str) and result.startswith("top") and result.count("[…]") == 1
     deep_lists: object = text(text(word("x")), type="listItem")
     for _ in range(5000):
         deep_lists = text(text(deep_lists), type="bulletList")
         deep_lists = text(deep_lists, type="listItem")
-    assert isinstance(adf_to_text(deep_lists), str)
+    assert isinstance(adf_to_text(deep_lists), str) and "[…]" in adf_to_text(deep_lists)
     deep_list: object = ["x"]
     for _ in range(5000):
         deep_list = [deep_list]
-    assert isinstance(adf_to_text(deep_list), str)
+    assert adf_to_text(deep_list) == "[…]"
+    wide_at_the_bottom = doc(*[text(word("a")) for _ in range(10)])
+    for _ in range(60):
+        wide_at_the_bottom = {"type": "blockquote", "content": [wide_at_the_bottom]}
+    assert adf_to_text(wide_at_the_bottom) == "[…]"
 
 
 def test_adf_wide_input_is_linear_enough():
