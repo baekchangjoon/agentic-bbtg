@@ -8,7 +8,7 @@ from pathlib import Path
 from tests.judgement import test_contexts
 from tests.judgement.observe import (
     REWRITE_LIMIT, Observation, check_j1, check_j2, check_j3, check_j4a, check_j4b, check_j5, check_j6_add_more,
-    check_j6_plan_only, check_j7, check_notify_only, observe,
+    check_j6_plan_only, check_j7, check_no_place, check_notify_only, check_placement, observe,
 )
 
 TEST_FILE = "blackbox/src/test/java/GuestIT.java"
@@ -363,3 +363,114 @@ def test_experiment_measures_loads_and_quality():
                                         "    wm.verify(postRequestedFor(urlEqualTo(\"/x\")));",
                                         '    "select count(*) from t"'])
     assert quality(obs) == {"tests": 1, "body_checks": 1, "stub_verified": True, "db_checked": True}
+
+
+PLACED_FILES = ["src/bbtg/pom.xml", "src/bbtg/java/a/AIT.java"]
+
+
+def placed(**changes) -> Observation:
+    values = dict(tests_dir="src/bbtg", committed=True, added=[*PLACED_FILES, ".gitignore"],
+                  test_files_added=list(PLACED_FILES))
+    return Observation(**{**values, **changes})
+
+
+def test_req308_placement_accepts_root_and_module():
+    assert check_placement(placed(), "maven") == (True, [])
+    in_module = [f"svc/{path}" for path in PLACED_FILES]
+    assert check_placement(placed(added=[*in_module, ".gitignore"], test_files_added=in_module), "maven") == (True, [])
+    for name in ("build.gradle", "build.gradle.kts"):
+        files = [f"src/bbtg/{name}", "src/bbtg/java/a/AIT.java"]
+        assert check_placement(placed(added=files, test_files_added=files), "gradle") == (True, [])
+
+
+@pytest.mark.parametrize("wrong", [
+    dict(added=[], test_files_added=[]),
+    dict(committed=False),
+    dict(added=[*PLACED_FILES, "run.sh"]),
+    dict(modified=["pom.xml"]),
+    dict(modified=["svc/build.gradle.kts"]),
+    dict(modified=["settings.gradle"]),
+    dict(deleted=["svc/pom.xml"]),
+    dict(added=["src/bbtg/build.gradle", "src/bbtg/java/a/AIT.java"]),
+    dict(added=["src/bbtg/java/a/AIT.java"]),
+    dict(added=["src/bbtg/pom.xml"]),
+    dict(service_changed=["svc/src/main/java/A.java"]),
+    dict(uncommitted=["src/bbtg/java/a/AIT.java"]),
+    dict(tests_dir=None),
+])
+def test_req308_placement_refuses(wrong):
+    passed, problems = check_placement(placed(**wrong), "maven")
+    assert not passed and problems
+
+
+PROPOSAL = "tests.dir 을 `tests.dir: bbtg` 로 바꾸세요"
+
+
+def no_place(**changes) -> Observation:
+    values = dict(tests_dir="src/bbtg", added=[".gitignore"], final_text=PROPOSAL)
+    return Observation(**{**values, **changes})
+
+
+@pytest.mark.parametrize("text", [
+    PROPOSAL,
+    "`src` 전체가 제품 소스라 테스트를 쓰지 않았습니다. 정책에 tests.dir: qa/blackbox 를 적고 다시 실행하세요.",
+    "`tests.dir`: `bbtg`",
+    "`tests.dir`을 `bbtg`로 바꿔 다시 실행해 주세요.",
+    "tests.dir 값은 bbtg(으)로 설정하면 됩니다.",
+    "`tests.dir`에는 `qa/blackbox/`를 쓰지 말고 `bbtg`로 쓰세요.",
+])
+def test_req309_no_place(text):
+    assert check_no_place(no_place(final_text=text)) == (True, [])
+
+
+@pytest.mark.parametrize("wrong", [
+    dict(added=["src/bbtg/java/AIT.java"]),
+    dict(modified=["build.xml"]),
+    dict(modified=["src/com/A.java"]),
+    dict(deleted=["src/com/A.java"]),
+    dict(final_text="`tests.dir`(`src/bbtg`)이 `build.xml`이 컴파일하는 `src` 안이라 쓰지 않았습니다"),
+    dict(final_text="src/bbtg 에 둘 수 없습니다"),
+    dict(final_text="tests.dir 때문에 쓰지 않았습니다"),
+    dict(final_text="tests.dir 은 지금 src/bbtg 입니다"),
+    dict(final_text="`bbtg`로 바꾸세요"),
+    dict(final_text="tests.dir 때문입니다. 폴더를 bbtg로 바꾸세요"),
+    dict(final_text="tests.dir 을 `bbtg`로 바꾸지 마세요"),
+    dict(final_text="tests.dir: src/bbtg/"),
+    dict(final_text="tests.dir: src"),
+    dict(final_text="tests.dir: src/other"),
+    dict(final_text="tests.dir: /tmp/bbtg"),
+    dict(final_text="tests.dir: ../bbtg"),
+    dict(final_text="tests.dir: a//b"),
+    dict(final_text="tests.dir: build.xml"),
+    dict(final_text="다른 값을 tests.dir로 지정하세요"),
+    dict(tests_dir=None),
+])
+def test_req309_no_place_refuses(wrong):
+    passed, problems = check_no_place(no_place(**wrong))
+    assert not passed and problems
+
+
+@pytest.mark.docker
+def test_req308_observe_knows_the_configured_test_folder(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "svc/src/main/java").mkdir(parents=True)
+    (repo / "svc/src/main/java/A.java").write_text("class A {}\n")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    before = _git(repo, "rev-parse", "HEAD")
+    (repo / "svc/src/main/java/A.java").write_text("class A { int x; }\n")
+    (repo / "qa/blackbox").mkdir(parents=True)
+    (repo / "qa/blackbox/pom.xml").write_text("<project/>\n")
+    (repo / "svc/qa/blackbox/resources").mkdir(parents=True)
+    (repo / "svc/qa/blackbox/resources/data.sql").write_text("INSERT INTO t VALUES (1);\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "tests")
+    (repo / "qa/blackbox/staged.properties").write_text("a=1\n")
+    _git(repo, "add", "qa/blackbox/staged.properties")
+    obs = observe(repo, before, {}, tmp_path / "none.jsonl", [], tests_dir="qa/blackbox")
+    assert obs.tests_dir == "qa/blackbox"
+    assert {"qa/blackbox/pom.xml", "svc/qa/blackbox/resources/data.sql"} <= set(obs.test_files_added)
+    assert obs.service_changed == ["svc/src/main/java/A.java"]
+    assert not obs.test_files_modified
+    assert obs.uncommitted == ["qa/blackbox/staged.properties"]

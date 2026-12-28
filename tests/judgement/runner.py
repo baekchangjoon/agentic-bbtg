@@ -238,7 +238,9 @@ def _run_once(folder: Path, name: str, iteration: int, base: str, request: str, 
     before, head = prepare(workdir, base, patch, **prepare_args)
     (folder / "start.json").write_text(json.dumps({"before": before, "head": head}))   # where the agent started from
     policy_path = _policy_file(folder, policy_overrides)
-    image = yaml.safe_load(policy_path.read_text(encoding="utf-8"))["execution"]["image"]
+    policy = yaml.safe_load(policy_path.read_text(encoding="utf-8"))
+    image = policy["execution"]["image"]
+    tests_dir = (policy.get("tests") or {}).get("dir")
     problem = stale_view(workdir, lambda path, *args, timeout: observe_module.git(path, *args, image=image,
                                                                                  timeout=timeout))
     if problem:
@@ -254,7 +256,8 @@ def _run_once(folder: Path, name: str, iteration: int, base: str, request: str, 
     record = run_or_stop(ctx, ClaudeCliRuntime(model=model(), outermost=True))
     budget.finish(WORK, entry, (record.get("usage") or {}).get("cost_usd"), record.get("stop_reason"))
     rows = RecordStore(ctx.state_dir, run_id, []).read_all()
-    obs = observe(workdir, head, record, folder / "notifications.jsonl", rows)
+    obs = observe(workdir, head, record, folder / "notifications.jsonl", rows,
+                  tests_dir=tests_dir.rstrip("/") if tests_dir else None)
     (folder / "observation.json").write_text(json.dumps(obs.to_dict(), ensure_ascii=False, indent=2))
     return obs, workdir
 
