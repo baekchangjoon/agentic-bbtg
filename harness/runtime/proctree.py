@@ -16,7 +16,7 @@ import signal
 import subprocess
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
@@ -37,7 +37,7 @@ Table = Callable[[], dict[int, Row]]
 class Process:
     pid: int
     started: str
-    command: str
+    command: str = field(repr=False)   # its arguments may hold what should not be read
 
 
 UNREADABLE = Process(0, "", "(process table unreadable)")

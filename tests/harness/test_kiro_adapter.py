@@ -291,9 +291,12 @@ def test_the_check_of_a_start_tells_the_problem(script, told, stand, make_ctx):
     assert run.left_running() == [] and run.left_folders() == []
 
 
-def test_the_check_of_a_start_tells_that_kiro_cli_is_not_installed(make_ctx, monkeypatch):
-    monkeypatch.setenv("PATH", "/usr/bin:/bin")
-    check = KiroCliRuntime(outermost=True).start_session(make_spec(make_ctx())).check_start()
+def test_the_check_of_a_start_tells_that_kiro_cli_is_not_installed(make_ctx, tmp_path, monkeypatch):
+    ctx, empty = make_ctx(), tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    assert shutil.which("kiro-cli") is None
+    check = KiroCliRuntime(outermost=True).start_session(make_spec(ctx)).check_start()
     assert "kiro-cli was not found" in check.problem
     assert (check.session_id, check.processes, check.models, check.content_collection) == ("", [], [], None)
 
