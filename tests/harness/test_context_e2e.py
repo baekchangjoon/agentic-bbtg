@@ -159,6 +159,27 @@ def test_req183_a_delegated_session_writes_a_manifest_that_is_stored(workdir, pr
     assert {key: note[key] for key in _valid_note()} == _valid_note()
 
 
+def test_req193_without_a_service_in_the_policy_the_target_folders_name_is_the_service(workdir, project_root, tmp_path):
+    write_context_policy(project_root, {"stores": [{"name": "traces", "kind": "repo_folder", "access": "read_write"}]})
+    _assert_default_role(project_root)
+    named = {**_valid_manifest(), "service": workdir.name}
+    env = fake_claude_env(tmp_path, {
+        0: [DELEGATE],
+        1: [{"tool": "context_write", "args": {"store": "traces", "kind": "manifest", "data": _valid_manifest()}},
+            {"tool": "context_write", "args": {"store": "traces", "kind": "manifest", "data": named}}],
+    })
+
+    done = run_bbtg(env, workdir, project_root)
+
+    run_id_of(done)
+    refused, stored = tool_calls(workdir, "context_write")
+    assert _answer(refused)["written"] is False and _answer(refused)["errors"][0]["at"] == "service", refused
+    assert _answer(stored)["written"] is True, stored
+    assert json.loads((workdir / ".bbtg/manifest.json").read_text(encoding="utf-8"))["service"] == workdir.name
+    main = [entry for entry in seen_by_fakes(env) if entry["depth"] == 0]
+    assert any(f"context.service): {workdir.name}" in entry["system_prompt"] + entry["message"] for entry in main)
+
+
 # --- REQ-184 -----------------------------------------------------------------------------------------------------------
 
 def test_req184_a_manifest_off_the_format_is_refused_and_not_stored(workdir, project_root, tmp_path):

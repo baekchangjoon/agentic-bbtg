@@ -64,7 +64,7 @@ class Notes:
 
 @pytest.fixture
 def build(make_ctx, project_root, monkeypatch):
-    """build(stores, adapters, service=None, agent=WRITER, lock_wait_s=30, notes=None, context_extra=None,
+    """build(stores, adapters, service=SERVICE (a falsy value leaves it out of the policy), agent=WRITER, lock_wait_s=30, notes=None, context_extra=None,
     **policy_overrides) -> ContextService. Every service built in one test shares one run (one state folder)."""
     made: dict = {"notes": Notes()}
 
@@ -884,3 +884,23 @@ def test_req194_a_write_the_adapter_gave_up_on_says_it_can_be_written_again(buil
     assert view["retry_after_s"] == 10.0, view
     monkeypatch.setattr(adapter, "write", lambda item_id, text, based_on: WriteResult(written=False, error="no"))
     assert "retry_after_s" not in svc.write("ext", "note", "notes/a.json", valid_note(), None)
+
+
+def test_req193_the_name_the_first_load_gave_is_the_name_every_later_load_gives(build, workdir, project_root):
+    svc = build(service="")   # no manifest yet: the folder's name
+    assert svc.policy.context.service == "target-repo"
+    assert svc.write("traces", "manifest", None, {**valid_manifest(), "service": "target-repo"}, None)["written"] is True
+
+    later = load_policy(project_root / "policy/policy.yaml", build.made["ctx"])
+    assert later.context.service == "target-repo" and "manifest" in later.summary()
+
+
+def test_req193_a_copy_of_another_name_keeps_the_name_an_earlier_run_recorded(build, workdir, project_root, make_ctx,
+                                                                              tmp_path):
+    first = build(service="")
+    assert first.write("traces", "manifest", None, {**valid_manifest(), "service": "target-repo"}, None)["written"]
+    renamed = tmp_path / "tmp.AbC123"
+    workdir.rename(renamed)   # the next run works in a clone with another folder name
+
+    policy = load_policy(project_root / "policy/policy.yaml", make_ctx(workdir=renamed))
+    assert policy.context.service == "target-repo"

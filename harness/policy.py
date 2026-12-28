@@ -1,6 +1,7 @@
 """Reads the policy file. Nothing here decides what the agent does."""
 from __future__ import annotations
 
+import json
 import os
 import posixpath
 import re
@@ -47,7 +48,7 @@ class ContextPolicy:
     on_invalid_traces: str = "refuse_commit"
     stores: tuple[StoreConfig, ...] = (TRACES_STORE,)
     adapter_folders: tuple[Path, ...] = ()   # resolved, checked once at load; adapters are imported from these only
-    service_from_folder: bool = False   # True when the policy gave none and the target folder's name stands in
+    service_source: str = "policy"   # "policy", or "manifest" / "folder" when the policy names none (see load_policy)
 
     def store(self, name: str) -> StoreConfig:
         for store in self.stores:
@@ -109,7 +110,8 @@ class Policy:
         lines.append(f"맥락 포맷 검사 (context.format_check): {self.context.format_check}")
         lines.append(f"커밋 때 어긋난 흔적 (context.on_invalid_traces): {self.context.on_invalid_traces}")
         if self.context.service:   # the name the agent has to write in a manifest's service
-            origin = " (정책에 없어 대상 저장소의 폴더 이름)" if self.context.service_from_folder else ""
+            origin = {"manifest": " (정책에 없어 대상에 이미 적힌 manifest의 이름)",
+                      "folder": " (정책에 없어 대상 저장소의 폴더 이름)"}.get(self.context.service_source, "")
             lines.append(f"맥락의 서비스 이름 (context.service): {self.context.service}{origin}")
         return "\n".join(lines)
 
@@ -548,6 +550,24 @@ def _read_context(raw, ctx, mounts: list[Mount], folders: tuple[Path, ...]) -> C
     return ContextPolicy(service, format_check, on_invalid, tuple(stores), folders)
 
 
+RECORDED_MANIFEST_MAX_BYTES = 1024 * 1024
+
+
+def _recorded_service(workdir: Path) -> str | None:
+    """The `service` of the target's `.bbtg/manifest.json`, or None when there is none that can be used (missing, a link
+    or not a regular file, over the size bound, not a JSON object, no usable `service`). Never raises."""
+    from harness import safe_fs
+    try:
+        text = safe_fs.read_text(workdir, ".bbtg/manifest.json", RECORDED_MANIFEST_MAX_BYTES + 1)
+        if len(text.encode("utf-8")) > RECORDED_MANIFEST_MAX_BYTES:
+            return None
+        data = json.loads(text)
+    except (OSError, ValueError):
+        return None
+    service = data.get("service") if isinstance(data, dict) else None
+    return service if isinstance(service, str) and SERVICE_NAME.fullmatch(service) else None
+
+
 def load_policy(path: Path, ctx=None) -> Policy:
     data = yaml.safe_load(Path(path).read_text()) or {}
     actions = dict(data.get("actions") or {})
@@ -590,12 +610,16 @@ def load_policy(path: Path, ctx=None) -> Policy:
     folders = refuse_unsafe_adapter_folders(ctx, mounts) if ctx is not None else ()
     context = _read_context(data.get("context"), ctx, mounts, folders)
     if ctx is not None and not context.service:
-        # The policy names no service: it is the folder of the target repository. This is the one place where both are
-        # known, so the summary and the manifest check see the same value. A store shared by several services was
-        # refused above unless the policy named the service, so nothing here weakens that.
-        folder_name = Path(ctx.workdir).name
-        if SERVICE_NAME.fullmatch(folder_name):
-            context = replace(context, service=folder_name, service_from_folder=True)
+        # The policy names no service. This is the one place where both the policy and the run are known, so the summary
+        # and the manifest check see the same value. A store shared by several services was refused above unless the
+        # policy named the service, so nothing here weakens that. The name already recorded in the target's manifest
+        # comes first, so that a copy with another folder name (a clone into a temporary folder) keeps it; then the
+        # folder's name of the target.
+        recorded = _recorded_service(Path(ctx.workdir))
+        if recorded:
+            context = replace(context, service=recorded, service_source="manifest")
+        elif SERVICE_NAME.fullmatch(Path(ctx.workdir).name):
+            context = replace(context, service=Path(ctx.workdir).name, service_source="folder")
     secret_env_names = list((data.get("secrets") or {}).get("env_names") or [])
     for store in context.stores:   # a token is named by its environment variable; its value is hidden like a secret
         token_env = store.options.get("token_env")

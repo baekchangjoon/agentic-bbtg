@@ -944,3 +944,51 @@ def test_req193_a_shared_store_still_needs_the_service_named_in_the_policy(proje
     fakes(tmp_path, monkeypatch)
     with pytest.raises(ValueError, match="service"):
         load_with(project_root, {"stores": [{"name": "s", "kind": "fake_shared", "access": "read_write"}]})
+
+
+def _record_manifest(workdir, text: str) -> None:
+    (workdir / ".bbtg").mkdir(exist_ok=True)
+    (workdir / ".bbtg/manifest.json").write_text(text, encoding="utf-8")
+
+
+def test_req193_a_service_recorded_in_the_targets_manifest_is_kept_when_the_policy_names_none(project_root, workdir):
+    _record_manifest(workdir, '{"service": "order-service"}')   # written by an earlier run, in a copy of another name
+    policy = load_with(project_root, {})
+    assert policy.context.service == "order-service"
+    assert "맥락의 서비스 이름 (context.service): order-service (정책에 없어 대상에 이미 적힌 manifest의 이름)" in policy.summary()
+    assert "폴더 이름" not in policy.summary()
+
+
+def test_req193_the_policys_service_wins_over_the_recorded_one(project_root, workdir):
+    _record_manifest(workdir, '{"service": "order-service"}')
+    assert load_with(project_root, {"service": "payment-service"}).context.service == "payment-service"
+
+
+@pytest.mark.parametrize("text", ['{"service": 3}', '{"service": "a/b"}', '{"service": ""}', '{"service": ".x"}', '{}',
+                                  '[1]', 'not json', '', '{"service": "order-service\\n"}'])
+def test_req193_a_recorded_manifest_that_gives_no_usable_service_falls_back_to_the_folders_name(project_root, workdir,
+                                                                                               text):
+    _record_manifest(workdir, text)
+    policy = load_with(project_root, {})
+    assert policy.context.service == "target-repo"
+    assert "폴더 이름" in policy.summary()
+
+
+def test_req193_a_linked_or_oversized_manifest_is_not_read(project_root, workdir, tmp_path):
+    outside = tmp_path / "elsewhere.json"
+    outside.write_text('{"service": "order-service"}', encoding="utf-8")
+    (workdir / ".bbtg").mkdir()
+    (workdir / ".bbtg/manifest.json").symlink_to(outside)
+    assert load_with(project_root, {}).context.service == "target-repo"
+    (workdir / ".bbtg/manifest.json").unlink()
+    _record_manifest(workdir, '{"pad": "' + "x" * (2 * 1024 * 1024) + '", "service": "order-service"}')
+    assert load_with(project_root, {}).context.service == "target-repo"
+    (workdir / ".bbtg/manifest.json").unlink()
+    (workdir / ".bbtg/manifest.json").mkdir()   # not a regular file
+    assert load_with(project_root, {}).context.service == "target-repo"
+
+
+def test_req193_a_recorded_service_is_not_looked_for_without_a_run_context(project_root, workdir):
+    _record_manifest(workdir, '{"service": "order-service"}')
+    write_policy(project_root, context={})
+    assert load_policy(project_root / "policy/policy.yaml").context.service is None
