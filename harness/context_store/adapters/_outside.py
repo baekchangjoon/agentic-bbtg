@@ -1,0 +1,251 @@
+"""What the read-only stores of outside services share: the words of a query, the check of the scope, who is listed as
+an answer author, the limit of a listing and the listing that is kept. An adapter turns the service's responses into
+`Post`s; the items are made of them here. Whether a text is an answer is not decided here: that is the agent's."""
+from __future__ import annotations
+
+import os
+import re
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import ClassVar
+
+from harness.context_store.adapter import Item, ItemSummary, StoreConfig, StoreDescription, StoreRuntime, WriteResult
+from harness.context_store.adapters._http import Budget, Limits, OutsideError
+from harness.context_store.paths import check_item_id
+
+WORDS = ("질의는 빈칸으로 나눈 since:<시각>과 in:<id>이고, 둘 가운데 하나는 반드시 있어야 한다. "
+         "since:는 그 시각이거나 그 뒤에 처음 쓰인 글(시간대가 있는 ISO 8601, 예: since:2026-12-26T09:00:00Z), "
+         "in:은 그 항목과 거기에 딸린 글이다(예: in:<목록이 준 id>).")
+COMMON_PROPERTIES: dict = {"answer_authors": {"type": "array", "items": {"type": "string"}},
+                           "item_urls": {"type": "boolean"}}
+
+
+@dataclass(frozen=True)
+class Query:
+    since: datetime | None   # UTC
+    inside: str | None
+
+
+@dataclass(frozen=True)
+class Post:
+    """A text of an outside service, in the one shape every adapter makes."""
+    id: str
+    kind: str
+    author: str | None
+    written_at: datetime
+    text: str
+    title: str | None = None
+    author_name: str | None = None
+    edited_at: datetime | None = None
+    parent: str | None = None
+    refers_to: tuple[str, ...] = ()
+    url: str | None = None
+    state: str | None = None
+    labels: tuple[str, ...] = ()
+    attachments: tuple[str, ...] = ()
+    changed_at: datetime | None = None   # None: written_at is the revision
+    writer: str = "person"               # "person" | "bot" | "service" (the service itself wrote it)
+    author_is_name: bool = False         # `author` is a display name, which anyone may take
+
+
+def utc(text: str) -> datetime:
+    try:
+        moment = datetime.fromisoformat(text)
+        if moment.tzinfo is not None:
+            return moment.astimezone(timezone.utc)
+    except (ValueError, OverflowError):   # 0001-01-01T00:00:00+14:00 has no UTC time
+        pass
+    raise ValueError("시간대가 있는 ISO 8601 시각이 아니다")
+
+
+def iso(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def parse_query(text: str | None) -> Query:
+    found: dict[str, str] = {}
+    # Only at blanks: a line break stays in its word, which is then refused.
+    for word in filter(None, (text or "").split(" ")):
+        name, colon, value = word.partition(":")
+        if not colon or name not in ("since", "in"):
+            raise ValueError(f"모르는 낱말이다: {word!r}. {WORDS}")
+        if name in found:
+            raise ValueError(f"{name}:가 두 번 있다. {WORDS}")
+        found[name] = value
+    if not found:
+        raise ValueError(f"질의가 비었다. {WORDS}")
+    try:
+        since = utc(found["since"]) if "since" in found else None
+        if "in" in found:
+            check_item_id(found["in"])
+    except ValueError as problem:
+        raise ValueError(f"질의를 읽을 수 없다({problem}). {WORDS}") from None
+    return Query(since, found.get("in"))
+
+
+def env_value(options: dict, key: str) -> str | None:
+    """The value of the environment variable that the option `key` names, read now. None without the option."""
+    if key not in options:
+        return None
+    value = os.environ.get(options[key], "")
+    if not value.strip():   # the variable is not named: a token may have been written in place of its name
+        raise OutsideError(f"정책의 {key}가 가리키는 환경 변수가 비어 있다. 요청을 보내지 않았다.")
+    return value
+
+
+class Found:
+    """Gathers the posts of one listing. What is older than `since` and what is there already is dropped."""
+
+    def __init__(self, query: Query, limit: int) -> None:
+        self._since = query.since
+        self._limit = limit
+        self._posts: dict[str, Post] = {}
+
+    @property
+    def posts(self) -> list[Post]:
+        return list(self._posts.values())
+
+    def add(self, post: Post) -> None:
+        if self._since is not None and post.written_at < self._since or post.id in self._posts:
+            return
+        if len(self._posts) >= self._limit:
+            raise ValueError(f"조건에 맞는 글이 {self._limit}개를 넘어 목록을 주지 않는다. "
+                             "since:의 시각을 늦추거나 in:<id>로 좁혀야 한다.")
+        self._posts[post.id] = post
+
+
+def _clean(text: str | None) -> str | None:
+    """Without halves of a surrogate pair (a broken emoji), which cannot be written as UTF-8."""
+    return text and re.sub("[\ud800-\udfff]", "\ufffd", text)
+
+
+class OutsideAdapter:
+    """An adapter names its kind, versions and schema and fills check_scope, collect_since, collect_inside and fetch."""
+    outside: ClassVar[bool] = True
+    writable: ClassVar[bool] = False
+    shared: ClassVar[bool] = False
+    secret_options: ClassVar[tuple[str, ...]] = ()
+    adapter_version: ClassVar[str] = "1"
+    versions: ClassVar[tuple[str, ...]]
+    format_name: ClassVar[str]
+    item_kinds: ClassVar[list[str]]
+    query_notes: ClassVar[str] = ""
+
+    def __init__(self, config: StoreConfig, runtime: StoreRuntime, *, limits: Limits = Limits(),
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self._options = config.options
+        self._limits = limits
+        self._clock = clock
+        self._listings: dict[Query, tuple[float, list[Post]]] = {}   # oldest first
+
+    # --- what an adapter fills ----------------------------------------------------------------------------------------
+
+    def check_scope(self, item_id: str) -> None:
+        """Raises ValueError for an id that is not of the store's grammar or not in the scope the policy gives."""
+        raise NotImplementedError
+
+    def collect_since(self, budget: Budget, since: datetime, found: Found) -> None:
+        raise NotImplementedError
+
+    def collect_inside(self, budget: Budget, item_id: str, found: Found) -> None:
+        """The item and what belongs to it; for the id of a comment or reply, that one."""
+        raise NotImplementedError
+
+    def fetch(self, budget: Budget, item_id: str) -> Post:
+        """Raises FileNotFoundError if there is no such item."""
+        raise NotImplementedError
+
+    # --- the contract of a store adapter ------------------------------------------------------------------------------
+
+    @classmethod
+    def detect(cls, config: StoreConfig, runtime: StoreRuntime) -> bool:
+        return True
+
+    def describe(self) -> StoreDescription:
+        limit = f"고쳐 쓴 때는 보지 않는다. 한 번의 목록은 {self._limits.items}개까지이고, 넘으면 거절한다."
+        return StoreDescription(item_kinds=list(self.item_kinds),
+                                query_help=" ".join(filter(None, (WORDS, limit, self.query_notes))), write_formats=[])
+
+    def list(self, query: str | None) -> list[ItemSummary]:
+        return [self._summary(post) for post in self._posts(parse_query(query))]
+
+    def read(self, item_id: str) -> Item:
+        self.check_scope(item_id)
+        try:
+            return self._item(self.fetch(self._budget(), item_id))
+        except OutsideError as failure:
+            if failure.status != 404:
+                raise
+            raise FileNotFoundError(item_id) from None
+
+    def write(self, item_id: str, text: str, based_on: str | None) -> WriteResult:
+        return WriteResult(written=False, id=item_id, error="a store of an outside service is read-only")
+
+    def baseline(self, item_id: str) -> str | None:
+        return None
+
+    # --- shared -------------------------------------------------------------------------------------------------------
+
+    def kept(self, item_id: str) -> Post | None:
+        """The post as the newest listing that is still kept has it."""
+        self._forget_old()
+        for _, posts in reversed(self._listings.values()):
+            for post in posts:
+                if post.id == item_id:
+                    return post
+        return None
+
+    def _budget(self) -> Budget:
+        return Budget(self._limits, self._clock)
+
+    def _forget_old(self) -> None:
+        now = self._clock()
+        self._listings = {query: (at, posts) for query, (at, posts) in self._listings.items()
+                          if now - at <= self._limits.cache_s}
+
+    def _posts(self, query: Query) -> list[Post]:
+        if query.inside is not None:
+            self.check_scope(query.inside)
+        self._forget_old()
+        if query not in self._listings:
+            found = Found(query, self._limits.items)
+            if query.inside is not None:
+                self.collect_inside(self._budget(), query.inside, found)
+            else:
+                self.collect_since(self._budget(), query.since, found)
+            self._listings[query] = (self._clock(), found.posts)
+        return self._listings[query][1]
+
+    def _author_listed(self, post: Post) -> bool | None:
+        listed = self._options.get("answer_authors")
+        if post.writer == "service":
+            return False
+        if not listed:
+            return None
+        if post.writer == "bot":
+            return False
+        return None if post.author_is_name else post.author in listed
+
+    def _summary(self, post: Post) -> ItemSummary:
+        return ItemSummary(id=post.id, kind=post.kind, title=_clean(post.title), author=_clean(post.author),
+                           written_at=iso(post.written_at), author_listed=self._author_listed(post),
+                           author_is_name=post.author_is_name)
+
+    def _item(self, post: Post) -> Item:
+        attributes: dict = {"edited_at": post.edited_at and iso(post.edited_at)}
+        url = post.url if self._options.get("item_urls", True) else None
+        for key, text in (("url", url), ("author_name", post.author_name), ("state", post.state)):
+            if text is not None:
+                attributes[key] = _clean(text)
+        for key, texts in (("labels", post.labels), ("attachments", post.attachments)):
+            if texts:
+                attributes[key] = [_clean(text) for text in texts]
+        parent = [{"rel": "parent", "id": post.parent}] if post.parent is not None else []
+        summary = self._summary(post)
+        return Item(id=post.id, kind=post.kind, title=summary.title, author=summary.author,
+                    written_at=summary.written_at, revision=iso(post.changed_at or post.written_at),
+                    raw=_clean(post.text), links=parent + [{"rel": "refers_to", "id": each} for each in post.refers_to],
+                    format_name=self.format_name, format_version=self.versions[0],
+                    author_listed=summary.author_listed, author_is_name=post.author_is_name, attributes=attributes)
