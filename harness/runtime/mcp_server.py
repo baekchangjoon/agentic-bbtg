@@ -39,8 +39,10 @@ def build_server(executor) -> Server:
 
 
 def make_runtime(name: str):
-    """A delegated session is started with the same runtime that serves this one; its agent CLI stays in the process
-    group of the run's agent (it is not the outermost one), so that ending that group ends it too."""
+    """A delegated session is started with the same runtime that serves this one. It is not the outermost one, so its
+    agent CLI gets no process group of its own and stays in this server's. With claude that is the group of the run's
+    agent, and ending that group ends it too. A runtime that starts groups of its own (kiro) has put this server into
+    another one: there the adapter ends the descendants of its CLI by itself, whatever group they are in."""
     from harness.cli import make_runtime as by_name
 
     return by_name(name, os.environ.get("BBTG_MODEL") or None, outermost=False)

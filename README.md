@@ -22,7 +22,7 @@ Java 서비스와 배치 애플리케이션의 블랙박스 테스트를 에이�
 |---|---|---|
 | Docker | 에이전트의 명령을 격리된 컨테이너에서 실행한다 | 29.8 |
 | [uv](https://docs.astral.sh/uv/) | Python 3.12와 의존성을 관리한다 | 0.11 |
-| claude CLI | 에이전트 런타임이다. 로그인돼 있어야 한다 | 2.1 |
+| claude CLI 또는 kiro-cli | 에이전트 런타임(에이전트를 돌리는 명령줄 프로그램)이다. 둘 중 쓸 것 하나만 있으면 된다. 로그인돼 있어야 한다(kiro-cli는 `kiro-cli login`) | claude 2.1, kiro-cli 2.37.1 |
 | git | 대상 저장소의 사본을 다룬다 | |
 | `gh` CLI | 알림을 PR 댓글로 보낼 때만 필요하다. 로그인돼 있어야 한다 | |
 
@@ -139,15 +139,17 @@ git -C /path/to/copy log --stat -3
 
 기본 알림 통로는 PR 댓글이다. `--pr`과 `--repo`를 주지 않으면 알림은 전송되지 않고, 에이전트는 전송 실패를 결과로 받는다. PR 없이 알림을 받으려면 정책의 `notify.channel`을 `jsonl_file`로 바꾼다.
 
-실제 런타임을 부르므로 실행마다 비용이 든다. 상한을 걸려면 [정책 파일](#정책-파일)의 `limits`를 쓴다.
+기본 런타임은 claude CLI다. kiro-cli를 쓰려면 `--runtime kiro`를 더한다([kiro-cli로 실행하기](#kiro-cli로-실행하기)).
+
+실제 런타임을 부르므로 실행마다 비용이 든다. claude CLI의 비용은 달러로, kiro-cli의 비용은 크레딧으로 기록된다. 상한을 걸려면 [정책 파일](#정책-파일)의 `limits`를 쓴다.
 
 `bbtg run`의 종료 코드는 셋이다.
 
 | 종료 코드 | 뜻 |
 |---|---|
-| 0 | 실행이 끝까지 갔고 남긴 것이 없다 |
+| 0 | 실행이 끝까지 갔고 남긴 것이 없다. 크레딧 상한을 넘은 것을 실행이 끝난 뒤에 알았을 때도 0이고, 그 사실은 표준 오류의 `bbtg:` 줄에 나온다 |
 | 1 | 그 밖의 모든 실행. 상한에 걸렸거나, 중단됐거나, 끝까지 갔지만 컨테이너나 호스트의 임시 폴더를 다 지우지 못했거나, 정리하는 중에 멈추라는 신호가 왔다. 상한과 중단은 첫 줄의 종료 사유(`stop_reason`)로 알 수 있고, 남긴 것과 정리 중의 신호는 표준 오류의 `bbtg:` 줄에 나온다 |
-| 2 | 세션을 띄우기 전에 거절됐다(틀린 `--workdir`, 틀린 정책, 형식에 어긋난 스킬) |
+| 2 | 세션을 띄우기 전에 거절됐다(틀린 `--workdir`, 틀린 정책, 런타임과 단위가 다른 비용 상한, 형식에 어긋난 스킬) |
 
 실행을 멈추려면 Ctrl-C를 누르거나 `bbtg run` 프로세스에 SIGTERM이나 SIGHUP을 보낸다. `nohup`으로 띄워 SIGHUP을 무시하게 했으면 SIGHUP으로는 멈추지 않는다. 실행은 중단으로 기록되고, 에이전트가 띄운 프로세스와 실행의 컨테이너가 정리된다. SIGKILL로 죽이면 정리하지 못한다.
 
@@ -171,6 +173,27 @@ uv run bbtg run --workdir /path/to/copy --request-file request.txt \
   --trigger pr --base <기준 커밋> --head <대상 커밋> --pr 12 --repo owner/name
 ```
 
+### kiro-cli로 실행하기
+
+```bash
+uv run bbtg run --workdir /path/to/copy --runtime kiro --request "이 저장소의 변경을 봐 달라."
+```
+
+도구, 정책, 기록은 claude CLI로 돌릴 때와 같다. 위임된 세션도 kiro-cli로 뜨고 같은 모델을 쓴다. 비용 상한은 `limits.max_credits`로 건다([비용 상한](#비용-상한)).
+
+세션은 사용자의 kiro 설정에서 떨어져 돈다.
+
+- 실행마다 임시 폴더를 만들고 세션마다 그 안의 새 폴더를 kiro의 설정 폴더와 작업 폴더로 준다. 실행이 끝나면 지운다. `~/.kiro`는 쓰지 않는다. 대상 저장소의 `.kiro/`와 `AGENTS.md`도 kiro의 설정으로 읽히지 않는다.
+- 그 임시 설정에서 내용 공유(서비스 개선용으로 내용을 AWS에 보내는 것)와 사용 정보 전송을 끈다. 사용자가 켜 두었어도 끈다. 내용 공유가 켜진 채로 세션이 시작되면 요청을 보내지 않고 오류로 끝낸다.
+- 떨어지지 않는 것이 둘 있다. 로그인한 계정에 걸린 조직의 정책은 그대로 적용된다. 그리고 kiro의 엔진이 모델에게 주는 글에 홈 폴더의 경로를 덧붙인다. 경로에는 보통 사용자 계정의 이름이 들어 있다.
+
+알려진 한계는 다음과 같다.
+
+- macOS에서만 확인했다.
+- 도는 세션을 크레딧 상한으로 멈출 수 없다. 그래서 상한을 넘을 수 있다([비용 상한](#비용-상한)).
+- 실행의 시간 상한에 걸려 끊긴 위임 세션의 크레딧은 보통 합계에 들어가지 않는다. 그때 기록에 `credits_incomplete`가 남는다.
+- 맥락 저장소 어댑터의 폴더(`BBTG_CONTEXT_ADAPTER_PATHS`)의 경로에 `${`가 들어 있으면 쓸 수 없다. kiro가 `${이름}`을 환경 변수의 값으로 바꾸기 때문이다. 요청을 보내지 않고 오류로 끝난다. 이 저장소가 놓인 폴더의 경로도 같다.
+
 ### 명령행 옵션
 
 | 옵션 | 뜻 |
@@ -181,8 +204,8 @@ uv run bbtg run --workdir /path/to/copy --request-file request.txt \
 | `--base`, `--head` | 기준 커밋과 대상 커밋 |
 | `--pr`, `--repo` | PR 번호와 저장소(`OWNER/NAME`). GitHub 댓글 알림에 쓴다 |
 | `--policy` | 정책 파일. 기본은 `policy/policy.yaml` |
-| `--model` | 런타임에 넘길 모델 이름 |
-| `--runtime` | 런타임 이름. 지금은 `claude`뿐이다 |
+| `--model` | 세션이 쓸 모델의 이름. 주면 정책의 `agent.model`보다 이것이 이긴다. 주지 않으면 `agent.model`(기본 `auto`)을 쓴다 |
+| `--runtime` | 런타임 이름. `claude`(기본) 또는 `kiro` |
 | `--project-root` | `agent/`, `skills/`, `policy/`가 있는 폴더. 기본은 이 저장소 |
 
 ## 정책 파일
@@ -213,8 +236,10 @@ execution:
 agent:
   skill_exposure: delegate # 스킬의 선언을 주는 방식 (이전 이름 module_exposure도 읽는다)
   main_role: judge_only # 메인은 판단만 하고 작업은 별도 세션이 한다
+  model: auto          # 세션이 쓰는 모델. auto는 런타임이 고른다
 limits:                # 비우면 제한 없음
-  max_cost: null
+  max_cost: null       # 달러. claude CLI의 비용 상한
+  max_credits: null    # 크레딧. kiro-cli의 비용 상한
   max_sessions: null
   max_delegate_depth: null
   max_wall_minutes: null
@@ -234,9 +259,10 @@ secrets:
 | 커밋에 들어가는 것 | 커밋하는 시점의 작업 폴더다. 추적되지 않는 파일은 git의 무시 규칙(`.gitignore`, `.git/info/exclude` 등)에 걸리지 않을 때만 들어가고, 이미 커밋된 파일은 무시 규칙에 걸려도 바뀐 대로 들어간다. 에이전트가 `git add`로 색인에 올려 둔 상태는 쓰지 않는다. 다만 색인에서 뺀(`git rm --cached`) 파일이 무시 규칙에 걸리면 커밋에서도 빠진다. |
 | 테스트의 판정 | 테스트를 만들거나 고치면 메인 에이전트가 커밋 전에 `skills/judge-tests` 스킬을 별도 세션으로 돌려, 테스트가 실제로 결함을 잡는지의 판정을 받는다. 판정은 권고이고 커밋을 막지 않는다. |
 | `agent.main_role` | 기본은 `judge_only`다. 메인 에이전트는 맥락을 보고 이번에 할 일을 정하기만 하고, 개별 작업은 별도 세션에 맡긴다. 메인에게는 작업 폴더를 바꾸는 도구가 없고 명령은 읽기 전용 컨테이너에서 돈다. 커밋 요청과 되돌리기 어려운 행위의 허가 요청은 메인만 한다. `judge_and_work`로 두면 이전처럼 메인이 직접 수행할 수 있다. |
+| `agent.model` | 기본은 `auto`이고 런타임이 모델을 고른다. 명령행의 `--model`이 이긴다. 특정 모델의 이름은 이 저장소의 `policy/policy.yaml`이 아니라 `--model`이나 `--policy`로 주는 자기 정책 파일에 적는다. 모델 이름은 런타임마다 다르고, 이 저장소의 정책은 어느 런타임에나 맞아야 하기 때문이다. kiro-cli가 알려 주는 모델 목록에 없는 이름이면 요청을 보내지 않고 오류로 끝난다. |
 | `execution.host_commands` | 기본은 꺼짐이다. 명령은 컨테이너 안에서만 실행된다. 켜면 `run_command`와 `request_commit`에 `where: host`를 주어 호스트에서 돌릴 수 있다. 호스트 명령(확인용 명령과 그 깨끗한 사본 실행 포함)에는 환경 변수 `BBTG_SANDBOX_IMAGE`가 정책의 `execution.image` 값으로 주어진다. 호스트에서 부른 `bbtg-eval`이 정책과 같은 이미지를 쓰게 하기 위해서다. 맥락 저장소의 토큰과 계정을 담은 환경 변수(`token_env`, `user_env`가 가리키는 것. 꺼 둔 저장소의 것도)는 호스트 명령에 넘기지 않지만, 완전한 차단이 아니다. 호스트 명령은 같은 사용자로 돌아 다른 프로세스를 들여다볼 수 있으므로, 그것이 문제가 되면 이 값을 끈 채로 둔다. 메인이 판단만 하는 기본 역할에서는 맡긴 세션의 `run_command`와 메인의 `request_commit` 확인용 명령이 호스트에서 돈다. 메인의 확인용 명령이 작업 폴더를 바꾸면 그 변경은 되돌려지고 커밋되지 않는다. 메인의 `run_command`는 호스트에서 돌지 않는다. 호스트 명령은 작업 폴더의 `.git`도 쓸 수 있으므로, 이 값을 켜면 메인의 읽기 전용 보호가 그만큼 약해진다. |
 | `execution.mounts` | 기본은 비어 있다. 항목은 `{host: 호스트의 폴더, container: 컨테이너 안의 위치, read_only: true 또는 false}`이고 다른 키는 받지 않는다. 예: `{host: /var/cache/bbtg/m2, container: /root/.m2}`. 쓰기 가능으로 붙인 폴더에는 에이전트가 돌린 명령이 쓰므로, 다른 일에 쓰는 폴더(개인의 `~/.m2` 등)는 붙이지 않는다. 동시에 도는 실행끼리 쓰기 가능한 폴더 하나를 함께 쓰지 않는다. 거부되는 것: 정책 파일, 이 저장소, harness 코드, 작업 폴더, Docker 소켓과 겹치는 호스트 폴더. 컨테이너 안의 `/work`, `/run`, `/opt/quality-skills`, `/proc`, `/sys`, `/dev`와 겹치는 위치. 서로 겹치는 항목. |
-| `limits` | 비용(런타임이 보고하는 달러), 세션 수, 위임 깊이, 시간(분)의 상한이다. 닿으면 실행이 멈추고 종료 사유에 기록된다. 비용 상한은 세션마다 걸리므로, 위임된 세션이 도는 동안에는 합계가 상한을 넘을 수 있다. 최악의 경우 상한의 (위임 깊이 + 1)배다. 합계를 묶으려면 `max_delegate_depth`나 `max_sessions`를 함께 건다. 세션 수 상한은 엄격하지 않다. 에이전트가 동시에 여러 세션을 띄우면 상한을 한두 개 넘을 수 있다. |
+| `limits` | 비용(달러 `max_cost`, 크레딧 `max_credits`), 세션 수, 위임 깊이, 시간(분)의 상한이다. 닿으면 실행이 멈추고 종료 사유에 기록된다(예: `limit:max_cost`). 모르는 키가 있으면 실행을 시작하지 않는다. 비용 상한은 [아래](#비용-상한)에 따로 적었다. 세션 수 상한은 엄격하지 않다. 에이전트가 동시에 여러 세션을 띄우면 상한을 한두 개 넘을 수 있다. |
 | `format_rules` | 에이전트에게 맥락으로 전달된다. 코드는 검사하지 않는다. |
 
 "알림만"은 에이전트가 허가를 구할 때 집행된다. 에이전트가 허가를 구하지 않고 파일을 직접 지우는 것은 코드가 막지 않는다.
@@ -278,6 +304,28 @@ tests:
 
 git이 파일 목록을 내며 경고하는 저장소에서는 커밋이 모두 거절된다. `.gitignore`가 심볼릭 링크이거나, `HEAD`라는 이름의 브랜치가 있거나, 읽을 수 없는 폴더가 있는 저장소가 그렇다. 거절한 이유는 에이전트가 받는 답에 있다. 시작할 때 있던 파일을 기록하지 못한 실행은 커밋할 수 없다. 첫 세션 전에 표준 오류의 `bbtg:` 줄로 이유를 알리고, 실행 기록의 `start_record`에도 적는다(기록했으면 `null`).
 
+### 비용 상한
+
+claude CLI는 비용을 달러로, kiro-cli는 크레딧으로 알려 준다. 둘을 서로 바꿔 계산하지 않으므로 상한도 따로 적는다.
+
+| 정책에 적은 것 | `--runtime claude` | `--runtime kiro` |
+|---|---|---|
+| 둘 다 비움 | 제한 없음 | 제한 없음 |
+| `max_cost`만 | `max_cost`가 걸린다 | 시작하지 않는다 |
+| `max_credits`만 | 시작하지 않는다 | `max_credits`가 걸린다 |
+| 둘 다 | `max_cost`가 걸린다 | `max_credits`가 걸린다 |
+
+다른 단위의 상한만 있으면 그 상한은 아무 일도 하지 못한다. 그래서 세션을 띄우기 전에 이유를 알리고 종료 코드 2로 끝난다.
+
+**달러 상한(`max_cost`).** 세션마다 걸리므로, 위임된 세션이 도는 동안에는 합계가 상한을 넘을 수 있다. 최악의 경우 상한의 (위임 깊이 + 1)배다. 합계를 묶으려면 `max_delegate_depth`나 `max_sessions`를 함께 건다.
+
+**크레딧 상한(`max_credits`).** 0보다 큰 수를 적는다. kiro-cli는 세션이 끝날 때 그 세션의 크레딧을 알려 준다. harness는 에이전트가 도구를 부를 때와 새 세션을 띄울 때 끝난 세션의 합계를 상한과 비교한다.
+
+- 도는 세션의 크레딧은 끝날 때까지 세지 못한다. 그만큼 상한을 넘을 수 있고, 얼마나 넘을지는 정해져 있지 않다. 메인 세션은 마지막에 끝나므로 메인이 쓴 크레딧은 실행 중에 세지 않는다.
+- 그래서 시간 상한(`max_wall_minutes`)을 함께 건다. 시간 상한은 도는 세션도 멈춘다.
+- 상한에 닿으면 종료 사유는 `limit:max_credits`다. 끝난 세션의 크레딧을 알 수 없으면 상한을 지킬 수 없으므로 `limit:credits_unknown`으로 멈춘다. 상한을 걸지 않았으면 멈추지 않는다.
+- 상한을 넘었거나 크레딧을 알 수 없다는 것을 메인 세션이 끝난 뒤에야 알면, 일은 이미 끝났으므로 종료 사유는 `completed`로 두고 표준 오류에 한 줄로 알린다. 예: `bbtg: the cost limit was checked again after the run had ended: limit:max_credits`
+
 ## 에이전트가 남기는 것
 
 작업 폴더의 `.bbtg/` 아래에 남는다.
@@ -287,6 +335,18 @@ git이 파일 목록을 내며 경고하는 저장소에서는 커밋이 모두 
 | `.bbtg/manifest.json` | 에이전트가 쓴 요약. 어떤 대상을 어떤 테스트가 다루는지, 테스트를 돌리는 방법, 마지막 결과 |
 | `.bbtg/decisions/<실행 식별자>.jsonl` | 판단 기록과 도구 호출 기록. 한 줄에 하나 |
 | `.bbtg/runs/<실행 식별자>.json` | 요청, 시작과 종료 시각, 종료 사유, 사용량, 최종 응답. 정리하지 못한 것이 있으면 그것도 적힌다(`cleanup_error`, `host_copies_left_behind`, `signals_held_back`). 실행 중의 커밋에는 그 시점까지의 내용(종료 사유 `in_progress`)이 들어가고, 끝난 뒤의 내용은 커밋되지 않은 채 작업 폴더에 남는다 |
+
+실행 기록(`.bbtg/runs/`)에서 비용은 다음 필드로 읽는다.
+
+| 필드 | 뜻 |
+|---|---|
+| `cost_unit` | 비용의 단위. `usd`(claude CLI) 또는 `credits`(kiro-cli) |
+| `usage.cost_usd` | 달러의 합계. kiro-cli로 돌린 실행에서는 늘 0이다. 토큰 수(`input_tokens`, `output_tokens`)도 kiro-cli가 알려 주지 않아 0이다 |
+| `usage.credits` | 크레딧의 합계. kiro-cli로 돌린 실행에만 있다 |
+| `usage.credits_incomplete` | `true`면 크레딧을 알 수 없는 세션이 있어 실제로 쓴 크레딧이 합계보다 많을 수 있다. 그런 세션이 없으면 이 필드도 없다 |
+| `cost_limit_after_end` | 크레딧 상한을 넘었거나 크레딧을 알 수 없다는 것을 실행이 끝난 뒤에 알았을 때만 있다. 값은 `limit:max_credits` 또는 `limit:credits_unknown`이다 |
+
+세션마다 쓴 비용은 판단 기록의 `session_end` 줄에 있는 `usage`에 있다. 크레딧을 알 수 없는 세션의 `credits`는 `null`이다.
 
 다음 실행의 에이전트는 이 흔적과 저장소의 테스트, git 이력을 보고 전에 다룬 과제인지 판단한다.
 
@@ -550,7 +610,10 @@ export BBTG_CONTEXT_ADAPTER_PATHS=/opt/bbtg-adapters
 
 ### 런타임 어댑터 더하기
 
-`harness/runtime/base.py`의 `Runtime`을 구현한다. 어댑터가 할 일은 두 가지다. `harness/tools/specs.py`의 도구 목록을 그 런타임의 방식으로 노출하고, 런타임이 낸 도구 호출을 `ToolExecutor.call`로 넘긴다. 그다음 `harness/cli.py`의 `make_runtime`에 이름을 더한다. 지금 있는 어댑터는 claude CLI용(`harness/runtime/claude_cli.py`) 하나다.
+`harness/runtime/base.py`의 `Runtime`을 구현한다. 어댑터가 할 일은 두 가지다. `harness/tools/specs.py`의 도구 목록을 그 런타임의 방식으로 노출하고, 런타임이 낸 도구 호출을 `ToolExecutor.call`로 넘긴다. 그다음 `harness/cli.py`의 `make_runtime`에 이름을 더한다. 지금 있는 어댑터는 claude CLI용(`harness/runtime/claude_cli.py`)과 kiro-cli용(`harness/runtime/kiro_cli.py`) 둘이다.
+
+- 비용의 단위는 클래스 속성 `cost_unit`(`usd` 또는 `credits`)으로 알린다. 적지 않으면 `usd`로 본다. 세션이 쓴 비용은 `send`가 돌려주는 `Usage`에 담는다.
+- 어댑터가 띄운 프로세스는 어댑터가 끝낸다. 런타임이 자기 프로세스 그룹을 따로 만들면 그룹 하나를 끝내는 것으로는 남는 것이 있다. 그런 런타임을 위해 자손을 찾아 끝내는 함수가 `harness/runtime/proctree.py`에 있다.
 
 ## 테스트
 
@@ -563,6 +626,12 @@ uv run pytest tests/harness -q
 ```
 
 Docker 없이 돌릴 수 있는 것만 돌리려면 `-m "not docker"`를 더한다. Docker를 쓰는 테스트가 호스트에 파일을 쓴 직후 "unknown revision"이나 "not a git repository"로 실패하면, 테스트의 잘못이 아니라 호스트의 Docker 파일 공유가 바뀐 파일을 늦게 보여 준 것일 수 있다. 다시 돌려 본다. `tests/harness/test_event_runner.py`의 `test_req088_host_runner_guards`(3단계)는 호스트 전체의 컨테이너 목록을 견주므로, 다른 작업이 같은 순간에 컨테이너를 만들면 실패할 수 있다(한 번 다시 시도한다. 두 번 다 실패하면 실행기의 오류다).
+
+kiro-cli의 harness 테스트는 대역(kiro-cli처럼 답하는 시험용 프로그램)을 쓰므로 kiro-cli가 없어도 돈다. 설치된 kiro-cli가 대역과 같게 답하는지는 다음 명령으로 따로 본다. 세션을 띄우기만 하고 모델에 요청을 보내지 않으므로 크레딧이 들지 않는다. kiro-cli에 로그인돼 있어야 한다. kiro-cli를 올린 뒤에 돌려 본다. `BBTG_KIRO_CLI=1`이 없으면 건너뛴다.
+
+```bash
+BBTG_KIRO_CLI=1 uv run pytest tests/harness/test_kiro_real_engine.py -q
+```
 
 **평가 도구 테스트.** 평가 도구(`bbtg-eval`)를 명령으로 불러 검증한다. 비용이 들지 않는다. Docker가 필요한 테스트는 샌드박스 이미지가 있어야 하고, 이미지 이름을 `BBTG_SANDBOX_IMAGE`로 알려 준다. 전부 돌리면 20분쯤 걸린다.
 
@@ -599,7 +668,7 @@ BBTG_JUDGEMENT=1 BBTG_BUDGET=50 BBTG_MODEL=claude-sonnet-5-5 BBTG_REPEAT=1 BBTG_
 
 각 실행의 작업 폴더와 관측 결과는 `tests/judgement/work/`에 남는다.
 
-유료 실행은 모두 장부 하나(`tests/judgement/work/ledger.jsonl`)에 적힌다. 이벤트를 받아 동작하는 대상의 맥락도 같다. 실행을 시작하기 전에 실행 하나의 상한(`BBTG_MAX_COST`, 기본 5달러)의 두 배를 잡아 두고, 끝나면 기록된 비용으로 바꾼다. 끝까지 갔는데 비용이 기록되지 않은 실행과 비용 상한에 걸려 끝난 실행은 그 상한과 기록된 비용 가운데 큰 값으로, 그 밖의 이유로 끝난 실행은 잡아 둔 값과 기록된 비용 가운데 큰 값으로 센다. 잡아 둔 뒤의 합계가 `BBTG_BUDGET`을 넘으면 다음 실행을 시작하지 않는다. 그래서 `BBTG_BUDGET`은 지금까지 쓴 합계에 상한의 두 배를 더한 값보다 커야 한다. 새 컨테이너가 작업 폴더를 호스트와 같게 보지 못해 시작하지 않은 실행은 잡아 둔 값을 돌려준다. 중단된 실행은 잡아 둔 값이 그대로 남는다. 유료 실행은 한 번에 하나만 돈다.
+claude CLI로 도는 유료 실행은 모두 장부 하나(`tests/judgement/work/ledger.jsonl`)에 적힌다. 이벤트를 받아 동작하는 대상의 맥락도 같다. 실행을 시작하기 전에 실행 하나의 상한(`BBTG_MAX_COST`, 기본 5달러)의 두 배를 잡아 두고, 끝나면 기록된 비용으로 바꾼다. 끝까지 갔는데 비용이 기록되지 않은 실행과 비용 상한에 걸려 끝난 실행은 그 상한과 기록된 비용 가운데 큰 값으로, 그 밖의 이유로 끝난 실행은 잡아 둔 값과 기록된 비용 가운데 큰 값으로 센다. 잡아 둔 뒤의 합계가 `BBTG_BUDGET`을 넘으면 다음 실행을 시작하지 않는다. 그래서 `BBTG_BUDGET`은 지금까지 쓴 합계에 상한의 두 배를 더한 값보다 커야 한다. 새 컨테이너가 작업 폴더를 호스트와 같게 보지 못해 시작하지 않은 실행은 잡아 둔 값을 돌려준다. 중단된 실행은 잡아 둔 값이 그대로 남는다. 유료 실행은 한 번에 하나만 돈다.
 
 돌고 있는 판단 층 테스트는 Ctrl-C(SIGINT)로 멈춘다. 그때 에이전트의 실행이 돌고 있었으면 그 실행은 중단으로 기록되고, 에이전트가 띄운 프로세스와 그 실행의 컨테이너가 정리되며, pytest는 다음 맥락으로 넘어가지 않고 끝난다. 채점하는 중이면 채점용 사본과 컨테이너, 받아 둔 정답지를 정리하고 끝난다. pytest 프로세스에 보낸 SIGTERM과 SIGHUP은 에이전트의 실행이 도는 동안에만 Ctrl-C와 같은 일을 한다. 그 밖의 때에는 pytest를 정리 없이 끝내므로 채점용 사본과 컨테이너가 남을 수 있다. 중단된 실행은 측정으로 세지 않아 결과 줄을 남기지 않는다. 상한(`BBTG_MAX_COST`, `BBTG_MAX_MINUTES`)에 걸려 끝난 실행은 측정으로 남고 다음 실행이 이어진다.
 
@@ -625,6 +694,22 @@ BBTG_JUDGEMENT=1 BBTG_SANDBOX_IMAGE=bbtg-sandbox:local \
 | `BBTG_EVENT_FRESH` | `1`이면 저장된 결과를 버리고 새로 잰다. 주지 않으면 이미 잰 실행은 두고 모자란 것만 돌린다 | 이어서 잼 |
 
 맥락별 대상은 `tests/judgement/fixtures/event-targets.yaml`에 있다.
+
+kiro-cli로 실제 모델을 한 번 돌려 끝까지 가는지 보는 테스트도 있다. 위임된 세션이 있고 크레딧이 빠짐없이 기록되는지까지 보고, 판단이 맞는지는 보지 않는다. 크레딧이 들고 Docker와 샌드박스 이미지가 필요하다.
+
+```bash
+BBTG_JUDGEMENT=1 BBTG_KIRO_CONTEXT=j3 BBTG_MAX_CREDITS=<크레딧> BBTG_MAX_MINUTES=<분> \
+  uv run pytest tests/judgement/test_kiro_runtime.py -q -s
+```
+
+| 환경 변수 | 뜻 | 기본값 |
+|---|---|---|
+| `BBTG_KIRO_CONTEXT` | 돌릴 맥락. `j1`, `j3`, `j4a`, `j4b`, `j5`, `j6b`, `k1`, `k2`, `k3`, `k4` 가운데 하나. 요청의 글은 `tests/judgement/fixtures/requests/<이름>.txt`에 있다 | 없음 |
+| `BBTG_MAX_CREDITS` | 실행의 크레딧 상한. 0보다 큰 수. [넘을 수 있다](#비용-상한) | 없음 |
+| `BBTG_MAX_MINUTES` | 실행의 시간 상한(분). 0보다 큰 수 | 없음 |
+| `BBTG_MODEL` | 모델 이름 | `auto` |
+
+`BBTG_JUDGEMENT=1`이 있는데 앞의 셋 가운데 하나라도 없거나 틀리면 아무것도 띄우지 않고 실패한다. 이 테스트는 `BBTG_BUDGET`과 장부를 쓰지 않는다. 장부는 달러만 세기 때문이다. 그래서 다른 유료 실행이 돌고 있는지도 확인하지 않는다. 실행의 폴더는 `tests/judgement/work/kiro-runtime/`에, 기록은 `.run-state/`에 남는다.
 
 ### 두 묶음의 실행을 비교하기
 
