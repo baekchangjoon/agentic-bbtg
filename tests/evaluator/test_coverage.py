@@ -1479,3 +1479,37 @@ def test_req228_classes_given_several_times_are_all_kept():
     from evaluator.cli import parse_args
     args = parse_args(["full", "--files", "x", "--command", "true", "--classes", "a", "b", "--classes", "c"])
     assert args.classes == [Path("a"), Path("b"), Path("c")]
+
+
+@pytest.mark.parametrize("kind", ["unreadable-folder", "dangling-link"])
+def test_req228_a_class_folder_that_cannot_be_listed_completely_is_an_error(tmp_path, direct_tool, kind):
+    """Both jobs: a listing that failed for the first one is not taken for a complete one by the second."""
+    tool = direct_tool(FAKE_JAVA_BY_FOLDER % """printf 'GROUP,LINE_MISSED,LINE_COVERED\\ng,1,2\\n' >"$csv"\n""")
+    folders = two_folders(tmp_path)
+    inner = folders[1] / "inner"
+    if kind == "dangling-link":
+        inner.symlink_to(tmp_path / "nowhere")
+    else:
+        inner.mkdir()
+        inner.chmod(0)
+    try:
+        for jobs in ([[0]], [[0], [1]]):
+            with pytest.raises(ToolError, match="report가 종료 코드 1"):
+                tool.inspect(tmp_path, ["a.exec", "b.exec"], jobs, folders)
+    finally:
+        if kind == "unreadable-folder":
+            inner.chmod(0o700)
+
+
+def test_req228_a_class_both_folders_hold_is_left_out_of_the_later_one(tmp_path, direct_tool):
+    seen = tmp_path / "seen"
+    tool = direct_tool(FAKE_JAVA_BY_FOLDER % f"""
+(cd "$folder" && find . ! -type d | LC_ALL=C sort) >>'{seen}'; echo -- >>'{seen}'
+printf 'GROUP,LINE_MISSED,LINE_COVERED\\ng,1,2\\n' >"$csv"
+""")
+    folders = two_folders(tmp_path)
+    for folder in folders:
+        (folder / "a b").mkdir()
+        (folder / "a b" / "Shared$1.class").write_text("same bytes")
+    assert tool.inspect(tmp_path, ["a.exec"], [[0]], folders).lines == [LineCounts(4, 2)]
+    assert seen.read_text().split("--\n") == ["./X.class\n./a b/Shared$1.class\n", "./X.class\n", ""]
