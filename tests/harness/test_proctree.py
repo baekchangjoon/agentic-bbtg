@@ -3,11 +3,14 @@
 Every process a test starts carries the test's folder in its arguments, and ends by itself after a while:
 the fixture ends what is left by PID and then checks that no process with that argument remains.
 """
+import json
 import os
 import signal
 import subprocess
 import sys
+import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -319,6 +322,116 @@ def test_req292_a_signal_during_the_first_wait_goes_straight_to_the_kill(tree):
     assert not (tree.folder / "termed").exists()
 
 
+def driver(setup: str) -> str:
+    """A process that calls `end` on the main thread for a descendant that ignores SIGTERM, and reports."""
+    return script(f"""
+import json
+sys.path.insert(0, {str(Path(__file__).resolve().parents[2])!r})
+from evaluator.procgroup import Terminated
+from harness.runtime.proctree import Descendants, end
+
+def raises(number, frame):
+    raise Terminated(signal.Signals(number).name)
+
+signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.signal(signal.SIGTERM, raises)
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+{setup}
+held = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+before = [signal.getsignal(number) for number in held]
+process = spawn("child", {IGNORES_SIGTERM!r})
+while not os.path.exists(os.path.join(folder, "ready")):
+    time.sleep(0.02)
+found = Descendants(process.pid)
+try:
+    left, interruption = end(process, found, close_input=lambda: note("begun", 1), interrupted=False,
+                             wait_s=0.6, grace_s=0.6)
+    report = dict(left=len(left), interruption=None if interruption is None else repr(interruption),
+                  restored=[signal.getsignal(number) for number in held] == before,
+                  reaped=process.returncode is not None)
+except BaseException as error:
+    report = dict(escaped=repr(error))
+note("report", json.dumps(report))
+""")
+
+
+def signal_during_end(tree, setup: str, offset: float, numbers) -> dict:
+    """The signals arrive together, `offset` seconds after `end` has closed the input."""
+    for name in ("ready", "begun", "report", "child"):
+        (tree.folder / name).unlink(missing_ok=True)
+    caller = tree.start(driver(setup))
+    tree.value("begun")
+    time.sleep(offset)
+    os.kill(caller.pid, signal.SIGSTOP)   # so that all of them are pending at once when it goes on
+    for number in numbers:
+        os.kill(caller.pid, number)
+    os.kill(caller.pid, signal.SIGCONT)
+    report = json.loads(tree.value("report"))
+    caller.wait(timeout=10)
+    assert not running(tree.pid("child")), report
+    return report
+
+
+@pytest.mark.parametrize("offset", [0.0, 0.1, 0.3, 0.5, 0.7, 0.9, 1.1])
+def test_req292_two_signals_at_once_do_not_cut_the_cleanup_short(tree, offset):
+    report = signal_during_end(tree, "", offset, [signal.SIGINT, signal.SIGTERM])
+    assert report == {"left": 0, "interruption": "KeyboardInterrupt()", "restored": True, "reaped": True}
+
+
+def test_req292_a_hangup_is_noted_and_returned(tree):
+    report = signal_during_end(tree, "", 0.2, [signal.SIGHUP])
+    assert report == {"left": 0, "interruption": "Terminated('SIGHUP')", "restored": True, "reaped": True}
+
+
+def test_req292_an_ignored_signal_stays_ignored(tree):
+    ignore = "signal.signal(signal.SIGINT, signal.SIG_IGN)"
+    report = signal_during_end(tree, ignore, 0.2, [signal.SIGINT])
+    assert report == {"left": 0, "interruption": None, "restored": True, "reaped": True}
+
+
+def test_req292_end_works_on_a_worker_thread(tree):
+    process = tree.start(LEAF)
+    found = Descendants(process.pid)
+    results = []
+    worker = threading.Thread(target=lambda: results.append(stop(process, found)))
+    worker.start()
+    worker.join(timeout=10)
+    assert results == [([], None)]
+
+
+def test_req292_a_close_input_that_raises_anything_does_not_stop_the_cleanup(tree):
+    def broken():
+        raise ValueError("I/O operation on closed file")
+
+    process = tree.start(LEAF)
+    found = Descendants(process.pid)
+    assert stop(process, found, close_input=broken) == ([], None)
+    assert process.returncode is not None
+
+
+class Unreapable:
+    """Stands for a process that SIGKILL does not end."""
+
+    pid = NO_PID
+    returncode = None
+
+    def poll(self):
+        return None
+
+    def send_signal(self, _number):
+        pass
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_req292_an_unreaped_process_is_always_reported(monkeypatch, readable):
+    monkeypatch.setattr(proctree, "KILL_WAIT_S", 0.1)
+    table = FakeTable({})
+    table.error = None if readable else OSError("no ps")
+    left, _ = stop(Unreapable(), Descendants(NO_PID, table), grace_s=0.1)
+    assert [one.pid for one in left if one != proctree.UNREADABLE] == [NO_PID]
+    assert (proctree.UNREADABLE in left) is not readable
+
+
 def test_req293_a_pid_with_another_start_time_is_left_alone(tree, finished):
     bystander = tree.start(LEAF)
     table = FakeTable({finished.pid: row(os.getpid()), bystander.pid: row(finished.pid, "first")})
@@ -381,7 +494,7 @@ def test_req292_the_process_itself_is_ended_when_the_table_stays_unreadable(tree
     found = Descendants(process.pid, table)
     left, interruption = stop(process, found, grace_s=0.5)
     assert process.returncode == -signal.SIGTERM
-    assert (left, interruption) == ([], None)
+    assert (left, interruption) == ([proctree.UNREADABLE], None)
 
 
 def test_req292_a_reaped_process_is_not_reported_when_the_table_turns_unreadable(tree, monkeypatch):
@@ -392,7 +505,7 @@ def test_req292_a_reaped_process_is_not_reported_when_the_table_turns_unreadable
     found = Descendants(process.pid, table)
     table.error = OSError("no ps")
     left, _ = stop(process, found, grace_s=0.2)
-    assert [one.pid for one in left] == [child]
+    assert [one.pid for one in left] == [child, proctree.UNREADABLE.pid]
 
 
 def test_survivors_accumulate_and_a_missing_file_reads_as_empty(tmp_path):
@@ -402,4 +515,6 @@ def test_survivors_accumulate_and_a_missing_file_reads_as_empty(tmp_path):
     assert read_survivors(state_dir) == []
     note_survivors(state_dir, [Process(11, "start", "first\ncommand")])
     note_survivors(state_dir, [Process(12, "start", "x" * 500), Process(13, "start", "third")])
-    assert read_survivors(state_dir) == ["11 first command", "12 " + "x" * 100, "13 third"]
+    note_survivors(state_dir, [proctree.UNREADABLE])
+    assert read_survivors(state_dir) == ["11 first command", "12 " + "x" * 100, "13 third",
+                                         "? (process table unreadable)"]

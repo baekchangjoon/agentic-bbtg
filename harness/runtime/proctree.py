@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +21,7 @@ from evaluator.procgroup import GRACE_S, MAX_COMMAND_CHARS, POLL_S, PS_TIMEOUT_S
 KILL_WAIT_S = 5.0
 """Seconds to wait after SIGKILL before what is left is given up."""
 SURVIVORS_FILE = "survivors.txt"
+HELD = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 Table = Callable[[], dict[int, tuple[int, str, str, str]]]
 
@@ -29,6 +31,10 @@ class Process:
     pid: int
     started: str
     command: str
+
+
+UNREADABLE = Process(0, "", "(process table unreadable)")
+"""In what `end` returns when the table could not be read at its last look: what is left is not known."""
 
 
 def process_table() -> dict[int, tuple[int, str, str, str]]:
@@ -115,38 +121,104 @@ def end(process: subprocess.Popen, found: Descendants, *, close_input: Callable[
     """Ends `process` and its descendants and reaps it; returns what could not be ended and the first interruption.
 
     The input is closed and, unless the caller is `interrupted`, they get `wait_s` to end by themselves. Then
-    SIGTERM, and after `grace_s` SIGKILL. A KeyboardInterrupt or Terminated arriving meanwhile goes straight
-    to SIGKILL. It is returned, not raised: the caller raises it once it has cleaned up and recorded.
+    SIGTERM, and after `grace_s` SIGKILL. A signal arriving meanwhile goes straight to SIGKILL. The
+    interruption is returned, not raised: the caller raises it once it has cleaned up and recorded. What is
+    returned as left always holds `process` when it could not be reaped, and UNREADABLE when the process
+    table could not be read at the last look.
+
+    On the main thread SIGINT, SIGTERM and SIGHUP are only noted while this runs (an ignored one stays
+    ignored), and are not sent again. One window remains: two of them arriving within a few instructions of
+    each other before the noting handlers are in place (or while they are being put back) can still be
+    raised out of here, because Python cannot hold back a handler that is already pending.
     """
-    interruption: BaseException | None = None
-    gently = True
-    while True:
-        try:
-            if gently:
-                found.update()
+    noted = _Noted()
+    try:
+        noted.install()
+        gently = True
+        while True:
+            try:
+                if gently:
+                    found.update()
+                    try:
+                        close_input()
+                    except Exception:   # the callback must not be able to cancel the cleanup
+                        pass
+                    if not interrupted:
+                        _wait(process, found, wait_s, cut=noted)
+                    _wait(process, found, grace_s, signal.SIGTERM, cut=noted)
+                left = _wait(process, found, KILL_WAIT_S, signal.SIGKILL)
+                break
+            except (KeyboardInterrupt, Terminated) as error:   # raised by close_input, the table or another handler
+                noted.record(error)
+                gently = False
+    finally:
+        noted.restore()
+    return left, noted.first
+
+
+class _Noted:
+    """Notes the stop signals instead of letting them raise; installs nothing outside the main thread."""
+
+    def __init__(self):
+        self.first: BaseException | None = None
+        self.previous = {}
+
+    def record(self, error: BaseException) -> None:
+        self.first = self.first or error
+
+    def install(self) -> None:
+        if threading.current_thread() is threading.main_thread():
+            self._uncut(self._install)
+
+    def restore(self) -> None:
+        if self.previous:
+            self._uncut(self._restore)
+
+    def _install(self) -> None:
+        for number in HELD:
+            handler = signal.getsignal(number)
+            if handler is signal.SIG_IGN:   # ignored stays ignored (nohup), and unnoted
+                continue
+            self.previous.setdefault(number, handler)   # kept first: a second try would read our own
+            signal.signal(number, self._note)
+
+    def _restore(self) -> None:
+        for number, handler in self.previous.items():
+            signal.signal(number, handler if handler is not None else signal.SIG_DFL)
+
+    def _note(self, number: int, _frame) -> None:
+        self.record(KeyboardInterrupt() if number == signal.SIGINT else Terminated(signal.Signals(number).name))
+
+    def _uncut(self, step: Callable[[], None]) -> None:
+        """Runs `step`, which may be run again, with the signals blocked; what is raised meanwhile is noted."""
+        mask = None
+        while True:
+            try:
+                if mask is None:
+                    mask = signal.pthread_sigmask(signal.SIG_BLOCK, ())
                 try:
-                    close_input()
-                except OSError:
-                    pass
-                if not interrupted:
-                    _wait(process, found, wait_s)
-                _wait(process, found, grace_s, signal.SIGTERM)
-            return _wait(process, found, KILL_WAIT_S, signal.SIGKILL), interruption
-        except (KeyboardInterrupt, Terminated) as error:
-            interruption = interruption or error
-            gently = False
+                    signal.pthread_sigmask(signal.SIG_BLOCK, HELD)
+                    step()
+                finally:
+                    signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+                return
+            except (KeyboardInterrupt, Terminated) as error:
+                self.record(error)
 
 
-def _wait(process: subprocess.Popen, found: Descendants, seconds: float,
-          signal_number: int | None = None) -> list[Process]:
-    """Waits until all have ended, at most `seconds`; returns those still running.
+def _wait(process: subprocess.Popen, found: Descendants, seconds: float, signal_number: int | None = None,
+          cut: _Noted | None = None) -> list[Process]:
+    """Waits until all have ended, at most `seconds`; returns what is left, as `end` does.
 
-    With a signal, each one gets it once, those born during the wait included.
+    With a signal, each one gets it once, those born during the wait included. With `cut`, returns without
+    doing anything more once something was noted.
     """
     deadline = time.monotonic() + seconds
     signalled: set[Process] = set()
     direct = False
     while True:
+        if cut is not None and cut.first is not None:
+            return []
         process.poll()
         running = found._running()   # read right before signalling: only unchanged start times are listed
         if signal_number is not None:
@@ -157,12 +229,17 @@ def _wait(process: subprocess.Popen, found: Descendants, seconds: float,
             if running is None and not direct and all(one.pid != process.pid for one in signalled):
                 process.send_signal(signal_number)   # safe without the table: our own unreaped child
                 direct = True
+        reaped = process.returncode is not None
         left = found.alive() if running is None else running
-        if running is None and process.returncode is not None:
-            left = [one for one in left if one.pid != process.pid]
-        if (not left and process.returncode is not None) or time.monotonic() >= deadline:
-            return left
+        ended = running is not None and not left and reaped
+        if ended or time.monotonic() >= deadline:
+            break
         time.sleep(POLL_S)
+    if reaped:
+        left = [one for one in left if one.pid != process.pid]
+    elif all(one.pid != process.pid for one in left):
+        left = [*left, Process(process.pid, "", "(not reaped)")]
+    return left if running is not None else [*left, UNREADABLE]
 
 
 def _send(pid: int, signal_number: int) -> None:
@@ -178,7 +255,7 @@ def note_survivors(state_dir: Path, left: list[Process]) -> None:
     if not left:
         return
     state_dir.mkdir(parents=True, exist_ok=True)
-    lines = "".join(f"{one.pid} {' '.join(one.command.split())[:MAX_COMMAND_CHARS]}\n" for one in left)
+    lines = "".join(f"{one.pid or '?'} {' '.join(one.command.split())[:MAX_COMMAND_CHARS]}\n" for one in left)
     with open(state_dir / SURVIVORS_FILE, "a", encoding="utf-8", errors="replace") as out:
         out.write(lines)
 
