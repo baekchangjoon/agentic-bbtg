@@ -13,9 +13,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from functools import partial
-from http.client import HTTPConnection, HTTPException, HTTPSConnection
+from http.client import HTTPConnection, HTTPException, HTTPResponse, HTTPSConnection, IncompleteRead
 from urllib.error import URLError
-from urllib.parse import SplitResult, quote, urlencode, urlsplit
+from urllib.parse import SplitResult, quote, unquote, urlencode, urlsplit
 from urllib.request import HTTPHandler, HTTPSHandler, OpenerDirector, ProxyHandler, Request
 
 from harness.context_store.adapter import StoreBusy
@@ -23,6 +23,9 @@ from harness.context_store.adapter import StoreBusy
 THIS_COMPUTER = ("127.0.0.1", "localhost", "::1")
 DEFAULT_PORTS = {"http": 80, "https": 443}
 CHUNK = 65_536
+HEADER_ROOM = 16_384         # headers up to this size are not counted; a hostile answer can have megabytes of them
+LINK_LENGTH = 8192
+HEADER_LINE = re.compile(rb"(?:(?:[!-9;-~]+:|[ \t])[^\r\n]*)?\r?\n?")   # also a folded line, and the empty one
 
 
 @dataclass(frozen=True)
@@ -37,7 +40,12 @@ class Limits:
 
 
 class OutsideError(Exception):
-    """Its text is for the agent: no token, no response body, no address, no name of an environment variable."""
+    """Its text is for the agent: no token, no response body, no address, no name of an environment variable.
+    `status` is the HTTP status when the service answered with an error."""
+
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class Budget:
@@ -81,7 +89,10 @@ class Reply:
 
 class _Cutoff:
     """Shuts a request's connection down at its time limit, in real time, whatever the request is waiting for. (The
-    timeout of a socket is for each read, so a server that drips would never meet it.)"""
+    timeout of a socket is for each read, so a server that drips would never meet it.)
+
+    It cannot cut off the resolution of the host's name: there is no connection yet, and the system's resolver ends
+    that by its own limit."""
 
     def __init__(self, seconds: float) -> None:
         self.passed = False
@@ -133,13 +144,48 @@ class _Cutoff:
         raise problem
 
 
+class MalformedHeader(HTTPException):
+    pass
+
+
+class _Head:
+    """The lines before the body, counted, and refused at the first that is no header: http.client would hand the rest
+    to the parser for mail, whose parts within parts take it minutes."""
+
+    def __init__(self, lines) -> None:
+        self._lines = lines
+        self.size = 0
+
+    def readline(self, limit: int) -> bytes:
+        line = self._lines.readline(limit)
+        if self.size and not HEADER_LINE.fullmatch(line):   # the first one is the status line
+            raise MalformedHeader
+        self.size += len(line)
+        return line
+
+
+class _Response(HTTPResponse):
+    def begin(self) -> None:
+        lines = self.fp
+        self.fp = head = _Head(lines)
+        try:
+            super().begin()
+        finally:
+            self.fp = lines
+        self.head_size = head.size
+
+
 class _Connection(HTTPConnection):
+    response_class = _Response
+
     def __init__(self, *args, cutoff: _Cutoff, **more) -> None:
         super().__init__(*args, **more)
         self._create_connection = cutoff.dial
 
 
 class _TlsConnection(HTTPSConnection):
+    response_class = _Response
+
     def __init__(self, *args, cutoff: _Cutoff, **more) -> None:
         super().__init__(*args, **more)
         self._create_connection = cutoff.dial
@@ -193,12 +239,22 @@ def check_base_url(value: str) -> str:
 
 def segment(text: str) -> str:
     """`text` as one segment of a path."""
+    if text in ("", ".", ".."):
+        raise ValueError(f"{text!r} is not the name of anything")
     return quote(text, safe="")
 
 
+def _climbs(url: str) -> bool:
+    """Whether a server that decodes the path could take a part of it for "here" or "one up"."""
+    return any(node in (".", "..") for node in re.split(r"[/\\]", unquote(urlsplit(url).path)))
+
+
 def link_next(reply: Reply) -> str | None:
-    """The address of the next page in the Link header."""
-    for url, parameters in re.findall(r'<([^>]*)>((?:"[^"]*"|[^",])*)', reply.headers.get("link", "")):
+    """The address of the next page in the Link header. A header too long to be true is taken for none."""
+    header = reply.headers.get("link", "")
+    if len(header) > LINK_LENGTH:
+        return None
+    for url, parameters in re.findall(r'<([^<>]*)>((?:"[^"]*"|[^",])*)', header):
         relation = re.search(r';\s*rel\s*=\s*"?([^";]*)', parameters, re.IGNORECASE)
         if relation and "next" in relation[1].lower().split():
             return url
@@ -224,15 +280,15 @@ def _refusal(status: int, headers: Mapping[str, str]) -> Exception:
         return StoreBusy(f"서비스가 요청의 한도를 넘었다고 답했다(HTTP {status}). 잠시 뒤에 다시 부르면 된다.",
                          _retry_after_s(headers))
     if status == 401:
-        return OutsideError("서비스가 인증을 받아들이지 않았다(HTTP 401). 토큰이 틀렸거나 만료됐다.")
+        return OutsideError("서비스가 인증을 받아들이지 않았다(HTTP 401). 토큰이 틀렸거나 만료됐다.", status=status)
     if status == 403:
-        return OutsideError("이 토큰으로는 볼 권한이 없다(HTTP 403).")
+        return OutsideError("이 토큰으로는 볼 권한이 없다(HTTP 403).", status=status)
     if status == 404:
-        return OutsideError("찾을 수 없다(HTTP 404). 없는 것이거나 이 토큰에게 보이지 않는 것이다.")
+        return OutsideError("찾을 수 없다(HTTP 404). 없는 것이거나 이 토큰에게 보이지 않는 것이다.", status=status)
     if status in (301, 302, 303, 307, 308):
         return OutsideError(f"서비스가 다른 주소로 가라고 답했다(HTTP {status}). 따라가지 않는다. "
-                            "이름이나 주소가 바뀌었으면 정책을 고쳐야 한다.")
-    return OutsideError(f"서비스가 오류로 답했다(HTTP {status}).")
+                            "이름이나 주소가 바뀌었으면 정책을 고쳐야 한다.", status=status)
+    return OutsideError(f"서비스가 오류로 답했다(HTTP {status}).", status=status)
 
 
 class Http:
@@ -257,14 +313,15 @@ class Http:
         return self.request(budget, "POST", self._token_url or "", urlencode(fields).encode())
 
     def request(self, budget: Budget, method: str, url: str, body: bytes | None = None) -> Reply:
-        if method == "POST" and self._token_url is not None and url == self._token_url:
-            headers = {"Content-Type": "application/x-www-form-urlencoded"}
-        elif method != "GET" or body is not None:
-            raise OutsideError("바깥 서비스에는 본문이 없는 GET만 보낸다. 보내지 않았다.")
-        elif _origin(url) != _origin(self._base_url):
-            raise OutsideError("요청할 주소가 정책에 적은 서비스의 주소가 아니다. 부르지 않았다.")
-        else:
-            headers = self._headers(budget)
+        for_token = method == "POST" and self._token_url is not None and url == self._token_url
+        if not for_token:
+            if method != "GET" or body is not None:
+                raise OutsideError("바깥 서비스에는 본문이 없는 GET만 보낸다. 보내지 않았다.")
+            if _origin(url) != _origin(self._base_url):
+                raise OutsideError("요청할 주소가 정책에 적은 서비스의 주소가 아니다. 부르지 않았다.")
+        if _climbs(url):
+            raise OutsideError("요청할 주소의 경로에 . 또는 ..이 있다. 부르지 않았다.")
+        headers = {"Content-Type": "application/x-www-form-urlencoded"} if for_token else self._headers(budget)
         return self._send(budget, method, url, body, {"User-Agent": "bbtg", **headers})
 
     def _send(self, budget: Budget, method: str, url: str, body: bytes | None, headers: Mapping[str, str]) -> Reply:
@@ -275,10 +332,12 @@ class Http:
                 request.cutoff = cutoff
                 with self._openers[request.type].open(request, timeout=seconds) as response:
                     status = response.status
-                    names = {name.lower() for name in response.headers}
-                    received = {name: ", ".join(response.headers.get_all(name)) for name in names}
+                    budget.received(max(0, response.head_size - HEADER_ROOM))
+                    received = _headers_of(response)
                     data = _read(response, budget) if 200 <= status < 300 else None
                 problem = None
+            except IncompleteRead:
+                problem = "서비스의 답이 중간에 끊겼다."
             except (OSError, HTTPException) as failure:
                 failure = failure.reason if isinstance(failure, URLError) else failure
                 problem = f"서비스에 닿지 못했다({type(failure).__name__})."
@@ -302,6 +361,13 @@ class Http:
         return Reply(status, received, found)
 
 
+def _headers_of(response) -> dict[str, str]:
+    values: dict[str, list[str]] = {}
+    for name, value in response.headers.items():
+        values.setdefault(name.lower(), []).append(value)
+    return {name: ", ".join(found) for name, found in values.items()}
+
+
 def _read(response, budget: Budget) -> bytes:
     limit = budget.limits.response_bytes
     data = bytearray()
@@ -310,4 +376,6 @@ def _read(response, budget: Budget) -> bytes:
         if len(data) > limit:
             raise OutsideError(f"응답 하나가 {limit}바이트를 넘었다. 범위를 좁혀야 한다.")
         budget.received(len(piece))
+    if response.length:   # the bytes of Content-Length that did not come; read1 does not say so
+        raise IncompleteRead(b"")
     return bytes(data)
