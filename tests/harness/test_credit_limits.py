@@ -4,6 +4,7 @@ import threading
 from pathlib import Path
 
 import pytest
+import yaml
 
 from harness.context import MAIN_AGENT, AgentRef
 from harness.entry import run
@@ -77,6 +78,22 @@ def test_req288_a_wrong_max_credits_exits_2(workdir, project_root, monkeypatch, 
     code = cli.main(["run", "--workdir", str(workdir), "--request", "r", "--project-root", str(project_root)])
     err = capsys.readouterr().err
     assert code == 2 and err.startswith("bbtg: ") and "limits.max_credits" in err
+    assert runtime.specs == []
+
+
+@pytest.mark.parametrize("limits, named", [({"max_credit": 5}, "max_credit'"), ({5: 5}, "5"), ([5], "limits")])
+def test_an_unknown_limit_exits_2_and_is_named(limits, named, workdir, project_root, monkeypatch, capsys):
+    from harness import cli
+
+    path = project_root / "policy/policy.yaml"
+    path.write_text(yaml.safe_dump({**yaml.safe_load(path.read_text()), "limits": limits}))
+    runtime = credit_runtime([sub], [])
+    monkeypatch.setattr(cli, "make_runtime", lambda name, model, outermost: runtime)
+    code = cli.main(["run", "--workdir", str(workdir), "--request", "r", "--project-root", str(project_root)])
+    err = capsys.readouterr().err
+    assert code == 2 and err.startswith("bbtg: ") and len(err.splitlines()) == 1
+    assert named in err
+    assert all(name in err for name in ("max_cost", "max_credits", "max_sessions", "max_delegate_depth", "max_wall_minutes"))
     assert runtime.specs == []
 
 
@@ -226,6 +243,19 @@ def test_req289_the_first_stop_reason_stays(tmp_path, monkeypatch):
     assert read_stop(tmp_path) == theirs
     assert linked == [mine]   # the reason was whole before it could be seen as the marker
     assert [path.name for path in tmp_path.iterdir()] == ["stop"]   # no temporary file is left
+
+
+def test_req289_a_stopped_tool_names_the_recorded_reason(executor, monkeypatch):
+    """Another session writes its reason between this one's check and its own writing."""
+    from harness.tools import executor as module
+
+    def check(*_, **__):
+        write_stop(executor.ctx.state_dir, "limit:max_wall_minutes")
+        return "limit:max_credits"
+
+    monkeypatch.setattr(module, "check_limits", check)
+    answer = executor.call("list_files", {"path": "."})
+    assert answer == {"ok": False, "stopped": True, "error": "run stopped: limit:max_wall_minutes"}
 
 
 def test_req289_writers_at_once_leave_one_whole_reason(tmp_path):
