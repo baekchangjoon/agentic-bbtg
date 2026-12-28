@@ -142,6 +142,24 @@ def make_ctx(workdir: Path, project_root: Path, request, tmp_path):
     return factory
 
 
+def record_start_of(ctx) -> None:
+    """What entry.run does before the first session, for a test that builds its executor itself. Called through the
+    entry module, so that it starts no container in a test without the docker mark (_no_start_record_without_docker)."""
+    from harness import entry
+    from harness.policy import load_policy
+    from harness.sandbox import Sandbox
+
+    entry.record_start(ctx.state_dir, Sandbox(ctx.run_id, ctx.workdir, load_policy(ctx.policy_path, ctx).image,
+                                              kind="git"))
+
+
+def write_test(workdir: Path, name: str, content: str = "x") -> None:
+    """A new file where the default policy has a run put them (tests.dir)."""
+    path = workdir / "src/bbtg" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content)
+
+
 class SpyNotifier:
     def __init__(self, ok: bool = True):
         self.sent = []
@@ -178,7 +196,9 @@ def executor_with_policy(make_ctx, project_root):
             write_policy(project_root, **overrides)
         ctx = make_ctx()
         runtime = runtime or FakeRuntime([], notifier=notifier)
-        return build_executor(ctx, AgentRef("main", None, 0), runtime, notifier)
+        built = build_executor(ctx, AgentRef("main", None, 0), runtime, notifier)
+        record_start_of(ctx)
+        return built
 
     return factory
 

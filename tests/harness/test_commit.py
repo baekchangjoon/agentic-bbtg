@@ -1,6 +1,6 @@
 import pytest
 
-from tests.harness.conftest import git, write_policy
+from tests.harness.conftest import git, record_start_of, write_policy, write_test
 
 
 def head(workdir):
@@ -17,7 +17,7 @@ DECISION = {"subject": "s", "background": "b", "rationale": "r", "chosen": "c"}
 @pytest.mark.docker
 def test_req013_failed_check_blocks_commit(executor):
     workdir = executor.ctx.workdir
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     before = head(workdir)
     out = executor.call("request_commit", {"verify_command": "echo boom; exit 3", "message": "m"})
     assert out["ok"] is True and out["committed"] is False
@@ -29,14 +29,14 @@ def test_req013_failed_check_blocks_commit(executor):
 def test_req014_passed_check_commits_with_traces(executor):
     workdir = executor.ctx.workdir
     executor.call("record_decision", DECISION)
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     out = executor.call(
-        "request_commit", {"verify_command": "test -f a.txt", "message": "add tests: 'quoted' \"msg\""}
+        "request_commit", {"verify_command": "test -f src/bbtg/a.txt", "message": "add tests: 'quoted' \"msg\""}
     )
     assert out["committed"] is True and out["verified"] is True
     assert out["commit"] == head(workdir)
     files = committed_files(workdir, out["commit"])
-    assert "a.txt" in files
+    assert "src/bbtg/a.txt" in files
     assert f".bbtg/decisions/{executor.ctx.run_id}.jsonl" in files
     assert git(workdir, "log", "-1", "--format=%s") == "add tests: 'quoted' \"msg\""
     assert git(workdir, "status", "--porcelain") == ""
@@ -61,7 +61,7 @@ def test_req097_index_touched_before_the_ignore_rule_does_not_reach_the_commit(e
     workdir = executor.ctx.workdir
     (workdir / "build").mkdir()
     (workdir / "build/app.jar").write_text("binary")
-    (workdir / "FooIT.java").write_text("class FooIT {}")
+    write_test(workdir, "FooIT.java", "class FooIT {}")
     # the order seen in two real runs: the index first (to show new files to a checker), the rule later
     staged = executor.call("run_command", {"command": "cd /work && git add -A -N && git status --short"})
     assert "build/app.jar" in staged["output"]
@@ -69,10 +69,10 @@ def test_req097_index_touched_before_the_ignore_rule_does_not_reach_the_commit(e
     out = executor.call("request_commit", {"verify_command": "test -f build/app.jar", "message": "m"})
     assert out["committed"] is True
     files = committed_files(workdir, out["commit"])
-    assert "FooIT.java" in files and ".gitignore" in files
+    assert "src/bbtg/FooIT.java" in files and ".gitignore" in files
     assert "build/app.jar" not in files
     # the agent is told what went in
-    assert "FooIT.java" in out["files"] and "build/app.jar" not in out["files"]
+    assert "src/bbtg/FooIT.java" in out["files"] and "build/app.jar" not in out["files"]
     assert out["file_count"] == len(files) and out["files_outside_traces"] == 2
     assert (workdir / "build/app.jar").exists()   # left in the working folder, only not committed
 
@@ -81,7 +81,7 @@ def test_req097_index_touched_before_the_ignore_rule_does_not_reach_the_commit(e
 def test_req097_file_removed_from_the_index_only_stays_in_the_commit(executor):
     workdir = executor.ctx.workdir
     executor.call("run_command", {"command": "cd /work && git rm -q --cached README.md"})
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     out = executor.call("request_commit", {"verify_command": "true", "message": "m"})
     assert out["committed"] is True
     assert committed_files(workdir, out["commit"]).count("README.md") == 0   # not deleted by the commit
@@ -135,11 +135,11 @@ def test_req097_traces_taken_out_of_the_index_still_go_in(executor):
     workdir = executor.ctx.workdir
     executor.call("record_decision", DECISION)
     (workdir / ".gitignore").write_text(".bbtg/\n")
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     first = executor.call("request_commit", {"verify_command": "true", "message": "one"})
     assert first["committed"] is True
     executor.call("run_command", {"command": "cd /work && git rm -r -q --cached .bbtg"})
-    (workdir / "b.txt").write_text("y")
+    write_test(workdir, "b.txt", "y")
     out = executor.call("request_commit", {"verify_command": "true", "message": "two"})
     assert out["committed"] is True
     assert f".bbtg/decisions/{executor.ctx.run_id}.jsonl" in git(workdir, "ls-files").split()
@@ -167,7 +167,7 @@ def test_req097_merge_in_progress_is_committed_as_a_merge(executor):
 def test_req015_disabled_check_commits_directly(executor_with_policy):
     executor = executor_with_policy(final_check_enabled=False)
     workdir = executor.ctx.workdir
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     out = executor.call(
         "request_commit", {"verify_command": "touch /work/verify-ran; exit 1", "message": "m"}
     )
@@ -184,7 +184,7 @@ def test_req039_hooks_do_not_run_on_host(executor, tmp_path):
         hook.write_text(f"#!/bin/sh\ntouch '{marker}'\ntouch /work/hook-ran-in-container\n")
         hook.chmod(0o755)
     git(workdir, "config", "core.fsmonitor", f"touch '{marker}'")
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     out = executor.call("request_commit", {"verify_command": "true", "message": "m"})
     assert out["committed"] is True
     assert not marker.exists()
@@ -224,7 +224,7 @@ def test_commit_carries_the_run_record_so_far(make_ctx, fake_runtime):
     seen = {}
 
     def main(tools, message):
-        (ctx.workdir / "a.txt").write_text("x")
+        write_test(ctx.workdir, "a.txt", "x")
         seen["out"] = tools.call("request_commit", {"verify_command": "true", "message": "m"})
         return "done"
 
@@ -252,7 +252,7 @@ def test_traces_are_committed_even_when_the_repository_ignores_them(executor):
 @pytest.mark.docker
 def test_commit_is_refused_when_staging_fails(executor):
     workdir = executor.ctx.workdir
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     (workdir / ".git/index.lock").write_text("")
     out = executor.call("request_commit", {"verify_command": "true", "message": "m"})
     assert out["committed"] is False and "git add" in out["error"]
@@ -294,14 +294,14 @@ def stored_commit_rows(executor):
 def test_req070_final_check_on_host(executor_with_policy):
     executor = executor_with_policy(host_commands=True)
     workdir = executor.ctx.workdir
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     # /.dockerenv exists in the sandbox container and not on the host
     on_host = executor.call("request_commit", {"verify_command": "test ! -e /.dockerenv", "message": "m",
                                                "where": "host"})
     assert on_host["ok"] is True and on_host["committed"] is True and on_host["verified"] is True
     assert on_host["commit"] == head(workdir)
     # without where the same command runs in the container, where it fails
-    (workdir / "b.txt").write_text("y")
+    write_test(workdir, "b.txt", "y")
     before = head(workdir)
     in_container = executor.call("request_commit", {"verify_command": "test ! -e /.dockerenv", "message": "m"})
     assert in_container["committed"] is False and in_container["exit_code"] == 1
@@ -320,7 +320,7 @@ def test_req071_host_check_refused_when_off(executor_with_policy, monkeypatch, f
     executor = executor_with_policy(host_commands=False, final_check_enabled=final_check_enabled)
     workdir = executor.ctx.workdir
     sent = spy_on_host(monkeypatch)
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     before = head(workdir)
     refused_run = executor.call("run_command", {"command": "true", "where": "host"})
     out = executor.call("request_commit", {"verify_command": "true", "message": "m", "where": "host"})
@@ -338,7 +338,7 @@ def test_req072_git_stays_in_container(executor_with_policy, monkeypatch):
     executor = executor_with_policy(host_commands=True)
     workdir = executor.ctx.workdir
     sent = spy_on_host(monkeypatch)
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     out = executor.call("request_commit", {"verify_command": "test ! -e /.dockerenv", "message": "m",
                                            "where": "host"})
     assert out["committed"] is True
@@ -364,10 +364,10 @@ def test_req089_verify_command_recorded_whole(make_ctx, fake_runtime, project_ro
     seen = {}
 
     def main(tools, message):
-        (ctx.workdir / "a.txt").write_text("x")
+        write_test(ctx.workdir, "a.txt", "x")
         seen["host"] = tools.call("request_commit", {"verify_command": long_command, "message": "one",
                                                      "where": "host"})
-        (ctx.workdir / "b.txt").write_text("y")
+        write_test(ctx.workdir, "b.txt", "y")
         seen["default"] = tools.call("request_commit", {"verify_command": ": s3cr3t-value-0123456789; true",
                                                         "message": "two"})
         tools.call("write_file", {"path": "big.txt", "content": long_content})
@@ -402,7 +402,7 @@ def test_req089_verify_command_recorded_whole(make_ctx, fake_runtime, project_ro
 @pytest.mark.parametrize("final_check_enabled", [True, False])
 def test_commit_row_says_whether_the_check_passed(executor_with_policy, final_check_enabled):
     executor = executor_with_policy(final_check_enabled=final_check_enabled)
-    (executor.ctx.workdir / "a.txt").write_text("x")
+    write_test(executor.ctx.workdir, "a.txt", "x")
     out = executor.call("request_commit", {"verify_command": "true", "message": "m"})
     assert out["committed"] is True and out["verified"] is final_check_enabled
     rows = stored_commit_rows(executor)
@@ -412,7 +412,7 @@ def test_commit_row_says_whether_the_check_passed(executor_with_policy, final_ch
 @pytest.mark.docker
 def test_unreadable_commit_id_is_reported_and_no_row_is_written(executor, monkeypatch):
     workdir = executor.ctx.workdir
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     real_git = executor._git
 
     def failing_rev_parse(*args):
@@ -431,7 +431,7 @@ def test_unreadable_commit_id_is_reported_and_no_row_is_written(executor, monkey
 @pytest.mark.docker
 def test_failed_commit_record_does_not_look_like_a_failed_commit(executor, monkeypatch):
     workdir = executor.ctx.workdir
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
 
     def refusing(*_args, **_kwargs):
         raise OSError("disk full")
@@ -446,7 +446,7 @@ def test_failed_commit_record_does_not_look_like_a_failed_commit(executor, monke
 @pytest.mark.docker
 def test_req073_host_verification_finds_evaluator(executor_with_policy):
     executor = executor_with_policy(host_commands=True, final_check_enabled=True)
-    (executor.ctx.workdir / "a.txt").write_text("x")
+    write_test(executor.ctx.workdir, "a.txt", "x")
     out = executor.call("request_commit", {"verify_command": "bbtg-eval rules >/dev/null", "message": "m",
                                            "where": "host"})
     assert out["ok"] is True and out["committed"] is True and out["verified"] is True
@@ -520,7 +520,10 @@ def executor_as(make_ctx, project_root, fake_runtime, role: str, **policy):
     from harness.tools.executor import build_executor
 
     write_policy(project_root, agent={"main_role": role, "skill_exposure": "delegate"}, **policy)
-    return build_executor(make_ctx(), MAIN_AGENT, fake_runtime([]))
+    ctx = make_ctx()
+    built = build_executor(ctx, MAIN_AGENT, fake_runtime([]))
+    record_start_of(ctx)
+    return built
 
 
 def staged(workdir) -> str:
@@ -534,12 +537,12 @@ def test_req136_judging_main_verifies_on_the_host_only_when_switched_on(make_ctx
     ran = spy_on_containers(monkeypatch)
     main = executor_as(make_ctx, project_root, fake_runtime, "judge_only", host_commands=True, clean_run=False)
     workdir = main.ctx.workdir
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     # host commands on: the check runs on the host (/.dockerenv is there in the container only), and only there
     check = "test ! -e /.dockerenv"
     out = main.call("request_commit", {"verify_command": check, "message": "m", "where": "host"})
     assert out["ok"] is True and out["committed"] is True and out["verified"] is True, out
-    assert out["commit"] == head(workdir) and "a.txt" in out["files"]
+    assert out["commit"] == head(workdir) and "src/bbtg/a.txt" in out["files"]
     assert [(call.command, call.cwd) for call in sent] == [(check, workdir.resolve())]
     assert not any(command == check for _, command in ran)          # never in a container as well
     assert "clean_run_skipped" not in out
@@ -551,7 +554,7 @@ def test_req136_judging_main_verifies_on_the_host_only_when_switched_on(make_ctx
     assert not (workdir / "made-on-host").exists() and len(sent) == 1
     # host commands off: refused with the policy's answer before anything runs, git included
     off = executor_as(make_ctx, project_root, fake_runtime, "judge_only", host_commands=False, clean_run=False)
-    (workdir / "b.txt").write_text("y")
+    write_test(workdir, "b.txt", "y")
     before, sent_before, ran_before = head(workdir), len(sent), len(ran)
     out = off.call("request_commit", {"verify_command": "touch made-by-check", "message": "m", "where": "host"})
     assert out["ok"] is False and "host_commands" in out["error"]
@@ -563,7 +566,7 @@ def test_req136_judging_main_verifies_on_the_host_only_when_switched_on(make_ctx
 def test_req136_a_change_the_host_check_makes_is_put_back_and_refused(make_ctx, project_root, fake_runtime):
     main = executor_as(make_ctx, project_root, fake_runtime, "judge_only", host_commands=True, clean_run=False)
     workdir = main.ctx.workdir
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     before = head(workdir)
     out = main.call("request_commit", {"verify_command": "echo changed > README.md", "message": "m",
                                        "where": "host"})
@@ -572,7 +575,7 @@ def test_req136_a_change_the_host_check_makes_is_put_back_and_refused(make_ctx, 
     assert head(workdir) == before and staged(workdir) == ""
     # a check that changes nothing then commits what the work left, and nothing of the earlier check
     out = main.call("request_commit", {"verify_command": "true", "message": "m", "where": "host"})
-    assert out["committed"] is True and "a.txt" in out["files"] and "README.md" not in out["files"]
+    assert out["committed"] is True and "src/bbtg/a.txt" in out["files"] and "README.md" not in out["files"]
 
 
 @pytest.mark.docker
@@ -588,7 +591,7 @@ def test_req135_host_verification_runs_again_on_a_clean_copy(role, make_ctx, pro
     main = executor_as(make_ctx, project_root, fake_runtime, role, host_commands=True, clean_run=True)
     workdir = main.ctx.workdir
     keep_a_file_out_of_the_copy(workdir)
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     before = head(workdir)
     # passes where the work was done only because of a file that is not staged: refused by the run on the copy
     leaning = main.call("request_commit", {"verify_command": f"test -f {ONLY_HERE}", "message": "m",
@@ -602,10 +605,10 @@ def test_req135_host_verification_runs_again_on_a_clean_copy(role, make_ctx, pro
     # the copy holds the staged files, not the ignored one, as a history of exactly one commit
     sent.clear()
     probe = in_the_copy(f'[ "$(git rev-list --count HEAD)" = 1 ] && [ "$(git log -1 --format=%s)" = state ] '
-                        f'&& test -f a.txt && test -f .gitignore && test ! -e {ONLY_HERE} '
+                        f'&& test -f src/bbtg/a.txt && test -f .gitignore && test ! -e {ONLY_HERE} '
                         '&& test -z "$(git status --porcelain)"')
     out = main.call("request_commit", {"verify_command": probe, "message": "m", "where": "host"})
-    assert out["committed"] is True and out["verified"] is True and "a.txt" in out["files"], out
+    assert out["committed"] is True and out["verified"] is True and "src/bbtg/a.txt" in out["files"], out
     assert [call.command for call in sent] == [probe, probe]
     first, copy = sent
     assert first.cwd == workdir.resolve() and copy.cwd != workdir.resolve()
@@ -634,10 +637,10 @@ def test_req135_with_the_clean_run_off_the_host_check_runs_once(make_ctx, projec
 @pytest.mark.docker
 def test_commit_row_says_where_the_clean_run_ran_for_a_check_in_the_container(executor_with_policy):
     executor = executor_with_policy(clean_run=True)
-    (executor.ctx.workdir / "a.txt").write_text("x")
+    write_test(executor.ctx.workdir, "a.txt", "x")
     assert executor.call("request_commit", {"verify_command": "true", "message": "m"})["committed"] is True
     disabled = executor_with_policy(clean_run=True, final_check_enabled=False)
-    (disabled.ctx.workdir / "b.txt").write_text("y")
+    write_test(disabled.ctx.workdir, "b.txt", "y")
     assert disabled.call("request_commit", {"verify_command": "true", "message": "m"})["committed"] is True
     [row] = stored_commit_rows(executor)
     assert row["where"] == "container" and row["clean_run"] == {"ran": True, "where": "container", "result": "passed"}
@@ -659,12 +662,14 @@ def test_req135_a_staged_link_to_outside_is_written_as_a_link_and_never_followed
     outside.mkdir()
     (outside / "secret.txt").write_text("keep")
     os.chmod(outside / "secret.txt", 0o600)
-    os.symlink(outside / "secret.txt", workdir / "escape")
-    os.symlink(outside, workdir / "escape-dir")
-    probe = in_the_copy(f"test -L escape && [ \"$(readlink escape)\" = {shlex.quote(str(outside / 'secret.txt'))} ] "
+    (workdir / "src/bbtg").mkdir(parents=True)
+    os.symlink(outside / "secret.txt", workdir / "src/bbtg/escape")
+    os.symlink(outside, workdir / "src/bbtg/escape-dir")
+    probe = in_the_copy("cd src/bbtg && test -L escape "
+                        f"&& [ \"$(readlink escape)\" = {shlex.quote(str(outside / 'secret.txt'))} ] "
                         "&& test -L escape-dir")
     out = main.call("request_commit", {"verify_command": probe, "message": "m", "where": "host"})
-    assert out["committed"] is True and "escape" in out["files"], out
+    assert out["committed"] is True and "src/bbtg/escape" in out["files"], out
     assert sorted(path.name for path in outside.iterdir()) == ["secret.txt"]
     assert (outside / "secret.txt").read_text() == "keep" and (os.stat(outside / "secret.txt").st_mode & 0o777) == 0o600
 
@@ -699,7 +704,7 @@ def test_req135_a_judging_mains_copy_run_that_writes_into_the_working_folder_is_
     main = executor_as(make_ctx, project_root, fake_runtime, "judge_only", host_commands=True, clean_run=True)
     workdir = main.ctx.workdir
     keep_a_file_out_of_the_copy(workdir)
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     before = head(workdir)
     writing = in_the_copy(f"echo changed > {shlex.quote(str(workdir / 'README.md'))}")
     out = main.call("request_commit", {"verify_command": writing, "message": "m", "where": "host"})
@@ -715,7 +720,7 @@ def test_req135_what_the_copy_run_stages_in_the_working_folder_is_not_committed(
     main = executor_as(make_ctx, project_root, fake_runtime, "judge_and_work", host_commands=True, clean_run=True)
     workdir = main.ctx.workdir
     keep_a_file_out_of_the_copy(workdir)
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     before = head(workdir)
     folder = shlex.quote(str(workdir))
     sneaking = in_the_copy(f"printf y > {folder}/sneak.txt && git -C {folder} add sneak.txt")
@@ -737,8 +742,8 @@ def test_req135_the_copy_is_made_outside_the_working_folder_or_not_at_all(make_c
     inside = workdir / "temp-inside"
     inside.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(inside))
-    (workdir / "a.txt").write_text("x")
-    out = main.call("request_commit", {"verify_command": "touch ran-here", "message": "m", "where": "host"})
+    write_test(workdir, "a.txt", "x")
+    out = main.call("request_commit", {"verify_command": "touch src/bbtg/ran-here", "message": "m", "where": "host"})
     assert out["committed"] is False and "could not be set up" in out["error"], out
     assert list(inside.iterdir()) == [] and staged(workdir) == ""
 
@@ -771,7 +776,7 @@ def test_req135_the_copy_is_removed_when_the_harness_is_terminated(make_ctx, pro
 
     monkeypatch.setattr(sandbox, "run_on_host", terminated)
     main = executor_as(make_ctx, project_root, fake_runtime, "judge_only", host_commands=True, clean_run=True)
-    (main.ctx.workdir / "a.txt").write_text("x")
+    write_test(main.ctx.workdir, "a.txt", "x")
     with pytest.raises(Terminated):
         main.call("request_commit", {"verify_command": "true", "message": "m", "where": "host"})
     assert len(seen) == 1 and not seen[0].exists()
@@ -985,13 +990,13 @@ def test_req107_check_that_needs_only_what_is_committed_passes_twice(executor_wi
     executor = executor_with_policy(clean_run=True)
     workdir = executor.ctx.workdir
     executor.call("record_decision", DECISION)   # so that the run has a record to place under .bbtg/
-    (workdir / "FooIT.java").write_text("class FooIT {}")
+    write_test(workdir, "FooIT.java", "class FooIT {}")
     out = executor.call("request_commit", {
         # .bbtg is there in the second run only: the records are placed after the first one
-        "verify_command": "cd /work && test -f FooIT.java && git log --oneline | grep -q . "
+        "verify_command": "cd /work && test -f src/bbtg/FooIT.java && git log --oneline | grep -q . "
                           "&& { [ \"$(git log -1 --format=%s)\" != state ] || test -d .bbtg; }",
         "message": "m"})
-    assert out["committed"] is True and out["verified"] is True and "FooIT.java" in out["files"]
+    assert out["committed"] is True and out["verified"] is True and "src/bbtg/FooIT.java" in out["files"]
 
 
 @pytest.mark.docker
@@ -1007,10 +1012,10 @@ def test_req107_the_second_run_really_happens_on_what_is_staged(executor_with_po
 
     monkeypatch.setattr(module, "run_on_a_copy", spy)
     executor = executor_with_policy(clean_run=True)
-    (executor.ctx.workdir / "FooIT.java").write_text("class FooIT {}")
-    out = executor.call("request_commit", {"verify_command": "test -f /work/FooIT.java", "message": "m"})
+    write_test(executor.ctx.workdir, "FooIT.java", "class FooIT {}")
+    out = executor.call("request_commit", {"verify_command": "test -f /work/src/bbtg/FooIT.java", "message": "m"})
     assert out["committed"] is True
-    assert len(calls) == 1 and calls[0][0] > 0 and calls[0][1] >= 1 and calls[0][2] == "test -f /work/FooIT.java"
+    assert len(calls) == 1 and calls[0][0] > 0 and calls[0][1] >= 1 and calls[0][2] == "test -f /work/src/bbtg/FooIT.java"
 
 
 def _tar_of(files: dict) -> bytes:
@@ -1065,7 +1070,7 @@ def test_req107_command_that_ends_with_any_code_is_reported_as_the_command_and_n
                                  f"echo __BBTG_SETUP_FAILED__; exit {code}", 60)
         assert done.exit_code == code and done.setup_failed is False, done
     executor = executor_with_policy(clean_run=True)
-    (executor.ctx.workdir / "FooIT.java").write_text("class FooIT {}")
+    write_test(executor.ctx.workdir, "FooIT.java", "class FooIT {}")
     out = executor.call("request_commit", {
         "verify_command": "[ \"$(git -C /work log -1 --format=%s)\" != state ] || exit 97", "message": "m"})
     assert out["committed"] is False and out["exit_code"] == 97 and "failed in a clean container" in out["error"]
@@ -1092,7 +1097,7 @@ def test_req107_state_larger_than_the_limit_is_refused_with_that_reason(executor
 
     executor = executor_with_policy(clean_run=True)
     workdir = executor.ctx.workdir
-    (workdir / "FooIT.java").write_text("class FooIT {}" * 2000)
+    write_test(workdir, "FooIT.java", "class FooIT {}" * 2000)
     monkeypatch.setattr(sandbox, "ARCHIVE_LIMIT", 4096)
     out = executor.call("request_commit", {"verify_command": "true", "message": "m"})
     assert out["committed"] is False and "larger than" in out["error"]
@@ -1113,16 +1118,16 @@ def test_req107_clean_run_has_one_commit_and_no_way_back_to_the_working_folder(e
     (workdir / "FooIT.java").write_text("class FooIT {}")
     git(workdir, "add", "-A")
     git(workdir, "commit", "-q", "-m", "second commit, so that the history here is longer than one")
-    (workdir / "BarIT.java").write_text("class BarIT {}")
+    write_test(workdir, "BarIT.java", "class BarIT {}")
     # In the clean container (one commit) every part must hold: nothing of the host attached, the
     # ignored file nowhere, the staged file there, and a file the attributes would keep out of an
     # archive there as well, since it is in the commit.
     probe = ("if [ \"$(git -C /work rev-list --count HEAD)\" = 1 ]; then "
              "test ! -e /src && ! find / -xdev -name prebuilt.jar 2>/dev/null | grep -q . "
-             "&& test -f /work/BarIT.java && test -f /work/docs/contract.md; else true; fi")
+             "&& test -f /work/src/bbtg/BarIT.java && test -f /work/docs/contract.md; else true; fi")
     out = executor.call("request_commit", {"verify_command": probe, "message": "m"})
     assert out["committed"] is True, out
-    (workdir / "BazIT.java").write_text("class BazIT {}")
+    write_test(workdir, "BazIT.java", "class BazIT {}")
     leaked = executor.call("request_commit", {
         "verify_command": "test -f /src/build/prebuilt.jar || test -f /work/build/prebuilt.jar", "message": "m"})
     assert leaked["committed"] is False
@@ -1139,7 +1144,7 @@ def test_req107_refusal_before_any_commit_leaves_nothing_staged(executor_with_po
 
     shutil.rmtree(workdir / ".git")
     git(workdir, "init", "-q")
-    (workdir / "FooIT.java").write_text("class FooIT {}")
+    write_test(workdir, "FooIT.java", "class FooIT {}")
     # Passes where the work was done and fails only in the clean container: the refusal has to come
     # from the second run, after everything was staged.
     executor.call("run_command", {"command": "touch /root/only-here"})
@@ -1163,7 +1168,7 @@ def test_req107_check_that_leans_on_what_the_work_left_in_the_container_is_refus
     """A dependency cache, an installed tool, a running service: none of it is in a clean container."""
     executor = executor_with_policy(clean_run=True)
     workdir = executor.ctx.workdir
-    (workdir / "FooIT.java").write_text("class FooIT {}")
+    write_test(workdir, "FooIT.java", "class FooIT {}")
     executor.call("run_command", {"command": "mkdir -p /root/.m2 && echo jar > /root/.m2/dependency.jar; "
                                              "nohup python3 -m http.server 8317 >/dev/null 2>&1 & sleep 2"})
     before = head(workdir)
@@ -1183,7 +1188,7 @@ def test_req107_check_that_leans_on_ignored_build_output_is_refused(executor_wit
     (workdir / ".gitignore").write_text("build/\n")
     (workdir / "build").mkdir()
     (workdir / "build/prebuilt.jar").write_text("jar")
-    (workdir / "FooIT.java").write_text("class FooIT {}")
+    write_test(workdir, "FooIT.java", "class FooIT {}")
     out = executor.call("request_commit", {"verify_command": "test -f /work/build/prebuilt.jar", "message": "m"})
     assert out["committed"] is False and "clean container" in out["error"]
 
@@ -1193,7 +1198,7 @@ def test_req107_what_the_clean_run_writes_does_not_reach_the_working_folder(exec
     executor = executor_with_policy(clean_run=True)
     workdir = executor.ctx.workdir
     (workdir / ".gitignore").write_text("out/\n")
-    (workdir / "FooIT.java").write_text("class FooIT {}")
+    write_test(workdir, "FooIT.java", "class FooIT {}")
     out = executor.call("request_commit", {
         "verify_command": "cd /work && mkdir -p out && echo run >> out/runs.txt; true",
         "message": "m"})
@@ -1205,7 +1210,7 @@ def test_req107_what_the_clean_run_writes_does_not_reach_the_working_folder(exec
 def test_req107_clean_run_can_be_switched_off(executor_with_policy):
     executor = executor_with_policy(clean_run=False)
     executor.call("run_command", {"command": "echo x > /root/only-here"})
-    (executor.ctx.workdir / "FooIT.java").write_text("class FooIT {}")
+    write_test(executor.ctx.workdir, "FooIT.java", "class FooIT {}")
     out = executor.call("request_commit", {"verify_command": "test -f /root/only-here", "message": "m"})
     assert out["committed"] is True
 
@@ -1223,11 +1228,11 @@ class OrderSuspectedDefectIT {
 }
 '''
 # Stands for a test command whose only failures are in the marked class: it ends with 0.
-ONLY_MARKED_FAIL = "test -f /work/src/test/java/OrderSuspectedDefectIT.java"
+ONLY_MARKED_FAIL = "test -f /work/src/bbtg/java/OrderSuspectedDefectIT.java"
 
 
 def _write_marked_class(workdir):
-    folder = workdir / "src/test/java"
+    folder = workdir / "src/bbtg/java"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "OrderSuspectedDefectIT.java").write_text(MARKED_CLASS)
 
@@ -1238,7 +1243,7 @@ def test_req130_commit_with_a_marked_failing_class_needs_no_defect_permission(ex
     _write_marked_class(executor.ctx.workdir)
     out = executor.call("request_commit", {"verify_command": ONLY_MARKED_FAIL, "message": "m"})
     assert out["committed"] is True and out["verified"] is True
-    assert "src/test/java/OrderSuspectedDefectIT.java" in committed_files(executor.ctx.workdir, out["commit"])
+    assert "src/bbtg/java/OrderSuspectedDefectIT.java" in committed_files(executor.ctx.workdir, out["commit"])
 
 
 @pytest.mark.docker
@@ -1255,7 +1260,7 @@ def test_req130_refused_defect_report_changes_nothing_about_the_commit(executor_
     _write_marked_class(executor.ctx.workdir)
     out = executor.call("request_commit", {"verify_command": ONLY_MARKED_FAIL, "message": "m"})
     assert out["committed"] is True and out["verified"] is True
-    assert "src/test/java/OrderSuspectedDefectIT.java" in committed_files(executor.ctx.workdir, out["commit"])
+    assert "src/bbtg/java/OrderSuspectedDefectIT.java" in committed_files(executor.ctx.workdir, out["commit"])
 
 
 def test_req135_request_commit_tells_where_a_host_check_runs_its_second_time():
@@ -1323,7 +1328,7 @@ def test_req135_a_copy_run_that_raises_puts_a_judging_mains_change_back_and_comm
 
     main = executor_as(make_ctx, project_root, fake_runtime, "judge_only", host_commands=True, clean_run=True)
     workdir = main.ctx.workdir
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     before = head(workdir)
 
     def changing_then_raising(command, cwd, timeout_s=600, **kwargs):
@@ -1481,7 +1486,7 @@ def test_req135_a_copy_that_could_not_be_removed_blocks_the_commit(make_ctx, pro
                         lambda *args, **kwargs: CommandResult(0, "", False, False, left_behind=left))
     main = executor_as(make_ctx, project_root, fake_runtime, "judge_and_work", host_commands=True, clean_run=True)
     workdir = main.ctx.workdir
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     before = head(workdir)
     out = main.call("request_commit", {"verify_command": "true", "message": "m", "where": "host"})
     assert out["committed"] is False and left in out["error"], out

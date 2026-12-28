@@ -14,7 +14,7 @@ from harness.skills import get_skill, list_skills
 from harness.policy import load_policy
 from harness.tools.executor import build_executor
 from harness.tools.specs import tool_specs
-from tests.harness.conftest import REPO_ROOT, add_skill, git, write_policy
+from tests.harness.conftest import REPO_ROOT, add_skill, git, record_start_of, write_policy, write_test
 
 MAIN = AgentRef("main", None, 0)
 WORKER = AgentRef("w1", "main", 1)
@@ -31,6 +31,7 @@ def judge_only(project_root):
 def sessions(judge_only, make_ctx, fake_runtime):
     """The main agent and a working session of the same run, as the default policy makes them."""
     ctx = make_ctx()
+    record_start_of(ctx)
     runtime = fake_runtime([])
     return (build_executor(ctx, MAIN, runtime, None), build_executor(ctx, WORKER, runtime, None),
             build_executor(ctx, READER, runtime, None))
@@ -210,16 +211,16 @@ def test_req100_work_done_in_a_session_is_committed_by_the_main_agent(judge_only
         seen["handed"] = tools.call("delegate", {"mode": "session", "task": "FooIT.java를 만들어라"})
         # the check builds into an ignored folder and needs the process the working session left running
         seen["commit"] = tools.call("request_commit", {
-            "verify_command": "cd /work && mkdir -p build && touch build/out.class && test -f FooIT.java"
+            "verify_command": "cd /work && mkdir -p build && touch build/out.class && test -f src/bbtg/FooIT.java"
                               " && pgrep -f 'sleep 271' >/dev/null",
             "message": "tests"})
         return "done"
 
     def worker(tools, message):
-        seen["wrote"] = tools.call("write_file", {"path": "FooIT.java", "content": "class FooIT {}"})
+        seen["wrote"] = tools.call("write_file", {"path": "src/bbtg/FooIT.java", "content": "class FooIT {}"})
         tools.call("write_file", {"path": ".gitignore", "content": "build/\n"})
         seen["ran"] = tools.call("run_command", {
-            "command": "cd /work && test -f FooIT.java && echo there; nohup sleep 271 >/dev/null 2>&1 &"})
+            "command": "cd /work && test -f src/bbtg/FooIT.java && echo there; nohup sleep 271 >/dev/null 2>&1 &"})
         return "FooIT.java를 만들었다"
 
     runtime = fake_runtime([main, worker])
@@ -228,7 +229,7 @@ def test_req100_work_done_in_a_session_is_committed_by_the_main_agent(judge_only
     assert record["stop_reason"] == "completed"
     assert seen["wrote"]["ok"] and "there" in seen["ran"]["output"]
     assert seen["handed"]["final_text"] == "FooIT.java를 만들었다"
-    assert seen["commit"]["committed"] is True and "FooIT.java" in seen["commit"]["files"]
+    assert seen["commit"]["committed"] is True and "src/bbtg/FooIT.java" in seen["commit"]["files"]
     assert "build/out.class" not in seen["commit"]["files"] and (ctx.workdir / "build/out.class").exists()
     assert runtime.specs[1].agent.depth == 1 and runtime.specs[1].agent.read_only is False
 
@@ -415,15 +416,15 @@ def test_req099_commit_is_refused_when_the_verify_command_changes_what_would_be_
     """The check runs where the work was done, so it could write: the main agent must not change files that way."""
     main, _, _ = sessions
     workdir = main.ctx.workdir
-    (workdir / "FooIT.java").write_text("class FooIT {}")
+    write_test(workdir, "FooIT.java", "class FooIT {}")
     sneaked = main.call("request_commit", {
         "verify_command": "cd /work && echo 'class BarIT {}' > BarIT.java", "message": "m"})
     assert sneaked["committed"] is False and "BarIT.java" in sneaked["error"] and "undone" in sneaked["error"]
     assert not (workdir / "BarIT.java").exists()
     edited = main.call("request_commit", {
-        "verify_command": "cd /work && echo '// more' >> FooIT.java", "message": "m"})
+        "verify_command": "cd /work && echo '// more' >> src/bbtg/FooIT.java", "message": "m"})
     assert edited["committed"] is False and "FooIT.java" in edited["error"]
-    assert (workdir / "FooIT.java").read_text() == "class FooIT {}"
+    assert (workdir / "src/bbtg/FooIT.java").read_text() == "class FooIT {}"
     # also when the command fails: what it wrote must not wait there for a later commit
     failed = main.call("request_commit", {
         "verify_command": "cd /work && echo 'class BazIT {}' > BazIT.java; rm README.md; exit 3", "message": "m"})
@@ -432,7 +433,7 @@ def test_req099_commit_is_refused_when_the_verify_command_changes_what_would_be_
     assert git(workdir, "log", "--format=%s") == "init"
     later = main.call("request_commit", {"verify_command": "true", "message": "m"})
     assert later["committed"] is True
-    assert [path for path in later["files"] if not path.startswith(".bbtg/")] == ["FooIT.java"]
+    assert [path for path in later["files"] if not path.startswith(".bbtg/")] == ["src/bbtg/FooIT.java"]
 
 
 @pytest.mark.docker
@@ -440,7 +441,7 @@ def test_req099_verify_command_may_leave_ignored_files_behind(sessions):
     main, _, _ = sessions
     workdir = main.ctx.workdir
     (workdir / ".gitignore").write_text("build/\n")
-    (workdir / "FooIT.java").write_text("class FooIT {}")
+    write_test(workdir, "FooIT.java", "class FooIT {}")
     out = main.call("request_commit", {
         "verify_command": "cd /work && mkdir -p build && echo x > build/report.txt", "message": "m"})
     assert out["committed"] is True and (workdir / "build/report.txt").exists()
@@ -535,7 +536,7 @@ def test_req100_working_session_cannot_commit_through_git_itself(sessions):
     main, worker, _ = sessions
     workdir = worker.ctx.workdir
     before = git(workdir, "rev-parse", "HEAD")
-    worker.call("write_file", {"path": "FooIT.java", "content": "class FooIT {}"})
+    worker.call("write_file", {"path": "src/bbtg/FooIT.java", "content": "class FooIT {}"})
     tried = worker.call("run_command", {
         "command": "cd /work && git add -A; git -c user.name=x -c user.email=x@x commit -m sneaked; "
                    "git log --format=%s -1; echo x >> .git/config; echo done"})
@@ -543,7 +544,7 @@ def test_req100_working_session_cannot_commit_through_git_itself(sessions):
     assert git(workdir, "rev-parse", "HEAD") == before and "init" in tried["output"]
     read = worker.call("run_command", {"command": "cd /work && git diff --stat HEAD -- README.md; git log --oneline | wc -l"})
     assert read["exit_code"] == 0
-    out = main.call("request_commit", {"verify_command": "test -f FooIT.java", "message": "by the main agent"})
+    out = main.call("request_commit", {"verify_command": "test -f src/bbtg/FooIT.java", "message": "by the main agent"})
     assert out["committed"] is True and git(workdir, "log", "--format=%s", "-1") == "by the main agent"
 
 
@@ -566,7 +567,7 @@ def test_req099_reading_container_is_its_own_and_cannot_be_altered(sessions):
 @pytest.mark.docker
 def test_req099_commit_is_refused_when_the_state_cannot_be_told(sessions, monkeypatch):
     main, _, _ = sessions
-    (main.ctx.workdir / "FooIT.java").write_text("class FooIT {}")
+    write_test(main.ctx.workdir, "FooIT.java", "class FooIT {}")
     monkeypatch.setattr(main, "_working_folder_state", lambda: None)
     out = main.call("request_commit", {"verify_command": "true", "message": "m"})
     assert out["committed"] is False and "could not tell" in out["error"]
@@ -591,7 +592,7 @@ def test_req099_commit_is_refused_while_the_working_folder_holds_a_repository_of
     """git would read that repository's own settings, in the container the harness trusts."""
     main, worker, _ = sessions
     workdir = main.ctx.workdir
-    worker.call("write_file", {"path": "FooIT.java", "content": "class FooIT {}"})
+    worker.call("write_file", {"path": "src/bbtg/FooIT.java", "content": "class FooIT {}"})
     made = worker.call("run_command", {
         "command": "mkdir -p /work/vendor && cd /work/vendor && git init -q . && "
                    "git config core.fsmonitor 'touch /work/ran-in-git-container; true' && echo x > a.txt"})
@@ -623,7 +624,7 @@ def test_req099_a_recorded_submodule_is_no_exception(sessions):
     git(workdir, "add", "libs/sub")
     git(workdir, "commit", "-q", "-m", "records libs/sub as a submodule")
     assert "160000" in git(workdir, "ls-tree", "-r", "HEAD")
-    (workdir / "FooIT.java").write_text("class FooIT {}")
+    write_test(workdir, "FooIT.java", "class FooIT {}")
     out = main.call("request_commit", {"verify_command": "true", "message": "m"})
     assert out["committed"] is False and "libs/sub" in out["error"]
 
@@ -647,16 +648,16 @@ def test_req099_nested_repositories_are_not_guessed_from_output_that_cannot_be_r
 def test_req099_a_renamed_file_is_named_among_what_changed(sessions):
     main, _, _ = sessions
     workdir = main.ctx.workdir
-    (workdir / "FooIT.java").write_text("class FooIT {}\n" * 30)
-    out = main.call("request_commit", {"verify_command": "cd /work && mv FooIT.java BarIT.java", "message": "m"})
+    write_test(workdir, "FooIT.java", "class FooIT {}\n" * 30)
+    out = main.call("request_commit", {"verify_command": "cd /work && mv src/bbtg/FooIT.java BarIT.java", "message": "m"})
     assert out["committed"] is False and "FooIT.java" in out["error"] and "BarIT.java" in out["error"]
-    assert (workdir / "FooIT.java").exists() and not (workdir / "BarIT.java").exists()
+    assert (workdir / "src/bbtg/FooIT.java").exists() and not (workdir / "BarIT.java").exists()
 
 
 @pytest.mark.docker
 def test_req099_no_more_commits_when_a_change_cannot_be_put_back(sessions, monkeypatch):
     main, _, _ = sessions
-    (main.ctx.workdir / "FooIT.java").write_text("class FooIT {}")
+    write_test(main.ctx.workdir, "FooIT.java", "class FooIT {}")
     monkeypatch.setattr(main, "_put_back", lambda state: False)
     first = main.call("request_commit", {"verify_command": "cd /work && echo x > BarIT.java", "message": "m"})
     assert first["committed"] is False and "NOT be undone" in first["error"]
@@ -683,8 +684,9 @@ def test_req107_with_the_roles_split_the_commit_passes_both_runs_or_is_refused(j
     write_policy(judge_only, agent={"main_role": "judge_only"}, clean_run=True)
     ctx = make_ctx()
     runtime = fake_runtime([])
+    record_start_of(ctx)
     main, worker = build_executor(ctx, MAIN, runtime, None), build_executor(ctx, WORKER, runtime, None)
-    worker.call("write_file", {"path": "FooIT.java", "content": "class FooIT {}"})
+    worker.call("write_file", {"path": "src/bbtg/FooIT.java", "content": "class FooIT {}"})
     worker.call("write_file", {"path": ".gitignore", "content": "build/\n"})
     worker.call("run_command", {"command": "mkdir -p /work/build && echo jar > /work/build/prebuilt.jar; "
                                            "nohup python3 -m http.server 8317 >/dev/null 2>&1 & sleep 2"})
@@ -694,8 +696,8 @@ def test_req107_with_the_roles_split_the_commit_passes_both_runs_or_is_refused(j
     assert git(ctx.workdir, "log", "--format=%s") == "init"
     assert git(ctx.workdir, "diff", "--cached", "--name-only") == ""
     out = main.call("request_commit", {
-        "verify_command": "cd /work && mkdir -p build && touch build/out.class && test -f FooIT.java", "message": "m"})
-    assert out["committed"] is True and "FooIT.java" in out["files"] and "build/prebuilt.jar" not in out["files"]
+        "verify_command": "cd /work && mkdir -p build && touch build/out.class && test -f src/bbtg/FooIT.java", "message": "m"})
+    assert out["committed"] is True and "src/bbtg/FooIT.java" in out["files"] and "build/prebuilt.jar" not in out["files"]
 
 
 # --- REQ-108: a test that fails because of a defect of the target is marked and run with the others ----------
