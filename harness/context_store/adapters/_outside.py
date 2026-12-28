@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -30,7 +31,11 @@ class Query:
 
 @dataclass(frozen=True)
 class Post:
-    """A text of an outside service, in the one shape every adapter makes."""
+    """A text of an outside service, in the one shape every adapter makes.
+
+    The times need an offset: without one they would be read as this computer's local time. The ids (`id`, `parent`,
+    `refers_to`) must be ASCII: unlike the texts they are not cleaned of broken characters, as a changed id would name
+    another item or none, so an adapter encodes what is not ASCII in a way it can undo."""
     id: str
     kind: str
     author: str | None
@@ -48,6 +53,14 @@ class Post:
     changed_at: datetime | None = None   # None: written_at is the revision
     writer: str = "person"               # "person" | "bot" | "service" (the service itself wrote it)
     author_is_name: bool = False         # `author` is a display name, which anyone may take
+
+    def __post_init__(self) -> None:
+        for name in ("written_at", "edited_at", "changed_at"):
+            moment = getattr(self, name)
+            if moment is not None and moment.utcoffset() is None:
+                raise ValueError(f"{name} of a post has no offset")
+        if not all(each.isascii() for each in (self.id, self.parent or "", *self.refers_to)):
+            raise ValueError("an id of a post is not ASCII")
 
 
 def utc(text: str) -> datetime:
@@ -132,6 +145,7 @@ class OutsideAdapter:
     format_name: ClassVar[str]
     item_kinds: ClassVar[list[str]]
     query_notes: ClassVar[str] = ""
+    authors_ignore_case: ClassVar[bool] = False   # whether the service takes Alice and alice for one account
 
     def __init__(self, config: StoreConfig, runtime: StoreRuntime, *, limits: Limits = Limits(),
                  clock: Callable[[], float] = time.monotonic) -> None:
@@ -139,6 +153,9 @@ class OutsideAdapter:
         self._limits = limits
         self._clock = clock
         self._listings: dict[Query, tuple[float, list[Post]]] = {}   # oldest first
+        # Calls overlap in threads. Held for work on _listings only, never while collecting: a call that waits for
+        # another's requests would do so outside its own time limit.
+        self._listings_lock = threading.Lock()
 
     # --- what an adapter fills ----------------------------------------------------------------------------------------
 
@@ -190,8 +207,10 @@ class OutsideAdapter:
 
     def kept(self, item_id: str) -> Post | None:
         """The post as the newest listing that is still kept has it."""
-        self._forget_old()
-        for _, posts in reversed(self._listings.values()):
+        with self._listings_lock:
+            self._forget_old()
+            listings = [posts for _, posts in self._listings.values()]
+        for posts in reversed(listings):
             for post in posts:
                 if post.id == item_id:
                     return post
@@ -201,6 +220,7 @@ class OutsideAdapter:
         return Budget(self._limits, self._clock)
 
     def _forget_old(self) -> None:
+        """Called with the lock held."""
         now = self._clock()
         self._listings = {query: (at, posts) for query, (at, posts) in self._listings.items()
                           if now - at <= self._limits.cache_s}
@@ -208,25 +228,36 @@ class OutsideAdapter:
     def _posts(self, query: Query) -> list[Post]:
         if query.inside is not None:
             self.check_scope(query.inside)
-        self._forget_old()
-        if query not in self._listings:
-            found = Found(query, self._limits.items)
-            if query.inside is not None:
-                self.collect_inside(self._budget(), query.inside, found)
-            else:
-                self.collect_since(self._budget(), query.since, found)
-            self._listings[query] = (self._clock(), found.posts)
-        return self._listings[query][1]
+        with self._listings_lock:
+            self._forget_old()
+            if query in self._listings:
+                return self._listings[query][1]
+        found = Found(query, self._limits.items)
+        if query.inside is not None:
+            self.collect_inside(self._budget(), query.inside, found)
+        else:
+            self.collect_since(self._budget(), query.since, found)
+        posts = found.posts
+        with self._listings_lock:
+            self._listings.pop(query, None)   # an overlapping call may have kept it: the newest goes last
+            self._listings[query] = (self._clock(), posts)
+        return posts
 
     def _author_listed(self, post: Post) -> bool | None:
-        listed = self._options.get("answer_authors")
+        # The order is that of the plan's table, which wins over "a display name is always None": a service's text is
+        # False with or without a list, and a bot's is False when there is one, also when only a name is known.
         if post.writer == "service":
             return False
+        listed = self._options.get("answer_authors")
         if not listed:
             return None
         if post.writer == "bot":
             return False
-        return None if post.author_is_name else post.author in listed
+        if post.author_is_name:
+            return None
+        if self.authors_ignore_case and post.author is not None:
+            return post.author.casefold() in [name.casefold() for name in listed]
+        return post.author in listed
 
     def _summary(self, post: Post) -> ItemSummary:
         return ItemSummary(id=post.id, kind=post.kind, title=_clean(post.title), author=_clean(post.author),

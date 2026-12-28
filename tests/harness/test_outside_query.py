@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -240,6 +243,61 @@ def test_req177_every_call_has_a_budget_of_its_own(clock):
     assert asked == [20] * 4
 
 
+def test_req177_a_listing_can_be_kept_while_another_call_looks_at_the_kept_ones(clock):
+    """The tool server runs its calls in threads that share the adapter."""
+    others = []
+    other = "channels/C1/messages/3"
+
+    class Meanwhile(float):
+        """A cache_s that lets another call in at the moment it is compared with."""
+        def __ge__(self, age):
+            if not others:
+                others.append(threading.Thread(target=toy.list, args=(f"in:{other}",)))
+                others[0].start()
+                others[0].join(0.3)   # with a lock the other call can only end after this one has looked
+            return float(self) >= age
+
+    toy = Toy([post(), post(other)], clock=clock, limits=Limits(cache_s=Meanwhile(120)))
+    toy.list(f"in:{FIRST}")
+    try:
+        assert toy.kept(FIRST) is not None
+    finally:
+        others[0].join()
+    assert toy.kept(other) is not None
+
+
+def test_req177_overlapping_calls_all_get_their_listing():
+    toy = Toy([post()], limits=Limits(cache_s=0))   # every call throws the listings of the others out
+
+    def ask(number: int) -> None:
+        moment = iso(NINE - timedelta(seconds=number % 7))
+        for _ in range(300):
+            assert ids(toy.list(f"since:{moment}")) == {FIRST}
+            toy.kept(FIRST)
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        with ThreadPoolExecutor(8) as pool:
+            list(pool.map(ask, range(8)))
+    finally:
+        sys.setswitchinterval(interval)
+
+
+def test_req177_a_call_does_not_wait_for_the_collecting_of_another():
+    both_collect = threading.Barrier(2, timeout=5)
+
+    class Slow(Toy):
+        def collect_since(self, budget, since, found):
+            both_collect.wait()
+            super().collect_since(budget, since, found)
+
+    toy = Slow([post()])
+    with ThreadPoolExecutor(2) as pool:
+        listings = list(pool.map(toy.list, ["since:2026-12-26T09:00:00Z", "since:2026-12-26T08:00:00Z"]))
+    assert [ids(listing) for listing in listings] == [{FIRST}, {FIRST}]
+
+
 # --- who is listed --------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("more, listed, expected", [
@@ -252,6 +310,9 @@ def test_req177_every_call_has_a_budget_of_its_own(clock):
     ({"author": "Alice Kim", "author_is_name": True}, None, None),
     ({"author": "B1", "writer": "bot"}, ["B1"], False),
     ({"author": "B1", "writer": "bot"}, None, None),
+    ({"author": "B1", "writer": "bot", "author_is_name": True}, ["B1"], False),
+    ({"author": "U1", "writer": "service", "author_is_name": True}, ["U1"], False),
+    ({"author": "U1", "writer": "service", "author_is_name": True}, None, False),
     ({"author": "U1", "writer": "service"}, ["U1"], False),
     ({"author": "U1", "writer": "service"}, None, False),
 ])
@@ -262,6 +323,18 @@ def test_req173_who_is_listed(more, listed, expected):
     for given in (summary, item):
         assert given.author == more["author"] and given.author_listed is expected
         assert given.author_is_name is more.get("author_is_name", False)
+
+
+@pytest.mark.parametrize("ignore_case, expected", [(True, True), (False, False)])
+def test_req173_the_case_of_a_name_counts_unless_the_service_ignores_it(ignore_case, expected):
+    class Names(Toy):
+        authors_ignore_case = ignore_case
+
+    toy = Names([post(author="Alice-Kim")], {"answer_authors": ["alice-KIM"]})
+    item = toy.read(FIRST)
+    assert (item.author, item.author_listed) == ("Alice-Kim", expected)
+    assert Names([post(author=None)], {"answer_authors": ["alice"]}).read(FIRST).author_listed is False
+    assert OutsideAdapter.authors_ignore_case is False
 
 
 # --- the item -------------------------------------------------------------------------------------------------------
@@ -294,6 +367,19 @@ def test_req174_no_address_when_item_urls_is_false():
     posts = [post(url="https://service.test/1")]
     assert "url" not in Toy(posts, {"item_urls": False}).read(FIRST).attributes
     assert Toy(posts, {"item_urls": True}).read(FIRST).attributes["url"] == "https://service.test/1"
+
+
+@pytest.mark.parametrize("key", ["written_at", "edited_at", "changed_at"])
+def test_a_time_without_an_offset_is_no_time_of_a_post(key):
+    with pytest.raises(ValueError, match=key):
+        post(**{key: datetime(2026, 12, 26, 9)})
+
+
+@pytest.mark.parametrize("more", [{"id": "issues/\ud83d"}, {"id": "channels/공지"}, {"parent": "issues/\ud83d"},
+                                  {"refers_to": ("issues/7", "issues/\ud83d")}])
+def test_an_id_that_is_not_ascii_is_refused(more):
+    with pytest.raises(ValueError, match="ASCII"):
+        post(**more)
 
 
 def test_half_an_emoji_does_not_break_the_answer(service_with):
