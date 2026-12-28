@@ -733,7 +733,7 @@ def test_req190_half_written_json_is_refused_with_what_the_agent_can_act_on(buil
     answer = build().write("traces", "note", "notes/n.json", valid_note(), None)
     assert answer["ok"] is False and answer["written"] is False, answer
     assert "cannot be read as bbtg.note" in answer["error"]
-    assert "agent's tools cannot repair or remove it" in answer["error"]
+    assert "context_write neither overwrites nor removes" in answer["error"]
     assert "a person has to fix or remove the item 'notes/n.json'" in answer["error"]
     assert str(workdir) not in answer["error"] and path.read_text(encoding="utf-8").endswith('"half')
 

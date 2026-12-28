@@ -250,8 +250,8 @@ def _not_replaceable(kind: str, raw: str, place: str) -> str | None:
     stored file has nothing to lose and is replaced. A v0 manifest (a JSON object without `format`) is too; no other
     agreed kind has an unmarked form, so of such an item the version cannot be told."""
     name = formats.CURRENT[kind][0]
-    unreadable = (f"cannot be read as {name}. The agent's tools cannot repair or remove it, so a person has to "
-                  f"fix or remove the item {place!r}; it is not overwritten")
+    unreadable = (f"cannot be read as {name}. context_write neither overwrites nor removes such an item, "
+                  f"so a person has to fix or remove the item {place!r}")
     if len(raw) > READ_LIMIT:   # first: what was cut off may hold more than the blanks that were kept
         return f"is too long to be read whole, so it {unreadable}"
     if not raw.strip():

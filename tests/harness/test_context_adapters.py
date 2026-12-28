@@ -197,3 +197,17 @@ def test_req197_an_adapter_module_may_hold_a_dataclass_with_postponed_annotation
                       "from typing import ClassVar\n\n\n@_dataclass\nclass Row:\n    a: int\n    b: ClassVar[int] = 1\n\n\n"
                       + source.read_text(encoding="utf-8"), encoding="utf-8")
     assert ("fake_ro", "1") in registry.adapters([folder])
+
+
+def test_req197_a_file_that_vanishes_while_a_package_is_checked_does_not_stop_the_load(tmp_path, monkeypatch):
+    # another process writing its bytecode: the temporary file is listed, then renamed away before it is looked at
+    package = tmp_path / "vanishing"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    real = registry.os.listdir
+    monkeypatch.setattr(registry.os, "listdir",
+                        lambda path: real(path) + (["gone.pyc.4242"] if str(path) == str(package) else []))
+    assert [spec.name for spec in registry.checked_specs(tmp_path)] == ["vanishing"]
+    (package / "linked.py").symlink_to(package / "__init__.py")   # what is there is still refused
+    with pytest.raises(ValueError, match="is a link"):
+        registry.checked_specs(tmp_path)

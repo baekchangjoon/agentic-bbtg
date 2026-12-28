@@ -41,7 +41,10 @@ def _refuse_link(folder: Path, path: Path, *, whole_tree: bool = False) -> None:
         _refuse_one(folder, current)
     if whole_tree and stat.S_ISDIR(os.lstat(path).st_mode):
         for entry in sorted(os.listdir(path)):
-            _refuse_link(folder, path / entry, whole_tree=True)
+            try:
+                _refuse_link(folder, path / entry, whole_tree=True)
+            except FileNotFoundError:   # gone since it was listed (another process writing bytecode): nothing to import
+                continue
 
 
 def _refuse_one(folder: Path, path: Path) -> None:
