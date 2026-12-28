@@ -4,17 +4,21 @@ Each setting takes the first value found in JUnit's own order: for a Maven modul
 `configurationParameters` of the Surefire or Failsafe plugin, (2) `-D` options of `--command` (never
 run), then their `systemPropertyVariables`, (3) the module's `junit-platform.properties`. For a Gradle
 module: `systemProperty` calls of its build file, then the properties file (a `-D` on the Gradle
-command line does not reach the test JVM). Anything not understood counts as not enabled.
+command line does not reach the test JVM). Anything not understood counts as not enabled. The
+properties file is the one under `src/test/resources/`, else the one under `resources/` beside the build
+file (tests with a build file of their own).
 
-Maven inheritance: Maven merges parent into child per section first, then puts pluginManagement under
-the plugin's own configuration. So the candidates are every `build/plugins` entry, nearest POM first,
-then every `build/pluginManagement` entry, nearest POM first. `configurationParameters` is one text
-parameter: the first candidate that has the element gives the whole text (an empty element means
-nothing is set, so not enabled). `systemPropertyVariables` merge key by key in the same order. An entry
-with `<inherited>false</inherited>` in a parent POM is not inherited. `combine.self` or
-`combine.children` attributes, or two `configurationParameters` elements in one configuration, make the
-POM settings unknown (not enabled). Surefire always runs; Failsafe runs only when some POM lists it
-under `build/plugins`. Each plugin that runs must be enabled on its own.
+Maven inheritance: a POM inherits from the next `pom.xml` above it only when it has a `<parent>` whose
+`artifactId` is that POM's and whose `<relativePath>`, if given, is not empty; otherwise the climb stops. Maven
+merges parent into child per section first, then puts pluginManagement under the plugin's own
+configuration. So the candidates are every `build/plugins` entry, nearest POM first, then every
+`build/pluginManagement` entry, nearest POM first. `configurationParameters` is one text parameter: the
+first candidate that has the element gives the whole text (an empty element means nothing is set, so not
+enabled). `systemPropertyVariables` merge key by key in the same order. An entry with
+`<inherited>false</inherited>` in a parent POM is not inherited. `combine.self` or `combine.children`
+attributes, or two `configurationParameters` elements in one configuration, make the POM settings unknown
+(not enabled). Surefire always runs; Failsafe runs only when some POM lists it under `build/plugins`.
+Each plugin that runs must be enabled on its own.
 
 Read as "on" although they may not take effect: a `systemProperty` call inside a Groovy slashy string
 (`/.../`, `$/.../$`), inside a branch that never runs, or on another test task. Not read at all:
@@ -47,7 +51,9 @@ RULE = "parallel-on"
 POM = "pom.xml"
 GRADLE_FILES = ("build.gradle", "build.gradle.kts")
 BUILD_FILES = (POM, *GRADLE_FILES)
-PROPERTIES_FILE = Path("src/test/resources/junit-platform.properties")
+PROPERTIES_FILES = (Path("src/test/resources/junit-platform.properties"),
+                    Path("resources/junit-platform.properties"))
+"""Only the first that exists is read."""
 MAX_TEXT_SETTINGS_BYTES = 1024 * 1024
 """Gradle and properties files; POMs may be up to MAX_SETTINGS_BYTES."""
 ENABLED = "junit.jupiter.execution.parallel.enabled"
@@ -116,12 +122,11 @@ def effective_settings(root: Path, module: Path, command: str | None) -> list[tu
     """For each test runner of the module (a Maven test plugin, or "" for one runner), each key's first
     value in JUnit's order of sources. The module is on only when every runner is."""
     properties: dict[str, str] = {}
-    if os.path.lexists(module / PROPERTIES_FILE):
-        properties = java_properties(
-            _read(root, module / PROPERTIES_FILE, MAX_TEXT_SETTINGS_BYTES).decode("utf-8", errors="replace"))
+    found = next((module / name for name in PROPERTIES_FILES if os.path.lexists(module / name)), None)
+    if found is not None:
+        properties = java_properties(_read(root, found, MAX_TEXT_SETTINGS_BYTES).decode("utf-8", errors="replace"))
     if os.path.lexists(module / POM):
-        poms = [_pom_plugins(root, folder / POM) for folder in _folders_up(root, module)
-                if os.path.lexists(folder / POM)]
+        poms = [_pom_plugins(root, folder / POM) for folder in _pom_chain(root, module)]
         runners = []
         for artifact in TEST_PLUGINS:
             candidates = [entry for section in SECTIONS for index, pom in enumerate(poms)
@@ -167,9 +172,24 @@ def _known(settings: dict[str, str]) -> dict[str, str]:
     return {key: UNKNOWN if "${" in value else value for key, value in settings.items()}
 
 
-def _folders_up(root: Path, module: Path) -> list[Path]:
+def _pom_chain(root: Path, module: Path) -> list[Path]:
+    """The folders of this module's `pom.xml` and of the POMs it inherits from, nearest first."""
+    chain = [module]
     folders = [module, *module.parents]
-    return folders[:folders.index(root) + 1]
+    for folder in folders[1:folders.index(root) + 1]:
+        if not os.path.lexists(folder / POM):
+            continue
+        parent = _child(_document(root, chain[-1] / POM), "parent")
+        if parent is None:
+            break
+        relative_path = _child(parent, "relativePath")
+        if relative_path is not None and not (relative_path.text or "").strip():
+            break
+        artifact = _child_text(parent, "artifactId")
+        if not artifact or artifact != _child_text(_document(root, folder / POM), "artifactId"):
+            break
+        chain.append(folder)
+    return chain
 
 
 def _read(root: Path, path: Path, limit: int) -> bytes:
@@ -191,6 +211,10 @@ class PluginEntry:
     """False when the entry says `<inherited>false</inherited>`."""
     doubtful: bool
     """Holds `combine.self`/`combine.children` or two `configurationParameters` elements."""
+
+
+def _document(root: Path, path: Path) -> ElementTree.Element:
+    return parse_xml(_read(root, path, MAX_SETTINGS_BYTES), path.relative_to(root).as_posix())
 
 
 def _pom_plugins(root: Path, path: Path) -> dict[str, list[PluginEntry]]:
