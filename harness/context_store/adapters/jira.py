@@ -15,7 +15,8 @@ from typing import ClassVar, TypeVar
 from urllib.parse import urlsplit
 
 from harness.context_store.adapter import StoreConfig, StoreRuntime
-from harness.context_store.adapters._http import Budget, Http, Limits, OutsideError, check_base_url, segment
+from harness.context_store.adapters._http import (Budget, Http, Limits, OutsideError, Reply, check_base_url,
+                                                  segment)
 from harness.context_store.adapters._outside import COMMON_PROPERTIES, Found, OutsideAdapter, Post, env_value, utc
 from harness.context_store.adapters._text import adf_to_text
 
@@ -40,7 +41,8 @@ class JiraCloudAdapter(OutsideAdapter):
     query_notes: ClassVar[str] = (f"id의 모양: {ID_SHAPES}. ORD는 정책의 프로젝트 키로 바뀌고, 다른 프로젝트의 키는 읽지 않는다. "
                                   "since:는 Jira의 검색이 분 단위(\"분\")이고 계정의 시간대로 읽어서 하루 앞서 넓게 읽은 뒤 "
                                   "글이 쓰인 때로 다시 거르므로, 보이는 것보다 많이 읽는다. "
-                                  "Jira의 검색은 방금 쓴 코멘트를 조금 늦게 찾을 수 있다.")
+                                  "Jira의 검색은 방금 쓴 코멘트를 조금 늦게 찾을 수 있다. "
+                                  "티켓의 본문은 작성자가 아닌 사람이 고쳤을 수 있고, 여기서는 Jira가 그것을 알려 주지 않는다.")
     env_options: ClassVar[tuple[str, ...]] = ("token_env", "user_env")
     config_schema: ClassVar[dict] = {
         "type": "object", "additionalProperties": False, "required": ["base_url", "project", "user_env", "token_env"],
@@ -82,13 +84,19 @@ class JiraCloudAdapter(OutsideAdapter):
     def collect_since(self, budget: Budget, since: datetime, found: Found) -> None:
         earlier = max(since, BEFORE_JIRA) - SEARCH_LOOKBACK
         project = self._options["project"]
-        jql = f'project = "{project}" AND updated >= "{earlier:%Y-%m-%d %H:%M}" ORDER BY updated DESC'
+        jql = f'project = "{project}" AND updated >= "{earlier:%Y-%m-%d %H:%M}" ORDER BY updated ASC'
+        self._check_project(budget)
         for row in self._search(budget, jql):
             key = _understood(_key_of, row)
             if not self._key.fullmatch(key):   # a ticket that was moved to another project since it was indexed
                 continue
-            found.add(_understood(partial(_ticket, address=self._base_url), row))
-            self._comments_since(budget, key, since, found)
+            posts = [_understood(partial(_ticket, address=self._base_url), row),
+                     *self._comments_since(budget, key, since)]
+            # The search can lag behind a move, and then the comments are those of what the ticket is now. Asked for
+            # after the comments, so that what was read is known to belong to the key; not at all without anything new.
+            if any(post.written_at >= since for post in posts) and self._is_still(budget, key):
+                for post in posts:
+                    found.add(post)
 
     def collect_inside(self, budget: Budget, item_id: str, found: Found) -> None:
         post = self.fetch(budget, item_id)
@@ -102,14 +110,14 @@ class JiraCloudAdapter(OutsideAdapter):
 
     def fetch(self, budget: Budget, item_id: str) -> Post:
         key, number = self._item_id.fullmatch(item_id).groups()
-        row = self._http.get(budget, f"{API}/issue/{segment(key)}",
+        row = self._get(budget, f"{API}/issue/{segment(key)}",
                              {"fields": FIELDS if number is None else "summary"}).data
         if _understood(_key_of, row) != key:   # moved to another project, or not what was asked for
             raise FileNotFoundError(f"{item_id}라는 항목이 없다")
         if number is None:
             post = _understood(partial(_ticket, address=self._base_url), row)
         else:
-            reply = self._http.get(budget, f"{API}/issue/{segment(key)}/comment/{segment(number)}").data
+            reply = self._get(budget, f"{API}/issue/{segment(key)}/comment/{segment(number)}").data
             post = _understood(partial(_comment, key=key, address=self._base_url), reply)
         if post.id != item_id:
             raise FileNotFoundError(f"{item_id}라는 항목이 없다")
@@ -117,39 +125,78 @@ class JiraCloudAdapter(OutsideAdapter):
 
     # --- shared -------------------------------------------------------------------------------------------------------
 
+    def _get(self, budget: Budget, path: str, query: dict[str, str] | None = None) -> Reply:
+        reply = self._http.get(budget, path, query)
+        if "AUTHENTICATED_FAILED" in reply.headers.get("x-seraph-loginreason", ""):
+            raise OutsideError("서비스가 인증을 받아들이지 않았다. 계정의 이메일이나 토큰이 틀렸거나 만료됐다.", status=401)
+        return reply
+
+    def _check_project(self, budget: Budget) -> None:
+        """Jira answers a search of an account it does not know as it does one of an empty project (200, no tickets),
+        and so it does one of a project whose key has changed. Neither is an answer; the project itself says."""
+        project = self._options["project"]
+        try:
+            data = self._get(budget, f"{API}/project/{segment(project)}").data
+        except OutsideError as failure:
+            if failure.status != 404:
+                raise
+            data = None
+        else:
+            if not isinstance(data, dict) or not isinstance(data.get("key"), str):
+                raise OutsideError(NOT_UNDERSTOOD)
+        if data is None or data["key"] != project:
+            raise OutsideError("정책의 프로젝트를 볼 수 없다. 토큰이 틀렸거나, 이 계정에 그 프로젝트를 볼 권한이 없거나, "
+                               "프로젝트의 키가 바뀌었을 수 있다. 검색은 이럴 때 오류가 아니라 빈 목록으로 답하므로 읽지 않았다.")
+
+    def _is_still(self, budget: Budget, key: str) -> bool:
+        try:
+            row = self._get(budget, f"{API}/issue/{segment(key)}", {"fields": "summary"}).data
+        except OutsideError as failure:
+            if failure.status == 404:
+                return False
+            raise
+        return _understood(_key_of, row) == key
+
     def _search(self, budget: Budget, jql: str) -> Iterator[object]:
         """The tickets the search gives, a page at a time. It pages by a token: no token, or `isLast`, is the end."""
         query = {"jql": jql, "fields": FIELDS, "maxResults": "100"}
         tokens: set[str] = set()
         while True:
-            data = self._http.get(budget, f"{API}/search/jql", query).data
+            data = self._get(budget, f"{API}/search/jql", query).data
             if not isinstance(data, dict) or not isinstance(data.get("issues"), list):
                 raise OutsideError(NOT_UNDERSTOOD)
+            if data.get("warningMessages") or data.get("warnings"):
+                raise OutsideError("서비스가 검색 결과가 불완전하다고 알렸다. 읽지 않았다.")
             yield from data["issues"]
             token = data.get("nextPageToken")
-            if token is None or token == "" or data.get("isLast") is True:
+            if token is None or token == "":
+                if data.get("isLast") is False:   # more is said to come, and nothing says where
+                    raise OutsideError(NOT_UNDERSTOOD)
+                return
+            if data.get("isLast") is True:
                 return
             if not isinstance(token, str) or token in tokens:
                 raise OutsideError(NOT_UNDERSTOOD)
             tokens.add(token)
             query = {**query, "nextPageToken": token}
 
-    def _comments_since(self, budget: Budget, key: str, since: datetime, found: Found) -> None:
+    def _comments_since(self, budget: Budget, key: str, since: datetime) -> list[Post]:
         """The comments come newest first; the ones after the first page that is all older than `since` are too."""
+        comments: list[Post] = []
         for page in self._comment_pages(budget, key, "-created"):
             posts = [_understood(partial(_comment, key=key, address=self._base_url), row) for row in page]
-            for post in posts:
-                found.add(post)
+            comments += posts
             # An empty page is no sign: Jira drops the comments an account may not see after it has paged.
             if posts and all(post.written_at < since for post in posts):
-                return
+                break
+        return comments
 
     def _comment_pages(self, budget: Budget, key: str, order: str) -> Iterator[list]:
         """The comments of a ticket, a page at a time. The service says what page size it used: the next page begins
         after the comments that came, and the end is where startAt and what came reach the total."""
         start = 0
         while True:
-            data = self._http.get(budget, f"{API}/issue/{segment(key)}/comment",
+            data = self._get(budget, f"{API}/issue/{segment(key)}/comment",
                                   {"startAt": str(start), "maxResults": "100", "orderBy": order}).data
             comments, total, size = _understood(_comments_page, data)
             yield comments
@@ -201,10 +248,14 @@ def _comment(row: dict, key: str, address: str) -> Post:
     if not isinstance(number, str) or not re.fullmatch(NUMBER, number):
         raise TypeError
     written_at, updated_at = utc(row["created"]), _moment(row, "updated")
+    person = _person(row.get("author"))
+    edited = updated_at not in (None, written_at)
+    editor = _person(row.get("updateAuthor"))["author"] if edited else None   # Jira names the last editor
     return Post(id=f"issues/{key}/comments/{number}", kind="comment", parent=f"issues/{key}", written_at=written_at,
-                edited_at=updated_at if updated_at not in (None, written_at) else None, changed_at=updated_at,
+                edited_at=updated_at if edited else None, changed_at=updated_at,
+                edited_by=editor if editor != person["author"] else None,
                 text=adf_to_text(row.get("body")), url=f"{address}/browse/{key}?focusedCommentId={number}",
-                **_person(row.get("author")))
+                **person)
 
 
 def _person(user: object) -> dict:

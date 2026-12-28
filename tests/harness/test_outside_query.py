@@ -315,6 +315,14 @@ def test_req177_a_call_does_not_wait_for_the_collecting_of_another():
     ({"author": "U1", "writer": "service", "author_is_name": True}, None, False),
     ({"author": "U1", "writer": "service"}, ["U1"], False),
     ({"author": "U1", "writer": "service"}, None, False),
+    ({"author": "U1", "edited_by": "U2"}, ["U1", "U2"], True),
+    ({"author": "U1", "edited_by": "U2"}, ["U1"], False),
+    ({"author": "U1", "edited_by": "U2"}, ["U2"], False),
+    ({"author": "U1", "edited_by": "U2"}, None, None),
+    ({"author": None, "edited_by": "U2"}, ["U2"], False),
+    ({"author": "U1", "edited_by": "U2", "writer": "bot"}, ["U1", "U2"], False),
+    ({"author": "U1", "edited_by": "U2", "writer": "service"}, ["U1", "U2"], False),
+    ({"author": "Alice Kim", "author_is_name": True, "edited_by": "U2"}, ["Alice Kim", "U2"], None),
 ])
 def test_req173_who_is_listed(more, listed, expected):
     toy = Toy([post(**more)], {} if listed is None else {"answer_authors": listed})
@@ -334,6 +342,8 @@ def test_req173_the_case_of_a_name_counts_unless_the_service_ignores_it(ignore_c
     item = toy.read(FIRST)
     assert (item.author, item.author_listed) == ("Alice-Kim", expected)
     assert Names([post(author=None)], {"answer_authors": ["alice"]}).read(FIRST).author_listed is False
+    edited = Names([post(author="Alice-Kim", edited_by="Bob")], {"answer_authors": ["alice-KIM", "BOB"]})
+    assert edited.read(FIRST).author_listed is expected
     assert OutsideAdapter.authors_ignore_case is False
 
 

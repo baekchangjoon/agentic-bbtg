@@ -100,7 +100,7 @@ def test_a_comment_is_not_edited_when_its_two_times_are_one_moment(store, fakes)
 
 def test_req165_the_search_address(store, fakes):
     assert store.list(STORE, f"since:{SINCE}", None)["ok"] is True
-    assert paths(fakes)[0] == "/search/jql"
+    assert "/search/jql" in paths(fakes)
     assert not [path for path in paths(fakes) if path.startswith("/search") and path != "/search/jql"]
 
 
@@ -108,7 +108,7 @@ def test_req165_what_is_asked_for_in_a_since_listing(store, fakes):
     store.list(STORE, "since:2026-12-26T09:00:30.500Z", None)
     first, second = [seen for seen in fakes.outside.requests if seen.path.endswith("/search/jql")]
     # a day before since, to the minute, in UTC digits: the account's zone may be anywhere from -12:00 to +14:00
-    assert first.query == {"jql": 'project = "ORD" AND updated >= "2026-12-25 09:00" ORDER BY updated DESC',
+    assert first.query == {"jql": 'project = "ORD" AND updated >= "2026-12-25 09:00" ORDER BY updated ASC',
                            "fields": "summary,description,creator,created,updated,status,labels,attachment",
                            "maxResults": "100"}
     assert second.query == {**first.query, "nextPageToken": "token-2"}
@@ -118,7 +118,7 @@ def test_req165_what_is_asked_for_in_a_since_listing(store, fakes):
 
 def test_a_since_from_before_there_was_jira_is_no_error(store, fakes):
     assert store.list(STORE, "since:0001-01-01T00:00:00Z", None)["ok"] is True
-    assert 'updated >= "1999-12-31 00:00"' in fakes.outside.requests[0].query["jql"]
+    assert 'updated >= "1999-12-31 00:00"' in fakes.outside.requests[1].query["jql"]
 
 
 @pytest.mark.parametrize("zone", ["America/Los_Angeles", "Pacific/Kiritimati", "Etc/GMT+12", "UTC"])
@@ -151,6 +151,7 @@ def search(fakes, *answers: dict) -> None:
 
 def jira_serve_the_rest(fakes) -> None:
     for number in (1, 2, 3):
+        fakes.outside.on("GET", f"{JIRA_API}/issue/ORD-{number}", (200, {}, row(number)))
         fakes.outside.on("GET", f"{JIRA_API}/issue/ORD-{number}/comment",
                          (200, {}, {"startAt": 0, "maxResults": 2, "total": 0, "comments": []}))
 
@@ -198,7 +199,112 @@ def test_a_row_of_another_project_is_dropped_and_its_comments_are_not_asked_for(
     odd = {**jira_ticket("ORD-3", "a", LATER), "key": "ORD-x"}
     search(fakes, {"issues": [moved, row(1), jira_ticket("ORDER-3", "acc-guest", LATER), odd], "isLast": True})
     assert set(kinds(store.list(STORE, f"since:{SINCE}", None))) == {"issues/ORD-1"}
-    assert paths(fakes) == ["/search/jql", "/issue/ORD-1/comment"]
+    assert paths(fakes) == ["/project/ORD", "/search/jql", "/issue/ORD-1/comment", "/issue/ORD-1"]
+
+
+def test_a_search_answer_that_says_it_is_not_the_last_but_has_no_token_is_an_error(store, fakes):
+    search(fakes, {"issues": [row(1)], "isLast": False})
+    answer = store.list(STORE, f"since:{SINCE}", None)
+    assert answer["ok"] is False and "알아볼 수 없다" in answer["error"]
+
+
+@pytest.mark.parametrize("key", ["warningMessages", "warnings"])
+def test_a_search_answer_that_reports_an_incomplete_result_is_an_error(store, fakes, key):
+    search(fakes, {"issues": [row(1)], "isLast": True, key: ["odd-value"]})
+    answer = store.list(STORE, f"since:{SINCE}", None)
+    assert answer["ok"] is False and "불완전" in answer["error"] and "odd-value" not in answer["error"]
+
+
+def test_empty_warnings_are_no_warning(store, fakes):
+    search(fakes, {"issues": [row(1)], "isLast": True, "warningMessages": [], "warnings": []})
+    assert set(kinds(store.list(STORE, f"since:{SINCE}", None))) == {"issues/ORD-1"}
+
+
+# --- a wrong token or a changed key gives an empty search, not an error -----------------------------------------------
+
+def test_an_empty_search_with_a_project_that_is_not_seen_is_an_error(store, fakes):
+    # Jira lets a search through without a good token and answers it empty (JRACLOUD-97088)
+    fakes.outside.on("GET", f"{JIRA_API}/search/jql", (200, {}, {"issues": [], "isLast": True}))
+    fakes.outside.on("GET", f"{JIRA_API}/project/ORD", (404, {}, {"errorMessages": ["odd-value"]}))
+    answer = store.list(STORE, f"since:{SINCE}", None)
+    assert answer["ok"] is False and "토큰" in answer["error"] and "odd-value" not in answer["error"]
+    assert paths(fakes) == ["/project/ORD"]
+
+
+def test_a_project_that_answers_under_another_key_is_an_error(store, fakes):
+    fakes.outside.on("GET", f"{JIRA_API}/project/ORD", (200, {}, {"key": "NEW"}))
+    answer = store.list(STORE, f"since:{SINCE}", None)
+    assert answer["ok"] is False and "키" in answer["error"] and "NEW" not in answer["error"]
+    assert paths(fakes) == ["/project/ORD"]
+
+
+@pytest.mark.parametrize("data", [{"odd-value": 1}, ["odd-value"], {"key": None}, None])
+def test_a_project_answer_of_another_shape_is_an_error(store, fakes, data):
+    fakes.outside.on("GET", f"{JIRA_API}/project/ORD", (200, {}, data))
+    answer = store.list(STORE, f"since:{SINCE}", None)
+    assert answer["ok"] is False and "알아볼 수 없다" in answer["error"] and "odd-value" not in answer["error"]
+
+
+def test_the_project_is_checked_once_and_only_for_a_since_listing(store, fakes):
+    assert store.read(STORE, "issues/ORD-12")["ok"] is True
+    assert store.list(STORE, "in:issues/ORD-12", None)["ok"] is True
+    assert "/project/ORD" not in paths(fakes)
+    assert store.list(STORE, f"since:{SINCE}", None)["ok"] is True
+    assert paths(fakes).count("/project/ORD") == 1
+
+
+@pytest.mark.parametrize("path", ["/project/ORD", "/search/jql", "/issue/ORD-12", "/issue/ORD-12/comment",
+                                  "/issue/ORD-12/comment/10002"])
+def test_a_failed_authentication_in_the_headers_is_an_error_on_every_request(store, fakes, path):
+    original = fakes.outside.replies[("GET", JIRA_API + path)]
+
+    def failed(seen):
+        status, headers, body = original(seen) if callable(original) else original
+        return status, {**headers, "X-Seraph-LoginReason": "AUTHENTICATED_FAILED"}, body
+
+    fakes.outside.on("GET", JIRA_API + path, failed)
+    ask = store.read(STORE, "issues/ORD-12/comments/10002") if "10002" in path else (
+        store.list(STORE, f"since:{SINCE}", None) if path in ("/project/ORD", "/search/jql")
+        else store.list(STORE, "in:issues/ORD-12", None))
+    assert ask["ok"] is False and "인증" in ask["error"]
+
+
+# --- a ticket that moved while the search did not know ----------------------------------------------------------------
+
+def test_a_ticket_moved_after_the_search_is_not_given_with_its_comments(open_store, fakes):
+    store = open_store(CASE, fakes)
+    fakes.outside.on("GET", f"{JIRA_API}/issue/ORD-12", (200, {}, jira_ticket("OTHER-5", "acc-guest", LATER)))
+    found = kinds(store.list(STORE, f"since:{SINCE}", None))
+    assert not [each for each in found if "ORD-12" in each] and "issues/ORD-15" in found
+    comments = [path for path in paths(fakes) if path == "/issue/ORD-12/comment"]
+    assert comments and paths(fakes).index("/issue/ORD-12") > paths(fakes).index("/issue/ORD-12/comment")
+
+
+def test_a_ticket_is_asked_for_once_after_its_comments_and_only_when_it_has_something_new(open_store, fakes):
+    store = open_store(CASE, fakes)
+    found = kinds(store.list(STORE, f"since:{SINCE}", None))
+    assert {each.split("/")[1] for each in found} == {"ORD-12", "ORD-15", "ORD-16"}
+    asked = [path for path in paths(fakes) if path.startswith("/issue/") and "/comment" not in path]
+    assert sorted(asked) == ["/issue/ORD-12", "/issue/ORD-15", "/issue/ORD-16"]
+    for key in ("ORD-12", "ORD-15", "ORD-16"):
+        assert paths(fakes).index(f"/issue/{key}/comment") < paths(fakes).index(f"/issue/{key}")
+    assert [seen.query for seen in fakes.outside.requests if seen.path == f"{JIRA_API}/issue/ORD-12"] == [
+        {"fields": "summary"}]
+
+
+def test_a_ticket_with_nothing_new_costs_no_request_after_its_comments(open_store, fakes):
+    store = open_store(CASE, fakes)
+    old = "2026-12-01T09:00:00Z"
+    jira_serve(fakes.outside, [jira_ticket("ORD-12", "x", old, LATER)], {"ORD-12": [jira_comment(1, "x", old)]})
+    assert kinds(store.list(STORE, f"since:{SINCE}", None)) == {}
+    assert paths(fakes) == ["/project/ORD", "/search/jql", "/issue/ORD-12/comment"]
+
+
+def test_a_ticket_that_is_gone_when_it_is_asked_for_again_is_not_given(open_store, fakes):
+    store = open_store(CASE, fakes)
+    fakes.outside.on("GET", f"{JIRA_API}/issue/ORD-12", (404, {}, {}))
+    found = kinds(store.list(STORE, f"since:{SINCE}", None))
+    assert "issues/ORD-15" in found and not [each for each in found if "ORD-12" in each]
 
 
 # --- the pages of the comments ----------------------------------------------------------------------------------------
@@ -339,6 +445,37 @@ def test_req173_an_app_in_the_list_is_not_true(open_store, fakes):
 def test_req173_the_case_of_an_account_id_counts(open_store, fakes):
     assert open_store(CASE, fakes, answer_authors=["ACC-DEV-LISTED"]).read(STORE, "issues/ORD-12")["author_listed"] \
         is False
+
+
+@pytest.mark.parametrize("editor, listed, expected", [
+    ("acc-guest", ["acc-guest", "acc-dev-listed"], True),
+    ("acc-other", ["acc-guest"], False),
+    ("acc-other", ["acc-other"], False),
+    ("acc-guest", ["acc-guest"], True),
+    (None, ["acc-guest"], True),
+    ("acc-other", None, None)])
+def test_req173_a_comment_that_somebody_else_edited_is_listed_only_when_both_are(open_store, fakes, editor, listed,
+                                                                              expected):
+    more = {} if editor is None else {"updateAuthor": jira_person(editor)}
+    store = open_store(CASE, fakes, **({} if listed is None else {"answer_authors": listed}))
+    jira_serve(fakes.outside, [jira_ticket("ORD-12", "x", LATER)],
+               {"ORD-12": [jira_comment(1, "acc-guest", LATER, "2026-12-26T11:00:00Z", **more)]})
+    assert store.read(STORE, "issues/ORD-12/comments/1")["author_listed"] is expected
+    [listed_item] = [item for item in store.list(STORE, "in:issues/ORD-12", None)["items"]
+                     if item["id"].endswith("/1")]
+    assert listed_item["author_listed"] is expected
+
+
+def test_req173_an_editor_of_a_comment_that_was_not_edited_does_not_count(open_store, fakes):
+    store = open_store(CASE, fakes, answer_authors=["acc-guest"])
+    jira_serve(fakes.outside, [jira_ticket("ORD-12", "x", LATER)],
+               {"ORD-12": [jira_comment(1, "acc-guest", LATER, updateAuthor=jira_person("acc-other"))]})
+    assert store.read(STORE, "issues/ORD-12/comments/1")["author_listed"] is True
+
+
+def test_the_description_says_that_a_ticket_may_have_been_edited_by_somebody_else(store):
+    [shown] = [found for found in store.stores()["stores"] if found["name"] == STORE]
+    assert "작성자가 아닌" in shown["query_help"] and "본문" in shown["query_help"]
 
 
 # --- odd answers ------------------------------------------------------------------------------------------------------
