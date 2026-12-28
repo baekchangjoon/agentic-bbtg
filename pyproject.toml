@@ -31,4 +31,5 @@ pythonpath = ["."]
 markers = [
   "judgement: runs a real agent runtime and costs money; needs BBTG_JUDGEMENT=1",
   "docker: needs a running Docker daemon",
+  "kiro_cli: needs an installed, logged-in kiro-cli; sends no request; needs BBTG_KIRO_CLI=1",
 ]

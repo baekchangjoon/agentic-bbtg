@@ -270,6 +270,34 @@ def test_req282_the_claude_prompt_is_unchanged(tmp_path, workdir, project_root, 
     assert argv[argv.index("--system-prompt") + 1] == build_system_prompt(ctx, load_policy(ctx.policy_path))
 
 
+# test_kiro_real_engine.py does the same with the real engine
+def test_a_start_can_be_checked_without_a_request(stand, make_ctx):
+    run = stand.play({"main": {"chat": "stays"}})
+    check = KiroCliRuntime(outermost=True).start_session(make_spec(make_ctx())).check_start()
+    assert check.problem is None and check.content_collection == "disabled" and "auto" in check.models
+    (session,) = run.sessions
+    assert [message["method"] for message in session.received] == ["initialize", "session/new"]
+    assert check.session_id.startswith("sess_") and set(run.pids()) <= {one.pid for one in check.processes}
+    assert len(run.pids()) == 4 and run.left_running() == [] and run.left_folders() == []
+
+
+@pytest.mark.parametrize("script, told", [
+    ({"auth_error": True}, "Not logged in"), ({"mode": "vibe"}, "the mode is vibe"),
+    ({"die_in_start": True}, "ended before the session was over")])
+def test_the_check_of_a_start_tells_the_problem(script, told, stand, make_ctx):
+    run = stand.play({"main": script})
+    check = KiroCliRuntime(outermost=True).start_session(make_spec(make_ctx())).check_start()
+    assert told in check.problem and check.processes != []
+    assert run.left_running() == [] and run.left_folders() == []
+
+
+def test_the_check_of_a_start_tells_that_kiro_cli_is_not_installed(make_ctx, monkeypatch):
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    check = KiroCliRuntime(outermost=True).start_session(make_spec(make_ctx())).check_start()
+    assert "kiro-cli was not found" in check.problem
+    assert (check.session_id, check.processes, check.models, check.content_collection) == ("", [], [], None)
+
+
 def test_the_prompt_is_written_as_text_and_only_for_the_user(stand, make_ctx, monkeypatch):
     """The folder holds the whole system prompt: nobody else may read it, and it goes when the session does."""
     seen = {}

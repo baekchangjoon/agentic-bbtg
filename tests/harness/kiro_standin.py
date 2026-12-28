@@ -1,9 +1,10 @@
 """`bbtg run --runtime kiro` with a stand-in for `kiro-cli`: nothing real is run or paid for.
 
 The stand-in has the layers of the real one: `kiro-cli`, its engine in a process group of its own, and the real tool
-server, which the engine starts from the agent file. The real one has `kiro-cli-chat` between the first two, in the
-group of `kiro-cli`: the key `chat` adds it. The engine speaks ACP on the standard input and output it inherits, in the
-shapes recorded from the real engine, and plays a scenario instead of asking a model.
+server, which the engine starts from the agent file. Like the real one it starts it twice: first only to ask which
+version of MCP it speaks. The real one has `kiro-cli-chat` between the first two, in the group of `kiro-cli`: the key
+`chat` adds it. The engine speaks ACP on the standard input and output it inherits, in the shapes recorded from the real
+engine, and plays a scenario instead of asking a model.
 
 A scenario is {"main": {...}, "sub": {...}}: how the main session goes and how a delegated one does. Which of the two
 a session is, it reads from BBTG_AGENT in its agent file. What may be given is in DEFAULTS; anything else is refused,
@@ -72,9 +73,10 @@ def replaced(value: str) -> str:
     return VARIABLE.sub(lambda found: os.environ.get(found[1], found[0]), value)
 
 
-def note_pid(folder: Path, name: str, pid: int) -> None:
-    """The PID at once, so that it is known whatever happens next, and then the start time, which `ps` has to tell."""
-    with open(folder / "pids", "a") as out:
+def note_pid(folder: Path, name: str, pid: int, file: str = "pids") -> None:
+    """The PID at once, so that it is known whatever happens next, and then the start time, which `ps` has to tell.
+    The first tool server, which is soon over, goes into a file of its own, "probes"."""
+    with open(folder / file, "a") as out:
         out.write(f"{name} {pid}\n")
     note_start(folder, pid)
 
@@ -93,9 +95,9 @@ def note_missing_start(folder: Path) -> None:
         note_start(folder, int(lines[-1].split()[1]))
 
 
-def recorded_pids(records: Path) -> list[int]:
+def recorded_pids(records: Path, file: str = "pids") -> list[int]:
     """What note_pid wrote down in the folders of `records`."""
-    return [int(line.split()[1]) for path in records.glob("*/pids") for line in path.read_text().splitlines()]
+    return [int(line.split()[1]) for path in records.glob(f"*/{file}") for line in path.read_text().splitlines()]
 
 
 def still_running(records: Path, certain: bool = False) -> list[int]:
@@ -105,7 +107,7 @@ def still_running(records: Path, certain: bool = False) -> list[int]:
 
     starts = dict(line.split(" ", 1) for path in records.glob("*/starts") for line in path.read_text().splitlines())
     table, found = process_table(), []
-    for pid in recorded_pids(records):
+    for pid in recorded_pids(records) + recorded_pids(records, "probes"):
         started = starts.get(str(pid), "").strip()
         if pid in table and not table[pid][2].startswith("Z") \
                 and (table[pid][1] == started or (not started and not certain)):
@@ -175,11 +177,17 @@ class Cancelled(Exception):
     pass
 
 
+MCP_META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {"name": "kiro", "version": "0.0.0"},
+            "io.modelcontextprotocol/clientCapabilities": {}}   # goes with every request; there is no handshake
+
+
 class ToolServer:
     """The tool server of the agent file, spoken to over MCP, one message per line."""
 
-    def __init__(self, server: dict, folder: Path, abandon: bool = False):
-        """abandon: this process ends as soon as the tool server is started and written down."""
+    def __init__(self, server: dict, folder: Path, abandon: bool = False, probe: bool = False):
+        """abandon: this process ends as soon as the tool server is started and written down.
+        probe: it is the first one, which is only asked for the version."""
         given = {name: replaced(value) for name, value in server["env"].items()}
         (folder / "server_env.json").write_text(json.dumps(given, ensure_ascii=False), encoding="utf-8")
         read_end, write_end = os.pipe()
@@ -192,7 +200,7 @@ class ToolServer:
             with open(folder / "pids", "a") as out:
                 out.write(f"tool_server {self.process.pid}\n")
             os._exit(1)
-        note_pid(folder, "tool_server", self.process.pid)
+        note_pid(folder, "tool_server", self.process.pid, "probes" if probe else "pids")
         self.answers: queue.Queue = queue.Queue()
         self.last_id = 0
         self.answered = 0   # the last request that was
@@ -212,7 +220,7 @@ class ToolServer:
 
     def request(self, method: str, params: dict, cancelled: threading.Event | None = None) -> dict:
         self.last_id += 1
-        self._write({"id": self.last_id, "method": method, "params": params})
+        self._write({"id": self.last_id, "method": method, "params": {**params, "_meta": MCP_META}})
         while True:
             try:
                 answer = self.answers.get(timeout=0.05)
@@ -230,10 +238,10 @@ class ToolServer:
         """A call is under way, also one that was cancelled: the tool server goes on with it."""
         return self.answered != self.last_id
 
-    def connect(self) -> list[dict]:
-        self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                                    "clientInfo": {"name": "stand-in", "version": "0"}})
-        self._write({"method": "notifications/initialized"})
+    def versions(self) -> list[str]:
+        return self.request("server/discover", {})["supportedVersions"]
+
+    def list_tools(self) -> list[dict]:
         return self.request("tools/list", {})["tools"]
 
     def end(self) -> None:
@@ -366,8 +374,12 @@ class Engine:
             "sessionId": self.session_id,
             "modes": {"availableModes": [{"id": "vibe", "name": "Default"}], "currentModeId": mode},
             "configOptions": self._options(chosen["modelId"], [name for name in models if name == "auto"])}})
+        self.tools = ToolServer(self.server, self.folder, probe=True)
+        if MCP_META["io.modelcontextprotocol/protocolVersion"] not in self.tools.versions():
+            raise RuntimeError("the tool server does not speak the version of MCP the real engine would choose")
+        self.tools.end()
         self.tools = ToolServer(self.server, self.folder, abandon=self.script["die_in_start"])
-        tools = [tool for tool in self.tools.connect() if tool["name"] != self.script["drop_tool"]]
+        tools = [tool for tool in self.tools.list_tools() if tool["name"] != self.script["drop_tool"]]
         if late is None:
             self._update("config_option_update", configOptions=self._options(chosen["modelId"], models))
         if self.script["server_status"] != "connected":
