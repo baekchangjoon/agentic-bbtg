@@ -440,10 +440,11 @@ def test_req303_name_that_is_not_utf8_can_be_told(started, workdir, monkeypatch)
     executor = started()
     executor.ctx.state_dir.mkdir(parents=True, exist_ok=True)
     (executor.ctx.state_dir / RECORD_NAME).write_text('{"files": []}')
+    made = ["caf\udcfe.txt", "caf\udcff.txt", "밖 폴더/가 나.txt"]
     monkeypatch.setattr(executor.git_sandbox, "paths",
-                        lambda command, timeout_s=300: [] if "MERGE_HEAD" in command else ["caf\udcff.txt"])
+                        lambda command, timeout_s=300: [] if "MERGE_HEAD" in command else made)
     out = executor._location_refusal(staged=True)
-    assert out["misplaced"] == ["caf\ufffd.txt"]
+    assert out["misplaced"] == ["caf\\xfe.txt", "caf\\xff.txt", "밖 폴더/가 나.txt"]
     out["error"].encode("utf-8")
 
 
