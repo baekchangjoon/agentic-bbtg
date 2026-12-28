@@ -56,7 +56,7 @@ def body_text(value: object) -> str:
 
 def _digest(value: object) -> dict:
     text = body_text(value)
-    return {"length": len(text), "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}
+    return {"length": len(text), "sha256": hashlib.sha256(text.encode("utf-8", errors="backslashreplace")).hexdigest()}
 
 
 def _short(value: object, redact: Callable) -> object:
