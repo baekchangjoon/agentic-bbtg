@@ -14,7 +14,7 @@ import shutil
 import sys
 import tempfile
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
@@ -90,7 +90,7 @@ class StartCheck:
     """What came of a start without a request."""
     problem: str | None   # None: the request could have been sent
     session_id: str
-    processes: list[Process]   # that belonged to the session; they have been ended
+    processes: list[Process] = field(repr=False)   # that belonged to the session; they have been ended
     models: list[str]          # offered up to then; more may come later
     content_collection: str | None   # the option contentCollection; None: there was none
 
