@@ -1,9 +1,11 @@
-"""Follows a process's descendants by their parent links and ends them all, whatever group they are in.
+"""Follows a process's descendants by their parent links and groups and ends them all, whatever group they are in.
 
 For a runtime whose engine and tool servers start process groups of their own, so that
 procgroup.end_group misses them. A parent link is lost when the parent dies, so the descendants are
-collected while they run. Each is known by its PID and start time: a PID whose start time has changed
-belongs to another process, which is neither signalled nor followed.
+collected while they run. What was born and orphaned between two looks is still found when it is in a
+group that a listed process leads or led; in a group of its own it is not. Each is known by its PID and
+start time: a PID whose start time has changed belongs to another process, which is neither signalled nor
+followed.
 """
 from __future__ import annotations
 
@@ -23,7 +25,8 @@ KILL_WAIT_S = 5.0
 SURVIVORS_FILE = "survivors.txt"
 HELD = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
-Table = Callable[[], dict[int, tuple[int, str, str, str]]]
+Row = tuple[int, str, str, str, int]
+Table = Callable[[], dict[int, Row]]
 
 
 @dataclass(frozen=True)
@@ -37,21 +40,21 @@ UNREADABLE = Process(0, "", "(process table unreadable)")
 """In what `end` returns when the table could not be read at its last look: what is left is not known."""
 
 
-def process_table() -> dict[int, tuple[int, str, str, str]]:
-    """PID -> (parent PID, start time, state, command) of every process.
+def process_table() -> dict[int, Row]:
+    """PID -> (parent PID, start time, state, command, process group) of every process.
 
     Raises OSError or subprocess.SubprocessError when `ps` cannot tell.
     """
-    output = subprocess.run(["ps", "-axo", "pid=,ppid=,lstart=,state=,command="], capture_output=True, text=True,
+    output = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,lstart=,state=,command="], capture_output=True, text=True,
                             errors="replace", stdin=subprocess.DEVNULL, env={**os.environ, "LC_ALL": "C"},
                             timeout=PS_TIMEOUT_S, check=True).stdout
     table = {}
     for line in output.splitlines():
         # lstart is five words ("Thu Dec  3 03:30:47 2026")
-        fields = line.split(None, 8)
-        if len(fields) >= 8 and fields[0].isdigit() and fields[1].isdigit():
-            command = fields[8] if len(fields) == 9 else ""
-            table[int(fields[0])] = (int(fields[1]), " ".join(fields[2:7]), fields[7], command)
+        fields = line.split(None, 9)
+        if len(fields) >= 9 and all(field.isdigit() for field in fields[:3]):
+            command = fields[9] if len(fields) == 10 else ""
+            table[int(fields[0])] = (int(fields[1]), " ".join(fields[3:8]), fields[8], command, int(fields[2]))
     return table
 
 
@@ -63,6 +66,7 @@ class Descendants:
         self.root_pid = root_pid
         self.table = table
         self._known: dict[tuple[int, str], Process] = {}
+        self._groups: set[int] = set()   # led by a listed process, which may have ended since
         self._root_seen = False
         self._late = False
         self.update()
@@ -87,16 +91,31 @@ class Descendants:
             return None
         self._take_root(table)
         below: dict[int, list[int]] = {}
-        for pid, (parent, *_) in table.items():
+        members: dict[int, list[int]] = {}
+        for pid, (parent, _, _, _, group) in table.items():
             below.setdefault(parent, []).append(pid)
+            members.setdefault(group, []).append(pid)
         same = {pid for pid, started in self._known if pid in table and table[pid][1] == started}
+        # The system gives no process the number of a group that still has members. So the group is another one only
+        # when it was empty in between, or when its number is now the PID of a process that is not listed.
+        self._groups = {group for group in self._groups if group in members and (group in same or group not in table)}
         pending = list(same)
-        while pending:
-            for pid in below.get(pending.pop(), []):
+
+        def take(pids: list[int]) -> None:
+            for pid in pids:
                 if pid != os.getpid() and pid not in same:
                     self._add(pid, table[pid])
                     same.add(pid)
                     pending.append(pid)
+
+        for group in self._groups:
+            take(members[group])
+        while pending:
+            pid = pending.pop()
+            take(below.get(pid, []))
+            if table[pid][4] == pid:
+                self._groups.add(pid)
+                take(members[pid])
         return [process for (pid, started), process in self._known.items()
                 if pid != os.getpid() and pid in table and table[pid][1] == started
                 and not table[pid][2].startswith("Z")]
@@ -111,8 +130,8 @@ class Descendants:
             self._add(self.root_pid, table[self.root_pid])
         self._root_seen = True
 
-    def _add(self, pid: int, entry: tuple[int, str, str, str]) -> None:
-        _, started, _, command = entry
+    def _add(self, pid: int, entry: Row) -> None:
+        _, started, _, command, _ = entry
         self._known[(pid, started)] = Process(pid, started, command)
 
 

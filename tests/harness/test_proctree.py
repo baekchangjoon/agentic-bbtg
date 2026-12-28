@@ -66,7 +66,7 @@ class Tree:
 
     def marked(self) -> list[int]:
         """PIDs of the running processes that carry this test's folder in their arguments."""
-        return [pid for pid, (_, _, state, command) in process_table().items()
+        return [pid for pid, (_, _, state, command, _) in process_table().items()
                 if str(self.folder) in command and not state.startswith("Z")]
 
 
@@ -128,14 +128,15 @@ class FakeTable:
         return dict(self.rows)
 
 
-def row(parent: int, started: str = "start", state: str = "S", command: str = "made up"):
-    return (parent, started, state, command)
+def row(parent: int, started: str = "start", state: str = "S", command: str = "made up", group: int = 0):
+    return (parent, started, state, command, group)
 
 
 def test_the_process_table_names_parent_start_state_and_command(tree):
     process = tree.start(LEAF)
-    parent, started, state, command = process_table()[process.pid]
+    parent, started, state, command, group = process_table()[process.pid]
     assert parent == os.getpid()
+    assert group == process.pid
     assert started == process_table()[process.pid][1]
     assert len(started.split()) == 5
     assert not state.startswith("Z")
@@ -206,6 +207,37 @@ def test_req293_the_children_of_a_reused_pid_are_not_taken():
     found = Descendants(root, table)
     table.rows = {root: row(1), child: row(1, "second"), late: row(child)}
     found.update()
+    assert [process.pid for process in found.alive()] == [root]
+
+
+def test_req292_a_member_of_a_descendants_group_is_found_after_its_parent_died():
+    """Born and orphaned between two looks: the group is all that still tells whose it is. Its own children and
+    groups are followed like any others."""
+    root, leader, orphan, grandchild, member = (NO_PID + number for number in range(1, 6))
+    table = FakeTable({root: row(1, group=root), leader: row(root, group=leader)})
+    found = Descendants(root, table)
+    table.rows = {orphan: row(1, group=leader), grandchild: row(orphan, group=grandchild), member: row(1, group=grandchild)}
+    assert [process.pid for process in found.alive()] == [orphan, grandchild, member]
+    table.rows[member + 1] = row(1, group=leader)   # and as long as the group has members
+    assert member + 1 in [process.pid for process in found.alive()]
+
+
+@pytest.mark.parametrize("between", [[], [(NO_PID + 2, "second")]], ids=["emptied", "led by another"])
+def test_req293_a_group_whose_number_was_reused_is_not_taken(between):
+    root, leader, stranger = NO_PID + 1, NO_PID + 2, NO_PID + 3
+    table = FakeTable({root: row(1), leader: row(root, "first", group=leader)})
+    found = Descendants(root, table)
+    table.rows = {root: row(1), **{pid: row(1, started, group=leader) for pid, started in between}}
+    found.update()
+    table.rows = {root: row(1), stranger: row(1, group=leader)}
+    assert [process.pid for process in found.alive()] == [root]
+
+
+def test_req293_the_group_the_root_was_born_into_is_not_taken():
+    """The kiro-cli of a delegated session shares the group of the main session's engine and tool server."""
+    root, engine, server = NO_PID + 1, NO_PID + 2, NO_PID + 3
+    found = Descendants(root, FakeTable({engine: row(1, group=engine), server: row(engine, group=engine),
+                                         root: row(server, group=engine)}))
     assert [process.pid for process in found.alive()] == [root]
 
 

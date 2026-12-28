@@ -16,6 +16,7 @@ from harness.policy import (Limits, load_policy, refuse_unsafe_mounts, refuse_un
                             settle_default_service)
 from harness.records import RecordStore, now_iso
 from harness.runtime.base import Runtime, SessionSpec
+from harness.runtime.proctree import read_survivors
 from harness.sandbox import Sandbox, host_copy_registry, remove_host_copies_for_run
 from harness.signals import signals_held_back
 
@@ -109,23 +110,33 @@ def _remove_context_state(ctx: RunContext) -> str | None:
     return None
 
 
+def _left_by_sessions(ctx: RunContext) -> str | None:
+    """What the runtime noted that it could not end or remove when it cleaned up a session, or None. It is not looked
+    for again: some of it may have ended since."""
+    try:
+        left = read_survivors(ctx.state_dir)
+    except OSError as failure:
+        return f"the list of what agent sessions left could not be read: {type(failure).__name__}: {failure}"
+    # a delegated session and the main one may both have noted the same process
+    return f"left when an agent session was cleaned up: {', '.join(dict.fromkeys(left))}" if left else None
+
+
 def _close(ctx: RunContext, records: RecordStore, exposure: dict, started_at: str, stop_reason: str,
            final_text: str, error: str | None, usage: dict | None, start_record: str | None,
            signals_held_back: list[str], limits: Limits, cost_unit: str) -> dict:
     """Removes what the run left and writes its final record. Never raises for a cleanup that fails: that goes into
     the record. start_record is why the starting files could not be recorded, or None. signals_held_back is the live
     list of signals held back meanwhile; each write takes it as it is."""
-    cleanup_error = None
+    container_error = None
     # Two cleanups, each tried whatever the other does; a failure is written into the record, not raised.
     try:
         Sandbox.remove_for_run(ctx.run_id)
     except Exception as failure:
-        cleanup_error = f"the run's containers could not be removed: {type(failure).__name__}: {failure}"
+        container_error = f"the run's containers could not be removed: {type(failure).__name__}: {failure}"
     # Copies on the host that a tool did not get to remove (its server killed): this process removes them.
     copies_left = remove_host_copies_for_run(ctx.run_id, host_copy_registry(ctx.state_dir))
-    context_error = _remove_context_state(ctx)
-    if context_error:
-        cleanup_error = f"{cleanup_error}; {context_error}" if cleanup_error else context_error
+    problems = [container_error, _remove_context_state(ctx), _left_by_sessions(ctx)]
+    cleanup_error = "; ".join(problem for problem in problems if problem) or None
     records.append_session_end(MAIN_AGENT, usage, stop_reason)
     limit_reason = read_stop(ctx.state_dir)
     if limit_reason:
