@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from evaluator.procgroup import Terminated
 from harness.runtime.kiro_cli import StartCheck
 from harness.runtime.proctree import Process
 from tests.harness import test_kiro_real_engine as real
@@ -12,7 +13,7 @@ MARK = "m4rker"
 SESSION = f"sess_{MARK}"
 COMMANDS = [f"/{MARK}/bin/kiro-cli acp {MARK}", f"/{MARK}/kiro-cli/node {MARK}", f"/{MARK}/python -m harness.runtime.mcp_server",
             "", f"security -a {MARK}"]
-CASES = ["problem", "not logged in", "raises", "sent", "models", "collection", "layers", "tool server ended early", "alive",
+CASES = ["problem", "not logged in", "raises", "stopped", "sent", "models", "collection", "layers", "tool server ended early", "alive",
          "own folder", "user's files", "own session", "user's sessions"]
 
 
@@ -31,6 +32,8 @@ def test_fails(case, tmp_path, monkeypatch):
     def check_start():
         if case == "raises":
             raise OSError(MARK)
+        if case == "stopped":
+            raise Terminated(MARK)
         real.Watched.made.append(SimpleNamespace(
             sent=[*real.FREE, *(["session/prompt"] if case == "sent" else [])], folder=folder, table=then,
             kept=[] if case == "own session" else [SESSION]))

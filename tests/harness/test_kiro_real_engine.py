@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from evaluator.procgroup import Terminated
 from harness.runtime import acp
 from harness.runtime.kiro_cli import RUN_FOLDER_ENV, KiroCliRuntime
 from harness.runtime.proctree import Process, process_table
@@ -72,7 +73,7 @@ def look(make_ctx, monkeypatch) -> Seen | str:
     """The name of the error when one was raised: its text and its traceback would show too much."""
     try:
         return _look(make_ctx, monkeypatch)
-    except Exception as error:
+    except (Exception, Terminated) as error:   # Terminated is no Exception
         return type(error).__name__
 
 

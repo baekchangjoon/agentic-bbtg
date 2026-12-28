@@ -117,7 +117,8 @@ class ToolExecutor:
 
     def _stopped(self, reason: str) -> dict:
         write_stop(self.ctx.state_dir, reason)
-        return {"ok": False, "stopped": True, "error": f"run stopped: {reason}"}
+        recorded = read_stop(self.ctx.state_dir) or reason   # another session may have written first
+        return {"ok": False, "stopped": True, "error": f"run stopped: {recorded}"}
 
     # --- delegation --------------------------------------------------------------
 

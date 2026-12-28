@@ -7,7 +7,7 @@ import os
 import posixpath
 import re
 import stat
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 
 import yaml
@@ -704,7 +704,13 @@ def load_policy(path: Path, ctx=None) -> Policy:
     model = agent.get("model", "auto")
     if not isinstance(model, str) or not model.strip():
         raise ValueError(f"agent.model must be the name of a model or auto, got {model!r}")
-    limits = Limits(**(data.get("limits") or {}))
+    given, known = data.get("limits") or {}, [limit.name for limit in fields(Limits)]
+    if not isinstance(given, dict):
+        raise ValueError(f"limits must hold values for {', '.join(known)}, got {given!r}")
+    unknown = [str(key) for key in given if key not in known]
+    if unknown:   # a mistyped limit must not be taken for none
+        raise ValueError(f"limits has unknown keys {sorted(unknown)}; the keys are {', '.join(known)}")
+    limits = Limits(**given)
     most = limits.max_credits
     if most is not None and (isinstance(most, bool) or not isinstance(most, (int, float))
                              or not 0 < most < float("inf")):
