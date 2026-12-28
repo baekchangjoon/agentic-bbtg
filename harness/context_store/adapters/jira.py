@@ -17,7 +17,8 @@ from urllib.parse import urlsplit
 from harness.context_store.adapter import StoreConfig, StoreRuntime
 from harness.context_store.adapters._http import (Budget, Http, Limits, OutsideError, Reply, check_base_url,
                                                   segment)
-from harness.context_store.adapters._outside import COMMON_PROPERTIES, Found, OutsideAdapter, Post, env_value, utc
+from harness.context_store.adapters._outside import (COMMON_PROPERTIES, UNKNOWN_EDITOR, Found, OutsideAdapter, Post,
+                                                     env_value, utc)
 from harness.context_store.adapters._text import adf_to_text
 
 Made = TypeVar("Made")
@@ -250,12 +251,19 @@ def _comment(row: dict, key: str, address: str) -> Post:
     written_at, updated_at = utc(row["created"]), _moment(row, "updated")
     person = _person(row.get("author"))
     edited = updated_at not in (None, written_at)
-    editor = _person(row.get("updateAuthor"))["author"] if edited else None   # Jira names the last editor
+    editor = _editor(row.get("updateAuthor")) if edited else None
     return Post(id=f"issues/{key}/comments/{number}", kind="comment", parent=f"issues/{key}", written_at=written_at,
                 edited_at=updated_at if edited else None, changed_at=updated_at,
-                edited_by=editor if editor != person["author"] else None,
+                edited_by=editor if editor != person["author"] or editor == UNKNOWN_EDITOR else None,
                 text=adf_to_text(row.get("body")), url=f"{address}/browse/{key}?focusedCommentId={number}",
                 **person)
+
+
+def _editor(user: object) -> str:
+    """The last editor of an edited comment. One who is not known, or is an app, stands as UNKNOWN_EDITOR: what an app
+    or nobody known made of somebody's words is not the person's."""
+    person = _person(user)
+    return person["author"] if person["author"] is not None and person["writer"] == "person" else UNKNOWN_EDITOR
 
 
 def _person(user: object) -> dict:

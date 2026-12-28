@@ -452,7 +452,6 @@ def test_req173_the_case_of_an_account_id_counts(open_store, fakes):
     ("acc-other", ["acc-guest"], False),
     ("acc-other", ["acc-other"], False),
     ("acc-guest", ["acc-guest"], True),
-    (None, ["acc-guest"], True),
     ("acc-other", None, None)])
 def test_req173_a_comment_that_somebody_else_edited_is_listed_only_when_both_are(open_store, fakes, editor, listed,
                                                                               expected):
@@ -464,6 +463,30 @@ def test_req173_a_comment_that_somebody_else_edited_is_listed_only_when_both_are
     [listed_item] = [item for item in store.list(STORE, "in:issues/ORD-12", None)["items"]
                      if item["id"].endswith("/1")]
     assert listed_item["author_listed"] is expected
+
+
+@pytest.mark.parametrize("update_author", [None, "missing", {"accountId": None}, {"displayName": "이름"}, "odd-value",
+                                           jira_person("acc-bot", "app"), jira_person("acc-guest", "app")],
+                         ids=["null", "absent", "no id", "no id but a name", "not a user", "app", "app that wrote it"])
+@pytest.mark.parametrize("listed, expected", [(["acc-guest", "acc-bot", "?"], False), (None, None)])
+def test_req173_a_comment_edited_by_nobody_known_or_by_an_app_is_never_listed(open_store, fakes, update_author, listed,
+                                                                           expected):
+    comment = jira_comment(1, "acc-guest", LATER, "2026-12-26T11:00:00Z", updateAuthor=update_author)
+    if update_author == "missing":
+        del comment["updateAuthor"]
+    store = open_store(CASE, fakes, **({} if listed is None else {"answer_authors": listed}))
+    jira_serve(fakes.outside, [jira_ticket("ORD-12", "x", LATER)], {"ORD-12": [comment]})
+    assert store.read(STORE, "issues/ORD-12/comments/1")["author_listed"] is expected
+    [item] = [each for each in store.list(STORE, "in:issues/ORD-12", None)["items"] if each["id"].endswith("/1")]
+    assert item["author_listed"] is expected
+
+
+def test_req173_a_comment_that_was_not_edited_has_no_editor_to_know(open_store, fakes):
+    store = open_store(CASE, fakes, answer_authors=["acc-guest"])
+    comments = [jira_comment(1, "acc-guest", LATER), jira_comment(2, "acc-guest", LATER, updateAuthor=None)]
+    jira_serve(fakes.outside, [jira_ticket("ORD-12", "x", LATER)], {"ORD-12": comments})
+    assert [store.read(STORE, f"issues/ORD-12/comments/{number}")["author_listed"] for number in (1, 2)] == [True,
+                                                                                                           True]
 
 
 def test_req173_an_editor_of_a_comment_that_was_not_edited_does_not_count(open_store, fakes):
