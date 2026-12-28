@@ -11,7 +11,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 from typing import Callable
@@ -20,12 +19,12 @@ from evaluator import procgroup
 from harness.limits import total_usage, remaining_wall_seconds
 from harness.policy import load_policy
 from harness.records import RecordStore
+from harness.runtime import tool_server
 from harness.runtime.base import SessionResult, SessionSpec, Usage
 from harness.runtime.mcp_server import SERVER_NAME
 from harness.skills import list_skills
 from harness.tools.specs import tool_specs
 
-CODE_ROOT = Path(__file__).resolve().parents[2]
 Runner = Callable[[list[str], dict, Path, str], tuple[int, str]]
 
 # Tool calls can take long (a build, a delegated session), so the client-side limits are lifted.
@@ -86,22 +85,9 @@ class ClaudeCliSession:
         self.spec = spec
 
     def _mcp_config(self) -> dict:
-        policy = load_policy(self.spec.ctx.policy_path, self.spec.ctx)
-        env = {
-            "BBTG_CTX": self.spec.ctx.to_json(),
-            "BBTG_AGENT": self.spec.agent.to_json(),
-            "BBTG_RUNTIME": self.runtime.name,
-            "BBTG_MODEL": self.runtime.model or "",
-            "PYTHONPATH": str(CODE_ROOT),
-            # The policy is read by the entry point and, apart from it, by each session's tool server.
-            # the folders as they were checked (resolved): nothing is resolved a second time from a path the agent may re-point
-            "BBTG_CONTEXT_ADAPTER_PATHS": os.pathsep.join(str(folder) for folder in policy.context.adapter_folders),
-            # Names only, never values: the server refuses to start if it cannot see one of
-            # these, because it could then not mask that secret in records and notifications.
-            "BBTG_SECRET_NAMES": ",".join(
-                name for name in policy.secret_env_names if os.environ.get(name)),
-        }
-        server = {"command": sys.executable, "args": ["-m", "harness.runtime.mcp_server"], "env": env}
+        command, args = tool_server.command()
+        env = tool_server.environment(self.spec.ctx, self.spec.agent, self.runtime.name, self.runtime.model)
+        server = {"command": command, "args": args, "env": env}
         return {"mcpServers": {SERVER_NAME: server}}
 
     def _remaining_budget(self) -> float | None:

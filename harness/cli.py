@@ -29,6 +29,10 @@ def make_runtime(name: str, model: str | None, *, outermost: bool):
         from harness.runtime.claude_cli import ClaudeCliRuntime
 
         return ClaudeCliRuntime(model=model, outermost=outermost)
+    if name == "kiro":
+        from harness.runtime.kiro_cli import KiroCliRuntime
+
+        return KiroCliRuntime(model=model, outermost=outermost)
     raise SystemExit(f"unknown runtime: {name}")
 
 
@@ -136,7 +140,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     try:
         ctx = build_context(args)
-        model = resolve_model(args, load_policy(ctx.policy_path))
+        model = resolve_model(args, load_policy(ctx.policy_path, ctx))
         runtime = make_runtime(args.runtime, model, outermost=True)
     except (ValueError, FileNotFoundError) as problem:
         print(f"bbtg: {problem}", file=sys.stderr)

@@ -1,0 +1,373 @@
+"""The ACP connection against small peers, and the kiro adapter called from this process."""
+import json
+import os
+import shutil
+import signal
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from harness.context import MAIN_AGENT, AgentRef, build_sub_prompt, build_system_prompt
+from harness.policy import load_policy
+from harness.records import RecordStore
+from harness.runtime import acp, kiro_cli, tool_server
+from harness.runtime.base import SessionSpec
+from harness.runtime.claude_cli import ClaudeCliRuntime
+from harness.runtime.kiro_cli import CORRECTION, RUN_FOLDER_ENV, KiroCliRuntime
+from harness.runtime.proctree import Process, read_survivors
+from harness.skills import list_skills
+from tests.harness.claude_standin import run_bbtg_claude
+from tests.harness.conftest import REPO_ROOT, write_policy
+from tests.harness.kiro_standin import KiroRun, install, run_bbtg
+
+
+# --- the connection --------------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def connect():
+    """Starts a Python peer; ends it, and anything in its group, whatever the test did."""
+    made = []
+
+    def start(code: str) -> acp.Connection:
+        connection = acp.Connection([sys.executable, "-c", code], dict(os.environ), Path("/"), new_session=True)
+        made.append(connection)
+        return connection
+
+    yield start
+    for connection in made:
+        try:
+            os.killpg(connection.process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):   # macOS answers EPERM for a group of zombies
+            pass
+        connection.process.wait()
+
+
+ECHO = "import sys\nfor line in sys.stdin: print(line, end='', flush=True)"
+
+
+def rest(connection, seconds=10.0) -> list[dict]:
+    """Every message until the connection is closed."""
+    messages, deadline = [], time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            message = connection.next(0.2)
+        except acp.Closed:
+            return messages
+        if message is not None:
+            messages.append(message)
+    raise AssertionError(f"not closed: {messages}")
+
+
+def test_messages_go_out_and_come_in_one_per_line(connect):
+    connection = connect(ECHO)
+    first = connection.request("첫 요청", {"text": "줄\n바꿈"})
+    second = connection.request("another", {})
+    connection.notify("told", {"a": 1})
+    connection.reply(7, {"b": 2})
+    connection.reply_error("x", -32601, "no")
+    assert first != second
+    assert [connection.next(10) for _ in range(5)] == [
+        {"jsonrpc": "2.0", "id": first, "method": "첫 요청", "params": {"text": "줄\n바꿈"}},
+        {"jsonrpc": "2.0", "id": second, "method": "another", "params": {}},
+        {"jsonrpc": "2.0", "method": "told", "params": {"a": 1}},
+        {"jsonrpc": "2.0", "id": 7, "result": {"b": 2}},
+        {"jsonrpc": "2.0", "id": "x", "error": {"code": -32601, "message": "no"}}]
+    started = time.monotonic()
+    assert connection.next(0.3) is None
+    assert 0.25 < time.monotonic() - started < 2
+
+
+def test_what_was_sent_before_the_input_is_closed_arrives(connect):
+    connection = connect(ECHO)
+    connection.notify("last", {})
+    connection.close_input()
+    connection.close_input()
+    connection.notify("too late", {})
+    assert [message["method"] for message in rest(connection)] == ["last"]
+    with pytest.raises(acp.Closed):   # and stays so
+        connection.next(0)
+
+
+def test_a_peer_that_does_not_read_blocks_nothing(connect):
+    connection = connect("import time; time.sleep(30)")
+    started = time.monotonic()
+    connection.request("big", {"text": "x" * 5_000_000})
+    connection.close_input()
+    assert connection.next(0) is None
+    assert time.monotonic() - started < 2
+
+
+def test_messages_before_the_end_come_first(connect):
+    connection = connect("print('{\"a\": 1}\\nnoise\\n[1]\\n\\n{\"a\": 2}')")
+    connection.process.wait()
+    assert rest(connection) == [{"a": 1}, {"a": 2}]
+
+
+def test_bytes_that_are_not_text_are_skipped(connect):
+    connection = connect("import sys; sys.stdout.buffer.write(b'\\xff\\xfe{\\n{\"a\": 1}\\n')")
+    assert rest(connection) == [{"a": 1}]
+
+
+def test_an_ended_process_is_closed_though_a_child_holds_the_output(connect):
+    connection = connect("import subprocess, sys; print('{\"a\": 1}', flush=True); "
+                         "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])")
+    started = time.monotonic()
+    assert rest(connection) == [{"a": 1}]
+    assert time.monotonic() - started < 5
+
+
+def test_an_input_that_cannot_be_written_closes_the_connection(connect):
+    connection = connect("import os, time; os.close(0); print('{}', flush=True); time.sleep(30)")
+    assert connection.next(10) == {}
+    connection.notify("into nothing", {})
+    assert rest(connection, 5) == []
+    assert connection.process.poll() is None
+
+
+def test_the_end_of_stderr_is_kept_and_a_lot_of_it_blocks_nothing(connect):
+    connection = connect("import sys; sys.stderr.write('가' + 'x' * 1_000_000 + 'the end'); sys.stderr.flush(); print('{}')")
+    assert rest(connection) == [{}]
+    tail = connection.stderr_tail()
+    assert tail.endswith("xthe end") and len(tail) == 64 * 1024
+
+
+def test_stderr_that_a_child_holds_open_is_waited_for_a_second_only(connect):
+    connection = connect("import subprocess, sys; print('why', file=sys.stderr, flush=True); "
+                         "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])")
+    connection.process.wait()
+    started = time.monotonic()
+    assert connection.stderr_tail() == "why\n"
+    assert time.monotonic() - started < 3
+
+
+# --- the adapter -----------------------------------------------------------------------------------------------------
+
+def make_spec(ctx, agent=MAIN_AGENT):
+    return SessionSpec("SYSTEM PROMPT\n", ctx.workdir, agent, ctx)
+
+
+class Stand:
+    """The stand-in for a session started from this process."""
+
+    def __init__(self, tmp_path, monkeypatch):
+        self.tmp_path, self.monkeypatch = tmp_path, monkeypatch
+
+    def play(self, scenario) -> KiroRun:
+        env, records = install(self.tmp_path, scenario)
+        for name in ("PATH", "HOME", "TMPDIR", "PYTHONPATH"):
+            self.monkeypatch.setenv(name, env[name])
+        for name in ("KIRO_HOME", RUN_FOLDER_ENV):
+            self.monkeypatch.delenv(name, raising=False)
+        self.monkeypatch.setattr("tempfile.tempdir", None)   # read TMPDIR again
+        for name in ("kiro-cli", "claude", "docker"):
+            assert shutil.which(name) == str(self.tmp_path / "fake-bin" / name)
+        self.run = KiroRun(None, None, records, Path(env["HOME"]), Path(env["TMPDIR"]))
+        return self.run
+
+
+@pytest.fixture
+def stand(tmp_path, monkeypatch):
+    made = Stand(tmp_path, monkeypatch)
+    yield made
+    left = made.run.left_running()
+    for pid in left:
+        os.kill(pid, signal.SIGKILL)
+    assert left == []
+
+
+def test_the_runtime_says_what_it_is():
+    runtime = KiroCliRuntime()
+    assert (runtime.name, runtime.cost_unit, runtime.supports_native_skills) == ("kiro", "credits", False)
+    assert runtime.model == "auto" and KiroCliRuntime("glm-5").model == "glm-5"
+
+
+def test_both_adapters_give_their_tool_server_the_same(make_ctx, project_root, monkeypatch):
+    write_policy(project_root, secrets={"env_names": ["BBTG_TEST_TOKEN", "BBTG_UNSET_TOKEN"]})
+    monkeypatch.setenv("BBTG_TEST_TOKEN", "v4lue")
+    ctx, agent = make_ctx(), AgentRef("child", "main", 1)
+    env = tool_server.environment(ctx, agent, "claude", None)
+    assert env == {"BBTG_CTX": ctx.to_json(), "BBTG_AGENT": agent.to_json(), "BBTG_RUNTIME": "claude",
+                   "BBTG_MODEL": "", "PYTHONPATH": str(REPO_ROOT), "BBTG_SECRET_NAMES": "BBTG_TEST_TOKEN"}
+    command, args = tool_server.command()
+    config = ClaudeCliRuntime().start_session(make_spec(ctx, agent))._mcp_config()
+    assert config == {"mcpServers": {"bbtg": {"command": command, "args": args, "env": env}}}
+
+
+def test_req282_the_correction_ends_the_prompt_of_every_kiro_session(tmp_path, workdir, project_root, make_ctx):
+    run = run_bbtg(tmp_path, workdir, project_root,
+                   {"main": {"steps": [["call", "delegate", {"mode": "session", "task": "x"}]]}})
+    assert run.exit_code == 0, (run.stdout, run.stderr)
+    main, sub = run.sessions
+    ctx = make_ctx()
+    policy = load_policy(ctx.policy_path)
+    assert main.agent["prompt"] == build_system_prompt(ctx, policy) + "\n\n" + CORRECTION
+    assert sub.agent["prompt"] == build_sub_prompt(ctx, policy, None, skills=list_skills(project_root)) + "\n\n" + CORRECTION
+
+
+def test_req282_the_claude_prompt_is_unchanged(tmp_path, workdir, project_root, make_ctx):
+    run = run_bbtg_claude(tmp_path, workdir, project_root)
+    assert run.exit_code == 0, (run.stdout, run.stderr)
+    ((_, argv),) = run.sessions
+    ctx = make_ctx()
+    assert argv[argv.index("--system-prompt") + 1] == build_system_prompt(ctx, load_policy(ctx.policy_path))
+
+
+def test_the_prompt_is_written_as_text_and_only_for_the_user(stand, make_ctx, monkeypatch):
+    """The folder holds the whole system prompt: nobody else may read it, and it goes when the session does."""
+    seen = {}
+    run = stand.play({})
+
+    def look(process, found, **options):
+        (folder,) = run.left_folders()
+        seen["modes"] = {path.stat().st_mode & 0o777 for path in (folder, *folder.iterdir())}
+        seen["text"] = next(folder.rglob("bbtg.json")).read_text(encoding="utf-8")
+        return ended(process, found, **options)
+
+    ended = kiro_cli.end
+    monkeypatch.setattr(kiro_cli, "end", look)
+    result = KiroCliRuntime(outermost=True).start_session(make_spec(make_ctx())).send("요청")
+    assert (result.final_text, result.stop_reason) == ("끝", "completed")
+    assert seen["modes"] == {0o700} and "런타임이 덧붙인 글" in seen["text"]
+    assert run.left_folders() == []
+
+
+def test_a_delegated_session_uses_the_folder_of_the_run_and_leaves_it(stand, make_ctx, monkeypatch, tmp_path):
+    """On a worker thread, as in the tool server."""
+    run = stand.play({"sub": {"steps": [["say", "하위"]]}})
+    folder = tmp_path / "run-folder"
+    folder.mkdir()
+    monkeypatch.setenv(RUN_FOLDER_ENV, str(folder))
+    results = []
+    session = KiroCliRuntime().start_session(make_spec(make_ctx(), AgentRef("child", "main", 1)))
+    worker = threading.Thread(target=lambda: results.append(session.send("x")))
+    worker.start()
+    worker.join(60)
+    assert results[0].final_text == "하위"
+    (seen,) = run.sessions
+    assert folder in seen.cwd.parents and folder in Path(seen.env["KIRO_HOME"]).parents
+    assert seen.agent["mcpServers"]["bbtg"]["env"][RUN_FOLDER_ENV] == str(folder)
+    assert folder.is_dir() and list(folder.iterdir()) == [] and run.left_folders() == []
+
+
+@pytest.mark.parametrize("outermost", [True, False])
+def test_only_the_outermost_session_leads_a_process_session(outermost, stand, make_ctx, monkeypatch):
+    stand.play({})
+    seen = []
+
+    def look(process, found, **options):
+        seen.append(os.getsid(process.pid) == process.pid)
+        return ended(process, found, **options)
+
+    ended = kiro_cli.end
+    monkeypatch.setattr(kiro_cli, "end", look)
+    KiroCliRuntime(outermost=outermost).start_session(make_spec(make_ctx())).send("x")
+    assert seen == [outermost]
+
+
+def test_an_interruption_during_the_turn_goes_on_after_the_cleanup(stand, make_ctx):
+    run = stand.play({"main": {"steps": [["sleep", 60]]}})
+
+    def interrupt():
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not list(run.records_folder.glob("*/pids")):
+            time.sleep(0.05)
+        while time.monotonic() < deadline and not any(s.sent("session/prompt") for s in _whole(run)):
+            time.sleep(0.05)
+        os.kill(os.getpid(), signal.SIGINT)
+
+    threading.Thread(target=interrupt, daemon=True).start()
+    started = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        KiroCliRuntime(outermost=True).start_session(make_spec(make_ctx())).send("x")
+    assert time.monotonic() - started < 20
+    assert len(run.pids()) == 3 and run.left_running() == [] and run.left_folders() == []
+
+
+def _whole(run):
+    """The sessions, while they are being written."""
+    try:
+        return run.sessions
+    except (json.JSONDecodeError, FileNotFoundError):
+        return []
+
+
+def test_what_could_not_be_ended_is_noted(stand, make_ctx, monkeypatch):
+    stand.play({})
+    ended = kiro_cli.end
+    monkeypatch.setattr(kiro_cli, "end", lambda *args, **options: (
+        [*ended(*args, **options)[0], Process(4242, "start", "stuck")], None))
+    ctx = make_ctx()
+    KiroCliRuntime(outermost=True).start_session(make_spec(ctx)).send("x")
+    assert read_survivors(ctx.state_dir) == ["4242 stuck"]
+
+
+def test_credits_that_never_come_are_unknown_and_the_work_is_still_done(stand, make_ctx, monkeypatch):
+    monkeypatch.setattr(kiro_cli, "CREDITS_WAIT_S", 0.3)
+    stand.play({"main": {"credits": None}})
+    result = KiroCliRuntime(outermost=True).start_session(make_spec(make_ctx())).send("x")
+    assert (result.final_text, result.stop_reason, result.usage.credits) == ("끝", "completed", None)
+
+
+@pytest.mark.parametrize("change, reason, credits", [
+    ({"prompt_error": "monthly usage limit"}, "monthly usage limit", None),
+    ({"stop_reason": "refusal", "credits": [0.25]}, "refusal", 0.25),
+    ({"steps": [["say", "하다 만 일"], ["die"]]}, "kiro-cli ended", None)], ids=["error", "stop reason", "engine gone"])
+def test_a_turn_that_does_not_end_as_it_should_is_an_error(change, reason, credits, stand, make_ctx, monkeypatch):
+    monkeypatch.setattr(kiro_cli, "CREDITS_WAIT_S", 0.3)
+    run = stand.play({"main": change})
+    result = KiroCliRuntime(outermost=True).start_session(make_spec(make_ctx())).send("x")
+    assert result.stop_reason == "error" and reason in result.final_text
+    assert result.usage.credits == credits and run.left_folders() == []
+
+
+def test_the_folder_goes_also_when_noting_the_survivors_fails(stand, make_ctx, monkeypatch):
+    def full(*_):
+        raise OSError("no space left")
+
+    run = stand.play({})
+    monkeypatch.setattr(kiro_cli, "note_survivors", full)
+    with pytest.raises(OSError):
+        KiroCliRuntime(outermost=True).start_session(make_spec(make_ctx())).send("x")
+    assert run.left_folders() == []
+
+
+SAY, CALL, LOAD = "agent_message_chunk", "tool_call", "tool_call_update"
+
+
+@pytest.mark.parametrize("updates, final", [
+    ([(SAY, "뒤"), (SAY, "의 "), (SAY, "글")], "뒤의 글"),
+    ([(SAY, "처음"), (CALL, ""), (SAY, "앞"), (CALL, ""), (LOAD, "")], "앞"),
+    ([(SAY, "앞"), (LOAD, ""), (SAY, "뒤")], "뒤"),   # loading a tool comes without a tool_call before it
+    ([(SAY, "앞"), (CALL, ""), (SAY, "\n")], "앞"),
+    ([(SAY, "앞"), ("agent_thought_chunk", "생각")], "앞"),
+    ([(CALL, "")], "")])
+def test_req284_which_text_is_the_final_one(updates, final, make_ctx):
+    engine = kiro_cli._Engine(KiroCliRuntime(), make_spec(make_ctx()))
+    for kind, text in updates:
+        engine._handle({"method": "session/update", "params": {"update": {
+            "sessionUpdate": kind, "content": {"type": "text", "text": text}}}})
+    assert engine.text.final() == final
+
+
+@pytest.mark.parametrize("entries, credits", [
+    ([{"unit": "credit", "usage": 0.25}, {"unit": "token", "usage": 100}], 0.25), ([{"unit": "credit", "usage": 0}], 0.0),
+    ([{"unit": "token", "usage": 100}], None), ([], None), (None, None), ([{"unit": "credit"}, "x"], None)])
+def test_req287_only_entries_in_credits_count(entries, credits, make_ctx):
+    engine = kiro_cli._Engine(KiroCliRuntime(), make_spec(make_ctx()))
+    engine.sent = True
+    engine._handle({"method": "session/update", "params": {"update": {"sessionUpdate": "session_info_update", "_meta": {
+        "kiro": {"kind": "turn_completion", "promptTurnSummaries": entries}}}}})
+    assert engine.reported and engine.credits() == credits
+
+
+def test_a_limit_reached_before_the_request_cost_nothing(stand, make_ctx, project_root):
+    write_policy(project_root, limits={"max_wall_minutes": 0.0001})
+    run = stand.play({})
+    ctx = make_ctx()
+    RecordStore(ctx.state_dir, ctx.run_id, []).append_session(MAIN_AGENT, "main", None)
+    result = KiroCliRuntime(outermost=True).start_session(make_spec(ctx)).send("x")
+    assert result.stop_reason == "limit:max_wall_minutes" and result.usage.credits == 0.0
+    assert not any(session.sent("session/prompt") for session in run.sessions) and run.left_folders() == []
