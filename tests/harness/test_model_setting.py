@@ -1,0 +1,63 @@
+"""The model is a policy setting, auto by default (REQ-285, REQ-286)."""
+import json
+
+import pytest
+import yaml
+
+from harness.cli import parse_args, resolve_model
+from harness.policy import load_policy
+from harness.runtime.claude_cli import ClaudeCliRuntime
+from tests.harness.claude_standin import run_bbtg_claude
+from tests.harness.conftest import REPO_ROOT, write_policy
+
+
+def test_req285_the_shipped_policy_and_one_without_the_key_mean_auto(project_root):
+    assert load_policy(REPO_ROOT / "policy/policy.yaml").model == "auto"
+    path = project_root / "policy/policy.yaml"
+    data = yaml.safe_load(path.read_text())
+    assert data["agent"].pop("model") == "auto"
+    path.write_text(yaml.safe_dump(data, allow_unicode=True))
+    assert load_policy(path).model == "auto"
+
+
+@pytest.mark.parametrize("argument, chosen", [(None, "glm-5"), ("minimax-m2.5", "minimax-m2.5"), ("auto", "auto")])
+def test_req285_the_argument_wins_over_the_policy(argument, chosen, project_root, workdir):
+    write_policy(project_root, agent={"model": "glm-5"})
+    args = parse_args(["run", "--workdir", str(workdir), "--request", "r",
+                       *([] if argument is None else ["--model", argument])])
+    assert resolve_model(args, load_policy(project_root / "policy/policy.yaml")) == chosen
+
+
+def test_req286_the_claude_adapter_keeps_no_model_for_auto():
+    assert ClaudeCliRuntime(model="auto").model is None
+    assert ClaudeCliRuntime().model is None
+    assert ClaudeCliRuntime(model="some-model").model == "some-model"
+
+
+@pytest.mark.parametrize("policy_model, argument, passed", [
+    (None, None, None), (None, "auto", None), (None, "some-model", "some-model"),
+    ("some-model", None, "some-model"), ("some-model", "other", "other"), ("some-model", "auto", None)])
+def test_req286_what_the_claude_cli_is_given(policy_model, argument, passed, workdir, project_root, tmp_path):
+    """policy_model None: the policy as shipped."""
+    if policy_model is not None:
+        write_policy(project_root, agent={"model": policy_model})
+    extra = [] if argument is None else ["--model", argument]
+    run = run_bbtg_claude(tmp_path, workdir, project_root, *extra, delegate=True)
+    assert run.exit_code == 0, (run.stdout, run.stderr, run.calls)
+    assert [depth for depth, _ in run.sessions] == [0, 1], run.calls   # the main session and the delegated one
+    for depth, argv in run.sessions:
+        if passed is None:
+            assert "--model" not in argv, depth
+        else:
+            assert argv.count("--model") == 1 and argv[argv.index("--model") + 1] == passed, depth
+    (_, delegated), (_, listed) = run.calls
+    assert json.loads(delegated)["ok"] and json.loads(listed)["ok"], run.calls
+
+
+@pytest.mark.parametrize("value", ["", "  ", 3, ["a"], None])
+def test_req285_a_model_that_is_not_text_is_refused(value, workdir, project_root, tmp_path):
+    write_policy(project_root, agent={"model": value})
+    run = run_bbtg_claude(tmp_path, workdir, project_root)
+    assert run.exit_code == 2, (run.stdout, run.stderr)
+    assert run.stderr.startswith("bbtg: ") and len(run.stderr.splitlines()) == 1 and "agent.model" in run.stderr
+    assert run.sessions == [] and run.record is None

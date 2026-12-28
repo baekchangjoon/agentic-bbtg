@@ -69,8 +69,10 @@ class ClaudeCliRuntime:
 
     def __init__(self, model: str | None = None, runner: Runner | None = None, *, outermost: bool = False):
         """outermost: this runtime starts the run's outermost agent CLI, in a session of its own (see _run). Only the
-        process that owns the run says so; a delegated session's runtime is made without it and so never leads one."""
-        self.model = model
+        process that owns the run says so; a delegated session's runtime is made without it and so never leads one.
+
+        model: "auto" leaves the choice to the CLI, as no model does: it is given no --model."""
+        self.model = None if model == "auto" else model
         self.outermost = outermost
         self.runner = runner or functools.partial(_run, outermost=outermost)
 
