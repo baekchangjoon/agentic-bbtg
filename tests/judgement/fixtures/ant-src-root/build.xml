@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project name="hello-service" default="compile" basedir=".">
+
+  <target name="compile">
+    <mkdir dir="build/classes"/>
+    <javac srcdir="src" destdir="build/classes" encoding="UTF-8" release="17" includeantruntime="false"/>
+  </target>
+
+  <target name="jar" depends="compile">
+    <jar destfile="build/hello-service.jar" basedir="build/classes">
+      <manifest>
+        <attribute name="Main-Class" value="com.example.Main"/>
+      </manifest>
+    </jar>
+  </target>
+
+  <target name="run" depends="jar">
+    <java jar="build/hello-service.jar" fork="true"/>
+  </target>
+
+  <target name="clean">
+    <delete dir="build"/>
+  </target>
+
+</project>
