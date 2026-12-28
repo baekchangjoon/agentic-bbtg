@@ -241,16 +241,6 @@ def _run_once(folder: Path, name: str, iteration: int, base: str, request: str, 
     policy_path = _policy_file(folder, policy_overrides)
     policy = yaml.safe_load(policy_path.read_text(encoding="utf-8"))
     image = policy["execution"]["image"]
-    try:
-        tests_dir = load_policy(policy_path).tests_dir
-    except ValueError as refused:
-        budget.cancel(WORK, entry, str(refused))   # no session started
-        raise
-    problem = stale_view(workdir, lambda path, *args, timeout: observe_module.git(path, *args, image=image,
-                                                                                 timeout=timeout))
-    if problem:
-        budget.cancel(WORK, entry, problem)   # no session started: it spent nothing, its reserve is given back
-        raise not_ready(problem)
     run_id = f"{name}-{iteration:02d}-{datetime.now().strftime('%H%M%S')}"
     ctx = RunContext(
         run_id=run_id, workdir=workdir, project_root=REPO_ROOT,
@@ -258,6 +248,16 @@ def _run_once(folder: Path, name: str, iteration: int, base: str, request: str, 
         request=request, state_dir=folder / "state",
         trigger={"kind": "manual", "base": before, "head": head, "pr": None, "repo": None},
     )
+    try:
+        tests_dir = load_policy(policy_path, ctx).tests_dir   # with the run context: adapter folders need it
+    except Exception as refused:   # whatever is wrong with the policy
+        budget.cancel(WORK, entry, str(refused))   # no session started
+        raise
+    problem = stale_view(workdir, lambda path, *args, timeout: observe_module.git(path, *args, image=image,
+                                                                                 timeout=timeout))
+    if problem:
+        budget.cancel(WORK, entry, problem)   # no session started: it spent nothing, its reserve is given back
+        raise not_ready(problem)
     record = run_or_stop(ctx, ClaudeCliRuntime(model=model(), outermost=True))
     budget.finish(WORK, entry, (record.get("usage") or {}).get("cost_usd"), record.get("stop_reason"))
     rows = RecordStore(ctx.state_dir, run_id, []).read_all()
