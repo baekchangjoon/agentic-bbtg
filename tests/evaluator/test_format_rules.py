@@ -859,7 +859,8 @@ def test_req306_a_pom_without_parent_takes_nothing_from_the_target(tmp_path):
 @pytest.mark.parametrize("parent", [
     "<parent><artifactId>spring-boot-starter-parent</artifactId></parent>",
     "<parent><artifactId>target</artifactId><relativePath/></parent>",
-], ids=["other-artifact", "empty-relative-path"])
+    "<parent><artifactId>target</artifactId><relativePath> </relativePath></parent>",
+], ids=["other-artifact", "empty-relative-path", "blank-relative-path"])
 def test_req306_a_parent_that_is_not_the_pom_above_stops_the_climb(tmp_path, parent):
     result = standalone_run(tmp_path, {
         "pom.xml": TARGET_POM_OFF,

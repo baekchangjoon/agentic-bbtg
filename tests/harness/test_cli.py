@@ -307,6 +307,7 @@ def test_req138_a_stop_signal_to_the_harness_ends_the_run_as_interrupted_and_rem
         [state] = list((project_root / ".run-state").iterdir())
         record = json.loads((state / "runs" / f"{state.name}.json").read_text())
         assert record["stop_reason"] == "interrupted" and record["host_copies_left_behind"] == []
+        assert json.loads((state / "start-files.json").read_text())["error"]   # the fake docker fails: a reason
         assert sorted(path.name for path in temp.iterdir() if path.name.startswith("bbtg-clean-copy-")) == [other.name]
         # the outer CLI, its tool server, the delegated CLI and what it started are all ended
         for pid in (outer, tool_server_pid, delegated, delegated_child):
@@ -416,6 +417,7 @@ def test_req138_a_run_started_with_sighup_ignored_goes_on_after_a_sighup(workdir
         [state] = list((project_root / ".run-state").iterdir())
         record = json.loads((state / "runs" / f"{state.name}.json").read_text())
         assert record["stop_reason"] == "completed" and record["signals_held_back"] == []
+        assert json.loads((state / "start-files.json").read_text())["error"]   # the fake docker fails: a reason
     finally:
         if harness.poll() is None:
             os.killpg(harness.pid, signal.SIGKILL)   # the group the test itself created

@@ -589,7 +589,7 @@ def settle_default_service(ctx):
     return replace(ctx, default_service=service, default_service_source=source)
 
 
-def _read_tests_dir(tests: object) -> str:
+def read_tests_dir(tests: object) -> str:
     """The folder of the `tests` item, without a trailing slash; the default when the item or its `dir` is left out.
     Anything that is not a plain relative folder, clear of git's and the harness's own folders and of product code, is
     refused: a mistake must not quietly become the default."""
@@ -662,7 +662,7 @@ def load_policy(path: Path, ctx=None) -> Policy:
     repeats = evaluation.get("repeats", 2)
     if isinstance(repeats, bool) or not isinstance(repeats, int) or repeats < 1:
         raise ValueError(f"evaluation.repeats must be an integer of at least 1, got {repeats!r}")
-    tests_dir = _read_tests_dir(data.get("tests"))
+    tests_dir = read_tests_dir(data.get("tests"))
     execution = data.get("execution") or {}
     mounts = _read_mounts(execution.get("mounts"))
     # before the first registry.adapters(), which runs every module of the adapter folders; with or without a context item
