@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from harness.context import MAIN_AGENT
 from harness.context_store import formats
 from harness.context_store.service import ContextService
@@ -143,3 +145,30 @@ def test_req199_decisions_are_read_as_text_by_formats_and_not_validated_as_one_o
     assert reading.text == raw and reading.data is None and reading.errors == []
     [error] = formats.validate("decisions", {"kind": "decision"})
     assert error.at == "" and "decisions" in error.problem
+
+
+def _raises(failure: BaseException):
+    def step(tools, message):
+        raise failure
+    return step
+
+
+@pytest.mark.parametrize("last_step, stop_reason", [(lambda tools, message: "done", "completed"),
+                                                    (_raises(RuntimeError("boom")), "error"),
+                                                    (_raises(KeyboardInterrupt()), "interrupted")])
+def test_req199_the_run_record_reads_cleanly_at_every_stage_it_is_written(make_ctx, fake_runtime, last_step,
+                                                                          stop_reason):
+    """The record written at the start is what a commit made during the run holds, so it stays in the history."""
+    ctx = make_ctx()
+    at_start = []
+
+    def step(tools, message):
+        at_start.append((ctx.state_dir / "runs" / f"{ctx.run_id}.json").read_text(encoding="utf-8"))
+        return last_step(tools, message)
+
+    run(ctx, fake_runtime([step]))
+    at_end = (ctx.workdir / ".bbtg/runs" / f"{ctx.run_id}.json").read_text(encoding="utf-8")
+    for text, reason in ((at_start[0], "in_progress"), (at_end, stop_reason)):
+        reading = formats.read("run", text)
+        assert reading.errors == [] and reading.data is not None, reading
+        assert reading.data["stop_reason"] == reason

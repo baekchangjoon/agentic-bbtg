@@ -19,7 +19,7 @@
     "trigger": {},
     "runtime": {"type": ["string", "null"]},
     "started_at": {"type": "string"},
-    "ended_at": {"type": "string"},
+    "ended_at": {"type": ["string", "null"]},
     "stop_reason": {"type": "string"},
     "skill_exposure": {"type": "object"},
     "usage": {"type": ["object", "null"]},
