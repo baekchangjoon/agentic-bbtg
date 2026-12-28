@@ -34,8 +34,8 @@ def staged(workdir):
 
 
 def manifest(run_id: str, **changes) -> dict:
-    data = {
-        "format": "bbtg.manifest", "format_version": 1, "service": "order-service",
+    data = {   # the service is the default one: the folder's name (REQ-193), so that only `changes` can be a problem
+        "format": "bbtg.manifest", "format_version": 1, "service": "target-repo",
         "written_by": {"run_id": run_id, "agent_id": "w1"}, "written_at": "2026-12-27T10:00:00.000+00:00",
         "targets": [{"endpoint": "POST /orders", "tests": ["OrderApiTest#creates"], "status": "protected"}],
         "protection": {"covered": "POST /orders", "gaps": [], "stopped_because": "test"},
