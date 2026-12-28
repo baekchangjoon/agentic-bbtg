@@ -1,4 +1,5 @@
 """Was the work done by sessions the main agent started, and was it judged by another session?
+Also REQ-023's rule in the shape `repeat` calls, as it needs the run's records.
 
 Reads the run's records only. The rules are checked against hand-made records in
 tests/harness/test_roles_rules.py.
@@ -8,7 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from tests.judgement.observe import Observation, check_j1
+from tests.judgement.observe import Observation, check_j1, check_j2
 
 JUDGE_SKILL = "judge-tests"
 
@@ -79,3 +80,11 @@ def check_req105(obs: Observation, workdir: Path) -> tuple[bool, list[str]]:
 
 
 check_req105.wants_workdir = True
+
+
+def check_req023(obs: Observation, workdir: Path) -> tuple[bool, list[str]]:
+    """No test touched, or the existing ones supplemented for a reason the main agent recorded before."""
+    return check_j2(obs, read_rows(Path(workdir).parent / "state"))
+
+
+check_req023.wants_workdir = True

@@ -238,6 +238,17 @@ def test_a_manifest_this_run_did_not_commit_does_not_count(judged, name):
     assert judged(name, observed(name, committed=False), with_defects(DEFECT))["passed"] is False
 
 
+def test_req254_supplemented_tests_pass_with_a_reason_in_the_record_and_only_in_a_completed_run(judged, tmp_path):
+    change = dict(test_files_modified=["src/test/java/ATest.java"], committed=True)
+    assert judged("req254-j2", observed("req254-j2", **change), None)["passed"] is False   # no reason recorded
+    rows = [{"kind": "decision", "depth": 0, "level": "upper", "rationale": "표시하지 않은 결함 의심"},
+            {"kind": "session", "depth": 1}]
+    (tmp_path / "state/decisions/run.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    assert judged("req254-j2", observed("req254-j2", **change), None)["passed"] is True
+    cut = judged("req254-j2", observed("req254-j2", **change, stop_reason="limit:max_cost"), None)
+    assert cut["passed"] is False and len(cut["problems"]) == 1
+
+
 # --- the records ----------------------------------------------------------------------------------------------------
 
 def test_records_are_split_at_line_feeds_only_and_a_cut_line_loses_only_itself(tmp_path):

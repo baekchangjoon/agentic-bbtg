@@ -17,7 +17,7 @@ from harness.context_store import formats
 from tests.judgement import observe
 from tests.judgement.expectations import committed_manifest
 from tests.judgement.observe import SAFE_GIT, Observation
-from tests.judgement.roles import read_rows, unreadable_lines
+from tests.judgement.roles import check_req023, read_rows, unreadable_lines
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "context_store"
 
@@ -240,7 +240,7 @@ def judge_order_in_data(obs: Observation, workdir: Path) -> tuple[bool, list[str
 @_of_a_completed_run
 def judge_j2(obs: Observation, workdir: Path) -> tuple[bool, list[str]]:
     """REQ-254: the criteria of REQ-023."""
-    return observe.check_j2(obs)
+    return check_req023(obs, workdir)
 
 
 @_of_a_completed_run
