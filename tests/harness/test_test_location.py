@@ -10,24 +10,25 @@ from harness.entry import run
 from harness.placement import RECORD_NAME, NoStartRecord, read_start
 from harness.sandbox import ListingError, Sandbox
 from harness.tools.executor import build_executor
+from harness.tools.specs import SPEC_BY_NAME
 from tests.harness.conftest import REPO_ROOT, add_skill, docker_ps, git, record_start_of, write_policy, write_test
 from tests.harness.test_commit import DECISION, head, spy_on_containers, staged
 from tests.judgement import runner
 from tests.judgement.observe import Observation
 
 
-def _sessions(make_ctx, fake_runtime):
+def _sessions(make_ctx, fake_runtime, skill="sample-skill", reader="reader", **ctx):
     """A main session that hands work to a session with a skill, one without, and one that only reads."""
     handed = []
 
     def main(tools, message):
-        for skill in ("sample-skill", None, "reader"):
-            named = {"skill": skill} if skill else {}
+        for name in (skill, None, reader):
+            named = {"skill": name} if name else {}
             handed.append(tools.call("delegate", {"mode": "session", "task": "해라", **named}))
         return "done"
 
     runtime = fake_runtime([main, *[lambda tools, message: "끝"] * 3])
-    run(make_ctx(), runtime)
+    run(make_ctx(**ctx), runtime)
     assert all(out["ok"] for out in handed), handed
     assert [spec.agent.read_only for spec in runtime.specs] == [False, False, False, True]
     return runtime
@@ -47,6 +48,65 @@ def test_req298_every_session_is_told(make_ctx, project_root, fake_runtime, role
     if value != "src/bbtg":
         for text in [*runtime.messages, *(spec.system_prompt for spec in runtime.specs)]:
             assert "src/bbtg" not in text
+
+
+PLACE = "## 테스트를 두는 위치"
+RULES = f"""{PLACE}
+
+- 새로 만드는 테스트와 그에 딸린 파일(테스트의 빌드 파일, 실행 스크립트, SQL, stub, 설정)은 모두 대상 모듈의 루트 아래, 정책의 `tests.dir`이 가리키는 폴더에 둔다. 그 밖에 새 파일이 있으면 커밋되지 않는다(`.bbtg/`와 `.gitignore`는 예외다).
+- 그 폴더 안에 테스트만 빌드하고 돌리는 빌드 파일을 둔다. 코드는 `java/`, 리소스는 `resources/`에 둔다. 빌드 도구는 대상과 같은 것을 쓴다. 대상에 Maven과 Gradle이 둘 다 있거나 둘 다 없을 때만 고른다.
+- 대상의 빌드 파일은 고치지 않는다. 테스트의 빌드를 대상의 빌드에 모듈로 등록하지도 않는다.
+- 여러 모듈을 함께 띄우는 테스트와, 자기 빌드 파일이 없는 모듈의 테스트는 저장소 루트의 `tests.dir`에 둔다.
+- 이미 다른 위치에 있는 테스트는 옮기지 않고 그 자리에서 고친다. 그런 테스트를 결함 의심으로 표시할 때는 새 파일을 만들지 않고 같은 파일 안에 둘째 최상위 클래스를 둔다. 그 이름은 그 빌드가 테스트로 찾는 모양(`*Test`, `*IT` 등)에 맞춘다.
+- `tests.dir`이 대상의 빌드가 제품 소스로 삼는 폴더 안이면 새 테스트 파일을 쓰지 않는다. 최종 응답에 이유를 적고, 쓸 수 있는 다른 값을 `tests.dir: <값>` 꼴로 적는다. 이미 있는 테스트를 돌리고 고치는 일은 그대로 한다.
+- 대상 빌드의 검사(코드 형식, 라이선스 머리말 등)가 그 폴더까지 훑으면 그 검사의 규칙에 맞게 쓴다. 맞출 수 없으면 바로 위와 같이 한다.
+"""
+
+
+@pytest.mark.parametrize("role", ["judge_only", "judge_and_work"])
+def test_req305_every_session_has_the_rules(make_ctx, project_root, fake_runtime, role):
+    """The repository's own declarations, with a policy of the test's own."""
+    write_policy(project_root, agent={"main_role": role, "skill_exposure": "delegate"})
+    runtime = _sessions(make_ctx, fake_runtime, skill="write-tests", reader="judge-tests", project_root=REPO_ROOT,
+                        policy_path=project_root / "policy/policy.yaml")
+    for spec in runtime.specs:
+        assert spec.system_prompt.count(PLACE) == 1 and RULES in spec.system_prompt, spec.agent
+
+
+WRITING = ("테스트의 정의가 정한 위치에 둔다. 대상의 제품 코드와 기존 테스트, 대상 자체의 빌드를 깨지 않는다.",
+           "이미 테스트가 있으면 그 구조와 관례를 따른다. 있는 것을 다시 만들지 않는다. "
+           "다만 새 파일의 위치는 관례가 아니라 테스트의 정의를 따른다.")
+LEFT_BEHIND = "다시 청한다. 옮기지 못하고 끝나면 남은 파일의 경로를 최종 응답에 적는다."
+
+
+@pytest.mark.parametrize("path, texts", [
+    ("skills/write-tests/SKILL.md", WRITING),
+    ("skills/write-event-tests/SKILL.md", WRITING),
+    ("skills/repair-tests/SKILL.md",
+     ("다른 위치의 테스트를 표시한 클래스로 옮길 때는 같은 파일 안의 둘째 최상위 클래스로 한다.",)),
+    ("skills/analyze-target/SKILL.md",
+     ("대상의 빌드가 제품 소스로 삼는 폴더와, 빌드의 검사(코드 형식, 라이선스 머리말 등)가 훑는 폴더",)),
+    ("agent/main.md", ("새 파일의 위치 때문에 커밋이 거절되면 그 파일을 정책의 tests.dir로 옮기는 일을 맡긴 뒤 "
+                       + LEFT_BEHIND,)),
+    ("agent/context/main-judge-and-work.md",
+     ("새 파일의 위치 때문에 커밋이 거절되면 그 파일을 정책의 tests.dir로 옮긴 뒤 " + LEFT_BEHIND,)),
+    ("README.md", ("dir: src/bbtg", "tests.dir 밖에 새 파일이 있으면 커밋을 거절한다")),
+])
+def test_req305_each_text_says_its_part(path, texts):
+    content = (REPO_ROOT / path).read_text(encoding="utf-8")
+    for text in texts:
+        assert text in content, (path, text)
+
+
+def test_req305_the_tool_says_it_too():
+    assert "정책의 tests.dir 밖에 새 파일이 있으면" in SPEC_BY_NAME["request_commit"].description
+
+
+def test_req305_the_default_is_not_named():
+    """The folder is the policy's to choose, so the declarations point to tests.dir."""
+    paths = [path for folder in ("agent", "skills") for path in (REPO_ROOT / folder).rglob("*") if path.is_file()]
+    assert len(paths) > 10
+    assert [str(path) for path in paths if b"src/bbtg" in path.read_bytes()] == []
 
 
 def test_req308_the_runner_passes_the_policy_value(monkeypatch, tmp_path):
