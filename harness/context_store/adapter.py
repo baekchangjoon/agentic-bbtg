@@ -108,7 +108,8 @@ class StoreAdapter(Protocol):
     config_schema: ClassVar[dict]
     adapter_version: ClassVar[str]
     # Optional class values: `outside` (items are written by people in an outside service; absent means False),
-    # `env_options` (option keys read from environment variables; absent means none), `default_version`.
+    # `env_options` (option keys that name environment variables, whose values are masked; absent means `token_env`
+    # alone), `default_version`.
     outside: ClassVar[bool]
     env_options: ClassVar[tuple[str, ...]]
     default_version: ClassVar[str]

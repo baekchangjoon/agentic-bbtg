@@ -470,7 +470,11 @@ def _env_names(table: dict, store: StoreConfig) -> list[str]:
     `token_env` for an adapter that says nothing."""
     keys: list[str] = []
     for cls in _classes_for(table, store.kind, store.version):
-        keys += getattr(cls, "env_options", ("token_env",))
+        declared = getattr(cls, "env_options", ("token_env",))
+        if not isinstance(declared, tuple) or not all(isinstance(key, str) for key in declared):
+            raise ValueError(f"the adapter {cls.__name__} of the kind {store.kind!r}: env_options must be a tuple of "
+                             "strings")   # a bare string would be read letter by letter, and nothing would be masked
+        keys += declared
     names = (store.options.get(key) for key in dict.fromkeys(keys))
     return [name for name in names if isinstance(name, str) and name]
 
