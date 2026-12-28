@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from tests.harness.conftest import write_policy
-from tests.harness.kiro_standin import run_bbtg
+from tests.harness.kiro_standin import NOT_LOGGED_IN, run_bbtg
 
 DECISION = ["call", "record_decision", {"subject": "범위", "background": "시험", "rationale": "근거", "chosen": "하나만"}]
 LIST = ["call", "list_files", {"path": "."}]
@@ -299,3 +299,79 @@ def test_req279_another_value_the_engine_would_change_starts_nothing(bbtg):
     assert run.exit_code == 1 and run.record["stop_reason"] == "error" and run.pids() == []
     assert "BBTG_MODEL" in run.record["final_text"] and "${" not in run.record["final_text"]
     assert run.record["usage"]["credits"] == 0.0 and "credits_incomplete" not in run.record["usage"]
+
+
+def failed_before_the_request(run) -> str:
+    """The run's final text. Nothing was asked of the model, so nothing was paid for."""
+    assert run.exit_code == 1 and run.record["stop_reason"] == "error" and run.record["error"] is None, run.record
+    assert not any(session.sent("session/prompt") for session in run.sessions)
+    assert run.record["usage"]["credits"] == 0 and "credits_incomplete" not in run.record["usage"]
+    assert [row["usage"]["credits"] for row in run.rows("session_end")] == [0]
+    assert "Traceback" not in run.stderr
+    return run.record["final_text"]
+
+
+@pytest.mark.parametrize("change, word", [
+    ({"mode": "vibe"}, "mode"), ({"servers": ["bbtg", "other"]}, "other"), ({"server_status": "failed"}, "bbtg"),
+    ({"drop_tool": "delegate"}, "delegate"), ({"tags": ["read", "write"]}, "write"),
+    ({"models": ["auto"], "argument": "glm-5"}, "glm-5"), ({"collection": "enabled"}, "contentCollection")],
+    ids=["mode", "servers", "server_status", "drop_tool", "tags", "models", "collection"])
+def test_req280_nothing_is_sent_when_the_session_is_not_as_expected(change, word, bbtg):
+    script = dict(change)
+    arguments = ["--model", script.pop("argument")] if "argument" in script else []
+    # only a tool that does not come is waited for; the others end the start long before its limit
+    limits = {"BBTG_KIRO_MODEL_WAIT_S": "1", **({"BBTG_KIRO_START_LIMIT_S": "5"} if "drop_tool" in script else {})}
+    text = failed_before_the_request(bbtg({"main": script}, *arguments, env=limits))
+    assert word in text and ("took longer" in text) == ("drop_tool" in script)
+
+
+def test_req280_a_model_that_is_listed_only_later_is_accepted(bbtg):
+    """The real engine first lists auto alone, and all the models a moment later."""
+    run = completed(bbtg({"main": {"late_models": 1.5}}, "--model", "glm-5"))
+    assert run.sessions[0].model == "glm-5" and run.record["usage"]["credits"] == 0.1
+
+
+def test_req294_kiro_cli_is_not_installed(bbtg):
+    run = bbtg({}, kiro=False)
+    text = failed_before_the_request(run)
+    assert "kiro-cli" in text and "install" in text and run.pids() == []
+
+
+def test_req294_not_logged_in(bbtg):
+    run = bbtg({"main": {"auth_error": True}})
+    assert NOT_LOGGED_IN in failed_before_the_request(run)
+    assert run.commands() == [["acp", "--agent-engine", "v3"]]   # no login
+
+
+def test_req294_the_end_of_stderr_is_told_when_the_engine_dies(bbtg):
+    written = "".join(f"{number:05d}" for number in range(600))   # 3,000 characters
+    run = bbtg({"main": {"steps": [["stderr", written], ["die"]]}})
+    assert run.exit_code == 1 and run.record["stop_reason"] == "error"
+    assert run.record["final_text"].endswith(written[-2000:]) and written[-2001:] not in run.record["final_text"]
+    assert run.record["usage"]["credits_incomplete"] is True   # it died in the turn: what that cost is not known
+
+
+def test_req294_a_secret_across_the_cut_leaves_no_piece(bbtg, project_root):
+    write_policy(project_root, secrets={"env_names": ["BBTG_TEST_SECRET"]})
+    secret = uuid.uuid4().hex + uuid.uuid4().hex
+    written = "a" * 1000 + secret + "b" * 1980   # its last 20 characters are within the last 2,000
+    run = bbtg({"main": {"steps": [["stderr", written], ["die"]]}}, env={"BBTG_TEST_SECRET": secret})
+    assert run.record["stop_reason"] == "error" and run.record["final_text"].endswith("a***" + "b" * 1980)
+    told = [run.stdout, run.stderr, *(path.read_text(encoding="utf-8")
+                                      for path in (project_root / ".run-state").rglob("*") if path.is_file())]
+    assert len(told) > 3
+    assert not any(piece in text for piece in (secret[:8], secret[-8:]) for text in told)
+
+
+def test_req294_a_megabyte_of_stderr_does_not_block(bbtg):
+    run = completed(bbtg({"main": {"steps": [["stderr", "x" * 1_000_000], ["say", "다 했다"]]}}))
+    assert run.record["final_text"] == "다 했다"
+
+
+@pytest.mark.parametrize("change, reason, credits", [
+    ({"prompt_error": "monthly usage limit has been reached"}, "monthly usage limit has been reached", None),
+    ({"stop_reason": "refusal", "credits": [0.25]}, "refusal", 0.25)], ids=["error answer", "stop reason"])
+def test_req294_a_turn_that_does_not_end_well_is_an_error(change, reason, credits, bbtg):
+    run = bbtg({"main": change})
+    assert run.exit_code == 1 and run.record["stop_reason"] == "error" and reason in run.record["final_text"]
+    assert [row["usage"]["credits"] for row in run.rows("session_end")] == [credits]

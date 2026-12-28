@@ -37,7 +37,19 @@ DEFAULTS = {
     "late_credits": None,       # seconds between the answer to the request and the report; None: the report comes first
     "stop_reason": "end_turn",
     "prompt_error": None,       # answer session/prompt with an error of this text
+    "silent": None,             # the method that is never answered
+    "auth_error": False,        # answer session/new as the real engine does when nobody is logged in
+    "mode": None,               # the session's mode; None: the one asked for, when there is an agent file for it
+    "servers": ["bbtg"],        # the MCP servers told of; another one than bbtg never gets past "connecting"
+    "server_status": "connected",   # what becomes of bbtg; its tools are told only when it is this
+    "drop_tool": None,          # a tool of ours that is left out
+    "tags": ["read"],           # the built-in ones
+    "models": ["auto", "glm-5", "minimax-m2.5"],   # the whole list, which comes after a first one with only auto
+    "late_models": None,        # seconds between our tools and the whole list; None: the list comes first
+    "collection": "disabled",   # the option contentCollection
 }
+NOT_LOGGED_IN = ("Authentication required. Not logged in. Set the KIRO_API_KEY environment variable or run "
+                 "`kiro-cli login` first. Then reconnect to start the Kiro agent.")
 
 
 # --- the processes ---------------------------------------------------------------------------------------------------
@@ -221,6 +233,8 @@ class Engine:
         handlers = {"initialize": self._initialize, "session/new": self._new_session, "session/prompt": self._prompt}
         while True:
             message = self.requests.get()
+            if message["method"] == self.script["silent"]:
+                continue
             handler = handlers.get(message["method"])
             if handler is None:
                 self._send({"id": message["id"], "error": {"code": -32601, "message": "Method not found"}})
@@ -235,37 +249,50 @@ class Engine:
         if not os.path.isabs(params["cwd"]) or params["mcpServers"] != []:
             self._send({"id": number, "error": {"code": -32602, "message": "Invalid params"}})
             return
+        if self.script["auth_error"]:
+            self._send({"id": number, "error": {"code": -32000, "message": NOT_LOGGED_IN}})
+            return
         chosen = params["_meta"]["kiro"]
-        mode = chosen["modeId"] if chosen["modeId"] in [path.stem for path in self.agent_files] else "vibe"
+        mode = self.script["mode"] or (
+            chosen["modeId"] if chosen["modeId"] in [path.stem for path in self.agent_files] else "vibe")
+        models, late = self.script["models"], self.script["late_models"]
         self._status("connecting")
         self._notify("_kiro/tools/didChange", {"tags": []})
         self._send({"id": number, "result": {
             "_meta": {"id": self.session_id, "agentMode": mode, "modelId": chosen["modelId"]},
             "sessionId": self.session_id,
             "modes": {"availableModes": [{"id": "vibe", "name": "Default"}], "currentModeId": mode},
-            "configOptions": self._options(chosen["modelId"], ["auto"])}})   # the whole list of models comes later
+            "configOptions": self._options(chosen["modelId"], [name for name in models if name == "auto"])}})
         self.tools = ToolServer(self.server, self.folder)
-        tools = self.tools.connect()
-        self._update("config_option_update", configOptions=self._options(
-            chosen["modelId"], ["auto", "glm-5", "minimax-m2.5"]))
+        tools = [tool for tool in self.tools.connect() if tool["name"] != self.script["drop_tool"]]
+        if late is None:
+            self._update("config_option_update", configOptions=self._options(chosen["modelId"], models))
+        if self.script["server_status"] != "connected":
+            self._status(self.script["server_status"])
+            return
         self.connected = True
         self._status("connected", tools=[{"name": tool["name"], "description": tool["description"], "disabled": False}
                                          for tool in tools], prompts=[], resources=[], resourceTemplates=[])
         self._notify("_kiro/tools/didChange", {"tags": [
-            {"source": "builtin", "tag": "read", "description": "read-file, diagnostics, search tools"},
+            *({"source": "builtin", "tag": tag, "description": f"{tag} tools"} for tag in self.script["tags"]),
             *({"source": "mcp", "tag": f"@bbtg/{tool['name']}", "description": tool["description"]}
               for tool in tools)]})
+        if late is not None:
+            time.sleep(late)
+            self._update("config_option_update", configOptions=self._options(chosen["modelId"], models))
 
     def _status(self, status: str, **fields) -> None:
-        self._notify("_kiro/mcp/status", {"servers": [{"name": "bbtg", "status": status, **fields}]})
+        self._notify("_kiro/mcp/status", {"servers": [
+            {"name": name, **({"status": status, **fields} if name == "bbtg" else {"status": "connecting"})}
+            for name in self.script["servers"]]})
 
-    @staticmethod
-    def _options(model: str, models: list[str]) -> list[dict]:
+    def _options(self, model: str, models: list[str]) -> list[dict]:
         def option(name: str, value: str, values: list[str]) -> dict:
             return {"type": "select", "id": name, "name": name, "currentValue": value,
                     "options": [{"value": one, "name": one} for one in values]}
 
-        return [option("model", model, models), option("contentCollection", "disabled", ["enabled", "disabled"])]
+        return [option("model", model, models),
+                option("contentCollection", self.script["collection"], ["enabled", "disabled"])]
 
     # --- the turn --------------------------------------------------------------------------------------------------
 
@@ -348,6 +375,10 @@ class Engine:
 
     def _step_raw(self, line: str) -> None:
         self._raw(line)
+
+    def _step_stderr(self, text: str) -> None:
+        sys.stderr.write(text)
+        sys.stderr.flush()
 
     def _step_sleep(self, seconds: float) -> None:
         if self.cancelled.wait(seconds):
@@ -454,6 +485,10 @@ class KiroRun:
     def left_folders(self) -> list[Path]:
         return list(self.temp.glob("bbtg-kiro-*"))
 
+    def commands(self) -> list[list[str]]:
+        """The arguments of every kiro-cli that was started."""
+        return [json.loads(path.read_text()) for path in self.records_folder.glob("*/argv.json")]
+
     @property
     def record(self) -> dict | None:
         """The harness's record of the run; None when no run started."""
@@ -512,7 +547,7 @@ def install(tmp_path: Path, scenario: dict, kiro: bool = True) -> tuple[dict, Pa
     path = os.environ["PATH"] if kiro else f"/usr/bin{os.pathsep}/bin"
     env = {**os.environ, "PATH": f"{fake_bin}{os.pathsep}{path}", "HOME": str(home), "TMPDIR": str(temp),
            "PYTHONPATH": str(REPO_ROOT), "PYTHONFAULTHANDLER": "1"}
-    for name in ("KIRO_HOME", "BBTG_KIRO_RUN_FOLDER"):   # the harness has to set these itself
+    for name in ("KIRO_HOME", "BBTG_KIRO_RUN_FOLDER", "BBTG_KIRO_START_LIMIT_S", "BBTG_KIRO_MODEL_WAIT_S"):   # the harness has to set these itself, or a test
         env.pop(name, None)
     for name in ("kiro-cli", "claude", "docker"):
         expected = str(fake_bin / name) if name in commands else None

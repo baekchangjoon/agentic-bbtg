@@ -86,8 +86,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def resolve_model(args: argparse.Namespace, policy: Policy) -> str:
-    """The model of the run's sessions: --model, or else the policy's."""
-    return args.model or policy.model
+    """The model of the run's sessions: --model, or else the policy's. A blank argument, an unset shell variable perhaps, is refused like a
+    blank agent.model."""
+    if args.model is None:
+        return policy.model
+    if not args.model.strip():
+        raise ValueError(f"--model must be the name of a model or auto, got {args.model!r}")
+    return args.model
 
 
 def build_context(args: argparse.Namespace) -> RunContext:

@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -443,3 +444,103 @@ def test_a_limit_reached_before_the_request_cost_nothing(stand, make_ctx, projec
     result = KiroCliRuntime(outermost=True).start_session(make_spec(ctx)).send("x")
     assert result.stop_reason == "limit:max_wall_minutes" and result.usage.credits == 0.0
     assert not any(session.sent("session/prompt") for session in run.sessions) and run.left_folders() == []
+
+
+# --- the start -------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("silent", ["initialize", "session/new"])
+def test_req281_the_start_has_a_limit(silent, tmp_path, workdir, project_root):
+    started = time.monotonic()
+    run = run_bbtg(tmp_path, workdir, project_root, {"main": {"silent": silent}},
+                   env={"BBTG_KIRO_START_LIMIT_S": "2"})
+    assert time.monotonic() - started < 10
+    assert run.exit_code == 1 and run.record["stop_reason"] == "error" and silent in run.record["final_text"]
+    assert run.record["usage"]["credits"] == 0 and "credits_incomplete" not in run.record["usage"]
+    assert [message["method"] for message in run.sessions[0].received][-1] == silent
+    assert run.left_running() == [] and run.left_folders() == []
+
+
+def test_req281_a_shorter_run_limit_wins(tmp_path, workdir, project_root):
+    write_policy(project_root, limits={"max_wall_minutes": 0.05})   # 3 s
+    run = run_bbtg(tmp_path, workdir, project_root, {"main": {"silent": "session/new"}},
+                   env={"BBTG_KIRO_START_LIMIT_S": "20"})
+    assert run.exit_code == 1 and run.record["stop_reason"] == "limit:max_wall_minutes"
+    assert run.record["usage"]["credits"] == 0 and not run.sessions[0].sent("session/prompt")
+    assert run.left_running() == [] and run.left_folders() == []
+
+
+def test_req281_the_limit_does_not_reach_into_the_turn(stand, make_ctx, monkeypatch):
+    monkeypatch.setattr(kiro_cli, "START_LIMIT_S", 6)
+    stand.play({"main": {"steps": [["sleep", 7], ["say", "끝"]]}})
+    result = KiroCliRuntime(outermost=True).start_session(make_spec(make_ctx())).send("x")
+    assert (result.final_text, result.stop_reason) == ("끝", "completed")
+
+
+def as_expected(**changes):
+    """What the engine has told of a session with two of our tools."""
+    return SimpleNamespace(**{"mode": "bbtg", "servers": {"bbtg": "connected"}, "models": ["auto", "glm-5"],
+                              "tags": {"read", "@bbtg/delegate", "@bbtg/list_files"}, "collection": "disabled", **changes})
+
+
+@pytest.mark.parametrize("changes, word", [
+    ({}, None), ({"collection": None}, None),   # None: there is no such option
+    ({"mode": None}, "mode"), ({"servers": {}}, "bbtg"), ({"servers": {"bbtg": "connecting"}}, "connecting"),
+    ({"servers": {"bbtg": "connected", "other": "failed"}}, "other"), ({"tags": {"read", "@bbtg/list_files"}}, "delegate"),
+    ({"tags": {"@bbtg/delegate", "@bbtg/list_files", "@bbtg/more"}}, "@bbtg/more"),
+    ({"models": []}, "glm-5"), ({"collection": "None"}, "contentCollection")])
+def test_req280_what_is_wrong_with_a_session(changes, word):
+    problem = kiro_cli.start_problem(as_expected(**changes), {"delegate", "list_files"}, "glm-5")
+    assert problem is None if word is None else word in problem and "list_files" not in problem
+
+
+def test_req280_auto_is_not_waited_for(stand, make_ctx):
+    """Listed at once by the real engine: when it is not, no later list is waited for."""
+    run = stand.play({"main": {"models": ["glm-5"], "late_models": 3}})
+    started = time.monotonic()
+    result = KiroCliRuntime(outermost=True).start_session(make_spec(make_ctx())).send("x")
+    assert time.monotonic() - started < 10 and result.stop_reason == "error" and "auto" in result.final_text
+    assert result.usage.credits == 0.0 and not run.sessions[0].sent("session/prompt")
+
+
+def test_req280_an_option_of_another_shape_is_not_taken_as_disabled(make_ctx):
+    engine = idle_engine(make_ctx())
+    for options in ([{"id": "contentCollection"}], [{"id": "contentCollection", "currentValue": ["disabled"]}]):
+        engine._handle({"method": "session/update", "params": {"update": {
+            "sessionUpdate": "config_option_update", "configOptions": options}}})
+        assert engine.collection not in (None, "disabled")
+
+
+# --- errors ----------------------------------------------------------------------------------------------------------
+
+def test_req294_a_secret_cut_where_the_kept_errors_begin_leaves_no_piece(stand, make_ctx, project_root, monkeypatch):
+    """Masked, the 64 KB that are kept shrink to a few hundred characters: their beginning is told too."""
+    write_policy(project_root, secrets={"env_names": ["BBTG_TEST_SECRET"]})
+    secret = "".join(chr(0xAC00 + number) for number in range(400))   # 1,200 bytes: the cut is within a character
+    monkeypatch.setenv("BBTG_TEST_SECRET", secret)
+    stand.play({"main": {"steps": [["stderr", secret * 60 + "the end."], ["die"]]}})
+    result = KiroCliRuntime(outermost=True).start_session(make_spec(make_ctx())).send("x")
+    assert result.stop_reason == "error" and result.final_text.endswith("***" * 54 + "the end.")
+    assert not set(secret) & set(result.final_text)
+
+
+def test_req294_what_an_uncut_error_begins_with_is_kept(stand, make_ctx, project_root, monkeypatch):
+    write_policy(project_root, secrets={"env_names": ["BBTG_TEST_SECRET"]})
+    monkeypatch.setenv("BBTG_TEST_SECRET", "a long secret: no")
+    stand.play({"main": {"steps": [["stderr", "no space left"], ["die"]]}})
+    result = KiroCliRuntime(outermost=True).start_session(make_spec(make_ctx())).send("x")
+    assert result.final_text.endswith("\n\nno space left")
+
+
+@pytest.mark.parametrize("name, problem", [
+    ("mkdtemp", OSError("no space left")), ("Popen", PermissionError("kiro-cli may not be run"))])
+def test_a_failure_before_the_request_is_told_and_cost_nothing(name, problem, stand, make_ctx, monkeypatch):
+    def fail(*_, **__):
+        raise problem
+
+    run = stand.play({})
+    module = kiro_cli.tempfile if name == "mkdtemp" else acp.subprocess
+    with monkeypatch.context() as patch:
+        patch.setattr(module, name, fail)
+        result = KiroCliRuntime(outermost=True).start_session(make_spec(make_ctx())).send("x")
+    assert result.stop_reason == "error" and str(problem) in result.final_text and result.usage.credits == 0.0
+    assert run.pids() == [] and run.left_folders() == []
