@@ -17,11 +17,12 @@ from harness.context import AgentRef, RunContext, build_sub_prompt
 from harness.limits import check_limits, read_stop, write_stop, remaining_wall_seconds
 from harness.skills import get_skill, list_skills
 from harness.notify.base import get_notifier
+from harness.placement import NoStartRecord, misplaced, read_start
 from harness.policy import Policy, load_policy, refuse_unsafe_mounts, refuse_unsafe_stores
 from harness.records import RecordStore
 from harness.runtime.base import SessionSpec
-from harness.sandbox import (GIT_BASE, ArchiveError, CommandResult, Sandbox, host_copy_registry, run_on_a_copy,
-                             run_on_a_host_copy, run_on_host)
+from harness.sandbox import (GIT_BASE, ArchiveError, CommandResult, ListingError, Sandbox, host_copy_registry,
+                             run_on_a_copy, run_on_a_host_copy, run_on_host)
 from harness.context_store.commit_check import (OBJECT_ID, TOTAL_READ_LIMIT, TracesProblem, can_be_left_out,
                                                 check_staged_traces, parse_cat_file_batch, shown_text,
                                                 why_not_left_out)
@@ -32,6 +33,32 @@ from harness.tools.specs import SPEC_BY_NAME, role_of, tool_specs, validate_args
 
 COMMIT_FILES_SHOWN = 200
 LIST_LIMIT = 2000
+MISPLACED_SHOWN = 20
+
+_GIT = " ".join(shlex.quote(part) for part in GIT_BASE)
+# What a commit made now would add to the last one, in an index of its own: the index the agent left is neither read
+# nor changed.
+_LIST_NEW = f"""set -e; cd /work
+export GIT_INDEX_FILE=/run/.bbtg-new-$$-$RANDOM
+trap 'rm -f "$GIT_INDEX_FILE"' EXIT
+if {_GIT} rev-parse -q --verify HEAD >/dev/null; then {_GIT} read-tree HEAD; else {_GIT} read-tree --empty; fi
+{_GIT} ls-files -z --others --exclude-standard"""
+# What the index adds to the last commit, a repository recorded as a submodule included.
+_LIST_NEW_STAGED = f"""set -e; cd /work
+if {_GIT} rev-parse -q --verify HEAD >/dev/null; then
+  {_GIT} diff-index --cached --ignore-submodules=none --no-renames --diff-filter=A --name-only -z HEAD --
+else
+  {_GIT} ls-files -z --cached
+fi"""
+# The files of what is being merged. Nothing when no merge is in progress.
+_LIST_MERGED = f"""set -e; cd /work
+file=$({_GIT} rev-parse --git-path MERGE_HEAD)
+if [ -f "$file" ] && [ ! -L "$file" ]; then
+  if LC_ALL=C grep -qvxE '[0-9a-f]{{40}}|[0-9a-f]{{64}}' "$file"; then
+    echo "MERGE_HEAD holds something other than commit ids" >&2; exit 1
+  fi
+  while read -r merged || [ -n "$merged" ]; do {_GIT} ls-tree -r -z --name-only "$merged"; done < "$file"
+fi"""
 
 
 class ToolExecutor:
@@ -390,6 +417,36 @@ class ToolExecutor:
             code, _ = self._git("rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", spec)
         return code == 0
 
+    # --- where new files may be (tests.dir) ---------------------------------------------------------------------
+
+    def _location_refusal(self, staged: bool) -> dict | None:
+        """The refusal when the commit would add files outside tests.dir, or when that cannot be told; else None.
+
+        With staged, looks at the index as it was built for the commit. Without, at the working folder, and changes
+        nothing; while that holds a repository of its own it is not looked at, and the look at the index decides.
+        """
+        nothing = {"ok": True, "committed": False}
+        tests_dir = self.policy.tests_dir
+        try:
+            start = read_start(self.ctx.state_dir)
+            if not staged and self._nested_repositories() != []:
+                return None
+            new_files = set(self.git_sandbox.paths(_LIST_NEW_STAGED if staged else _LIST_NEW))
+            # A merge brings its files in, wherever they are. They do not make a folder a module.
+            new_files.difference_update(self.git_sandbox.paths(_LIST_MERGED))
+        except (NoStartRecord, ListingError) as failure:
+            return {**nothing, "error": _utf8(f"could not tell whether the commit would add files outside {tests_dir} "
+                                              f"(tests.dir): {failure}. Nothing was committed.")}
+        found = misplaced(new_files, start, tests_dir)
+        if not found:
+            return None
+        shown = [_utf8(path) for path in found[:MISPLACED_SHOWN]]
+        more = f" and {len(found) - len(shown)} more" if len(found) > len(shown) else ""
+        return {**nothing, "misplaced": shown, "misplaced_count": len(found), "tests_dir": tests_dir,
+                "error": f"the commit would add files outside {tests_dir} (tests.dir): {', '.join(shown)}{more}. A new "
+                         f"file goes under {tests_dir}/ of the repository or of a module that was there when the run "
+                         "started; only .bbtg/ and .gitignore files are exempt. Nothing was committed."}
+
     def _clean_run(self, command: str, where: str) -> dict | None:
         """The verify command once more, on what is staged and nothing else. None when it passed.
 
@@ -498,6 +555,9 @@ class ToolExecutor:
         if self._commit_block().exists():
             return {"ok": True, "committed": False,
                     "error": "this run commits nothing more: " + self._commit_block().read_text(encoding="utf-8").strip()}
+        refusal = self._location_refusal(staged=False)   # before a verify command that may take long
+        if refusal is not None:
+            return refusal
         verified, expected = False, None
         if self.role == "judge":
             if self.policy.final_check_enabled:
@@ -518,6 +578,14 @@ class ToolExecutor:
         if code != 0:
             return {"ok": True, "committed": False, "verified": verified,
                     "error": f"git add failed: {output.strip()[-500:]}"}
+        try:   # again: the verify command may have made files, and the first look may have been passed over
+            refusal = self._location_refusal(staged=True)
+        except BaseException:
+            self._unstage()
+            raise
+        if refusal is not None:
+            self._unstage()
+            return refusal
         # What a shell left under .bbtg/ is checked in the tree about to be committed; that tree is committed.
         try:
             checked, problems = self._check_traces()
@@ -761,6 +829,11 @@ class ToolExecutor:
 
     def _tool_run_command(self, args: dict) -> dict:
         return self._run(args["command"], args.get("timeout_s") or 600, args.get("where") or "container")
+
+
+def _utf8(text: str) -> str:
+    """Text that can be written as UTF-8: the bytes of a file name that are not are shown as replaced."""
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
 def _brief(result: dict, limit: int = 2000) -> dict:

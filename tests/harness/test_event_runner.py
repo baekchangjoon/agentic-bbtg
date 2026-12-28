@@ -123,7 +123,7 @@ def committing(message: str = "tests") -> list:
         return "done"
 
     def session(tools, first_message):
-        written = tools.call("write_file", {"path": "BlackBoxIT.java", "content": "class BlackBoxIT {}\n"})
+        written = tools.call("write_file", {"path": "src/bbtg/BlackBoxIT.java", "content": "class BlackBoxIT {}\n"})
         assert written["ok"] is True, written
         return "written"
     return [main, session]

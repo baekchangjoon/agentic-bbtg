@@ -230,12 +230,12 @@ def test_req125_a_commit_goes_through_without_protection_or_reports(project_root
         tools.call("record_decision", {"subject": "s", "background": "b", "rationale": "r", "chosen": "c",
                                        "level": "upper", "agent_role": "main"})
         tools.call("delegate", {"mode": "session", "task": "FooIT.java를 만들어라"})
-        seen["commit"] = tools.call("request_commit", {"verify_command": "cd /work && test -f FooIT.java",
+        seen["commit"] = tools.call("request_commit", {"verify_command": "cd /work && test -f src/bbtg/FooIT.java",
                                                        "message": "tests"})
         return "done"
 
     def worker(tools, message):
-        tools.call("write_file", {"path": "FooIT.java", "content": "class FooIT {}"})
+        tools.call("write_file", {"path": "src/bbtg/FooIT.java", "content": "class FooIT {}"})
         # traces that report no protected target
         seen["manifest"] = tools.call("context_write", {"store": "traces", "kind": "manifest", "data": {
             "format": "bbtg.manifest", "format_version": 1, "service": "target-repo", "targets": [],
@@ -246,4 +246,4 @@ def test_req125_a_commit_goes_through_without_protection_or_reports(project_root
     record = run(ctx, fake_runtime([main, worker]))
     assert record["stop_reason"] == "completed"
     assert seen["manifest"]["written"] is True, seen["manifest"]
-    assert seen["commit"]["committed"] is True and "FooIT.java" in seen["commit"]["files"]
+    assert seen["commit"]["committed"] is True and "src/bbtg/FooIT.java" in seen["commit"]["files"]

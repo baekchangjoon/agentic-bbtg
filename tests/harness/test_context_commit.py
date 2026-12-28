@@ -13,7 +13,7 @@ import pytest
 
 from harness.context_store import commit_check
 from harness.context_store.limits import READ_LIMIT
-from tests.harness.conftest import git, write_policy
+from tests.harness.conftest import git, record_start_of, write_policy, write_test
 
 VERIFY = {"verify_command": "true", "message": "m"}
 DECISION = {"subject": "s", "background": "b", "rationale": "r", "chosen": "c"}
@@ -92,11 +92,11 @@ def test_req186_a_manifest_a_shell_wrote_against_the_format_stops_the_commit(exe
     broken = json.dumps(manifest(executor.ctx.run_id, protection={"covered": 3}))
     shell = executor.call("run_command", {"command": f"mkdir -p /work/.bbtg && printf '%s' '{broken}' > /work/.bbtg/manifest.json"})
     assert shell["exit_code"] == 0
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     out = executor.call("request_commit", VERIFY)
     assert_refused(out, workdir, before, ".bbtg/manifest.json")
     assert any("protection" in found["problem"] for found in out["traces_problems"]), out
-    assert (workdir / "a.txt").exists() and (workdir / ".bbtg/manifest.json").exists()   # the working folder is kept
+    assert (workdir / "src/bbtg/a.txt").exists() and (workdir / ".bbtg/manifest.json").exists()   # the working folder is kept
 
 
 @pytest.mark.docker
@@ -150,12 +150,12 @@ def test_req186_only_the_runs_own_records_and_a_test_file_commit(executor):
     workdir = executor.ctx.workdir
     executor.records.write_run({"request": "r"})   # entry.run writes it when the run starts
     executor.call("record_decision", DECISION)
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     out = executor.call("request_commit", VERIFY)
     assert out["committed"] is True, out
     files = committed_files(workdir, out["commit"])
     run_id = executor.ctx.run_id
-    assert {"a.txt", f".bbtg/decisions/{run_id}.jsonl", f".bbtg/runs/{run_id}.json"} <= set(files)
+    assert {"src/bbtg/a.txt", f".bbtg/decisions/{run_id}.jsonl", f".bbtg/runs/{run_id}.json"} <= set(files)
     assert "traces_problems" not in out and "traces_left_out" not in out
 
 
@@ -182,7 +182,7 @@ def test_req186_the_tree_committed_is_the_tree_checked(executor, monkeypatch):
 def test_req186_an_index_changed_after_the_check_is_not_committed(executor, monkeypatch):
     workdir = executor.ctx.workdir
     before = head(workdir)
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     real = commit_check.check_staged_traces
 
     def then_stage(*args, **kwargs):
@@ -208,6 +208,8 @@ def test_req186_a_variant_of_the_folder_name_stops_the_commit(executor, folder):
     body = json.dumps(manifest(executor.ctx.run_id))
     shell = executor.call("run_command", {"command": f"mkdir -p '/work/{folder}' && printf '%s' '{body}' > '/work/{folder}/manifest.json'"})
     assert shell["exit_code"] == 0
+    executor.records.publish(workdir)   # where .BBTG is .bbtg, the run's own records land in it as well
+    record_start_of(executor.ctx)   # there from the start: a new one outside tests.dir stops the commit earlier
     out = executor.call("request_commit", VERIFY)
     assert out["committed"] is False, out
     assert head(workdir) == before
@@ -281,10 +283,10 @@ def test_req187_an_old_manifest_left_as_it_was_does_not_stop_the_commit(executor
     workdir = executor.ctx.workdir
     commit_in_head(workdir, {".bbtg/manifest.json": json.dumps({"protection": {"covered": ["old"]}}), **old_records()})
     executor.call("record_decision", DECISION)
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     out = executor.call("request_commit", VERIFY)
     assert out["committed"] is True, out
-    assert "a.txt" in committed_files(workdir, out["commit"])
+    assert "src/bbtg/a.txt" in committed_files(workdir, out["commit"])
 
 
 @pytest.mark.docker
@@ -365,11 +367,11 @@ def _leave_out_case(executor, in_head: bool):
     if in_head:
         commit_in_head(workdir, {".bbtg/manifest.json": json.dumps(earlier)})
     put(workdir, ".bbtg/manifest.json", "{not json")
-    (workdir / "FooIT.java").write_text("class FooIT {}")
+    write_test(workdir, "FooIT.java", "class FooIT {}")
     out = executor.call("request_commit", VERIFY)
     assert out["committed"] is True, out
     files = committed_files(workdir, out["commit"])
-    assert "FooIT.java" in files
+    assert "src/bbtg/FooIT.java" in files
     if in_head:
         assert json.loads(git(workdir, "show", f"{out['commit']}:.bbtg/manifest.json")) == earlier
     else:
@@ -414,7 +416,7 @@ def test_req248_with_the_format_check_off_another_runs_record_is_left_out(execut
     old = workdir / f".bbtg/runs/{OLD_RUN}.json"
     kept = old.read_text()
     old.write_text("changed")
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     out = executor.call("request_commit", VERIFY)
     assert out["committed"] is True, out
     assert git(workdir, "show", f"{out['commit']}:.bbtg/runs/{OLD_RUN}.json") == kept.strip()
@@ -445,7 +447,7 @@ def test_req255_commit_tests_leave_no_container(executor_with_policy, monkeypatc
 
     monkeypatch.setattr("harness.tools.executor.check_staged_traces", breaks)
     raising = executor_with_policy()
-    (raising.ctx.workdir / "b.txt").write_text("x")
+    write_test(raising.ctx.workdir, "b.txt", "x")
     out = raising.call("request_commit", VERIFY)
     assert out["ok"] is False and "broken on purpose" in out["error"]
     assert staged(raising.ctx.workdir) == ""   # the failure left nothing staged
@@ -462,7 +464,8 @@ def test_req186_a_file_named_like_the_folder_stops_the_commit_and_is_never_left_
     workdir = executor.ctx.workdir
     before = head(workdir)
     put(workdir, ".bbtg", "{}")   # no record of the run exists yet, so nothing is placed under .bbtg/
-    (workdir / "a.txt").write_text("x")
+    record_start_of(executor.ctx)   # there from the start: a new one outside tests.dir stops the commit earlier
+    write_test(workdir, "a.txt", "x")
     out = executor.call("request_commit", VERIFY)
     assert_refused(out, workdir, before, ".bbtg")
     assert problem_paths(out) == [".bbtg"]
@@ -481,6 +484,7 @@ def test_req186_a_repository_at_the_folder_stops_the_commit(executor_with_policy
     (nested / "x").write_text("x")
     git(nested, "add", "-A")
     git(nested, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "x")
+    record_start_of(executor.ctx)   # there from the start: a new one outside tests.dir stops the commit earlier
     out = executor.call("request_commit", VERIFY)
     assert out["committed"] is False, out
     assert head(workdir) == before and ".bbtg" in problem_paths(out)
@@ -502,7 +506,7 @@ def test_req248_a_path_that_cannot_be_left_out_refuses_the_commit(executor_with_
     workdir = executor.ctx.workdir
     before = head(workdir)
     put(workdir, ".bbtg/manifest.json", "{not json")
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     monkeypatch.setattr(executor, "_leave_out", lambda path: False)
     out = executor.call("request_commit", VERIFY)
     assert_refused(out, workdir, before, ".bbtg/manifest.json")
@@ -516,7 +520,8 @@ def test_req248_the_folder_as_a_whole_is_named_as_not_left_out(executor_with_pol
     workdir = executor.ctx.workdir
     before = head(workdir)
     put(workdir, ".bbtg", "{}")
-    (workdir / "a.txt").write_text("x")
+    record_start_of(executor.ctx)   # there from the start: a new one outside tests.dir stops the commit earlier
+    write_test(workdir, "a.txt", "x")
     out = executor.call("request_commit", VERIFY)
     assert_refused(out, workdir, before, ".bbtg")
     assert "on_invalid_traces is leave_out" in out["error"] and "could not be left out" in out["error"], out
@@ -529,6 +534,7 @@ def test_req186_a_name_with_a_backslash_that_reads_as_the_folder_stops_the_commi
     workdir = executor.ctx.workdir
     before = head(workdir)
     put(workdir, ".bbtg\\manifest.json", manifest(executor.ctx.run_id))
+    record_start_of(executor.ctx)   # there from the start: a new one outside tests.dir stops the commit earlier
     out = executor.call("request_commit", VERIFY)
     assert out["committed"] is False, out
     assert head(workdir) == before and problem_paths(out) == [".bbtg\\manifest.json"]
@@ -606,7 +612,7 @@ def test_req186_this_runs_record_overwritten_after_it_was_placed_stops_the_commi
         return placed
 
     monkeypatch.setattr(executor.records, "publish", then_forge)
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     out = executor.call("request_commit", VERIFY)
     assert_refused(out, workdir, before, str(own.relative_to(workdir)))
 
@@ -631,7 +637,7 @@ def test_req186_this_runs_record_removed_before_staging_stops_the_commit(executo
     executor.call("record_decision", DECISION)
     own = workdir / f".bbtg/decisions/{executor.ctx.run_id}.jsonl"
     _after_publish(executor, monkeypatch, own.unlink)
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     out = executor.call("request_commit", VERIFY)
     assert_refused(out, workdir, before, str(own.relative_to(workdir)))
 
@@ -640,14 +646,14 @@ def test_req186_this_runs_record_removed_before_staging_stops_the_commit(executo
 def test_req186_this_runs_record_put_back_to_its_first_commit_stops_the_second(executor, monkeypatch):
     workdir = executor.ctx.workdir
     executor.call("record_decision", DECISION)
-    (workdir / "a.txt").write_text("x")
+    write_test(workdir, "a.txt", "x")
     first = executor.call("request_commit", VERIFY)
     assert first["committed"] is True, first
     own = workdir / f".bbtg/decisions/{executor.ctx.run_id}.jsonl"
     committed = git(workdir, "show", f"HEAD:{own.relative_to(workdir)}") + "\n"
     executor.call("record_decision", DECISION)
     _after_publish(executor, monkeypatch, lambda: own.write_text(committed, encoding="utf-8"))
-    (workdir / "b.txt").write_text("x")
+    write_test(workdir, "b.txt", "x")
     out = executor.call("request_commit", VERIFY)
     assert_refused(out, workdir, first["commit"], str(own.relative_to(workdir)))
 

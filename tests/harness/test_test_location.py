@@ -1,11 +1,16 @@
 """Where the generated tests go (tests.dir)."""
+import shutil
+
 import pytest
 
 from harness import entry
+from harness.context import MAIN_AGENT
 from harness.entry import run
-from harness.placement import NoStartRecord, read_start
+from harness.placement import RECORD_NAME, NoStartRecord, read_start
 from harness.sandbox import ListingError, Sandbox
-from tests.harness.conftest import add_skill, docker_ps, write_policy
+from harness.tools.executor import build_executor
+from tests.harness.conftest import REPO_ROOT, add_skill, docker_ps, git, record_start_of, write_policy, write_test
+from tests.harness.test_commit import DECISION, head, spy_on_containers, staged
 from tests.judgement import runner
 from tests.judgement.observe import Observation
 
@@ -162,3 +167,400 @@ def test_req304_no_container_is_left(make_ctx, fake_runtime, monkeypatch, end):
     record = run(ctx, fake_runtime([main]))
     assert record["stop_reason"] == ("completed" if end == "normal" else "interrupted")
     assert up and docker_ps(f"bbtg-run={ctx.run_id}") == []
+
+
+# --- request_commit refuses new files outside tests.dir -----------------------------------------------------------
+
+CHECK = "echo the-check-ran"
+
+
+@pytest.fixture
+def started(make_ctx, project_root, fake_runtime):
+    """Builds the main agent's executor of a run that starts now: what is in the working folder was there before."""
+    def factory(role: str = "judge_and_work", **policy):
+        write_policy(project_root, agent={"main_role": role, "skill_exposure": "delegate"}, **policy)
+        ctx = make_ctx()
+        record_start_of(ctx)
+        return build_executor(ctx, MAIN_AGENT, fake_runtime([]))
+    return factory
+
+
+def put(workdir, *paths: str) -> None:
+    for path in paths:
+        (workdir / path).parent.mkdir(parents=True, exist_ok=True)
+        (workdir / path).write_text("x\n")
+
+
+def commit_all(workdir, message: str = "before the run") -> None:
+    git(workdir, "add", "-A")
+    git(workdir, "commit", "-q", "-m", message)
+
+
+def make_repository(folder) -> None:
+    """A repository of its own, with one commit."""
+    put(folder, "inner.txt")
+    git(folder, "init", "-q")
+    git(folder, "config", "user.email", "test@example.invalid")
+    git(folder, "config", "user.name", "test")
+    commit_all(folder)
+
+
+def ask(executor, command: str = CHECK) -> dict:
+    return executor.call("request_commit", {"verify_command": command, "message": "m"})
+
+
+def assert_nothing_committed(out, workdir, before: str) -> None:
+    assert out["ok"] is True and out["committed"] is False, out
+    assert head(workdir) == before and staged(workdir) == ""
+
+
+def assert_misplaced(out, workdir, before: str, *paths: str) -> None:
+    assert_nothing_committed(out, workdir, before)
+    assert out["misplaced"] == list(paths) and out["misplaced_count"] == len(paths), out
+    assert all(path in out["error"] for path in (*paths, out["tests_dir"]))
+
+
+def assert_committed(out, *paths: str) -> None:
+    assert out["committed"] is True and set(paths) <= set(out["files"]), out
+
+
+@pytest.mark.docker
+def test_req299_refused_before_the_verify_command(started, workdir, monkeypatch):
+    executor = started()
+    write_test(workdir, "A.java")
+    put(workdir, "run.sh")
+    before, index = head(workdir), (workdir / ".git/index").read_bytes()
+    ran = spy_on_containers(monkeypatch)
+    out = ask(executor)
+    assert (workdir / ".git/index").read_bytes() == index
+    assert ran and not any(command == CHECK for _, command in ran) and "output" not in out
+    assert_misplaced(out, workdir, before, "run.sh")
+    assert out["tests_dir"] == "src/bbtg"
+
+
+@pytest.mark.docker
+def test_req299_twenty_shown_all_counted(started, workdir):
+    executor = started()
+    names = [f"file-{number:02}.txt" for number in range(25)]
+    put(workdir, *names)
+    before = head(workdir)
+    out = ask(executor)
+    assert_nothing_committed(out, workdir, before)
+    assert out["misplaced"] == names[:20] and out["misplaced_count"] == 25
+
+
+@pytest.mark.docker
+def test_req299_moved_file(started, workdir):
+    executor = started()
+    (workdir / "docs").mkdir()
+    (workdir / "README.md").rename(workdir / "docs/README.md")
+    before = head(workdir)
+    assert_misplaced(ask(executor), workdir, before, "docs/README.md")
+
+
+@pytest.mark.docker
+def test_req299_file_made_by_the_verify_command(started, workdir, monkeypatch):
+    executor = started(clean_run=True)
+    write_test(workdir, "A.java")
+    before = head(workdir)
+    ran = spy_on_containers(monkeypatch)
+    command = "echo x > /work/made.txt"
+    out = ask(executor, command)
+    assert_misplaced(out, workdir, before, "made.txt")
+    assert ("work", command) in ran and not any(kind == "clean" for kind, _ in ran)
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("role", ["judge_only", "judge_and_work"])
+@pytest.mark.parametrize("final_check_enabled", [True, False])
+def test_req299_every_role_and_final_check(started, workdir, role, final_check_enabled):
+    executor = started(role, final_check_enabled=final_check_enabled)
+    put(workdir, "run.sh")
+    before = head(workdir)
+    assert_misplaced(ask(executor), workdir, before, "run.sh")
+
+
+@pytest.mark.docker
+def test_req300_committed_places(started, workdir):
+    put(workdir, "svc/build.gradle", "src/order/pom.xml")
+    commit_all(workdir)
+    executor = started()
+    executor.call("record_decision", DECISION)
+    places = ("src/bbtg/A.java", "svc/src/bbtg/B.java", "src/order/src/bbtg/C.java", "docs/.gitignore")
+    put(workdir, *places)
+    assert_committed(ask(executor), *places, f".bbtg/decisions/{executor.ctx.run_id}.jsonl")
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("role", ["judge_only", "judge_and_work"])
+def test_req300_two_commits_do_not_open_a_folder(started, workdir, role):
+    executor = started(role)
+    put(workdir, "new/.gitignore")
+    assert_committed(ask(executor), "new/.gitignore")
+    put(workdir, "new/src/bbtg/A.java")
+    before = head(workdir)
+    assert_misplaced(ask(executor), workdir, before, "new/src/bbtg/A.java")
+    if role == "judge_only":   # there no session can commit with git itself
+        return
+    put(workdir, "new/pom.xml")
+    done = executor.call("run_command", {"command": "cd /work && git add new/pom.xml && git commit -q -m sneaked"})
+    assert done["exit_code"] == 0, done
+    before = head(workdir)
+    assert git(workdir, "log", "-1", "--format=%s") == "sneaked"
+    assert_misplaced(ask(executor), workdir, before, "new/src/bbtg/A.java")
+
+
+@pytest.mark.docker
+def test_req300_a_link_in_place_of_the_folder(started, workdir):
+    put(workdir, "docs/a.md")
+    commit_all(workdir)
+    executor = started()
+    (workdir / "src").mkdir()
+    (workdir / "src/bbtg").symlink_to("../docs")
+    before = head(workdir)
+    assert_misplaced(ask(executor), workdir, before, "src/bbtg")
+
+
+@pytest.mark.docker
+def test_req301_configured_folder(started, workdir):
+    put(workdir, "svc/pom.xml")
+    commit_all(workdir)
+    executor = started(tests={"dir": "qa/blackbox"})
+    put(workdir, "qa/blackbox/A.java", "svc/qa/blackbox/B.java")
+    assert_committed(ask(executor), "qa/blackbox/A.java", "svc/qa/blackbox/B.java")
+    write_test(workdir, "C.java")
+    before = head(workdir)
+    out = ask(executor)
+    assert_misplaced(out, workdir, before, "src/bbtg/C.java")
+    assert out["tests_dir"] == "qa/blackbox"
+
+
+def test_req301_the_default_is_written_once():
+    found = {str(path.relative_to(REPO_ROOT)): path.read_text(encoding="utf-8").count("src/bbtg")
+             for folder in ("harness", "evaluator") for path in (REPO_ROOT / folder).rglob("*.py")}
+    assert {path: count for path, count in found.items() if count} == {"harness/policy.py": 1}
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("case", ["untracked", "only added", "no commit", "changed", "deleted"])
+def test_req302_what_was_there_does_not_block(started, workdir, case):
+    if case == "no commit":
+        shutil.rmtree(workdir / ".git")
+        git(workdir, "init", "-q")
+    else:
+        put(workdir, "given/a.txt")
+        if case == "only added":
+            git(workdir, "add", "given/a.txt")
+        elif case != "untracked":
+            commit_all(workdir)
+    executor = started()
+    if case == "changed":
+        (workdir / "given/a.txt").write_text("changed\n")
+    elif case == "deleted":
+        (workdir / "given/a.txt").unlink()
+    write_test(workdir, "A.java")
+    assert_committed(ask(executor), "src/bbtg/A.java", "README.md" if case == "no commit" else "given/a.txt")
+
+
+@pytest.mark.docker
+def test_req302_untracked_repository_that_was_there(started, workdir):
+    make_repository(workdir / "vendor/lib")
+    executor = started()
+    write_test(workdir, "A.java")
+    assert_committed(ask(executor), "src/bbtg/A.java")
+
+
+@pytest.mark.docker
+def test_req302_submodule(started, workdir):
+    make_repository(workdir / "libs/sub")
+    commit_all(workdir)
+    assert "160000" in git(workdir, "ls-tree", "-r", "HEAD")
+    executor = started()
+    write_test(workdir, "A.java")
+    assert_committed(ask(executor), "src/bbtg/A.java")
+    put(workdir, "run.sh")
+    before = head(workdir)
+    assert_misplaced(ask(executor), workdir, before, "run.sh")
+
+
+@pytest.mark.docker
+def test_req302_repository_made_during_the_run_is_a_new_file(started, workdir):
+    """A commit holds it as one entry, which git's settings here would leave out of a comparison."""
+    executor = started()
+    make_repository(workdir / "vendor/lib")
+    before = head(workdir)
+    assert_misplaced(ask(executor), workdir, before, "vendor/lib")
+
+
+@pytest.mark.docker
+def test_req302_a_merge_brings_files_in_but_makes_no_module(started, workdir):
+    main_branch = git(workdir, "rev-parse", "--abbrev-ref", "HEAD")
+    git(workdir, "checkout", "-q", "-b", "side")
+    put(workdir, "lib/pom.xml")
+    commit_all(workdir, "side")
+    git(workdir, "checkout", "-q", main_branch)
+    executor = started()
+    git(workdir, "merge", "--no-commit", "--no-ff", "-q", "side")
+    put(workdir, "lib/src/bbtg/A.java")
+    before = head(workdir)
+    out = ask(executor)
+    assert out["committed"] is False and out["misplaced"] == ["lib/src/bbtg/A.java"], out
+    assert head(workdir) == before
+    (workdir / "lib/src/bbtg/A.java").unlink()
+    assert_committed(ask(executor))
+    assert "lib/pom.xml" in git(workdir, "ls-files").split()
+    assert len(git(workdir, "log", "-1", "--format=%P").split()) == 2
+
+
+@pytest.mark.docker
+def test_req303_long_lists(started, workdir):
+    given = [f"given/{number:04}-already-there.txt" for number in range(2000)]
+    put(workdir, *given)
+    commit_all(workdir)
+    executor = started()
+    made = [f"src/bbtg/{number:04}-made-by-the-run.txt" for number in range(2000)]
+    put(workdir, *made, "aaa.txt")
+    assert min(len("".join(given)), len("".join(made))) > 20_000
+    before = head(workdir)
+    assert_misplaced(ask(executor), workdir, before, "aaa.txt")
+    (workdir / "aaa.txt").unlink()
+    out = ask(executor)
+    assert out["committed"] is True and out["files_outside_traces"] == 2000, out
+
+
+@pytest.mark.docker
+def test_req303_name_in_korean_with_a_space(started, workdir):
+    executor = started()
+    put(workdir, "밖 폴더/가 나.txt")
+    before = head(workdir)
+    assert_misplaced(ask(executor), workdir, before, "밖 폴더/가 나.txt")
+
+
+def test_req303_name_that_is_not_utf8_can_be_told(started, workdir, monkeypatch):
+    executor = started()
+    executor.ctx.state_dir.mkdir(parents=True, exist_ok=True)
+    (executor.ctx.state_dir / RECORD_NAME).write_text('{"files": []}')
+    monkeypatch.setattr(executor.git_sandbox, "paths",
+                        lambda command, timeout_s=300: [] if "MERGE_HEAD" in command else ["caf\udcff.txt"])
+    out = executor._location_refusal(staged=True)
+    assert out["misplaced"] == ["caf\ufffd.txt"]
+    out["error"].encode("utf-8")
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("failure", [ListingError("boom"), RuntimeError("boom")])
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_req303_no_listing_no_commit(started, workdir, monkeypatch, when, failure):
+    executor = started()
+    write_test(workdir, "A.java")
+    before = head(workdir)
+    ran = spy_on_containers(monkeypatch)
+    real = Sandbox.paths
+
+    def failing(sandbox, command, timeout_s=300):
+        if when == "before" or any(sent == CHECK for _, sent in ran):
+            raise failure
+        return real(sandbox, command, timeout_s)
+
+    monkeypatch.setattr(Sandbox, "paths", failing)
+    out = ask(executor)
+    assert any(command == CHECK for _, command in ran) is (when == "after")
+    assert out.get("committed") is not True and "boom" in out["error"] and "misplaced" not in out, out
+    assert head(workdir) == before and staged(workdir) == ""
+
+
+@pytest.mark.docker
+def test_req303_a_merge_that_cannot_be_read_is_no_commit(started, workdir):
+    executor = started()
+    write_test(workdir, "A.java")
+    (workdir / ".git/MERGE_HEAD").write_text("--help\n")
+    before = head(workdir)
+    out = ask(executor)
+    assert_nothing_committed(out, workdir, before)
+    assert "MERGE_HEAD" in out["error"] and "misplaced" not in out
+
+
+@pytest.mark.docker
+def test_req303_run_starts_without_a_record(make_ctx, workdir, fake_runtime, monkeypatch):
+    def failing(sandbox, command, timeout_s=300):
+        raise ListingError("boom")
+
+    monkeypatch.setattr(Sandbox, "paths", failing)
+    before = head(workdir)
+    answers = []
+
+    def main(tools, message):
+        write_test(workdir, "A.java")
+        answers.append(ask(tools))
+        return "done"
+
+    assert run(make_ctx(), fake_runtime([main]))["stop_reason"] == "completed"
+    [out] = answers
+    assert_nothing_committed(out, workdir, before)
+    assert "boom" in out["error"]
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("content, reason", [(None, "not recorded"), ('{"error": "boom"}', "boom"),
+                                             ('{"files": ["a', "could not be read")])
+def test_req303_no_start_record(started, workdir, content, reason):
+    executor = started()
+    record = executor.ctx.state_dir / RECORD_NAME
+    record.unlink()
+    if content is not None:
+        record.write_text(content)
+    write_test(workdir, "A.java")
+    before = head(workdir)
+    out = ask(executor)
+    assert_nothing_committed(out, workdir, before)
+    assert reason in out["error"] and "misplaced" not in out
+    assert (record.read_text() if record.exists() else None) == content
+
+
+@pytest.mark.docker
+def test_req303_a_later_executor_sees_the_same_start(started, workdir, fake_runtime):
+    first = started()
+    put(workdir, "run.sh")
+    before = head(workdir)
+    later = build_executor(first.ctx, MAIN_AGENT, fake_runtime([]))
+    assert_misplaced(ask(later), workdir, before, "run.sh")
+
+
+@pytest.mark.docker
+def test_req304_dropped_output_stays_dropped_after_a_refusal(started, workdir):
+    put(workdir, "build/app.jar")
+    commit_all(workdir)
+    executor = started()
+    done = executor.call("run_command", {
+        "command": "cd /work && git rm -r -q --cached build && echo build/ > .gitignore"})
+    assert done["exit_code"] == 0, done
+    put(workdir, "run.sh")
+    before = head(workdir)
+    out = ask(executor)
+    assert out["committed"] is False and out["misplaced"] == ["run.sh"] and head(workdir) == before, out
+    (workdir / "src/bbtg").mkdir(parents=True)
+    (workdir / "run.sh").rename(workdir / "src/bbtg/run.sh")
+    assert_committed(ask(executor), "src/bbtg/run.sh")
+    assert "build/app.jar" not in git(workdir, "ls-files").split() and (workdir / "build/app.jar").exists()
+
+
+@pytest.mark.docker
+def test_second_commit_of_a_run(started, workdir):
+    executor = started()
+    write_test(workdir, "A.java")
+    assert_committed(ask(executor), "src/bbtg/A.java")
+    write_test(workdir, "A.java", "changed")
+    write_test(workdir, "B.java")
+    assert_committed(ask(executor), "src/bbtg/A.java", "src/bbtg/B.java")
+
+
+@pytest.mark.docker
+def test_ignored_tests_dir_is_seen(started, workdir):
+    """A target that ignores tests.dir keeps the tests out of the commit: the agent sees that nothing went in."""
+    (workdir / ".gitignore").write_text("src/bbtg/\n")
+    commit_all(workdir)
+    executor = started()
+    executor.call("record_decision", DECISION)
+    write_test(workdir, "A.java")
+    out = ask(executor)
+    assert out["committed"] is True and out["files_outside_traces"] == 0, out
