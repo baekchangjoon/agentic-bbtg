@@ -126,6 +126,8 @@ def end(process: subprocess.Popen, found: Descendants, *, close_input: Callable[
     returned as left always holds `process` when it could not be reaped, and UNREADABLE when the process
     table could not be read at the last look.
 
+    `close_input` must not block: nothing cuts it short, a signal is only noted meanwhile.
+
     On the main thread SIGINT, SIGTERM and SIGHUP are only noted while this runs (an ignored one stays
     ignored), and are not sent again. One window remains: two of them arriving within a few instructions of
     each other before the noting handlers are in place (or while they are being put back) can still be
@@ -235,7 +237,7 @@ def _wait(process: subprocess.Popen, found: Descendants, seconds: float, signal_
         if ended or time.monotonic() >= deadline:
             break
         time.sleep(POLL_S)
-    if reaped:
+    if process.poll() is not None:   # asked once more: it may have ended since
         left = [one for one in left if one.pid != process.pid]
     elif all(one.pid != process.pid for one in left):
         left = [*left, Process(process.pid, "", "(not reaped)")]

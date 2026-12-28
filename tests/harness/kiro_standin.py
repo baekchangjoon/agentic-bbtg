@@ -1,0 +1,515 @@
+"""`bbtg run --runtime kiro` with a stand-in for `kiro-cli`: nothing real is run or paid for.
+
+The stand-in has the three layers of the real one: `kiro-cli`, its engine in a process group of its own, and the real
+tool server, which the engine starts from the agent file. The engine speaks ACP on the standard input and output it
+inherits, in the shapes recorded from the real engine, and plays a scenario instead of asking a model.
+
+A scenario is {"main": {...}, "sub": {...}}: how the main session goes and how a delegated one does. Which of the two
+a session is, it reads from BBTG_AGENT in its agent file. What may be given is in DEFAULTS; anything else is refused,
+so that no test passes because of a key that does nothing yet. To add a key: put it into DEFAULTS with the value that
+changes nothing, and read it from `self.script` where the engine does that thing. To add a step: write `_step_<name>`.
+
+This file is also what runs as the stand-in: `python kiro_standin.py cli|engine ...`. It uses the standard library only.
+"""
+from __future__ import annotations
+
+import json
+import os
+import queue
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from dataclasses import dataclass
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+ANSWER_LIMIT_S = 30   # the engine's own: past it, whatever did not answer it is taken as stuck
+
+DEFAULTS = {
+    "steps": [["say", "끝"]],   # what happens in the turn, in order: see the _step_ methods
+    "credits": [0.1],           # one entry of the report per number; None: no report
+    "late_credits": None,       # seconds between the answer to the request and the report; None: the report comes first
+    "stop_reason": "end_turn",
+    "prompt_error": None,       # answer session/prompt with an error of this text
+}
+
+
+# --- the processes ---------------------------------------------------------------------------------------------------
+
+def note_pid(folder: Path, name: str, pid: int) -> None:
+    with open(folder / "pids", "a") as out:
+        out.write(f"{name} {pid}\n")
+
+
+def cli(scenario: str, records: str, *argv: str) -> int:
+    """The outer layer: starts the engine in a group of its own and waits for it."""
+    folder = Path(records) / f"{time.time_ns()}-{os.getpid()}"
+    folder.mkdir()
+    note_pid(folder, "kiro-cli", os.getpid())
+    (folder / "argv.json").write_text(json.dumps(argv))
+    if argv != ("acp", "--agent-engine", "v3"):
+        print(f"stand-in kiro-cli: unexpected arguments {argv}", file=sys.stderr)
+        return 2
+    engine = subprocess.Popen([sys.executable, __file__, "engine", scenario, str(folder)], start_new_session=True)
+    note_pid(folder, "engine", engine.pid)
+
+    def end(_number, _frame):
+        engine.terminate()
+        raise SystemExit(143)
+
+    signal.signal(signal.SIGTERM, end)
+    return engine.wait()
+
+
+class Cancelled(Exception):
+    pass
+
+
+class ToolServer:
+    """The tool server of the agent file, spoken to over MCP, one message per line."""
+
+    def __init__(self, server: dict, folder: Path):
+        self.process = subprocess.Popen([server["command"], *server["args"]], env={**os.environ, **server["env"]},
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        note_pid(folder, "tool_server", self.process.pid)
+        self.answers: queue.SimpleQueue = queue.SimpleQueue()
+        self.last_id = 0
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        for line in self.process.stdout:
+            message = json.loads(line)
+            if "id" in message and "method" not in message:
+                self.answers.put(message)
+        self.answers.put(None)
+
+    def _write(self, message: dict) -> None:
+        self.process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
+        self.process.stdin.flush()
+
+    def request(self, method: str, params: dict, cancelled: threading.Event | None = None) -> dict:
+        self.last_id += 1
+        self._write({"id": self.last_id, "method": method, "params": params})
+        while True:
+            try:
+                answer = self.answers.get(timeout=0.05)
+            except queue.Empty:
+                if cancelled is not None and cancelled.is_set():
+                    raise Cancelled from None
+                continue
+            if answer is None:
+                raise RuntimeError("the tool server ended")
+            if answer["id"] == self.last_id:
+                return answer["result"]
+
+    def connect(self) -> list[dict]:
+        self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                    "clientInfo": {"name": "stand-in", "version": "0"}})
+        self._write({"method": "notifications/initialized"})
+        return self.request("tools/list", {})["tools"]
+
+    def end(self) -> None:
+        """Like the real engine: also when a tool call is under way, which the end of its input would not end."""
+        self.process.terminate()
+        self.process.wait()
+
+
+class Engine:
+    """Reads its input on a thread, so that a cancellation or the end of the input is acted on during a step."""
+
+    def __init__(self, scenario: str, folder: str):
+        self.folder = Path(folder)
+        self.agent_files = sorted(Path(".kiro/agents").glob("*.json"))
+        agent = json.loads(Path(".kiro/agents/bbtg.json").read_text(encoding="utf-8"))
+        self.server = agent["mcpServers"]["bbtg"]
+        self.prompt = agent["prompt"]
+        self.depth = json.loads(self.server["env"]["BBTG_AGENT"])["depth"]
+        given = json.loads(Path(scenario).read_text(encoding="utf-8"))
+        self.script = {**DEFAULTS, **given.get("sub" if self.depth else "main", {})}
+        self.home = Path(os.environ.get("KIRO_HOME") or Path(os.environ["HOME"]) / ".kiro")
+        self.session_id = f"sess_00000000-0000-0000-0000-{os.getpid():012d}"
+        self.requests: queue.SimpleQueue = queue.SimpleQueue()
+        self.answers: queue.SimpleQueue = queue.SimpleQueue()
+        self.cancelled = threading.Event()
+        self.output = threading.Lock()
+        self.tools: ToolServer | None = None
+        self.connected = False
+        self.last_id = 0
+        self.tool_calls = 0
+        self._note_surroundings()
+
+    def _note_surroundings(self) -> None:
+        settings = self.home / "settings/cli.json"
+        for name, value in (
+                ("agent.json", json.loads(Path(".kiro/agents/bbtg.json").read_text(encoding="utf-8"))),
+                ("settings.json", json.loads(settings.read_text()) if settings.exists() else None),
+                ("env.json", dict(os.environ)),
+                ("files.json", sorted(str(path) for path in Path(".").rglob("*") if not path.is_dir()))):
+            (self.folder / name).write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+        (self.folder / "cwd").write_text(os.getcwd(), encoding="utf-8")
+        (self.folder / "depth").write_text(str(self.depth))
+
+    # --- the input -------------------------------------------------------------------------------------------------
+
+    def _read(self) -> None:
+        with open(self.folder / "received.jsonl", "ab") as received:
+            for line in sys.stdin.buffer:
+                received.write(line)
+                received.flush()
+                message = json.loads(line)
+                if "method" not in message:
+                    self.answers.put(message)
+                elif message["method"] == "session/cancel":
+                    self.cancelled.set()
+                else:
+                    if message["method"] == "session/prompt" and not self.connected:
+                        (self.folder / "early_prompt").touch()
+                    self.requests.put(message)
+        self._exit(0)
+
+    def _exit(self, code: int) -> None:
+        if self.tools is not None:
+            self.tools.end()
+        os._exit(code)
+
+    # --- the output ------------------------------------------------------------------------------------------------
+
+    def _raw(self, line: str) -> None:
+        with self.output:
+            sys.stdout.buffer.write(line.encode() + b"\n")
+            sys.stdout.buffer.flush()
+
+    def _send(self, message: dict) -> None:
+        self._raw(json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False))
+
+    def _notify(self, method: str, params: dict) -> None:
+        self._send({"method": method, "params": {"sessionId": self.session_id, **params}})
+
+    def _update(self, kind: str, /, **fields) -> None:
+        self._notify("session/update", {"update": {"sessionUpdate": kind, **fields}})
+
+    def _info(self, kind: str, **fields) -> None:
+        self._update("session_info_update", _meta={"kiro": {**fields, "kind": kind}})
+
+    # --- the session -----------------------------------------------------------------------------------------------
+
+    def run(self) -> None:
+        threading.Thread(target=self._read, daemon=True).start()
+        handlers = {"initialize": self._initialize, "session/new": self._new_session, "session/prompt": self._prompt}
+        while True:
+            message = self.requests.get()
+            handler = handlers.get(message["method"])
+            if handler is None:
+                self._send({"id": message["id"], "error": {"code": -32601, "message": "Method not found"}})
+            else:
+                handler(message["id"], message["params"])
+
+    def _initialize(self, number: int, params: dict) -> None:
+        self._send({"id": number, "result": {"protocolVersion": params["protocolVersion"], "agentCapabilities": {
+            "loadSession": True, "mcpCapabilities": {"http": True, "sse": True}}}})
+
+    def _new_session(self, number: int, params: dict) -> None:
+        if not os.path.isabs(params["cwd"]) or params["mcpServers"] != []:
+            self._send({"id": number, "error": {"code": -32602, "message": "Invalid params"}})
+            return
+        chosen = params["_meta"]["kiro"]
+        mode = chosen["modeId"] if chosen["modeId"] in [path.stem for path in self.agent_files] else "vibe"
+        self._status("connecting")
+        self._notify("_kiro/tools/didChange", {"tags": []})
+        self._send({"id": number, "result": {
+            "_meta": {"id": self.session_id, "agentMode": mode, "modelId": chosen["modelId"]},
+            "sessionId": self.session_id,
+            "modes": {"availableModes": [{"id": "vibe", "name": "Default"}], "currentModeId": mode},
+            "configOptions": self._options(chosen["modelId"], ["auto"])}})   # the whole list of models comes later
+        self.tools = ToolServer(self.server, self.folder)
+        tools = self.tools.connect()
+        self._update("config_option_update", configOptions=self._options(
+            chosen["modelId"], ["auto", "glm-5", "minimax-m2.5"]))
+        self.connected = True
+        self._status("connected", tools=[{"name": tool["name"], "description": tool["description"], "disabled": False}
+                                         for tool in tools], prompts=[], resources=[], resourceTemplates=[])
+        self._notify("_kiro/tools/didChange", {"tags": [
+            {"source": "builtin", "tag": "read", "description": "read-file, diagnostics, search tools"},
+            *({"source": "mcp", "tag": f"@bbtg/{tool['name']}", "description": tool["description"]}
+              for tool in tools)]})
+
+    def _status(self, status: str, **fields) -> None:
+        self._notify("_kiro/mcp/status", {"servers": [{"name": "bbtg", "status": status, **fields}]})
+
+    @staticmethod
+    def _options(model: str, models: list[str]) -> list[dict]:
+        def option(name: str, value: str, values: list[str]) -> dict:
+            return {"type": "select", "id": name, "name": name, "currentValue": value,
+                    "options": [{"value": one, "name": one} for one in values]}
+
+        return [option("model", model, models), option("contentCollection", "disabled", ["enabled", "disabled"])]
+
+    # --- the turn --------------------------------------------------------------------------------------------------
+
+    def _prompt(self, number: int, params: dict) -> None:
+        self._keep({"type": "user", "content": params["prompt"][0]["text"]})
+        if self.script["prompt_error"] is not None:
+            self._send({"id": number, "error": {"code": -32603, "message": self.script["prompt_error"]}})
+            return
+        self._info("turn_start", turnStart=True)
+        try:
+            for name, *arguments in self.script["steps"]:
+                if self.cancelled.is_set():
+                    raise Cancelled
+                getattr(self, f"_step_{name}")(*arguments)
+            stop_reason = self.script["stop_reason"]
+        except Cancelled:
+            stop_reason = "cancelled"
+        late = self.script["late_credits"]
+        if late is None:
+            self._report(stop_reason)
+        self._send({"id": number, "result": {"stopReason": stop_reason}})
+        if late is not None:
+            time.sleep(late)
+            self._report(stop_reason)
+        self._keep({"type": "session_start", "agentType": "bbtg", "content": self.prompt})
+
+    def _report(self, stop_reason: str) -> None:
+        if self.script["credits"] is None:
+            return
+        report = {"promptTurnSummaries": [{"unit": "credit", "unitPlural": "credits", "usage": used, "usedTools": []}
+                                          for used in self.script["credits"]],
+                  "elapsedTime": 1, "status": "aborted" if stop_reason == "cancelled" else "success"}
+        self._keep({"type": "usage_summary", **report})
+        self._info("turn_completion", **report)
+
+    def _keep(self, payload: dict) -> None:
+        """What the engine leaves behind of a session, in its home folder."""
+        path = self.home / "sessions/0123456789abcdef" / self.session_id / "messages.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as out:
+            out.write(json.dumps({"id": "uuid", "payload": payload}, ensure_ascii=False) + "\n")
+
+    def _step_say(self, text: str) -> None:
+        """In two pieces, as a message comes in many."""
+        for piece in (text[:len(text) // 2], text[len(text) // 2:]):
+            self._update("agent_message_chunk", content={"type": "text", "text": piece})
+
+    def _step_call(self, tool: str, arguments: dict) -> None:
+        """The model loads the tool, which shows only as an update, and then calls it."""
+        self.tool_calls += 1
+        number, meta = f"toolu_{self.tool_calls}", {"kiro": {"serverName": "bbtg", "toolOrigin": "default"}}
+        self._update("tool_call_update", toolCallId=f"{number}_load", status="completed", title="Tool Load",
+                     rawInput={"tool_ids": [f"bbtg::{tool}"]}, _meta={"kiro": {"toolOrigin": "default"}})
+        given = {"tool_id": f"bbtg::{tool}", "arguments": arguments}
+        self._update("tool_call", toolCallId=number, title=f"@bbtg/{tool}", kind="other", status="pending",
+                     rawInput=given, _meta=meta)
+        self._update("tool_call_update", toolCallId=number, status="in_progress", rawInput=given, _meta=meta)
+        text = self.tools.request("tools/call", {"name": tool, "arguments": arguments},
+                                  self.cancelled)["content"][0]["text"]
+        with open(self.folder / "calls.jsonl", "a", encoding="utf-8") as out:
+            out.write(json.dumps([tool, text], ensure_ascii=False) + "\n")
+        self._update("tool_call_update", toolCallId=number, status="completed", title=f"@bbtg/{tool}",
+                     rawInput=given, rawOutput={"message": text},
+                     content=[{"type": "content", "content": {"type": "text", "text": text}}], _meta=meta)
+
+    def _step_permission(self, options: list[dict]) -> None:
+        self._ask("session/request_permission", {"toolCall": {"toolCallId": "toolu_0", "title": "Shell"},
+                                                 "options": options})
+
+    def _step_ask(self, method: str) -> None:
+        self._ask(method, {})
+
+    def _ask(self, method: str, params: dict) -> None:
+        """Waits for the answer. The numbers start at 1 like the client's own, which are another count."""
+        self.last_id += 1
+        self._send({"id": self.last_id, "method": method, "params": {"sessionId": self.session_id, **params}})
+        answer = self.answers.get(timeout=ANSWER_LIMIT_S)
+        if answer["id"] != self.last_id:
+            raise RuntimeError(f"an answer to {answer['id']}, not to {self.last_id}")
+
+    def _step_raw(self, line: str) -> None:
+        self._raw(line)
+
+    def _step_sleep(self, seconds: float) -> None:
+        if self.cancelled.wait(seconds):
+            raise Cancelled
+
+    def _step_die(self) -> None:
+        os._exit(1)   # at once, leaving the tool server to itself
+
+
+STEPS = [name.removeprefix("_step_") for name in vars(Engine) if name.startswith("_step_")]
+
+
+# --- the run ---------------------------------------------------------------------------------------------------------
+
+@dataclass
+class StandInSession:
+    """What the stand-in wrote down about one session."""
+    depth: int
+    agent: dict             # the agent file
+    settings: dict | None   # settings/cli.json of its home folder
+    env: dict               # the engine's environment
+    cwd: Path
+    files: list[str]        # what was in the working folder
+    received: list[dict]    # every message, in order
+    calls: list[list[str]]  # [tool, the text of its answer]
+    early_prompt: bool      # the request came before the tools were connected
+
+    def sent(self, method: str) -> list[dict]:
+        """The parameters of each message of this method that the adapter sent."""
+        return [message["params"] for message in self.received if message.get("method") == method]
+
+    @property
+    def answers(self) -> list[dict]:
+        """What the adapter answered the engine's own requests with."""
+        return [message for message in self.received if "method" not in message]
+
+    @property
+    def model(self) -> str:
+        return self.sent("session/new")[0]["_meta"]["kiro"]["modelId"]
+
+
+@dataclass
+class KiroRun:
+    process: subprocess.Popen
+    project_root: Path
+    records_folder: Path   # the stand-in's
+    home: Path             # $HOME of the run
+    temp: Path             # $TMPDIR of the run
+    exit_code: int | None = None
+    stdout: str = ""
+    stderr: str = ""
+
+    def finish(self, timeout_s: float = 60) -> "KiroRun":
+        try:
+            self.stdout, self.stderr = self.process.communicate(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            self.kill()
+            stdout, stderr = self.process.communicate()
+            raise AssertionError(f"the run did not end in {timeout_s} s: {stdout!r} {stderr!r}") from None
+        self.exit_code = self.process.returncode
+        failures = [path.read_text(encoding="utf-8") for path in self.records_folder.glob("*/failure")]
+        assert not failures, "the stand-in failed:\n" + "\n".join(failures)
+        return self
+
+    def kill(self) -> None:
+        """Ends the harness and whatever the stand-ins wrote down; for a run that went wrong."""
+        self.process.kill()
+        for pid in self.pids():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def pids(self) -> list[int]:
+        return [int(line.split()[1]) for path in self.records_folder.glob("*/pids")
+                for line in path.read_text().splitlines()]
+
+    def left_running(self) -> list[int]:
+        return [pid for pid in self.pids() if _exists(pid)]
+
+    def left_folders(self) -> list[Path]:
+        return list(self.temp.glob("bbtg-kiro-*"))
+
+    @property
+    def record(self) -> dict | None:
+        """The harness's record of the run; None when no run started."""
+        paths = list(self.project_root.glob(".run-state/*/runs/*.json"))
+        assert len(paths) <= 1, paths
+        return json.loads(paths[0].read_text(encoding="utf-8")) if paths else None
+
+    def rows(self, kind: str) -> list[dict]:
+        """The rows of this kind in the harness's record of decisions, tool calls and sessions."""
+        rows = [json.loads(line) for path in self.project_root.glob(".run-state/*/decisions/*.jsonl")
+                for line in path.read_text(encoding="utf-8").splitlines()]
+        return [row for row in rows if row["kind"] == kind]
+
+    @property
+    def sessions(self) -> list[StandInSession]:
+        """In the order they were started; those whose engine got as far as its agent file."""
+        return [_read_session(path.parent) for path in sorted(self.records_folder.glob("*/depth"))]
+
+
+def _exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _read_session(folder: Path) -> StandInSession:
+    def value(name: str):
+        return json.loads((folder / name).read_text(encoding="utf-8"))
+
+    def lines(name: str) -> list:
+        path = folder / name
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").split("\n") if line] \
+            if path.exists() else []
+
+    return StandInSession(depth=int((folder / "depth").read_text()), agent=value("agent.json"),
+                          settings=value("settings.json"), env=value("env.json"),
+                          cwd=Path((folder / "cwd").read_text(encoding="utf-8")), files=value("files.json"),
+                          received=lines("received.jsonl"), calls=lines("calls.jsonl"),
+                          early_prompt=(folder / "early_prompt").exists())
+
+
+def install(tmp_path: Path, scenario: dict, kiro: bool = True) -> tuple[dict, Path]:
+    """Puts stand-ins for kiro-cli, claude and docker first on PATH. Returns the environment for the run, with a HOME
+    and a TMPDIR of its own, and the folder the stand-in writes to. The real commands cost money or are in use."""
+    for name, script in scenario.items():
+        assert name in ("main", "sub"), name
+        assert set(script) <= set(DEFAULTS), f"the stand-in does not know {set(script) - set(DEFAULTS)}"
+        assert all(step[0] in STEPS for step in script.get("steps", [])), script["steps"]
+    fake_bin, records, home, temp = (tmp_path / name for name in ("fake-bin", "stand-in", "home", "temp"))
+    for folder in (fake_bin, records, home, temp):
+        folder.mkdir()
+    (tmp_path / "scenario.json").write_text(json.dumps(scenario, ensure_ascii=False), encoding="utf-8")
+    command = shlex.join([sys.executable, __file__, "cli", str(tmp_path / "scenario.json"), str(records)])
+    commands = {"claude": "echo 'claude was started' >&2; exit 1", "docker": "exit 0"}
+    if kiro:
+        commands["kiro-cli"] = f'exec {command} "$@"'
+    for name, body in commands.items():
+        (fake_bin / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        (fake_bin / name).chmod(0o755)
+    # without a stand-in kiro-cli, nothing but the system's own folders: the real one must not be found
+    path = os.environ["PATH"] if kiro else f"/usr/bin{os.pathsep}/bin"
+    env = {**os.environ, "PATH": f"{fake_bin}{os.pathsep}{path}", "HOME": str(home), "TMPDIR": str(temp),
+           "PYTHONPATH": str(REPO_ROOT)}
+    for name in ("KIRO_HOME", "BBTG_KIRO_RUN_FOLDER"):   # the harness has to set these itself
+        env.pop(name, None)
+    for name in ("kiro-cli", "claude", "docker"):
+        expected = str(fake_bin / name) if name in commands else None
+        assert shutil.which(name, path=env["PATH"]) == expected, name
+    return env, records
+
+
+def run_bbtg(tmp_path: Path, workdir: Path, project_root: Path, scenario: dict, *args: str, env: dict | None = None,
+             wait: bool = True, timeout_s: float = 60, kiro: bool = True) -> KiroRun:
+    """Runs one request through the command line. args are added to the `bbtg run` arguments, env to its environment.
+
+    With wait=False the run is returned while it goes on: call finish(), and kill() in a finally.
+    """
+    made, records = install(tmp_path, scenario, kiro)
+    full = {**made, **(env or {})}
+    assert full["PATH"] == made["PATH"]
+    request = [] if "--request-file" in args else ["--request", "요청"]
+    process = subprocess.Popen(
+        [sys.executable, "-m", "harness.cli", "run", "--workdir", str(workdir), *request,
+         "--project-root", str(project_root), "--runtime", "kiro", *args],
+        cwd=str(REPO_ROOT), env=full, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, start_new_session=True)
+    run = KiroRun(process, project_root, records, Path(full["HOME"]), Path(full["TMPDIR"]))
+    return run.finish(timeout_s) if wait else run
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "cli":
+        raise SystemExit(cli(*sys.argv[2:]))
+    try:
+        Engine(*sys.argv[2:]).run()
+    except BaseException:
+        Path(sys.argv[3], "failure").write_text(traceback.format_exc(), encoding="utf-8")
+        os._exit(3)   # at once: an ordinary exit would abort on the reading thread

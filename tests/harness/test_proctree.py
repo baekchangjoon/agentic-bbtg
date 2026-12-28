@@ -422,6 +422,34 @@ class Unreapable:
         pass
 
 
+class EndsLate(Unreapable):
+    """Ends right after it was looked at for the last time."""
+
+    def __init__(self, table):
+        self.table = table
+
+    def poll(self):
+        if self.table.looks > 3:
+            self.returncode = 0
+        return self.returncode
+
+
+def test_req292_a_process_that_has_just_ended_is_not_reported(monkeypatch):
+    monkeypatch.setattr(proctree, "KILL_WAIT_S", 0.0)
+
+    class Counting(FakeTable):
+        looks = 0
+
+        def __call__(self):
+            self.looks += 1
+            return super().__call__()
+
+    table = Counting({NO_PID: row(os.getpid())})
+    process, found = EndsLate(table), Descendants(NO_PID, table)   # looks once; end does at its start and in each of its two waits
+    left, _ = stop(process, found, grace_s=0.0)
+    assert table.looks == 4 and left == []
+
+
 @pytest.mark.parametrize("readable", [True, False])
 def test_req292_an_unreaped_process_is_always_reported(monkeypatch, readable):
     monkeypatch.setattr(proctree, "KILL_WAIT_S", 0.1)
