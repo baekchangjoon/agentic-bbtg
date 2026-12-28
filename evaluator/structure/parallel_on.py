@@ -21,9 +21,11 @@ attributes, or two `configurationParameters` elements in one configuration, make
 Each plugin that runs must be enabled on its own.
 
 Read as "on" although they may not take effect: a `systemProperty` call inside a Groovy slashy string
-(`/.../`, `$/.../$`), inside a branch that never runs, or on another test task. Not read at all:
-settings inside `<executions><execution><configuration>`, `.mvn/maven.config`, `.mvn/jvm.config` and
-Surefire's `argLine`.
+(`/.../`, `$/.../$`), inside a branch that never runs, or on another test task. Also
+`resources/junit-platform.properties` beside the build file, which is read without checking that the
+build puts it on the test classpath. Not read at all: settings inside
+`<executions><execution><configuration>`, `.mvn/maven.config`, `.mvn/jvm.config` and Surefire's
+`argLine`.
 """
 from __future__ import annotations
 

@@ -58,7 +58,7 @@ RULES = f"""{PLACE}
 - 대상의 빌드 파일은 고치지 않는다. 테스트의 빌드를 대상의 빌드에 모듈로 등록하지도 않는다.
 - 여러 모듈을 함께 띄우는 테스트와, 자기 빌드 파일이 없는 모듈의 테스트는 저장소 루트의 `tests.dir`에 둔다.
 - 이미 다른 위치에 있는 테스트는 옮기지 않고 그 자리에서 고친다. 그 파일에 테스트 메서드를 더해도 된다. 그런 테스트를 결함 의심으로 표시할 때는 새 파일을 만들지 않고 같은 파일 안에 둘째 최상위 클래스를 둔다. 그 이름은 그 빌드가 테스트로 찾는 모양(`*Test`, `*IT` 등)에 맞춘다.
-- 대상의 빌드로 도는 기존 테스트를 고칠 때도 대상의 빌드 파일은 고치지 않는다. 표시한 테스트를 나눠 돌리는 것과 병렬 설정은 테스트를 돌리는 명령의 인자로 한다. 그렇게 해서 지킬 수 없는 것은 이유와 함께 알린다. 이미 실패하던 테스트에 표시를 다는 것은 대상의 빌드를 새로 깨는 것이 아니다. 전에 만든 테스트 전용 빌드 파일은 대상의 빌드 파일이 아니므로 고쳐도 된다.
+- 대상의 빌드로 도는 기존 테스트를 고칠 때도 대상의 빌드 파일은 고치지 않는다. 표시한 테스트를 나눠 돌리는 것과 병렬 설정은 테스트를 돌리는 명령의 인자로 한다. Maven의 `-D`는 돌리는 명령에 바로 적는다. Gradle 명령줄의 `-D`는 테스트의 JVM에 닿지 않는다. 그렇게 해서 지킬 수 없는 것은 이유와 함께 알린다. 이미 실패하던 테스트에 표시를 다는 것은 대상의 빌드를 새로 깨는 것이 아니다. 전에 만든 테스트 전용 빌드 파일은 대상의 빌드 파일이 아니므로 고쳐도 된다.
 - `tests.dir`이 대상의 빌드가 제품 소스로 삼는 폴더 안이면 새 테스트 파일을 쓰지 않는다. 이유를 알리고, 쓸 수 있는 다른 값을 `tests.dir: <값>` 꼴로 적는다. 맡은 세션은 맡긴 쪽에 돌려주고, 메인은 최종 응답에 적는다. 이미 있는 테스트를 돌리고 고치는 일은 그대로 한다.
 - 대상 빌드의 검사(코드 형식, 라이선스 머리말 등)가 그 폴더까지 훑으면 그 검사의 규칙에 맞게 쓴다. 맞출 수 없으면 바로 위와 같이 한다.
 """
@@ -227,9 +227,12 @@ def test_req303_not_a_repository(make_ctx, fake_runtime, tmp_path):
         answers.append(tools.call("request_commit", {"verify_command": "true", "message": "m"}))
         return "done"
 
-    assert run(make_ctx(workdir=plain), fake_runtime([main]))["stop_reason"] == "completed"
+    ctx = make_ctx(workdir=plain)
+    assert run(ctx, fake_runtime([main]))["stop_reason"] == "completed"
     [out] = answers
     assert out["ok"] is False and "git" in out["error"]
+    with pytest.raises(NoStartRecord):
+        read_start(ctx.state_dir)
 
 
 @pytest.mark.docker
