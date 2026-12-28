@@ -33,7 +33,7 @@ from typing import Callable, Iterable
 
 from harness.context_store import formats
 from harness.context_store.limits import READ_LIMIT
-from harness.context_store.paths import TRACES_FOLDER, _fold
+from harness.context_store.paths import TRACES_FOLDER, _fold, check_item_id
 
 FILE_READ_LIMIT = (READ_LIMIT + 1) * 4   # bytes of one file that are read; more is "too large to check"
 TOTAL_READ_LIMIT = 64 * 1024 * 1024      # bytes of all the changed files that are read in one check
@@ -310,6 +310,11 @@ def _place(path: str, status: str, run_id: str) -> tuple[str | None, str | None]
     if rest == "manifest.json":
         return "manifest", None
     if len(nodes) == 2 and nodes[0] == "notes" and nodes[1].endswith(".json") and len(nodes[1]) > len(".json"):
+        if status != "D":
+            try:
+                check_item_id(rest)
+            except ValueError as problem:   # the store neither lists nor reads an item of that name
+                return None, f"not a name an item can have: {problem}"
         return "note", None
     for folder, suffix in (("runs", ".json"), ("decisions", ".jsonl")):
         if len(nodes) == 2 and nodes[0] == folder and nodes[1].endswith(suffix) and len(nodes[1]) > len(suffix):

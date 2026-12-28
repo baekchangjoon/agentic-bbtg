@@ -161,6 +161,19 @@ def test_req186_an_item_longer_than_one_read_is_a_problem_and_one_as_long_is_not
     assert str(READ_LIMIT) in problems[0].problem and str(READ_LIMIT + 1) in problems[0].problem
 
 
+@pytest.mark.parametrize("name", ["a\\b.json", "bad\x07.json"])
+def test_req186_a_note_whose_name_the_store_refuses_is_a_problem_and_its_removal_is_not(repo, name):
+    path = repo()
+    put(path, f".bbtg/notes/{name}", note())
+    stage(path)
+    _, problems, _ = check(path)
+    assert paths(problems) == [f".bbtg/notes/{name}"] and "the id holds" in problems[0].problem
+    commit(path)
+    (path / ".bbtg/notes" / name).unlink()
+    stage(path)
+    assert check(path)[1] == []
+
+
 def test_req186_the_removal_of_a_variant_of_the_folders_name_is_not_a_problem(repo):
     path = repo()
     put(path, ".BBTG/x.txt", "x")
