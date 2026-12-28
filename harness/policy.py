@@ -633,7 +633,9 @@ def load_policy(path: Path, ctx=None) -> Policy:
         # over here; a context nobody settled (a caller outside entry.run) gets the default as it is at this load.
         settled = settle_default_service(ctx)
         if settled.default_service:
-            context = replace(context, service=settled.default_service, service_source=settled.default_service_source)
+            context = replace(context, service=settled.default_service, service_source=settled.default_service_source,
+                              stores=tuple(replace(store, service=settled.default_service)
+                                           for store in context.stores))
     secret_env_names = list((data.get("secrets") or {}).get("env_names") or [])
     for store in context.stores:   # a token is named by its environment variable; its value is hidden like a secret
         token_env = store.options.get("token_env")

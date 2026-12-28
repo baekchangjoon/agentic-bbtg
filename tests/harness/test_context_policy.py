@@ -983,6 +983,14 @@ def test_req193_a_recorded_manifest_that_gives_no_usable_service_falls_back_to_t
     assert "폴더 이름" in policy.summary()
 
 
+@pytest.mark.parametrize("context", [None, {}, {"stores": [{"name": "ext", "kind": "fake_ro", "access": "read_only"}]}])
+def test_req193_the_default_service_reaches_the_configuration_of_every_store(project_root, tmp_path, monkeypatch,
+                                                                             context):
+    use_adapters(monkeypatch, fake_adapter_module(tmp_path / "adapters-parent", kind="fake_ro"))
+    policy = load_with(project_root, context)
+    assert policy.context.stores and {store.service for store in policy.context.stores} == {"target-repo"}
+
+
 def test_req193_a_linked_or_oversized_manifest_is_not_read(project_root, workdir, tmp_path, make_ctx):
     outside = tmp_path / "elsewhere.json"
     outside.write_text('{"service": "order-service"}', encoding="utf-8")
