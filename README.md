@@ -113,7 +113,7 @@ uv run --project <이 저장소> bbtg-eval rules
 | `rest-db-fixture` | `rest-api` 테스트가 든 파일이 DB에 쓰면, 테스트 뒤에 지우는 후처리가 있다 |
 | `rest-stub-fixture` | `rest-api` 테스트가 든 파일이 WireMock stub을 등록하면, 테스트 뒤에 지우는 후처리가 있다 |
 | `suspected-defect-reason` | 결함으로 의심되는 동작 때문에 실패하는 테스트는 따로 둔 클래스에 `@Tag("suspected-defect")`와 이유 주석으로 표시한다 |
-| `coverage-per-test` | 실행된 테스트 케이스마다 커버리지 파일이 있다 |
+| `coverage-per-test` | 실행된 테스트 케이스마다 실행 기록이 든 커버리지 파일이 있다. `rest-api`만 닿는 테스트의 기록 없는 파일은 pjacoco의 사이드카(`.json`)가 "요청이 테스트에 연결됐고, 계측된 코드가 돌지 않았고, 잃은 기록이 없다"고 말하면 통과다 |
 | `no-unexplained-skip` | 테스트를 끌 때 이유를 적는다(경고) |
 
 규칙의 수준(차단, 경고, 끔)과 옵션은 `evaluator/rules/config.yaml`에서 바꾼다. 지적 하나를 받아들이지 않으려면 그 줄에 `// bbtg-eval:ignore <규칙> <이유>`를 적는다. 이유가 없는 예외 주석은 받아들이지 않는다.
