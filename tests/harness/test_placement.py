@@ -1,5 +1,6 @@
 """The files a run started with, and which new files lie outside the configured test folder."""
 import json
+import subprocess
 import time
 
 import pytest
@@ -7,7 +8,7 @@ import pytest
 from evaluator.procgroup import Terminated
 from harness.placement import BUILD_FILES, NoStartRecord, misplaced, read_start, record_start
 from harness.policy import load_policy
-from harness.sandbox import CommandResult, ListingError, Sandbox
+from harness.sandbox import CommandResult, ListingError, Sandbox, stream_process
 from tests.harness.conftest import git
 
 START = frozenset({"pom.xml", "svc/build.gradle", "src/order/pom.xml", "docs/a.md", "src/main/java/com/A.java"})
@@ -166,17 +167,37 @@ def test_req303_a_partial_listing_is_no_listing(tmp_path, monkeypatch, output, a
         Sandbox("run-1234abcd", tmp_path, "image", kind="git").paths("list")
 
 
-# --- in a real container ------------------------------------------------------------------------------------------
+# --- with real git --------------------------------------------------------------------------------------------------
+
+class HostBox(Sandbox):
+    """Runs what the git container would run on the host, in the test's own throwaway repository."""
+
+    def _here(self, command: str) -> str:
+        return command.replace("/work", str(self.workdir))
+
+    def exec(self, command, timeout_s=600):
+        done = subprocess.run(["bash", "-c", self._here(command)], cwd=self.workdir, capture_output=True, text=True)
+        return CommandResult(done.returncode, done.stdout + done.stderr, False, False)
+
+    def exec_stream(self, argv, *, stdin, out, limit, timeout, env=None):
+        return stream_process([self._here(part) for part in argv], stdin=stdin, out=out, limit=limit, timeout=timeout)
+
+
+def _box(make_ctx, kind):
+    ctx = make_ctx()
+    return ctx.state_dir, kind(ctx.run_id, ctx.workdir, load_policy(ctx.policy_path, ctx).image, kind="git")
+
 
 @pytest.fixture
 def git_box(make_ctx):
     """The state folder and the git container of one run."""
-    def factory():
-        ctx = make_ctx()
-        image = load_policy(ctx.policy_path, ctx).image
-        return ctx.state_dir, Sandbox(ctx.run_id, ctx.workdir, image, kind="git")
+    return lambda: _box(make_ctx, Sandbox)
 
-    return factory
+
+@pytest.fixture(params=["host", pytest.param("container", marks=pytest.mark.docker)])
+def any_box(make_ctx, request):
+    """The same with the git of the host, and with the git of the image, which may be another version."""
+    return lambda: _box(make_ctx, HostBox if request.param == "host" else Sandbox)
 
 
 @pytest.mark.docker
@@ -194,14 +215,40 @@ def test_req303_paths_has_no_output_limit(git_box, workdir):
     assert {"README.md", "many/file-00000.txt", "many/file-29999.txt"} <= start
 
 
-@pytest.mark.docker
-def test_req303_paths_raises(git_box):
-    _, box = git_box()
-    with pytest.raises(ListingError):
+def test_req303_paths_raises(any_box):
+    _, box = any_box()
+    with pytest.raises(ListingError, match="exit code 3"):
         box.paths("printf 'a\\0'; exit 3")
-    with pytest.raises(ListingError):
-        box.paths("printf 'a\\0'; sleep 30", timeout_s=1)
+    with pytest.raises(ListingError, match="ended before it was done"):
+        box.paths("printf 'a\\0'; exec sleep 3", timeout_s=1)
     assert box.paths("printf 'a\\0b c\\0'") == ["a", "b c"]
+
+
+def test_req303_anything_on_standard_error_fails_the_listing(any_box):
+    """git only warns about a folder it cannot read, leaves its files out and ends with 0."""
+    _, box = any_box()
+    with pytest.raises(ListingError, match="could not open directory"):
+        box.paths("printf 'a\\0'; echo 'warning: could not open directory' >&2; printf 'b\\0'")
+    with pytest.raises(ListingError, match="fatal: bad thing"):   # also after a path that is cut
+        box.paths("printf 'a\\0b'; echo 'fatal: bad thing' >&2; exit 128")
+    with pytest.raises(ListingError) as told:
+        box.paths("printf '\\377' >&2; head -c 100000 /dev/zero | tr '\\0' x >&2")
+    assert "\ufffdxxx" in str(told.value) and len(str(told.value)) < 1000
+
+
+@pytest.mark.parametrize("folder", ["closed", ".git/refs/heads"])
+def test_req303_an_unreadable_folder_is_no_start(make_ctx, workdir, folder):
+    closed = workdir / folder
+    closed.mkdir(exist_ok=True)
+    (closed / "a.txt").write_text("a\n")
+    state, box = _box(make_ctx, HostBox)   # in a container git is root and reads it
+    closed.chmod(0)
+    try:
+        record_start(state, box)
+    finally:
+        closed.chmod(0o700)
+    with pytest.raises(NoStartRecord):
+        read_start(state)
 
 
 @pytest.mark.docker
@@ -231,9 +278,8 @@ def _leave_files(repo):
 LEFT = {".gitignore", "한글 이름.md", "staged.txt", "old"}
 
 
-@pytest.mark.docker
 @pytest.mark.parametrize("kind", ["committed", "no_commit", "submodule"])
-def test_req302_start_holds_what_was_there(git_box, workdir, tmp_path, kind):
+def test_req302_start_holds_what_was_there(any_box, workdir, tmp_path, kind):
     expected = LEFT | {"README.md"}
     if kind == "no_commit":
         git(workdir, "update-ref", "-d", "HEAD")
@@ -256,8 +302,69 @@ def test_req302_start_holds_what_was_there(git_box, workdir, tmp_path, kind):
         expected |= {".gitmodules", "sub"}   # the submodule itself, nothing inside it
     _leave_files(workdir)
     index = (workdir / ".git/index").read_bytes()
-    state, box = git_box()
+    state, box = any_box()
     record_start(state, box)
     assert read_start(state) == expected
     assert (workdir / ".git/index").read_bytes() == index
     assert "files" in json.loads((state / RECORD).read_text(encoding="ascii"))
+
+
+MISSING = "1" * 40   # the name of a commit that is not there
+
+
+def _branch_file(repo):
+    return repo / ".git" / git(repo, "symbolic-ref", "HEAD")
+
+
+def _packed(repo, line):
+    _branch_file(repo).unlink()
+    (repo / ".git/packed-refs").write_text(f"# pack-refs with: peeled fully-peeled sorted \n{line}\n")
+
+
+BROKEN = {
+    "empty": lambda repo: _branch_file(repo).write_text(""),
+    "garbage": lambda repo: _branch_file(repo).write_text("garbage\n"),
+    "zeros": lambda repo: _branch_file(repo).write_text("0" * 40 + "\n"),
+    "missing_commit": lambda repo: _branch_file(repo).write_text(MISSING + "\n"),
+    "dangling_link": lambda repo: (_branch_file(repo).unlink(), _branch_file(repo).symlink_to("/nowhere/at/all")),
+    "packed_missing_commit": lambda repo: _packed(repo, f"{MISSING} {git(repo, 'symbolic-ref', 'HEAD')}"),
+    "packed_zeros": lambda repo: _packed(repo, f"{'0' * 40} {git(repo, 'symbolic-ref', 'HEAD')}"),
+    "packed_garbage": lambda repo: _packed(repo, f"garbage {git(repo, 'symbolic-ref', 'HEAD')}"),
+    "detached_missing_commit": lambda repo: (repo / ".git/HEAD").write_text(MISSING + "\n"),
+}
+
+
+@pytest.mark.parametrize("broken", sorted(BROKEN))
+def test_req303_a_broken_last_commit_is_no_start(any_box, workdir, broken):
+    git(workdir, "rm", "-q", "--cached", "README.md")   # known from the commit only once it is ignored
+    (workdir / ".git/info/exclude").write_text("README.md\n")
+    BROKEN[broken](workdir)
+    state, box = any_box()
+    record_start(state, box)
+    with pytest.raises(NoStartRecord) as told:
+        read_start(state)
+    assert str(told.value).rstrip().rpartition("ListingError: ")[2]
+
+
+@pytest.mark.parametrize("other", ["none", "packed", "below"])
+def test_req302_a_branch_without_a_commit_has_a_start(any_box, workdir, other):
+    if other == "none":
+        git(workdir, "update-ref", "-d", "HEAD")
+    else:   # other branches have commits; one of them may be named below the unborn one
+        git(workdir, "branch", "new/below" if other == "below" else "other")
+        if other == "packed":
+            git(workdir, "pack-refs", "--all")
+        git(workdir, "symbolic-ref", "HEAD", "refs/heads/new")
+    state, box = any_box()
+    record_start(state, box)
+    assert read_start(state) == {"README.md"}
+
+
+def test_req302_a_packed_and_a_detached_commit_have_a_start(any_box, workdir):
+    git(workdir, "pack-refs", "--all")
+    state, box = any_box()
+    record_start(state, box)
+    assert read_start(state) == {"README.md"}
+    (workdir / ".git/HEAD").write_text(git(workdir, "rev-parse", "HEAD") + "\n")   # detached
+    record_start(state, box)
+    assert read_start(state) == {"README.md"}
