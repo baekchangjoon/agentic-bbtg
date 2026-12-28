@@ -3,12 +3,14 @@
 For a runtime whose engine and tool servers start process groups of their own, so that
 procgroup.end_group misses them. A parent link is lost when the parent dies, so the descendants are
 collected while they run. What was born and orphaned between two looks is still found when it is in a
-group that a listed process leads or led; in a group of its own it is not. Each is known by its PID and
-start time: a PID whose start time has changed belongs to another process, which is neither signalled nor
-followed.
+group that a listed process leads, or led at a look not long ago; in a group of its own it is not. Each is
+known by its PID and start time: a PID whose start time has changed belongs to another process, which is
+neither signalled nor followed. A group has no start time: one that emptied, and whose number went to
+another group whose leader ended too, all between two looks at most GROUP_KEPT_S apart, is taken for ours.
 """
 from __future__ import annotations
 
+import math
 import os
 import signal
 import subprocess
@@ -22,6 +24,8 @@ from evaluator.procgroup import GRACE_S, MAX_COMMAND_CHARS, POLL_S, PS_TIMEOUT_S
 
 KILL_WAIT_S = 5.0
 """Seconds to wait after SIGKILL before what is left is given up."""
+GROUP_KEPT_S = 10.0
+"""Seconds without a look at the process table after which a group is followed only when its listed leader is there."""
 SURVIVORS_FILE = "survivors.txt"
 HELD = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
@@ -61,10 +65,13 @@ def process_table() -> dict[int, Row]:
 class Descendants:
     """A process and everything found below it so far. The calling process is never listed."""
 
-    def __init__(self, root_pid: int, table: Table = process_table):
+    def __init__(self, root_pid: int, table: Table = process_table,
+                 clock: Callable[[], float] = time.monotonic):
         """Made right after the root was started, so that its PID is still its own."""
         self.root_pid = root_pid
         self.table = table
+        self.clock = clock
+        self._looked = -math.inf   # when the table was last read
         self._known: dict[tuple[int, str], Process] = {}
         self._groups: set[int] = set()   # led by a listed process, which may have ended since
         self._root_seen = False
@@ -85,10 +92,13 @@ class Descendants:
 
     def _running(self) -> list[Process] | None:
         """Like alive, but None when the process table cannot be read: then nothing may be signalled by PID."""
+        began = self.clock()
         try:
             table = self.table()
         except (OSError, subprocess.SubprocessError):
             return None
+        lately = self.clock() - self._looked <= GROUP_KEPT_S
+        self._looked = began
         self._take_root(table)
         below: dict[int, list[int]] = {}
         members: dict[int, list[int]] = {}
@@ -97,8 +107,11 @@ class Descendants:
             members.setdefault(group, []).append(pid)
         same = {pid for pid, started in self._known if pid in table and table[pid][1] == started}
         # The system gives no process the number of a group that still has members. So the group is another one only
-        # when it was empty in between, or when its number is now the PID of a process that is not listed.
-        self._groups = {group for group in self._groups if group in members and (group in same or group not in table)}
+        # when it was empty in between, or when its number is now the PID of a process that is not listed. What cannot
+        # be seen is that all of this happened since the last look: it was emptied, its number was reused and the new
+        # leader ended. That takes a while, so after a long time without a look only a listed leader proves it is ours.
+        self._groups = {group for group in self._groups
+                        if group in members and (group in same or (lately and group not in table))}
         pending = list(same)
 
         def take(pids: list[int]) -> None:
