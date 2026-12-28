@@ -1325,3 +1325,58 @@ def test_req227_dropped_probes_are_summed_over_the_files_of_a_case_and_data_take
 def test_req226_a_test_whose_identifier_never_reached_the_target_is_told_so(tmp_path, sidecar):
     [finding] = sidecar_check(tmp_path, sidecar)[0]
     assert "keySource" in finding.message
+
+
+def rest_cases_of(repo: Path, *files: str) -> set[str]:
+    root = repo.resolve()
+    return coverage._rest_cases(select(root, list(files), None), root)
+
+
+def test_req226_two_classes_that_extend_one_base_outside_the_chosen_files(tmp_path):
+    repo = repo_with(tmp_path, CHILD_SOURCE % "")
+    java(repo, "src/test/java/fixture/OtherIT.java", (CHILD_SOURCE % "").replace("CaseIT", "OtherIT"))
+    java(repo, "src/test/java/fixture/Base.java", BASE_SOURCE % '@Tag("rest-api")')
+    cases = rest_cases_of(repo, "src/test/java/fixture/CaseIT.java", "src/test/java/fixture/OtherIT.java")
+    assert {ONE, TWO, "fixture.OtherIT#one", "fixture.OtherIT#two"} <= cases
+
+
+def test_req226_a_base_of_the_same_name_in_another_package_is_not_taken_for_the_imported_one(tmp_path):
+    child = (CHILD_SOURCE % "").replace("import org.junit.jupiter.api.Tag;",
+                                        "import org.junit.jupiter.api.Tag;\nimport other.Base;")
+    repo = repo_with(tmp_path, child)
+    java(repo, "src/test/java/fixture/Base.java", BASE_SOURCE % '@Tag("rest-api")')  # same package, not the import
+    assert rest_cases_of(repo, TEST_GLOB) & {ONE, TWO} == set()
+    java(repo, "src/test/java/other/Base.java", (BASE_SOURCE % '@Tag("rest-api")').replace(
+        "package fixture;", "package other;").replace("abstract class Base", "public abstract class Base"))
+    assert {ONE, TWO} <= rest_cases_of(repo, TEST_GLOB)
+
+
+def test_req226_a_nested_class_takes_the_tags_the_class_around_it_inherits(tmp_path):
+    source = """
+        package fixture;
+
+        import org.junit.jupiter.api.Nested;
+        import org.junit.jupiter.api.Tag;
+        import org.junit.jupiter.api.Test;
+
+        @Tag("rest-api")
+        class CaseIT extends Base {
+            @Nested
+            class Inner {
+                @Test
+                void works() {}
+            }
+        }
+    """
+    repo = repo_with(tmp_path, source)
+    inner = "fixture.CaseIT$Inner#works"
+    assert inner not in rest_cases_of(repo, TEST_GLOB)  # the base is not found
+    java(repo, "src/test/java/fixture/Base.java", BASE_SOURCE % '@Tag("event-api")')
+    assert inner not in rest_cases_of(repo, TEST_GLOB)
+    java(repo, "src/test/java/fixture/Base.java", BASE_SOURCE % "")
+    assert inner in rest_cases_of(repo, TEST_GLOB)
+
+
+def test_req226_a_file_that_was_not_read_completely_gives_no_pass(tmp_path):
+    repo = repo_with(tmp_path, REST_SOURCE.replace("void two() {}", "void two() { int = ; }"))
+    assert rest_cases_of(repo, TEST_GLOB) == set()

@@ -114,7 +114,7 @@ def _superclass_files(java: JavaFile, selection: Selection, cwd: Path) -> list[J
             simple = name.split("<")[0].split(".")[-1].strip()
             if simple in declared:
                 continue
-            parent = evaluated.get(simple) or read_superclass(child, simple, cwd)
+            parent = evaluated.get(simple) or read_superclass(child, name, cwd)
             if parent is not None and parent.path not in found and parent.path != java.path:
                 found[parent.path] = parent
                 pending.append(parent)

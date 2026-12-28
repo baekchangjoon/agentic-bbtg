@@ -28,9 +28,9 @@ from evaluator.errors import ToolError
 from evaluator.findings import Finding
 from evaluator.jacoco import Jacoco, LineCounts, require_mountable
 from evaluator.selection import Selection
-from evaluator.structure.common import file_finding, read_superclass
+from evaluator.structure.common import file_finding, read_type_file, superclass_names
 from evaluator.java_source import JavaFile, TypeDecl
-from evaluator.structure.event_declared import KIND_TAGS, REST_TAG, class_kind_tags
+from evaluator.structure.event_declared import KIND_TAGS, REST_TAG
 
 if TYPE_CHECKING:
     from evaluator.config import RuleConfig
@@ -252,48 +252,73 @@ def _rest_cases(selection: Selection, root: Path) -> set[str]:
     """`<class>#<method>` of the test cases that reach `rest-api` and no event tag.
 
     A test method a class inherits is a case of that class, and JUnit inherits `@Tag`: a case carries the
-    tags of its method, of its class (and the classes around a `@Nested` class) and of every superclass.
-    A superclass is looked for among the selected files by simple name and, when it is not there, in the
-    working folder where the import or the package of the extending file says it is. When a superclass
-    cannot be found, or two selected types share its name, no case of the class gets the pass. A key
-    stands for every declaration it can name (overloads, classes of one name in two files): all of them
-    must be REST tests.
+    tags of its method, of its class, of the classes around a `@Nested` class and of every superclass of
+    those. A superclass is resolved as Java does (qualified name, single-type import, same package,
+    wildcard imports) among the selected files and then in the working folder. No case of a class gets
+    the pass when part of this cannot be told: a superclass that is not found, a name two selected types
+    share, a file that was not read completely, a chain that is too long. A key stands for every
+    declaration it can name (overloads): all of them must be REST tests.
     """
     files = [*selection.tests, *selection.helpers]
-    by_name: dict[str, list[tuple[JavaFile, TypeDecl]]] = {}
+    selected: dict[str, list[tuple[JavaFile, TypeDecl]]] = {}
     for java in files:
         for declaration in java.types:
-            by_name.setdefault(declaration.name, []).append((java, declaration))
-    class_tags = {java.path: class_kind_tags(java) for java in files}
+            selected.setdefault(declaration.binary_name, []).append((java, declaration))
+    read: dict[tuple[str, str], JavaFile | None] = {}
+    """Files read from the working folder, by (the file that names the type, the qualified name)."""
 
     def parent_of(java: JavaFile, declaration: TypeDecl) -> tuple[JavaFile, TypeDecl] | None:
-        name = declaration.superclass.split("<")[0].split(".")[-1].strip()
-        selected = by_name.get(name, [])
-        if len(selected) == 1:
-            return selected[0]
-        if selected:
-            return None
-        read = read_superclass(java, name, root)
-        if read is None:
-            return None
-        class_tags.setdefault(read.path, class_kind_tags(read))
-        return next(((read, found) for found in read.types if found.name == name), None)
+        for qualified in superclass_names(java, declaration.superclass):
+            among = selected.get(qualified)
+            if among:
+                return among[0] if len(among) == 1 else None
+            key = (java.path, qualified)
+            if key not in read:
+                read[key] = read_type_file(java, qualified, root)
+            found = read[key]
+            if found is not None:
+                return next(((found, inner) for inner in found.types if inner.binary_name == qualified), None)
+        return None
+
+    memo: dict[tuple[str, str], tuple[set[str], list, bool]] = {}
+
+    def reach(java: JavaFile, declaration: TypeDecl, depth: int) -> tuple[set[str], list, bool]:
+        """The kind tags a type carries, the test methods it has (its own and inherited), and whether all
+        of that could be told."""
+        key = (java.path, declaration.binary_name)
+        if key in memo:
+            return memo[key]
+        if depth > MAX_SUPERCLASS_HOPS:
+            return set(), [], False
+        memo[key] = (set(), [], False)  # a cycle reads as unknown
+        tags = set(declaration.tags).intersection(KIND_TAGS)
+        methods = [method for method in declaration.methods if method.is_test]
+        known = java.unread_reason is None
+        if declaration.nested and "$" in declaration.binary_name:
+            outer_name = declaration.binary_name.rsplit("$", 1)[0]
+            outer = next((found for found in java.types if found.binary_name == outer_name), None)
+            if outer is None:
+                known = False
+            else:
+                outer_tags, _methods, outer_known = reach(java, outer, depth + 1)
+                tags |= outer_tags
+                known = known and outer_known
+        if declaration.superclass:
+            parent = parent_of(java, declaration)
+            if parent is None:
+                known = False
+            else:
+                parent_tags, parent_methods, parent_known = reach(*parent, depth + 1)
+                tags |= parent_tags
+                methods = methods + parent_methods
+                known = known and parent_known
+        memo[key] = (tags, methods, known)
+        return memo[key]
 
     cases: dict[str, list[set[str]]] = {}
     for java in files:
         for declaration in java.types:
-            tags = set(class_tags[java.path][id(declaration)])
-            methods = [method for method in declaration.methods if method.is_test]
-            known = True
-            at, hops = (java, declaration), 0
-            while at[1].superclass:
-                parent = parent_of(*at) if hops < MAX_SUPERCLASS_HOPS else None
-                if parent is None:
-                    known = False
-                    break
-                at, hops = parent, hops + 1
-                tags |= class_tags[at[0].path][id(at[1])]
-                methods += [method for method in at[1].methods if method.is_test]
+            tags, methods, known = reach(java, declaration, 0)
             for method in methods:
                 kinds = tags | set(method.tags).intersection(KIND_TAGS) if known else set()
                 cases.setdefault(f"{declaration.binary_name}#{method.name}", []).append(kinds)
