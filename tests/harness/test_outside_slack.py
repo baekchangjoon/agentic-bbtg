@@ -128,6 +128,14 @@ def test_a_thread_that_does_not_say_when_its_last_reply_was_is_read(store, fakes
     assert set(kinds(store.list(STORE, f"since:{SINCE}", None))) == {rid(first["ts"], rows[0]["ts"])}
 
 
+def test_a_message_that_is_its_own_thread_without_a_count_is_read(store, fakes):
+    first, rows, threads = thread_of("2026-12-20T09:00:00Z", [FAR])
+    for key in ("reply_count", "latest_reply"):
+        del first[key]
+    serve(fakes, [first], {first["ts"]: [first, *rows]})
+    assert set(kinds(store.list(STORE, f"since:{SINCE}", None))) == {rid(first["ts"], rows[0]["ts"])}
+
+
 def test_a_thread_without_replies_is_not_read(store, fakes):
     serve(fakes, [slack_message(FAR, thread_ts=slack_ts(FAR), reply_count=0)])
     assert set(kinds(store.list(STORE, f"since:{SINCE}", None))) == {mid(slack_ts(FAR))}
@@ -175,7 +183,7 @@ def test_req166_an_edited_message_tells_when(store, fakes):
 
 @pytest.mark.parametrize("editor, listed, answer", [
     ("U0GUEST", ["U0LISTED"], False), ("U0GUEST", ["U0LISTED", "U0GUEST"], True), ("U0LISTED", ["U0LISTED"], True),
-    ("U0LISTED", ["U0GUEST"], False), (None, ["U0LISTED"], True)])
+    ("U0LISTED", ["U0GUEST"], False), (None, ["U0LISTED"], False), (None, ["U0LISTED", "?"], False)])
 def test_req173_a_message_that_somebody_else_edited_is_listed_only_when_both_are(open_store, fakes, editor, listed,
                                                                                answer):
     store = open_store(CASE, fakes, answer_authors=listed)
@@ -201,6 +209,24 @@ def test_a_message_of_what_slack_wrote_is_that_even_when_a_bot_is_named(open_sto
     assert (item["author"], item["author_listed"]) == ("U0GUEST", False)
 
 
+@pytest.mark.parametrize("subtype", ["pinned_item", "unpinned_item", "reminder_add", "document_mention",
+                                     "file_mention", "bot_add", "bot_remove", "something_slack_adds_later", ""])
+@pytest.mark.parametrize("changes", [{}, {"answer_authors": ["U0GUEST"]}], ids=["no list", "its user is listed"])
+def test_req173_only_what_a_person_wrote_counts_as_that_persons(open_store, fakes, subtype, changes):
+    store = open_store(CASE, fakes, **changes)
+    serve(fakes, [slack_message(FAR, subtype=subtype)])
+    [item] = store.list(STORE, f"since:{SINCE}", None)["items"]
+    assert (item["author"], item["author_listed"]) == ("U0GUEST", False)
+    assert store.read(STORE, item["id"])["author_listed"] is False
+
+
+@pytest.mark.parametrize("subtype", ["file_share", "me_message", "thread_broadcast", "reply_broadcast"])
+def test_req173_these_subtypes_are_a_persons(open_store, fakes, subtype):
+    store = open_store(CASE, fakes, answer_authors=["U0GUEST"])
+    serve(fakes, [slack_message(FAR, subtype=subtype)])
+    assert [item["author_listed"] for item in store.list(STORE, f"since:{SINCE}", None)["items"]] == [True]
+
+
 def test_a_message_of_a_person_with_another_subtype_is_a_persons(open_store, fakes):
     store = open_store(CASE, fakes, answer_authors=["U0GUEST"])
     serve(fakes, [slack_message(FAR, subtype="file_share"),
@@ -224,9 +250,64 @@ def test_the_text_is_the_mrkdwn_as_it_is(store, fakes):
         {"type": "text", "text": "서식 있는 글"}]}]}]}, ""),
     ({"blocks": [{"type": "divider"}], "attachments": []}, ""),
 ], ids=["attachments", "attachments before blocks", "blocks", "rich text is no text object", "nothing"])
-def test_a_message_without_text_says_what_its_attachments_and_blocks_say(store, fakes, more, text):
-    serve(fakes, [slack_message(FAR, text="", **more)])
+def test_a_bot_without_text_says_what_its_attachments_and_blocks_say(store, fakes, more, text):
+    serve(fakes, [slack_message(FAR, text="", bot_id="B0BOT", **more)])
     assert store.read(STORE, mid(slack_ts(FAR)))["text"] == text
+
+
+@pytest.mark.parametrize("more", [
+    {"attachments": [{"text": "붙임", "fallback": "x"}]},
+    {"blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": "블록"}}]},
+    {"attachments": [{"title": "링크", "title_link": "https://example.com", "text": "미리 보기"}]}])
+def test_what_a_person_wrote_is_the_text_and_never_attachments_or_blocks(store, fakes, more):
+    serve(fakes, [slack_message(FAR, text="", **more)])
+    assert store.read(STORE, mid(slack_ts(FAR)))["text"] == ""
+    serve(fakes, [slack_message(FAR, text="글", **more)])
+    assert store.read(STORE, mid(slack_ts(FAR)))["text"] == "글"
+
+
+MARK = "[전달한 글: 내용은 싣지 않음]"
+ORIGINAL = "SECRET-ORIGINAL"
+
+
+def shared(channel: str = "C0OUTSIDE9", ts: str | None = None, key: str = "is_share", **more) -> dict:
+    return {key: True, "channel_id": channel, "author_id": "U0OTHER", "ts": ts or slack_ts("2026-12-20T08:00:00Z"),
+            "text": ORIGINAL, "fallback": ORIGINAL, **more}
+
+
+def test_a_forwarded_message_without_words_is_marked_and_never_given(store, fakes):
+    serve(fakes, [slack_message(FAR, text="", attachments=[shared()])])
+    for answer in (store.read(STORE, mid(slack_ts(FAR))), store.list(STORE, f"since:{SINCE}", None)):
+        assert ORIGINAL not in str(answer) and "C0OUTSIDE9" not in str(answer)
+    item = store.read(STORE, mid(slack_ts(FAR)))
+    assert item["text"] == MARK and item["links"] == []
+
+
+@pytest.mark.parametrize("key", ["is_share", "is_msg_unfurl"])
+def test_a_forwarded_message_with_words_has_the_mark_as_the_last_line_once_for_each(store, fakes, key):
+    serve(fakes, [slack_message(FAR, text="이것 봐", attachments=[shared(key=key), {"text": "미리 보기"},
+                                                                   shared(key=key)])])
+    assert store.read(STORE, mid(slack_ts(FAR)))["text"] == f"이것 봐\n{MARK}\n{MARK}"
+
+
+def test_a_forwarded_message_of_a_channel_of_the_policy_is_linked(open_store, fakes):
+    store = open_store(CASE, fakes, channels=[SLACK_CHANNEL, "C0INSIDE99"])
+    other, thread = slack_ts("2026-12-20T08:00:00Z"), slack_ts("2026-12-19T08:00:00Z")
+    serve(fakes, [slack_message(FAR, text="", attachments=[
+        shared("C0INSIDE99", other), shared("C0INSIDE99", other, thread_ts=thread), shared("C0INSIDE99", other),
+        shared("C0INSIDE99", "1766800000"), shared("C0INSIDE99", "x"), shared("C0OUTSIDE9", other)])])
+    item = store.read(STORE, mid(slack_ts(FAR)))
+    assert item["links"] == [
+        {"rel": "refers_to", "id": f"channels/C0INSIDE99/messages/{other}"},
+        {"rel": "refers_to", "id": f"channels/C0INSIDE99/messages/{thread}/replies/{other}"}]
+    assert item["text"] == "\n".join([MARK] * 6) and ORIGINAL not in str(item)
+
+
+@pytest.mark.parametrize("writer", [{"bot_id": "B0BOT"}, {"subtype": "pinned_item"}])
+def test_a_bot_or_slack_without_text_says_its_attachments_but_not_a_forwarded_message(store, fakes, writer):
+    serve(fakes, [slack_message(FAR, text="", attachments=[shared(), {"text": "안내"}], **writer)])
+    item = store.read(STORE, mid(slack_ts(FAR)))
+    assert item["text"] == f"안내\n{MARK}" and ORIGINAL not in str(item)
 
 
 def test_the_text_of_the_message_wins_over_its_attachments(store, fakes):
@@ -431,6 +512,16 @@ def test_a_cursor_that_is_no_text_is_an_error(store, fakes, cursor):
     assert store.list(STORE, f"since:{SINCE}", None)["ok"] is False
 
 
+def test_one_message_is_looked_for_on_every_page_until_it_is_found(store, fakes):
+    wanted = slack_message(FAR)
+    serve_pages(fakes, page([slack_message("2026-12-26T11:00:00Z")], "c1"), page([wanted]))
+    assert store.read(STORE, mid(wanted["ts"]))["ok"] is True
+    reply = slack_reply(SLACK_MAIN, FAR)
+    answers = iter([page([slack_message("2026-12-24T09:00:00Z", thread_ts=SLACK_MAIN)], "r1"), page([reply])])
+    fakes.outside.on("GET", f"{SLACK_API}/conversations.replies", lambda seen: next(answers))
+    assert store.read(STORE, rid(SLACK_MAIN, reply["ts"]))["ok"] is True
+
+
 def test_the_replies_of_a_thread_are_paged_and_the_first_message_is_skipped_on_every_page(store, fakes):
     cursors = []
     first, rows, _ = thread_of("2026-12-24T09:00:00Z", [FAR, "2026-12-26T11:00:00Z", "2026-12-26T12:00:00Z"])
@@ -473,7 +564,8 @@ def test_req273_ratelimited_without_a_time_still_asks_to_wait(store, fakes):
 
 
 @pytest.mark.parametrize("word", ["invalid_auth", "not_authed", "token_revoked", "token_expired", "account_inactive",
-                                  "missing_scope"])
+                                  "missing_scope", "no_permission", "access_denied", "not_allowed_token_type",
+                                  "team_access_not_granted", "ekm_access_denied", "org_login_required"])
 def test_a_token_that_does_not_work_is_told_and_is_not_an_empty_list(store, fakes, word):
     said(fakes, word, needed="channels:history")
     for answer in (store.list(STORE, f"since:{SINCE}", None), store.read(STORE, mid(SLACK_MAIN)),
@@ -686,6 +778,26 @@ def test_a_wrong_option_is_refused_by_its_name_and_the_value_is_not_repeated(ope
     assert value is None or isinstance(value, (bool, int, float)) or str(value) not in str(refused.value)
 
 
+def test_the_look_back_is_at_most_ten_years(open_run, fakes):
+    open_run(CASE, fakes, thread_lookback_days=3650)
+    with pytest.raises(ValueError, match="thread_lookback_days"):
+        open_run(CASE, fakes, thread_lookback_days=3651)
+
+
+def test_a_since_at_the_beginning_of_the_calendar_is_no_error(open_store, fakes):
+    store = open_store(CASE, fakes, thread_lookback_days=3650)
+    serve(fakes, [])
+    assert store.list(STORE, "since:0001-01-02T00:00:00Z", None)["ok"] is True
+    assert asked(fakes, "conversations.history")[0].query["oldest"] == "0.000000"
+
+
+def test_a_look_back_stops_at_1970(open_store, fakes):
+    store = open_store(CASE, fakes, thread_lookback_days=3650)
+    serve(fakes, [])
+    assert store.list(STORE, "since:1971-01-01T00:00:00Z", None)["ok"] is True
+    assert asked(fakes, "conversations.history")[0].query["oldest"] == "0.000000"
+
+
 def test_a_look_back_that_is_no_number_is_refused_by_its_name(open_run, fakes):
     with pytest.raises(ValueError, match="thread_lookback_days"):
         open_run(CASE, fakes, thread_lookback_days="7")
@@ -702,4 +814,4 @@ def test_the_tool_description_names_what_cannot_be_found(store):
     help_text = shown["query_help"]
     assert "channels/C0123ABCD/messages/1766800000.000100" in help_text and "replies/" in help_text
     assert "thread_lookback_days" in help_text and "in:" in help_text
-    assert "지워진" in help_text
+    assert "지워진" in help_text and "무료" in help_text and "전달한 글" in help_text
