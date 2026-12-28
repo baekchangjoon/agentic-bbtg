@@ -1090,3 +1090,29 @@ def test_req193_two_loads_racing_to_keep_the_value_end_with_one_value(project_ro
     for thread in threads:
         thread.join()
     assert found == ["target-repo"] * 8
+
+
+def test_req193_a_run_that_found_no_default_keeps_that_outcome_too(project_root, make_ctx, tmp_path):
+    odd = tmp_path / ".hidden"
+    odd.mkdir()
+    ctx = make_ctx(workdir=odd)
+    write_policy(project_root, context={})
+    path = project_root / "policy/policy.yaml"
+    first = load_policy(path, ctx)
+    assert first.context.service is None and "context.service" not in first.summary()
+    assert json.loads((ctx.state_dir / "default_service").read_text(encoding="utf-8")) == {"service": None,
+                                                                                         "source": "none"}
+    _record_manifest(odd, '{"service": "order-service"}')   # written during the run
+    again = load_policy(path, ctx)
+    assert again.context.service is None and "context.service" not in again.summary()
+
+
+def test_req193_the_none_outcome_is_accepted_only_in_its_exact_form(project_root, make_ctx):
+    ctx = make_ctx()
+    write_policy(project_root, context={})
+    kept = ctx.state_dir / "default_service"
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    for damage in ('{"service": null, "source": "folder"}', '{"service": "x", "source": "none"}', '{"service": null}'):
+        kept.write_text(damage, encoding="utf-8")
+        with pytest.raises(ValueError, match="trusted state"):
+            load_policy(project_root / "policy/policy.yaml", ctx)

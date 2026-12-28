@@ -596,19 +596,21 @@ def _settled_service(ctx) -> tuple[str | None, str]:
         elif _usable_default(folder):
             found = {"service": folder, "source": "folder"}
         else:
-            return None, ""
+            found = {"service": None, "source": "none"}   # kept too: a manifest written later is not looked at
         try:
             _keep_once(path, json.dumps(found, ensure_ascii=False))
         except OSError:
             # A state folder that cannot be written (it is closed): the run cannot keep its records either, and it fails
             # as a recorded failure there. The value is used for this load as it stands.
-            return found["service"], found["source"]
+            return found["service"], found["source"] if found["service"] else ""
         try:
             text = safe_fs.read_text(Path(ctx.state_dir), KEPT_SERVICE_FILE, 4096)
         except OSError as failure:
             raise ValueError(f"the run's kept service name ({path}) cannot be read: {failure}; trusted state is damaged") from failure
     try:
         kept = json.loads(text)
+        if kept == {"service": None, "source": "none"}:
+            return None, ""
         if (not isinstance(kept, dict) or not _usable_default(kept.get("service"))
                 or kept.get("source") not in SERVICE_SOURCES):
             raise ValueError("not a service name and its source")
