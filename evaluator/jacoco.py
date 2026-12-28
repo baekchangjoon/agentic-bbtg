@@ -59,6 +59,10 @@ PASSED_ENVIRONMENT = ("PATH", "JAVA_HOME", "HOME", "LANG", "LC_ALL")
 # <covered>` (sums of the LINE_MISSED and LINE_COVERED columns found by name in the header), or
 # `malformed header` or `malformed row`: any line with a double quote, a line whose field count differs
 # from the header's, or a non-numeric value in those columns rejects the whole report.
+# JaCoCo refuses class folders that hold different classes of one name (two services of one repository).
+# When the `report` over all folders fails and there is more than one, each folder gets its own `report`
+# and the sums are added, for this job and, once that worked, for the ones after it. A row that is the
+# same in several of those reports is counted once: it is a class both folders hold.
 # The raw text goes to a folder under <raw parent> (an argument: Python's own scratch folder, or the
 # container's /tmp), which is removed with it on every path. `ulimit -S -f 524288` (512 MiB, in 1 KiB
 # blocks) applies only around the `execinfo` calls: about 5.7 million class lines, far more than 5000
@@ -78,14 +82,23 @@ count_sections() {
 }
 reduce_report() {
   awk -F, 'index($0, "\"") > 0 { bad = 1; exit }
-           NR == 1 { n = NF
-                     for (i = 1; i <= NF; i++) { if ($i == "LINE_MISSED") missed_at = i; if ($i == "LINE_COVERED") covered_at = i }
-                     if (missed_at == "" || covered_at == "") { failed = 1; exit }
-                     next }
+           FNR == 1 { file++; n = NF; missed_at = ""; covered_at = ""
+                      for (i = 1; i <= NF; i++) { if ($i == "LINE_MISSED") missed_at = i; if ($i == "LINE_COVERED") covered_at = i }
+                      if (missed_at == "" || covered_at == "") { failed = 1; exit }
+                      next }
            { if (NF != n || $missed_at !~ /^[0-9]+$/ || $covered_at !~ /^[0-9]+$/ || length($missed_at) > 12 || length($covered_at) > 12) { bad = 1; exit }
-             missed += $missed_at; covered += $covered_at }
-           NR > 1 { rows++ }
-           END { if (failed) print "malformed header"; else if (bad) print "malformed row"; else if (rows == 0) print "empty"; else printf "lines %.0f %.0f\n", missed, covered }' "$1"
+             rows++
+             if (++here[file, $0] <= counted[$0]) next
+             counted[$0]++; missed += $missed_at; covered += $covered_at }
+           END { if (failed) print "malformed header"; else if (bad) print "malformed row"; else if (rows == 0) print "empty"; else printf "lines %.0f %.0f\n", missed, covered }' "$@"
+}
+report_by_folder() {
+  parts=()
+  for ((at = 1; at < ${#classes[@]}; at += 2)); do
+    java -jar "$jar" report "${members[@]}" --classfiles "${classes[$at]}" --csv "$scratch/part-$at.csv" \
+      >"$scratch/part.log" 2>&1 && [ -f "$scratch/part-$at.csv" ] || return 1
+    parts+=("$scratch/part-$at.csv")
+  done
 }
 classes=()
 while [ "$class_count" -gt 0 ]; do classes+=(--classfiles "$1"); shift; class_count=$((class_count - 1)); done
@@ -120,6 +133,7 @@ if [ "${#names[@]}" -gt 0 ]; then
 fi
 [ "$#" -gt 0 ] && shift
 job=0
+by_folder=0
 while [ "$#" -gt 0 ]; do
   members=()
   while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
@@ -128,18 +142,25 @@ while [ "$#" -gt 0 ]; do
   done
   [ "$#" -gt 0 ] && shift
   if [ "${#members[@]}" -gt 0 ]; then
-    java -jar "$jar" report "${members[@]}" "${classes[@]}" --csv "$scratch/report.csv" \
-      >"$output_folder/report-$job.log" 2>&1
-    status=$?
+    status=1; parts=("$scratch/report.csv")
+    if [ "$by_folder" = 0 ]; then
+      java -jar "$jar" report "${members[@]}" "${classes[@]}" --csv "$scratch/report.csv" \
+        >"$output_folder/report-$job.log" 2>&1
+      status=$?
+    fi
+    if [ "$status" -ne 0 ] && [ "${#classes[@]}" -gt 2 ]; then
+      if report_by_folder; then status=0; by_folder=1
+      elif [ "$by_folder" = 1 ]; then cp "$scratch/part.log" "$output_folder/report-$job.log"; fi
+    fi
     echo "$status" >"$output_folder/report-$job.rc"
     if [ "$status" -eq 0 ]; then
-      if [ -f "$scratch/report.csv" ]; then
-        reduce_report "$scratch/report.csv" >"$output_folder/report-$job.counts" || echo "malformed row" >"$output_folder/report-$job.counts"
+      if [ -f "${parts[0]}" ]; then
+        reduce_report "${parts[@]}" >"$output_folder/report-$job.counts" || echo "malformed row" >"$output_folder/report-$job.counts"
       else
         echo "malformed header" >"$output_folder/report-$job.counts"
       fi
     fi
-    rm -f "$scratch/report.csv"
+    rm -f "$scratch"/*.csv
     size=$(du -sk "$output_folder") || exit 94
     size=${size%%[[:space:]]*}
     case "$size" in ''|*[!0-9]*) exit 94 ;; esac
@@ -346,10 +367,21 @@ def _read_inspection(output_folder: Path, exec_names: list[str], jobs: list[list
             continue
         status = _read_status(output_folder / f"report-{number}.rc", "report")
         if status != 0:
-            log = " ".join(_read_output(output_folder / f"report-{number}.log").split())
-            raise ToolError(f"JaCoCo의 report가 종료 코드 {status}로 끝났다: {log[:300]}")
+            raise ToolError(f"JaCoCo의 report가 종료 코드 {status}로 끝났다: "
+                            f"{_cause(_read_output(output_folder / f'report-{number}.log'))}")
         lines.append(_read_line_counts(output_folder / f"report-{number}.counts"))
     return Inspection(entries, lines)
+
+
+def _cause(log: str) -> str:
+    """What a failed `report` said, without its progress lines and stack frames, for one line of output."""
+    said = [line.strip() for line in log.splitlines()
+            if line.strip() and not line.startswith("[INFO]") and not line.lstrip().startswith(("at ", "... "))]
+    text = " ".join(" ".join(said or log.splitlines()).split())[:600]
+    if "different class with same name" in text:
+        text += (" (한 클래스 폴더 안에 이름이 같고 내용이 다른 클래스가 있다. 서비스마다 클래스 폴더를 따로 "
+                 "--classes에 준다)")
+    return text
 
 
 def _read_counts(path: Path) -> list[int]:
