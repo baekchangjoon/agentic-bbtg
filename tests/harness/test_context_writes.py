@@ -892,7 +892,7 @@ def test_req193_the_name_the_first_load_gave_is_the_name_every_later_load_gives(
     assert svc.write("traces", "manifest", None, {**valid_manifest(), "service": "target-repo"}, None)["written"] is True
 
     later = load_policy(project_root / "policy/policy.yaml", build.made["ctx"])
-    assert later.context.service == "target-repo" and "manifest" in later.summary()
+    assert later.context.service == "target-repo" and later.context.service_source == "folder"   # settled by the first load
 
 
 def test_req193_a_copy_of_another_name_keeps_the_name_an_earlier_run_recorded(build, workdir, project_root, make_ctx,

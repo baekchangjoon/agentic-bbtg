@@ -6,6 +6,7 @@ import os
 import posixpath
 import re
 import stat
+import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -110,7 +111,7 @@ class Policy:
         lines.append(f"맥락 포맷 검사 (context.format_check): {self.context.format_check}")
         lines.append(f"커밋 때 어긋난 흔적 (context.on_invalid_traces): {self.context.on_invalid_traces}")
         if self.context.service:   # the name the agent has to write in a manifest's service
-            origin = {"manifest": " (정책에 없어 대상에 이미 적힌 manifest의 이름)",
+            origin = {"manifest": " (정책에 없어 대상 저장소의 .bbtg/manifest.json에서 읽은 이름)",
                       "folder": " (정책에 없어 대상 저장소의 폴더 이름)"}.get(self.context.service_source, "")
             lines.append(f"맥락의 서비스 이름 (context.service): {self.context.service}{origin}")
         return "\n".join(lines)
@@ -551,6 +552,12 @@ def _read_context(raw, ctx, mounts: list[Mount], folders: tuple[Path, ...]) -> C
 
 
 RECORDED_MANIFEST_MAX_BYTES = 1024 * 1024
+MAX_DEFAULT_SERVICE_LENGTH = 64
+SERVICE_SOURCES = ("manifest", "folder")
+
+
+def _usable_default(name) -> bool:
+    return isinstance(name, str) and len(name) <= MAX_DEFAULT_SERVICE_LENGTH and bool(SERVICE_NAME.fullmatch(name))
 
 
 def _recorded_service(workdir: Path) -> str | None:
@@ -562,10 +569,61 @@ def _recorded_service(workdir: Path) -> str | None:
         if len(text.encode("utf-8")) > RECORDED_MANIFEST_MAX_BYTES:
             return None
         data = json.loads(text)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     service = data.get("service") if isinstance(data, dict) else None
-    return service if isinstance(service, str) and SERVICE_NAME.fullmatch(service) else None
+    return service if _usable_default(service) else None
+
+
+def _settled_service(ctx) -> tuple[str | None, str]:
+    """The service for a policy that names none: the name recorded in the target's manifest, else the target folder's
+    name, else none. Settled by the first load of the run and kept in state_dir/context/service.json (created once,
+    never rewritten; a load that loses a race reads the winner's). Later loads read only that file."""
+    from harness import safe_fs
+    path = Path(ctx.state_dir) / "context" / "service.json"
+    try:
+        text = safe_fs.read_text(Path(ctx.state_dir), "context/service.json", 4096)
+    except FileNotFoundError:
+        text = None
+    except OSError as failure:
+        raise ValueError(f"the run's kept service name ({path}) cannot be read: {failure}; trusted state is damaged") from failure
+    if text is None:
+        recorded = _recorded_service(Path(ctx.workdir))
+        folder = Path(ctx.workdir).name
+        if recorded:
+            found = {"service": recorded, "source": "manifest"}
+        elif _usable_default(folder):
+            found = {"service": folder, "source": "folder"}
+        else:
+            return None, ""
+        _keep_once(path, json.dumps(found, ensure_ascii=False))
+        try:
+            text = safe_fs.read_text(Path(ctx.state_dir), "context/service.json", 4096)
+        except OSError as failure:
+            raise ValueError(f"the run's kept service name ({path}) cannot be read: {failure}; trusted state is damaged") from failure
+    try:
+        kept = json.loads(text)
+        if (not isinstance(kept, dict) or not _usable_default(kept.get("service"))
+                or kept.get("source") not in SERVICE_SOURCES):
+            raise ValueError("not a service name and its source")
+    except (ValueError, RecursionError) as failure:
+        raise ValueError(f"the run's kept service name ({path}) is not valid ({failure}); trusted state is damaged") from failure
+    return kept["service"], kept["source"]
+
+
+def _keep_once(path: Path, text: str) -> None:
+    """Creates the file with its whole content or not at all; an existing file is left as it is (the first one stands)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")   # 0600
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        try:
+            os.link(temporary, path)   # fails if another load kept its value first: that one stands
+        except FileExistsError:
+            pass
+    finally:
+        os.unlink(temporary)
 
 
 def load_policy(path: Path, ctx=None) -> Policy:
@@ -610,16 +668,12 @@ def load_policy(path: Path, ctx=None) -> Policy:
     folders = refuse_unsafe_adapter_folders(ctx, mounts) if ctx is not None else ()
     context = _read_context(data.get("context"), ctx, mounts, folders)
     if ctx is not None and not context.service:
-        # The policy names no service. This is the one place where both the policy and the run are known, so the summary
-        # and the manifest check see the same value. A store shared by several services was refused above unless the
-        # policy named the service, so nothing here weakens that. The name already recorded in the target's manifest
-        # comes first, so that a copy with another folder name (a clone into a temporary folder) keeps it; then the
-        # folder's name of the target.
-        recorded = _recorded_service(Path(ctx.workdir))
-        if recorded:
-            context = replace(context, service=recorded, service_source="manifest")
-        elif SERVICE_NAME.fullmatch(Path(ctx.workdir).name):
-            context = replace(context, service=Path(ctx.workdir).name, service_source="folder")
+        # The policy names no service. A store shared by several services was refused above unless the policy named the
+        # service, so nothing here weakens that. The value is settled once per run and kept in the state folder: what
+        # something does to the working tree later cannot move it (see _settled_service).
+        service, source = _settled_service(ctx)
+        if service:
+            context = replace(context, service=service, service_source=source)
     secret_env_names = list((data.get("secrets") or {}).get("env_names") or [])
     for store in context.stores:   # a token is named by its environment variable; its value is hidden like a secret
         token_env = store.options.get("token_env")
