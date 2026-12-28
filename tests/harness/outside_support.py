@@ -467,7 +467,8 @@ def jira_ticket(key: str, account: str, created: str, updated: str | None = None
 def jira_comment(id: int, account: str, created: str, updated: str | None = None, **more) -> dict:
     """What Jira answers for a comment: it has no key of the ticket."""
     return {"id": str(id), "author": jira_person(account), "body": jira_adf(f"댓글 {id}"),
-            "created": jira_time(created), "updated": jira_time(updated or created), **more}
+            "created": jira_time(created), "updated": jira_time(updated or created),
+            "updateAuthor": jira_person(account), **more}
 
 
 def jira_serve(service: FakeOutside, tickets: list[dict], comments: dict[str, list[dict]] | None = None,

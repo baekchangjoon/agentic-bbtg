@@ -19,6 +19,7 @@ from harness.context_store.paths import check_item_id
 WORDS = ("질의는 빈칸으로 나눈 since:<시각>과 in:<id>이고, 둘 가운데 하나는 반드시 있어야 한다. "
          "since:는 그 시각이거나 그 뒤에 처음 쓰인 글(시간대가 있는 ISO 8601, 예: since:2026-12-26T09:00:00Z), "
          "in:은 그 항목과 거기에 딸린 글이다(예: in:<목록이 준 id>).")
+UNKNOWN_EDITOR = "?"   # an `edited_by` that stands for an editor who is not known or not a person: never a listed name
 COMMON_PROPERTIES: dict = {"answer_authors": {"type": "array", "items": {"type": "string"}},
                            "item_urls": {"type": "boolean"}}
 
@@ -261,6 +262,8 @@ class OutsideAdapter:
             and post.author is not None
 
     def _is_listed(self, name: str, listed: list[str]) -> bool:
+        if name == UNKNOWN_EDITOR:   # also when the policy lists it
+            return False
         if self.authors_ignore_case:
             return name.casefold() in [each.casefold() for each in listed]
         return name in listed

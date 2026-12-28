@@ -18,7 +18,8 @@ from harness.context_store import registry
 from harness.context_store.adapter import StoreConfig
 from harness.context_store.adapters import _outside
 from harness.context_store.adapters._http import Limits, OutsideError
-from harness.context_store.adapters._outside import Found, OutsideAdapter, Post, Query, iso, parse_query, utc
+from harness.context_store.adapters._outside import (UNKNOWN_EDITOR, Found, OutsideAdapter, Post, Query, iso,
+                                                     parse_query, utc)
 from harness.context_store.service import ContextService
 from harness.policy import load_policy
 from harness.records import RecordStore
@@ -320,6 +321,9 @@ def test_req177_a_call_does_not_wait_for_the_collecting_of_another():
     ({"author": "U1", "edited_by": "U2"}, ["U2"], False),
     ({"author": "U1", "edited_by": "U2"}, None, None),
     ({"author": None, "edited_by": "U2"}, ["U2"], False),
+    ({"author": "U1", "edited_by": UNKNOWN_EDITOR}, ["U1", "?"], False),
+    ({"author": "U1", "edited_by": UNKNOWN_EDITOR}, ["U1"], False),
+    ({"author": "U1", "edited_by": UNKNOWN_EDITOR}, None, None),
     ({"author": "U1", "edited_by": "U2", "writer": "bot"}, ["U1", "U2"], False),
     ({"author": "U1", "edited_by": "U2", "writer": "service"}, ["U1", "U2"], False),
     ({"author": "Alice Kim", "author_is_name": True, "edited_by": "U2"}, ["Alice Kim", "U2"], None),
