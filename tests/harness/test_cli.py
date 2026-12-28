@@ -261,7 +261,7 @@ def test_req138_a_stop_signal_to_the_harness_ends_the_run_as_interrupted_and_rem
     import sys
     import time
 
-    from tests.harness.conftest import REPO_ROOT
+    from tests.harness.conftest import REPO_ROOT, fake_docker
 
     fake_bin, groups, pids = tmp_path / "fake-bin", tmp_path / "groups", tmp_path / "pids"
     for folder in (fake_bin, groups, pids):
@@ -272,6 +272,7 @@ def test_req138_a_stop_signal_to_the_harness_ends_the_run_as_interrupted_and_rem
     claude = fake_bin / "claude"
     claude.write_text(FAKE_CLAUDE.format(tool_server=str(tool_server), **values))
     claude.chmod(0o755)
+    docker = fake_docker(fake_bin)
     temp = tmp_path / "temp"
     temp.mkdir()
     other = temp / "bbtg-clean-copy-other-run-abcdefgh"
@@ -280,6 +281,7 @@ def test_req138_a_stop_signal_to_the_harness_ends_the_run_as_interrupted_and_rem
            "PYTHONPATH": str(REPO_ROOT)}
     # never the real agent CLI: it would cost money
     assert shutil.which("claude", path=env["PATH"]) == str(claude)
+    assert shutil.which("docker", path=env["PATH"]) == str(docker)
     # In a session of its own, so that the test can end the harness's group without touching its own. The signal starts
     # at its default: a shell that started pytest with `&` hands down an ignored SIGINT, and the harness leaves an
     # ignored signal ignored, so the run would never end.
@@ -379,7 +381,7 @@ def test_req138_a_run_started_with_sighup_ignored_goes_on_after_a_sighup(workdir
     import sys
     import time
 
-    from tests.harness.conftest import REPO_ROOT
+    from tests.harness.conftest import REPO_ROOT, fake_docker
 
     fake_bin, groups, pids = tmp_path / "fake-bin", tmp_path / "groups", tmp_path / "pids"
     for folder in (fake_bin, groups, pids):
@@ -389,8 +391,10 @@ def test_req138_a_run_started_with_sighup_ignored_goes_on_after_a_sighup(workdir
     claude.write_text(FINISHING_CLAUDE.format(python=sys.executable, code_root=str(REPO_ROOT), groups=str(groups),
                                               pids=str(pids), go=str(go)))
     claude.chmod(0o755)
+    docker = fake_docker(fake_bin)
     env = {**os.environ, "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}", "PYTHONPATH": str(REPO_ROOT)}
     assert shutil.which("claude", path=env["PATH"]) == str(claude)   # never the real agent CLI
+    assert shutil.which("docker", path=env["PATH"]) == str(docker)
     ignoring = ("import os, signal, sys; signal.signal(signal.SIGHUP, signal.SIG_IGN); "
                 "os.execv(sys.executable, [sys.executable, '-m', 'harness.cli', *sys.argv[1:]])")
     harness = subprocess.Popen([sys.executable, "-c", ignoring, "run", "--workdir", str(workdir), "--request", "요청",

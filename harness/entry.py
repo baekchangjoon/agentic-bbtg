@@ -11,6 +11,7 @@ from harness.limits import read_stop, stop_path, total_usage
 from harness.context import (MAIN_AGENT, RunContext, build_first_message, build_system_prompt, check_goal,
                              effective_exposure)
 from harness.skills import check_skills, list_skills
+from harness.placement import record_start
 from harness.policy import load_policy, refuse_unsafe_mounts, refuse_unsafe_stores, settle_default_service
 from harness.records import RecordStore, now_iso
 from harness.runtime.base import Runtime, SessionSpec
@@ -36,6 +37,9 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
                        "skill_exposure": exposure})
     records.append_session(MAIN_AGENT, "main", None)
     try:
+        # Before the first session, so that nothing an agent makes counts as there from the start. In the git
+        # container: the working one must not be started first, without the policy's mounts.
+        record_start(ctx.state_dir, Sandbox(ctx.run_id, ctx.workdir, policy.image, kind="git"))
         spec = SessionSpec(build_system_prompt(ctx, policy), ctx.workdir, MAIN_AGENT, ctx)
         message = build_first_message(ctx, policy, list_skills(ctx.project_root))
         result = runtime.start_session(spec).send(message)

@@ -18,7 +18,7 @@ from pathlib import Path
 
 import yaml
 
-from tests.harness.conftest import REPO_ROOT, git, write_policy
+from tests.harness.conftest import REPO_ROOT, fake_docker, git, write_policy
 from tests.harness.test_cli import STAND_IN_HEAD, _gone_within
 
 # Follows STAND_IN_HEAD (which writes this process's group into BBTG_FAKE_PIDS/<pid> before any import that could
@@ -92,7 +92,8 @@ print(json.dumps({"result": json.dumps(seen["answers"], ensure_ascii=False), "is
 
 
 def fake_claude_env(tmp_path: Path, scripts: dict[int, list[dict]]) -> dict:
-    """An environment whose PATH starts with the stand-in `claude`. scripts: depth -> [{"tool": ..., "args": ...}]."""
+    """An environment whose PATH starts with the stand-in `claude` and a `docker` that fails: no test that uses it
+    needs a container. scripts: depth -> [{"tool": ..., "args": ...}]."""
     fake_bin, pids, seen = tmp_path / "fake-bin", tmp_path / "fake-pids", tmp_path / "fake-seen"
     for folder in (fake_bin, pids, seen):
         folder.mkdir()
@@ -103,6 +104,7 @@ def fake_claude_env(tmp_path: Path, scripts: dict[int, list[dict]]) -> dict:
     head = STAND_IN_HEAD.format(python=sys.executable, code_root=str(REPO_ROOT), groups=str(pids), pids=str(pids))
     claude.write_text(head + FAKE_CLAUDE_BODY, encoding="utf-8")
     claude.chmod(0o755)
+    fake_docker(fake_bin)
     return {
         **os.environ,
         "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
@@ -156,6 +158,7 @@ def run_bbtg(env: dict, workdir: Path, project_root: Path, request: str = "ÌôïÏù
     group and every process the stand-ins wrote down are ended, and it is checked that none of them is left."""
     # never the real agent CLI: it would cost money
     assert shutil.which("claude", path=env["PATH"]) == env["BBTG_FAKE_CLAUDE"]
+    assert shutil.which("docker", path=env["PATH"]) == str(Path(env["BBTG_FAKE_CLAUDE"]).with_name("docker"))
     argv = [sys.executable, "-m", "harness.cli", "run", "--workdir", str(workdir), "--request", request,
             "--project-root", str(project_root), "--runtime", "claude"]
     harness = subprocess.Popen(argv, cwd=str(REPO_ROOT), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

@@ -188,12 +188,32 @@ def executor(executor_with_policy):
     return executor_with_policy()
 
 
+def fake_docker(fake_bin: Path) -> Path:
+    """A `docker` in fake_bin that notes its arguments there and fails. For a harness run as a child process, where
+    no fixture keeps it from starting a container: put fake_bin first on its PATH."""
+    docker = fake_bin / "docker"
+    docker.write_text(f'#!/bin/sh\necho "$*" >> "{fake_bin}/docker-calls"\nexit 1\n')
+    docker.chmod(0o755)
+    return docker
+
+
 def docker_ps(label: str) -> list[str]:
     out = subprocess.run(
         ["docker", "ps", "-a", "--filter", f"label={label}", "--format", "{{.Names}}"],
         capture_output=True, text=True, check=True,
     ).stdout.split()
     return out
+
+
+@pytest.fixture(autouse=True)
+def _no_start_record_without_docker(request):
+    """entry.run lists the starting files in a container. A test without the docker mark starts none, so there the
+    listing does nothing. Not through the monkeypatch fixture: taking it here would set it up early for every test,
+    and so undo what a test patches only after that test's own fixtures have checked it."""
+    with pytest.MonkeyPatch.context() as patch:
+        if not request.node.get_closest_marker("docker"):
+            patch.setattr("harness.entry.record_start", lambda state_dir, sandbox: None)
+        yield
 
 
 @pytest.fixture(autouse=True)
