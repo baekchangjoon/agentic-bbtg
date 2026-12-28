@@ -26,6 +26,7 @@ from harness.context_store.adapters._outside import OutsideAdapter, utc
 from harness.context_store.adapters.github import GithubAdapter
 from harness.context_store.adapters.gitlab import GitlabAdapter
 from harness.context_store.adapters.jira import JiraCloudAdapter
+from harness.context_store.adapters.slack import SlackAdapter
 from harness.runtime.fake import FakeRuntime
 from harness.tools.executor import ToolExecutor, build_executor
 
@@ -529,6 +530,111 @@ def _fill_jira(fakes: Fakes) -> None:
                   "ORD-9": [jira_comment(10030, "acc-guest", "2026-12-01T10:00:00Z")]})
 
 
+# --- Slack ------------------------------------------------------------------------------------------------------------
+
+SLACK_API = "/api"
+SLACK_TOKEN = "fake-slack-token-0001"
+SLACK_HOST = "https://acme.slack.com/"
+SLACK_CHANNEL = "C0123ABCD"
+
+
+def slack_ts(moment: str, micro: int = 0) -> str:
+    return f"{int(utc(moment).timestamp())}.{micro:06d}"
+
+
+def _slack_key(ts: str) -> tuple[int, int]:
+    seconds, _, micro = ts.partition(".")
+    return int(seconds), int(micro or 0)
+
+
+def slack_message(moment: str, user: str = "U0GUEST", **more) -> dict:
+    ts = slack_ts(moment)
+    return {"type": "message", "user": user, "text": f"글 {ts}", "ts": ts, **more}
+
+
+def slack_parent(moment: str, user: str, replies: list[dict], **more) -> dict:
+    """A message that has replies, as the channel lists it."""
+    row = slack_message(moment, user, **more)
+    return {**row, "thread_ts": row["ts"], "reply_count": len(replies),
+            "latest_reply": max((each["ts"] for each in replies), key=_slack_key, default=row["ts"])}
+
+
+def slack_reply(thread_ts: str, moment: str, user: str = "U0GUEST", **more) -> dict:
+    return slack_message(moment, user, thread_ts=thread_ts, **more)
+
+
+def slack_serve(service: FakeOutside, history: dict[str, list[dict]] | None = None,
+                threads: dict[tuple[str, str], list[dict]] | None = None, users: dict[str, dict] | None = None,
+                workspace: str = SLACK_HOST) -> None:
+    """What Slack answers, in the shape of its Web API: always 200, `ok` says whether it worked, the channel's list
+    newest first and a thread's oldest first with the first message of the thread at the head of every page, two
+    messages to a page, the next page by a cursor. `threads` has the first message of a thread first."""
+    history, threads, users = history or {}, threads or {}, users or {}
+
+    def guarded(method: str, make: Callable[[Seen], dict]) -> None:
+        def reply(seen: Seen) -> Answer:
+            if seen.headers.get("authorization") != f"Bearer {SLACK_TOKEN}":
+                return 200, {}, {"ok": False, "error": "invalid_auth"}
+            return 200, {}, make(seen)
+        service.on("GET", f"{SLACK_API}/{method}", reply)
+
+    def in_range(rows: list[dict], seen: Seen) -> list[dict]:
+        inclusive = seen.query.get("inclusive") == "true"
+        oldest = _slack_key(seen.query["oldest"]) if "oldest" in seen.query else (0, 0)
+        latest = _slack_key(seen.query["latest"]) if "latest" in seen.query else (10 ** 12, 0)
+        return [row for row in rows
+                if oldest < _slack_key(row["ts"]) < latest or inclusive and _slack_key(row["ts"]) in (oldest, latest)]
+
+    def page(rows: list[dict], seen: Seen, head: list[dict] = ()) -> dict:
+        start = int(seen.query.get("cursor", "cursor-0").removeprefix("cursor-"))
+        size = min(int(seen.query.get("limit", "2")), 2)
+        more = start + size < len(rows)
+        return {"ok": True, "messages": [*head, *rows[start:start + size]], "has_more": more,
+                "response_metadata": {"next_cursor": f"cursor-{start + size}" if more else ""}}
+
+    def channel_history(seen: Seen) -> dict:
+        if seen.query.get("channel") not in history:
+            return {"ok": False, "error": "channel_not_found"}
+        rows = in_range(history[seen.query["channel"]], seen)
+        return page(sorted(rows, key=lambda row: _slack_key(row["ts"]), reverse=True), seen)
+
+    def thread_replies(seen: Seen) -> dict:
+        rows = threads.get((seen.query.get("channel"), seen.query.get("ts")))
+        if rows is None:
+            return {"ok": False, "error": "thread_not_found"}
+        later = in_range(rows[1:], seen)
+        return page(sorted(later, key=lambda row: _slack_key(row["ts"])), seen, head=[rows[0]])
+
+    def user_info(seen: Seen) -> dict:
+        found = users.get(seen.query.get("user"))
+        return {"ok": True, "user": found} if found else {"ok": False, "error": "user_not_found"}
+
+    guarded("conversations.history", channel_history)
+    guarded("conversations.replies", thread_replies)
+    guarded("users.info", user_info)
+    guarded("auth.test", lambda seen: {"ok": True, "url": workspace, "team": "Acme", "user_id": "U0APP"})
+
+
+SLACK_USERS = {"U0LISTED": {"id": "U0LISTED", "name": "dev.listed", "real_name": "이름 U0LISTED"},
+               "U0GUEST": {"id": "U0GUEST", "name": "guest", "real_name": "이름 U0GUEST"}}
+SLACK_MAIN = slack_ts("2026-12-24T09:00:00Z")
+
+
+def _fill_slack(fakes: Fakes) -> None:
+    replies = [slack_reply(SLACK_MAIN, "2026-12-25T09:00:00Z", "U0LISTED",
+                           edited={"user": "U0LISTED", "ts": slack_ts("2026-12-26T10:00:00Z")}),
+               slack_reply(SLACK_MAIN, SINCE),
+               slack_reply(SLACK_MAIN, "2026-12-26T11:00:00Z"),
+               slack_reply(SLACK_MAIN, "2026-12-26T11:30:00Z"),
+               slack_reply(SLACK_MAIN, "2026-12-26T12:00:00Z")]
+    main = slack_parent("2026-12-24T09:00:00Z", "U0LISTED", replies)
+    slack_serve(
+        fakes.outside,
+        history={SLACK_CHANNEL: [main, slack_message("2026-12-26T11:00:00Z"), slack_message("2026-12-26T13:00:00Z"),
+                                 slack_message("2026-12-26T15:00:00Z"), slack_message("2026-12-01T09:00:00Z")]},
+        threads={(SLACK_CHANNEL, SLACK_MAIN): [main, *replies]}, users=SLACK_USERS)
+
+
 CASES: dict[str, Case] = {
     "github": Case(
         kind="github",
@@ -569,6 +675,27 @@ CASES: dict[str, Case] = {
                      "issues/ORD-12/comments/x", "issues/ORD-12/comments/010001", "issues/ORD-12/comments/10002/1",
                      "issues/ord-12", "issues/ORDER-12", "ORD-12", "browse/ORD-12", "comments/10001"),
         reads_of_a_missing_item=2),
+    "slack": Case(
+        kind="slack",
+        entry=lambda fakes: {"channels": [SLACK_CHANNEL], "token_env": "FAKE_SLACK_TOKEN"},
+        env={"FAKE_SLACK_TOKEN": SLACK_TOKEN},
+        fill=_fill_slack,
+        build=lambda config, runtime, fakes, limits, clock: SlackAdapter(
+            config, runtime, api_base=fakes.outside.url + SLACK_API, limits=limits, clock=clock),
+        required=("channels", "token_env"),
+        main_id=f"channels/{SLACK_CHANNEL}/messages/{SLACK_MAIN}", listed_author="U0LISTED",
+        at_since_id=f"channels/{SLACK_CHANNEL}/messages/{SLACK_MAIN}/replies/{slack_ts(SINCE)}",
+        old_edited_id=f"channels/{SLACK_CHANNEL}/messages/{SLACK_MAIN}/replies/{slack_ts('2026-12-25T09:00:00Z')}",
+        second_page_id=f"channels/{SLACK_CHANNEL}/messages/{slack_ts('2026-12-26T11:00:00Z')}",
+        outside_ids=("channels", f"channels/{SLACK_CHANNEL}", f"channels/{SLACK_CHANNEL}/messages",
+                     f"channels/{SLACK_CHANNEL}/messages/1766800000", f"channels/{SLACK_CHANNEL}/messages/x",
+                     f"channels/{SLACK_CHANNEL}/messages/{SLACK_MAIN}/replies",
+                     f"channels/{SLACK_CHANNEL}/messages/{SLACK_MAIN}/replies/1766800000",
+                     f"channels/{SLACK_CHANNEL}/messages/{SLACK_MAIN}/replies/{SLACK_MAIN}/1",
+                     f"channels/{SLACK_CHANNEL}/threads/{SLACK_MAIN}", f"messages/{SLACK_MAIN}",
+                     f"channels/C0OTHER999/messages/{SLACK_MAIN}", f"channels/c0123abcd/messages/{SLACK_MAIN}",
+                     f"channels/{SLACK_CHANNEL}/messages/{SLACK_MAIN.replace('.', '')}",
+                     f"channels/{SLACK_CHANNEL}/messages/{SLACK_MAIN}x")),
 }
 
 
