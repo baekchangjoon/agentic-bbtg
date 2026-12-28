@@ -3,11 +3,14 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import uuid
 from pathlib import Path
 
 import pytest
 import yaml
+
+from tests.harness.outside_support import THREAD_PREFIX, outside  # noqa: F401 (a fixture)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -248,3 +251,10 @@ def _remove_test_containers(request):
         for run_id in created:
             Sandbox.remove_for_run(run_id)
             assert docker_ps(f"bbtg-run={run_id}") == []
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_fake_service_left():
+    yield
+    left = [thread.name for thread in threading.enumerate() if thread.name.startswith(THREAD_PREFIX)]
+    assert left == []
