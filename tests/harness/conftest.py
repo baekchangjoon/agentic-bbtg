@@ -62,6 +62,8 @@ def write_policy(project_root: Path, **overrides) -> None:
             data["execution"]["mounts"] = value
         elif key == "context":
             data["context"] = value
+        elif key == "tests":   # the whole item: what is written here may be of any shape
+            data["tests"] = value
         else:
             raise KeyError(key)
     path.write_text(yaml.safe_dump(data, allow_unicode=True))
