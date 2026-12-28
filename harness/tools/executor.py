@@ -435,12 +435,12 @@ class ToolExecutor:
             # A merge brings its files in, wherever they are. They do not make a folder a module.
             new_files.difference_update(self.git_sandbox.paths(_LIST_MERGED))
         except (NoStartRecord, ListingError) as failure:
-            return {**nothing, "error": _utf8(f"could not tell whether the commit would add files outside {tests_dir} "
-                                              f"(tests.dir): {failure}. Nothing was committed.")}
+            return {**nothing, "error": shown_text(f"could not tell whether the commit would add files outside "
+                                                  f"{tests_dir} (tests.dir): {failure}. Nothing was committed.")}
         found = misplaced(new_files, start, tests_dir)
         if not found:
             return None
-        shown = [_utf8(path) for path in found[:MISPLACED_SHOWN]]
+        shown = [shown_text(path) for path in found[:MISPLACED_SHOWN]]
         more = f" and {len(found) - len(shown)} more" if len(found) > len(shown) else ""
         return {**nothing, "misplaced": shown, "misplaced_count": len(found), "tests_dir": tests_dir,
                 "error": f"the commit would add files outside {tests_dir} (tests.dir): {', '.join(shown)}{more}. A new "
@@ -829,11 +829,6 @@ class ToolExecutor:
 
     def _tool_run_command(self, args: dict) -> dict:
         return self._run(args["command"], args.get("timeout_s") or 600, args.get("where") or "container")
-
-
-def _utf8(text: str) -> str:
-    """Text that can be written as UTF-8: the bytes of a file name that are not are shown as replaced."""
-    return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
 def _brief(result: dict, limit: int = 2000) -> dict:
