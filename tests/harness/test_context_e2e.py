@@ -127,7 +127,7 @@ def test_req181_stores_are_listed_without_their_locations(workdir, project_root,
 # --- REQ-183 -----------------------------------------------------------------------------------------------------------
 
 def test_req183_a_delegated_session_writes_a_manifest_that_is_stored(workdir, project_root, tmp_path):
-    write_context_policy(project_root, {"stores": [{"name": "traces", "kind": "repo_folder", "access": "read_write"}]})
+    write_context_policy(project_root, {"service": SERVICE, "stores": [{"name": "traces", "kind": "repo_folder", "access": "read_write"}]})
     _assert_default_role(project_root)
     claimed = {"written_by": {"run_id": "made-up-run", "agent_id": "made-up-agent"},
                "written_at": "2000-01-01T00:00:00+00:00"}
@@ -162,7 +162,7 @@ def test_req183_a_delegated_session_writes_a_manifest_that_is_stored(workdir, pr
 # --- REQ-184 -----------------------------------------------------------------------------------------------------------
 
 def test_req184_a_manifest_off_the_format_is_refused_and_not_stored(workdir, project_root, tmp_path):
-    write_context_policy(project_root, {"stores": [{"name": "traces", "kind": "repo_folder", "access": "read_write"}]})
+    write_context_policy(project_root, {"service": SERVICE, "stores": [{"name": "traces", "kind": "repo_folder", "access": "read_write"}]})
     _assert_default_role(project_root)
     manifest = _valid_manifest()
     manifest["protection"] = {**manifest["protection"], "x": "모르는 키"}

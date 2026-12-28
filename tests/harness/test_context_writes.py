@@ -68,7 +68,7 @@ def build(make_ctx, project_root, monkeypatch):
     **policy_overrides) -> ContextService. Every service built in one test shares one run (one state folder)."""
     made: dict = {"notes": Notes()}
 
-    def factory(stores: list[dict] | None = None, adapters: list[Path] = (), service: str | None = None,
+    def factory(stores: list[dict] | None = None, adapters: list[Path] = (), service: str | None = SERVICE,
                 agent: AgentRef = WRITER, lock_wait_s: float = 30.0, notes: Notes | None = None,
                 context_extra: dict | None = None, **policy_overrides) -> ContextService:
         if adapters:
@@ -209,6 +209,16 @@ def test_req184_a_manifest_naming_another_service_is_refused_in_a_shared_store(b
 
     assert answer["written"] is False and [error["at"] for error in answer["errors"]] == ["service"], answer
     assert state.read_text(encoding="utf-8") == before
+
+
+def test_req193_without_a_service_in_the_policy_a_manifest_must_carry_the_target_folders_name(build, workdir):
+    svc = build(service="")   # the policy names none: the fixture's target folder is "target-repo"
+
+    refused = svc.write("traces", "manifest", None, {**valid_manifest(), "service": "payment-service"}, None)
+    assert refused["written"] is False and [error["at"] for error in refused["errors"]] == ["service"], refused
+
+    stored = svc.write("traces", "manifest", None, {**valid_manifest(), "service": "target-repo"}, None)
+    assert stored["ok"] is True and stored["written"] is True, stored
 
 
 def test_req184_a_manifest_naming_the_policys_service_is_stored(build, workdir):

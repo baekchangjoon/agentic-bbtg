@@ -134,7 +134,7 @@ def test_req243_a_good_service_is_taken_and_a_store_without_sharing_may_leave_it
         {"name": "shared", "kind": "fake_shared", "access": "read_write"}]})
     assert policy.context.service == "order-service_2.v1"
     assert policy.context.store("shared").service == "order-service_2.v1"
-    assert load_with(project_root, {"stores": [{"name": "w", "kind": "fake_rw", "access": "read_write"}]}).context.service is None
+    assert load_with(project_root, {"stores": [{"name": "w", "kind": "fake_rw", "access": "read_write"}]}).context.service == "target-repo"
 
 
 def test_req197_a_key_the_schema_of_the_kind_does_not_have_is_refused(project_root, tmp_path, monkeypatch):
@@ -207,7 +207,7 @@ def test_req181_the_summary_names_the_service_when_it_is_set(project_root):
     named = load_with(project_root, {"service": "order-service"}).summary()
     assert "맥락의 서비스 이름 (context.service): order-service" in named
     assert "맥락 저장소 (context.stores): traces (repo_folder, 쓰기 가능)" in named
-    assert "context.service" not in load_with(project_root, {}).summary()
+    assert "정책에 없어" not in named
 
 
 def test_req181_the_summary_names_the_format_check_and_what_happens_to_invalid_traces(project_root):
@@ -217,7 +217,7 @@ def test_req181_the_summary_names_the_format_check_and_what_happens_to_invalid_t
     changed = load_with(project_root, {"format_check": "off", "on_invalid_traces": "leave_out"}).summary()
     assert "맥락 포맷 검사 (context.format_check): off" in changed
     assert "커밋 때 어긋난 흔적 (context.on_invalid_traces): leave_out" in changed
-    assert "context.service" not in changed   # no value is made up for a service the policy does not name
+    assert "context.service): target-repo" in changed   # the policy names none: the target folder's name, as a fact
 
 
 def test_req243_a_second_store_in_the_target_repository_is_refused(project_root):
@@ -906,3 +906,41 @@ def test_req243_the_registry_refuses_a_link_put_into_an_adapter_folder_after_the
     with pytest.raises(ValueError, match="evil.py.*link"):
         registry.adapters(policy.context.adapter_folders)
     assert not marker.exists()
+
+
+# REQ-193: without context.service the name is the folder of the target repository (the fixture's is "target-repo")
+def test_req193_without_a_service_in_the_policy_the_target_folders_name_is_the_service(project_root):
+    assert load_with(project_root, {}).context.service == "target-repo"
+    assert load_with(project_root, {"on_invalid_traces": "leave_out"}).context.service == "target-repo"
+    write_policy(project_root)   # no context item at all
+    assert load_policy(project_root / "policy/policy.yaml", RUN["ctx"]).context.service == "target-repo"
+
+
+def test_req193_a_service_the_policy_names_wins_over_the_folders_name(project_root):
+    assert load_with(project_root, {"service": "order-service"}).context.service == "order-service"
+
+
+def test_req193_the_summary_shows_the_default_in_the_same_line_as_a_named_service(project_root):
+    summary = load_with(project_root, {}).summary()
+    assert "맥락의 서비스 이름 (context.service): target-repo" in summary
+    assert "정책에 없어 대상 저장소의 폴더 이름" in summary
+    assert "정책에 없어" not in load_with(project_root, {"service": "order-service"}).summary()
+
+
+def test_req193_a_policy_read_without_a_run_context_has_no_default(project_root):
+    write_policy(project_root, context={})
+    policy = load_policy(project_root / "policy/policy.yaml")
+    assert policy.context.service is None and "context.service" not in policy.summary()
+
+
+def test_req193_a_folder_name_that_is_not_a_service_name_gives_no_default(project_root, make_ctx, tmp_path):
+    odd = tmp_path / ".hidden"
+    odd.mkdir()
+    write_policy(project_root, context={})
+    assert load_policy(project_root / "policy/policy.yaml", make_ctx(workdir=odd)).context.service is None
+
+
+def test_req193_a_shared_store_still_needs_the_service_named_in_the_policy(project_root, tmp_path, monkeypatch):
+    fakes(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="service"):
+        load_with(project_root, {"stores": [{"name": "s", "kind": "fake_shared", "access": "read_write"}]})

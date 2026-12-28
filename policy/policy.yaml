@@ -72,7 +72,8 @@ secrets:
 
 # 맥락 저장소. 에이전트가 context_stores, context_list, context_read로 읽고 context_write로 쓰는 곳이다.
 # 이 항목을 적지 않으면 traces(작업 폴더의 .bbtg/) 하나만 있다.
-#   service            여러 서비스가 함께 쓰는 저장소 안에서 이 서비스를 가리키는 이름. git_repo 저장소가 있으면 반드시 적는다
+#   service            여러 서비스가 함께 쓰는 저장소 안에서 이 서비스를 가리키는 이름. git_repo 저장소가 있으면 반드시 적는다.
+#                      적지 않고 git_repo도 없으면 대상 저장소의 폴더 이름이 쓰인다(정책 요약에 나온다)
 #   format_check       enforce(기본): 약속된 포맷에 어긋난 글은 저장되지 않는다. off: 포맷을 보지 않는다(그동안 git_repo에는 쓸 수 없다)
 #   on_invalid_traces  커밋 전에 .bbtg/ 아래에서 바뀐 것을 검사한다. 걸리는 것은 약속된 포맷에 어긋난 manifest나 note,
 #                      이번 실행의 것이 아닌 runs/·decisions/ 파일의 변경, 약속에 없는 자리의 파일이다.
