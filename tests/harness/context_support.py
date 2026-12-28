@@ -367,7 +367,7 @@ FAKE_CLASS_TEMPLATE = '''
 class Fake_{index}(_Base):
     versions = ({version!r},)
     served_by = {version!r}
-'''
+{extra}'''
 
 
 def fake_adapter_module(tmp_path: Path, *, kind: str = "fake_ro", versions: tuple[str, ...] = ("1", "2"),
@@ -376,7 +376,8 @@ def fake_adapter_module(tmp_path: Path, *, kind: str = "fake_ro", versions: tupl
                         items: list[dict] | None = None, raises: dict[str, tuple[str, str]] | None = None,
                         adapter_version: str = "0.0.1", module_name: str | None = None,
                         page_size: int | None = None, query_help: str | None = None,
-                        outside: bool = False) -> Path:
+                        outside: bool = False, env_options: tuple[str, ...] | None = None,
+                        default_version: str | None = None) -> Path:
     """Writes one adapter module (one class per version) into tmp_path and returns the folder, to be handed to
     `registry.adapters([folder])`. Never writes into the source tree.
 
@@ -388,7 +389,8 @@ def fake_adapter_module(tmp_path: Path, *, kind: str = "fake_ro", versions: tupl
     page_size: when given, the adapter also has `list_page(query, cursor)` giving pages of that many items in the
     preset's order (cursor = the next offset). query_help: describe().query_help, with "{location}" replaced by
     options["location"] (to see that the common layer hides it). outside: the class value `outside`; rows may then
-    carry author_listed, author_is_name and attributes.
+    carry author_listed, author_is_name and attributes. env_options, default_version: the optional class values of
+    those names; left out of the class when None (as an adapter that does not know them).
     A writable fake keeps its items in the JSON file named by options["state_file"], so that separate processes see
     the same state; an adapter that serves version v says so in describe().query_help ("fake <v>").
     """
@@ -400,7 +402,10 @@ def fake_adapter_module(tmp_path: Path, *, kind: str = "fake_ro", versions: tupl
                        "answer_authors": {"type": "array", "items": {"type": "string"}}}}
     detect_by_version = {version: (detect if isinstance(detect, bool) else detect.get(version, False))
                          for version in versions}
-    classes = "".join(FAKE_CLASS_TEMPLATE.format(index=index, version=version) for index, version in enumerate(versions))
+    extra = "".join(f"    {name} = {value!r}\n" for name, value in
+                    (("env_options", env_options), ("default_version", default_version)) if value is not None)
+    classes = "".join(FAKE_CLASS_TEMPLATE.format(index=index, version=version, extra=extra)
+                      for index, version in enumerate(versions))
     source = FAKE_ADAPTER_TEMPLATE.format(kind=kind, items=items or [], raises=raises or {}, detect=detect_by_version,
                                           writable=writable, shared=shared, secret_options=secret_options,
                                           config_schema=schema, adapter_version=adapter_version, classes=classes,

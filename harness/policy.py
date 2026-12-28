@@ -1,6 +1,7 @@
 """Reads the policy file. Nothing here decides what the agent does."""
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import posixpath
@@ -51,6 +52,7 @@ class ContextPolicy:
     stores: tuple[StoreConfig, ...] = (TRACES_STORE,)
     adapter_folders: tuple[Path, ...] = ()   # resolved, checked once at load; adapters are imported from these only
     service_source: str = "policy"   # "policy", or "manifest" / "folder" when the policy names none (see load_policy)
+    secret_env_names: tuple[str, ...] = ()   # of every entry, those switched off too: the value is in the environment
 
     def store(self, name: str) -> StoreConfig:
         for store in self.stores:
@@ -436,7 +438,7 @@ FORMAT_CHECKS = ("enforce", "off")
 INVALID_TRACES = ("refuse_commit", "leave_out")
 ACCESS_MODES = ("read_only", "read_write")
 CONTEXT_KEYS = {"service", "format_check", "on_invalid_traces", "stores"}
-STORE_COMMON_KEYS = {"name", "kind", "version", "access", "write_needs_permission"}
+STORE_COMMON_KEYS = {"name", "kind", "version", "access", "write_needs_permission", "enabled"}
 STORE_NAME = re.compile(r"^[a-z][a-z0-9_-]*$")
 SERVICE_NAME = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
 
@@ -447,7 +449,34 @@ def _classes_for(table: dict, kind: str, version: str | None) -> list[type]:
     return list(dict.fromkeys(classes))
 
 
-def _read_store(entry, table: dict, service: str | None) -> StoreConfig:
+def _default_version(table: dict, kind: str, where: str) -> str | None:
+    """The version a kind has when the entry names none: what its classes declare (all alike), if anything."""
+    declared = {getattr(cls, "default_version", None) for cls in _classes_for(table, kind, None)} - {None}
+    if len(declared) > 1:
+        raise ValueError(f"{where}: the classes of the kind {kind!r} declare different default versions "
+                         f"{sorted(declared)}; name the version")
+    if not declared:
+        return None
+    version = declared.pop()
+    if (kind, version) not in table:
+        supported = sorted(found for found_kind, found in table if found_kind == kind)
+        raise ValueError(f"{where}: the default version {version!r} of the kind {kind!r} is not one it has; "
+                         f"supported versions: {supported}")
+    return version
+
+
+def _env_names(table: dict, store: StoreConfig) -> list[str]:
+    """The environment variables a store's options name, as its adapter classes say: the `env_options` keys, or
+    `token_env` for an adapter that says nothing."""
+    keys: list[str] = []
+    for cls in _classes_for(table, store.kind, store.version):
+        keys += getattr(cls, "env_options", ("token_env",))
+    names = (store.options.get(key) for key in dict.fromkeys(keys))
+    return [name for name in names if isinstance(name, str) and name]
+
+
+def _read_store(entry, table: dict, service: str | None) -> tuple[StoreConfig, bool]:
+    """The store the entry describes, checked to the end, and whether it is switched on (`enabled`)."""
     if not isinstance(entry, dict):
         raise ValueError(f"context.stores entries must be mappings, got {entry!r}")
     name = entry.get("name")
@@ -456,10 +485,19 @@ def _read_store(entry, table: dict, service: str | None) -> StoreConfig:
     if name in ("locks", "rejections", "seen"):   # folders of state_dir/context/, where a store's copy would also go
         raise ValueError(f"context.stores name {name!r} is used by the run's own context state; choose another name")
     where = f"context.stores[{name}]"
+    if "enabled" in entry and name == "traces":
+        raise ValueError(f"{where}.enabled: the store traces cannot be switched off")
+    enabled = entry.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ValueError(f"{where}.enabled must be true or false, got {enabled!r}")
     kind = entry.get("kind")
     if not isinstance(kind, str) or not any(found == kind for found, _ in table):
         raise ValueError(f"{where}.kind {kind!r} is not a known kind; known kinds: {sorted({k for k, _ in table})}")
     version = entry.get("version")
+    if type(version) is datetime.date:   # `version: 2022-11-28` written without quotes is read as a date
+        version = version.isoformat()
+    if version is None:
+        version = _default_version(table, kind, where)
     if version is not None and (not isinstance(version, str) or (kind, version) not in table):
         supported = sorted(found for found_kind, found in table if found_kind == kind)
         raise ValueError(f"{where}.version {version!r} is not one the kind {kind!r} has; supported versions: {supported}")
@@ -501,7 +539,7 @@ def _read_store(entry, table: dict, service: str | None) -> StoreConfig:
                          "a store of kind repo_folder may not have another name")
     if name == "traces" and kind != "repo_folder":
         raise ValueError("context.stores[traces] is the store of the traces folder: its kind must be repo_folder")
-    return StoreConfig(name, kind, version, access, options, service, needs_permission)
+    return StoreConfig(name, kind, version, access, options, service, needs_permission), enabled
 
 
 def _schema_for(classes: list[type]) -> dict:
@@ -537,13 +575,18 @@ def _read_context(raw, ctx, mounts: list[Mount], folders: tuple[Path, ...]) -> C
     if entries is not None and not isinstance(entries, list):
         raise ValueError(f"context.stores must be a list, got {type(entries).__name__}")
     table = registry.adapters(folders)
-    stores: list[StoreConfig] = []
+    stores: list[StoreConfig] = []   # every entry, to check the whole list; the ones switched off are left out below
+    switched_off: set[str] = set()
+    env_names: list[str] = []
     for entry in entries or []:
-        store = _read_store(entry, table, service)
+        store, enabled = _read_store(entry, table, service)
         store = _resolve_locations(store, _classes_for(table, store.kind, store.version), ctx, mounts)
         if any(earlier.name == store.name for earlier in stores):
             raise ValueError(f"context.stores has the name {store.name!r} twice")
         stores.append(store)
+        env_names += _env_names(table, store)
+        if not enabled:
+            switched_off.add(store.name)
     if not any(store.name == "traces" for store in stores):
         stores.insert(0, replace(TRACES_STORE, service=service))
     shared = [store for store in stores
@@ -551,7 +594,9 @@ def _read_context(raw, ctx, mounts: list[Mount], folders: tuple[Path, ...]) -> C
     if shared and service is None:
         raise ValueError(f"context.service is needed because the store {shared[0].name!r} is kept by several "
                          "services together; name this service in it")
-    return ContextPolicy(service, format_check, on_invalid, tuple(stores), folders)
+    on = tuple(store for store in stores if store.name not in switched_off)
+    return ContextPolicy(service, format_check, on_invalid, on, folders,
+                         secret_env_names=tuple(dict.fromkeys(env_names)))
 
 
 RECORDED_MANIFEST_MAX_BYTES = 1024 * 1024
@@ -679,10 +724,8 @@ def load_policy(path: Path, ctx=None) -> Policy:
                               stores=tuple(replace(store, service=settled.default_service)
                                            for store in context.stores))
     secret_env_names = list((data.get("secrets") or {}).get("env_names") or [])
-    for store in context.stores:   # a token is named by its environment variable; its value is hidden like a secret
-        token_env = store.options.get("token_env")
-        if isinstance(token_env, str) and token_env and token_env not in secret_env_names:
-            secret_env_names.append(token_env)
+    # a store names its tokens by environment variable; their values are hidden like any secret
+    secret_env_names += [name for name in context.secret_env_names if name not in secret_env_names]
     return Policy(
         actions=actions,
         notify_channel=notify.get("channel", "github_comment"),
