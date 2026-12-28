@@ -1037,10 +1037,10 @@ def test_req193_the_value_is_kept_in_a_private_regular_file_of_the_state_folder(
     ctx = make_ctx()
     write_policy(project_root, context={})
     load_policy(project_root / "policy/policy.yaml", ctx)
-    kept = ctx.state_dir / "context" / "service.json"
+    kept = ctx.state_dir / "default_service"
     assert kept.is_file() and not kept.is_symlink() and kept.stat().st_mode & 0o777 == 0o600
     assert json.loads(kept.read_text(encoding="utf-8")) == {"service": "target-repo", "source": "folder"}
-    assert not list(kept.parent.glob(".service.json.*"))   # no temporary file is left
+    assert not list(kept.parent.glob(".default_service.*"))   # no temporary file is left
 
 
 @pytest.mark.parametrize("damage", ["not json", "[1]", '{"service": 3, "source": "folder"}',
@@ -1048,8 +1048,8 @@ def test_req193_the_value_is_kept_in_a_private_regular_file_of_the_state_folder(
 def test_req193_a_damaged_kept_value_is_refused_not_derived_again(project_root, make_ctx, damage):
     ctx = make_ctx()
     write_policy(project_root, context={})
-    kept = ctx.state_dir / "context" / "service.json"
-    kept.parent.mkdir(parents=True)
+    kept = ctx.state_dir / "default_service"
+    kept.parent.mkdir(parents=True, exist_ok=True)
     kept.write_text(damage, encoding="utf-8")
     with pytest.raises(ValueError, match="trusted state"):
         load_policy(project_root / "policy/policy.yaml", ctx)
@@ -1060,8 +1060,8 @@ def test_req193_a_linked_kept_value_is_refused(project_root, make_ctx, tmp_path)
     write_policy(project_root, context={})
     elsewhere = tmp_path / "elsewhere.json"
     elsewhere.write_text('{"service": "x", "source": "folder"}', encoding="utf-8")
-    kept = ctx.state_dir / "context" / "service.json"
-    kept.parent.mkdir(parents=True)
+    kept = ctx.state_dir / "default_service"
+    kept.parent.mkdir(parents=True, exist_ok=True)
     kept.symlink_to(elsewhere)
     with pytest.raises(ValueError, match="trusted state"):
         load_policy(project_root / "policy/policy.yaml", ctx)
@@ -1070,7 +1070,7 @@ def test_req193_a_linked_kept_value_is_refused(project_root, make_ctx, tmp_path)
 def test_req193_a_policy_that_names_the_service_keeps_nothing_in_the_state_folder(project_root, make_ctx):
     ctx = make_ctx()
     assert load_with(project_root, {"service": "order-service"}).context.service == "order-service"
-    assert not (RUN["ctx"].state_dir / "context" / "service.json").exists()
+    assert not (RUN["ctx"].state_dir / "default_service").exists()
 
 
 def test_req193_two_loads_racing_to_keep_the_value_end_with_one_value(project_root, workdir, make_ctx):

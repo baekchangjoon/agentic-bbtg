@@ -554,6 +554,7 @@ def _read_context(raw, ctx, mounts: list[Mount], folders: tuple[Path, ...]) -> C
 RECORDED_MANIFEST_MAX_BYTES = 1024 * 1024
 MAX_DEFAULT_SERVICE_LENGTH = 64
 SERVICE_SOURCES = ("manifest", "folder")
+KEPT_SERVICE_FILE = "default_service"   # at the top of the state folder: a run that stops early leaves no json record
 
 
 def _usable_default(name) -> bool:
@@ -577,12 +578,12 @@ def _recorded_service(workdir: Path) -> str | None:
 
 def _settled_service(ctx) -> tuple[str | None, str]:
     """The service for a policy that names none: the name recorded in the target's manifest, else the target folder's
-    name, else none. Settled by the first load of the run and kept in state_dir/context/service.json (created once,
+    name, else none. Settled by the first load of the run and kept in state_dir/default_service (created once,
     never rewritten; a load that loses a race reads the winner's). Later loads read only that file."""
     from harness import safe_fs
-    path = Path(ctx.state_dir) / "context" / "service.json"
+    path = Path(ctx.state_dir) / KEPT_SERVICE_FILE
     try:
-        text = safe_fs.read_text(Path(ctx.state_dir), "context/service.json", 4096)
+        text = safe_fs.read_text(Path(ctx.state_dir), KEPT_SERVICE_FILE, 4096)
     except FileNotFoundError:
         text = None
     except OSError as failure:
@@ -596,9 +597,14 @@ def _settled_service(ctx) -> tuple[str | None, str]:
             found = {"service": folder, "source": "folder"}
         else:
             return None, ""
-        _keep_once(path, json.dumps(found, ensure_ascii=False))
         try:
-            text = safe_fs.read_text(Path(ctx.state_dir), "context/service.json", 4096)
+            _keep_once(path, json.dumps(found, ensure_ascii=False))
+        except OSError:
+            # A state folder that cannot be written (it is closed): the run cannot keep its records either, and it fails
+            # as a recorded failure there. The value is used for this load as it stands.
+            return found["service"], found["source"]
+        try:
+            text = safe_fs.read_text(Path(ctx.state_dir), KEPT_SERVICE_FILE, 4096)
         except OSError as failure:
             raise ValueError(f"the run's kept service name ({path}) cannot be read: {failure}; trusted state is damaged") from failure
     try:
