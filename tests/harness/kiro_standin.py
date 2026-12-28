@@ -1,15 +1,16 @@
 """`bbtg run --runtime kiro` with a stand-in for `kiro-cli`: nothing real is run or paid for.
 
-The stand-in has the three layers of the real one: `kiro-cli`, its engine in a process group of its own, and the real
-tool server, which the engine starts from the agent file. The engine speaks ACP on the standard input and output it
-inherits, in the shapes recorded from the real engine, and plays a scenario instead of asking a model.
+The stand-in has the layers of the real one: `kiro-cli`, its engine in a process group of its own, and the real tool
+server, which the engine starts from the agent file. The real one has `kiro-cli-chat` between the first two, in the
+group of `kiro-cli`: the key `chat` adds it. The engine speaks ACP on the standard input and output it inherits, in the
+shapes recorded from the real engine, and plays a scenario instead of asking a model.
 
 A scenario is {"main": {...}, "sub": {...}}: how the main session goes and how a delegated one does. Which of the two
 a session is, it reads from BBTG_AGENT in its agent file. What may be given is in DEFAULTS; anything else is refused,
 so that no test passes because of a key that does nothing yet. To add a key: put it into DEFAULTS with the value that
 changes nothing, and read it from `self.script` where the engine does that thing. To add a step: write `_step_<name>`.
 
-This file is also what runs as the stand-in: `python kiro_standin.py cli|engine ...`. It uses the standard library only.
+This file is also what runs as the stand-in: `python kiro_standin.py cli|chat|engine ...`. It uses the standard library only.
 """
 from __future__ import annotations
 
@@ -49,7 +50,14 @@ DEFAULTS = {
     "models": ["auto", "glm-5", "minimax-m2.5"],   # the whole list, which comes after a first one with only auto
     "late_models": None,        # seconds between our tools and the whole list; None: the list comes first
     "collection": "disabled",   # the option contentCollection
+    "chat": None,               # kiro-cli-chat between kiro-cli and the engine: "ends" with the engine, or "stays" like
+                                # the real one, with kiro-cli, when the input was closed during a tool call
+    "ignore_eof": False,        # the engine does not end when its input closes
+    "ignore_sigterm": False,    # nor on SIGTERM
+    "die_in_start": False,      # the engine ends at once when it has started the tool server, which stays: it holds its
+                                # own input open
 }
+STAYS = 17   # the engine's exit code that has kiro-cli-chat stay until it gets a signal
 NOT_LOGGED_IN = ("Authentication required. Not logged in. Set the KIRO_API_KEY environment variable or run "
                  "`kiro-cli login` first. Then reconnect to start the Kiro agent.")
 
@@ -68,10 +76,21 @@ def note_pid(folder: Path, name: str, pid: int) -> None:
     """The PID at once, so that it is known whatever happens next, and then the start time, which `ps` has to tell."""
     with open(folder / "pids", "a") as out:
         out.write(f"{name} {pid}\n")
+    note_start(folder, pid)
+
+
+def note_start(folder: Path, pid: int) -> None:
     started = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
                              env={**os.environ, "LC_ALL": "C"}).stdout
     with open(folder / "starts", "a") as out:
         out.write(f"{pid} {' '.join(started.split())}\n")
+
+
+def note_missing_start(folder: Path) -> None:
+    """Of the tool server of an engine that ended before it could write it down (die_in_start)."""
+    lines = (folder / "pids").read_text().splitlines()
+    if lines[-1].startswith("tool_server") and f"\n{lines[-1].split()[1]} " not in (folder / "starts").read_text():
+        note_start(folder, int(lines[-1].split()[1]))
 
 
 def recorded_pids(records: Path) -> list[int]:
@@ -102,8 +121,19 @@ def kill_recorded(records: Path) -> None:
             pass
 
 
+def script_of(scenario: str, agent: dict) -> dict:
+    """How the session with this agent file goes."""
+    given = json.loads(Path(scenario).read_text(encoding="utf-8"))
+    depth = json.loads(agent["mcpServers"]["bbtg"]["env"]["BBTG_AGENT"])["depth"]
+    return {**DEFAULTS, **given.get("sub" if depth else "main", {})}
+
+
+def read_agent_file() -> dict:
+    return json.loads(Path(".kiro/agents/bbtg.json").read_text(encoding="utf-8"))
+
+
 def cli(scenario: str, records: str, *argv: str) -> int:
-    """The outer layer: starts the engine in a group of its own and waits for it."""
+    """The outermost layer: starts the next one and waits for it."""
     folder = Path(records) / f"{time.time_ns()}-{os.getpid()}"
     folder.mkdir()
     note_pid(folder, "kiro-cli", os.getpid())
@@ -111,15 +141,34 @@ def cli(scenario: str, records: str, *argv: str) -> int:
     if argv != ("acp", "--agent-engine", "v3"):
         print(f"stand-in kiro-cli: unexpected arguments {argv}", file=sys.stderr)
         return 2
-    engine = subprocess.Popen([sys.executable, __file__, "engine", scenario, str(folder)], start_new_session=True)
-    note_pid(folder, "engine", engine.pid)
+    layer = "engine" if script_of(scenario, read_agent_file())["chat"] is None else "chat"
+    return wait_for_layer(layer, scenario, folder)
+
+
+def chat(scenario: str, folder: str) -> int:
+    """kiro-cli-chat."""
+    code = wait_for_layer("engine", scenario, Path(folder))
+    if code == STAYS:
+        (Path(folder) / "stayed").touch()
+        while True:
+            signal.pause()
+    return code
+
+
+def wait_for_layer(layer: str, scenario: str, folder: Path) -> int:
+    """Starts the next layer, the engine in a group of its own, and returns its exit code. SIGTERM is handed on."""
+    process = subprocess.Popen([sys.executable, __file__, layer, scenario, str(folder)],
+                               start_new_session=layer == "engine")
+    note_pid(folder, layer, process.pid)
 
     def end(_number, _frame):
-        engine.terminate()
+        process.terminate()
         raise SystemExit(143)
 
     signal.signal(signal.SIGTERM, end)
-    return engine.wait()
+    code = process.wait()
+    note_missing_start(folder)
+    return code
 
 
 class Cancelled(Exception):
@@ -129,26 +178,37 @@ class Cancelled(Exception):
 class ToolServer:
     """The tool server of the agent file, spoken to over MCP, one message per line."""
 
-    def __init__(self, server: dict, folder: Path):
+    def __init__(self, server: dict, folder: Path, abandon: bool = False):
+        """abandon: this process ends as soon as the tool server is started and written down."""
         given = {name: replaced(value) for name, value in server["env"].items()}
         (folder / "server_env.json").write_text(json.dumps(given, ensure_ascii=False), encoding="utf-8")
+        read_end, write_end = os.pipe()
         self.process = subprocess.Popen([replaced(one) for one in (server["command"], *server["args"])],
-                                        env={**os.environ, **given}, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                                        env={**os.environ, **given}, stdin=read_end, stdout=subprocess.PIPE,
+                                        pass_fds=[write_end] if abandon else [])
+        os.close(read_end)
+        self.input = os.fdopen(write_end, "wb")
+        if abandon:
+            with open(folder / "pids", "a") as out:
+                out.write(f"tool_server {self.process.pid}\n")
+            os._exit(1)
         note_pid(folder, "tool_server", self.process.pid)
         self.answers: queue.Queue = queue.Queue()
         self.last_id = 0
+        self.answered = 0   # the last request that was
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self) -> None:
         for line in self.process.stdout:
             message = json.loads(line)
             if "id" in message and "method" not in message:
+                self.answered = message["id"]
                 self.answers.put(message)
         self.answers.put(None)
 
     def _write(self, message: dict) -> None:
-        self.process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
-        self.process.stdin.flush()
+        self.input.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
+        self.input.flush()
 
     def request(self, method: str, params: dict, cancelled: threading.Event | None = None) -> dict:
         self.last_id += 1
@@ -164,6 +224,11 @@ class ToolServer:
                 raise RuntimeError("the tool server ended")
             if answer["id"] == self.last_id:
                 return answer["result"]
+
+    @property
+    def at_work(self) -> bool:
+        """A call is under way, also one that was cancelled: the tool server goes on with it."""
+        return self.answered != self.last_id
 
     def connect(self) -> list[dict]:
         self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
@@ -183,12 +248,11 @@ class Engine:
     def __init__(self, scenario: str, folder: str):
         self.folder = Path(folder)
         self.agent_files = sorted(Path(".kiro/agents").glob("*.json"))
-        agent = json.loads(Path(".kiro/agents/bbtg.json").read_text(encoding="utf-8"))
+        agent = read_agent_file()
         self.server = agent["mcpServers"]["bbtg"]
         self.prompt = agent["prompt"]
         self.depth = json.loads(self.server["env"]["BBTG_AGENT"])["depth"]
-        given = json.loads(Path(scenario).read_text(encoding="utf-8"))
-        self.script = {**DEFAULTS, **given.get("sub" if self.depth else "main", {})}
+        self.script = script_of(scenario, agent)
         self.home = Path(os.environ.get("KIRO_HOME") or Path(os.environ["HOME"]) / ".kiro")
         self.session_id = f"sess_00000000-0000-0000-0000-{os.getpid():012d}"
         self.requests: queue.Queue = queue.Queue()
@@ -200,12 +264,19 @@ class Engine:
         self.ending = False
         self.last_id = 0
         self.tool_calls = 0
+        if self.script["ignore_sigterm"]:   # by a handler: an ignored signal would be ignored by the tool server too
+            signal.signal(signal.SIGTERM, self._stay)
         self._note_surroundings()
+
+    def _stay(self, _number, _frame) -> None:
+        self.ending = True   # the tool server has been ended: that is no failure
+        while True:
+            signal.pause()
 
     def _note_surroundings(self) -> None:
         settings = self.home / "settings/cli.json"
         for name, value in (
-                ("agent.json", json.loads(Path(".kiro/agents/bbtg.json").read_text(encoding="utf-8"))),
+                ("agent.json", read_agent_file()),
                 ("settings.json", json.loads(settings.read_text()) if settings.exists() else None),
                 ("env.json", dict(os.environ)),
                 ("files.json", sorted(str(path) for path in Path(".").rglob("*") if not path.is_dir()))):
@@ -229,7 +300,9 @@ class Engine:
                     if message["method"] == "session/prompt" and not self.connected:
                         (self.folder / "early_prompt").touch()
                     self.requests.put(message)
-        self._exit(0)
+        if not self.script["ignore_eof"]:
+            stays = self.script["chat"] == "stays" and self.tools is not None and self.tools.at_work
+            self._exit(STAYS if stays else 0)
 
     def _exit(self, code: int) -> None:
         self.ending = True   # what fails on the main thread from here on is no failure of the stand-in
@@ -293,7 +366,7 @@ class Engine:
             "sessionId": self.session_id,
             "modes": {"availableModes": [{"id": "vibe", "name": "Default"}], "currentModeId": mode},
             "configOptions": self._options(chosen["modelId"], [name for name in models if name == "auto"])}})
-        self.tools = ToolServer(self.server, self.folder)
+        self.tools = ToolServer(self.server, self.folder, abandon=self.script["die_in_start"])
         tools = [tool for tool in self.tools.connect() if tool["name"] != self.script["drop_tool"]]
         if late is None:
             self._update("config_option_update", configOptions=self._options(chosen["modelId"], models))
@@ -575,6 +648,12 @@ def install(tmp_path: Path, scenario: dict, kiro: bool = True) -> tuple[dict, Pa
     return env, records
 
 
+def signals_at_default() -> None:
+    """A shell that started pytest with `&` hands down an ignored SIGINT, and the harness leaves it ignored."""
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, signal.SIG_DFL)
+
+
 def run_bbtg(tmp_path: Path, workdir: Path, project_root: Path, scenario: dict, *args: str, env: dict | None = None,
              wait: bool = True, timeout_s: float = 60, kiro: bool = True) -> KiroRun:
     """Runs one request through the command line. args are added to the `bbtg run` arguments, env to its environment.
@@ -589,14 +668,14 @@ def run_bbtg(tmp_path: Path, workdir: Path, project_root: Path, scenario: dict, 
         [sys.executable, "-m", "harness.cli", "run", "--workdir", str(workdir), *request,
          "--project-root", str(project_root), "--runtime", "kiro", *args],
         cwd=str(REPO_ROOT), env=full, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, start_new_session=True)
+        text=True, start_new_session=True, preexec_fn=signals_at_default)
     run = KiroRun(process, project_root, records, Path(full["HOME"]), Path(full["TMPDIR"]))
     return run.finish(timeout_s) if wait else run
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "cli":
-        raise SystemExit(cli(*sys.argv[2:]))
+    if sys.argv[1] in ("cli", "chat"):
+        raise SystemExit({"cli": cli, "chat": chat}[sys.argv[1]](*sys.argv[2:]))
     engine = None
     try:
         engine = Engine(*sys.argv[2:])

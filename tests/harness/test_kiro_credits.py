@@ -105,7 +105,8 @@ def test_req290_the_time_limit_cancels_the_turn_and_keeps_its_credits(bbtg, proj
     assert (0, 0.3) in credits_of(run)
     # the delegated session hands its credits on only when its tool server lives long enough: else the sum says so
     usage = run.record["usage"]
-    assert (usage["credits"], usage.get("credits_incomplete")) in [(0.55, None), (0.3, True)]
+    expected = (0.55, None) if (1, 0.25) in credits_of(run) else (0.3, True)
+    assert (usage["credits"], usage.get("credits_incomplete")) == expected
 
 
 def test_req290_a_cancelled_turn_that_tells_nothing_is_looked_up_in_the_file(bbtg, project_root):

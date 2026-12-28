@@ -486,13 +486,26 @@ def test_names_and_numbers_of_another_shape_read_as_absent(odd, make_ctx):
 
 @pytest.mark.parametrize("entries, credits", [
     ([{"unit": "credit", "usage": 0.25}, {"unit": "token", "usage": 100}], 0.25), ([{"unit": "credit", "usage": 0}], 0.0),
-    ([{"unit": "token", "usage": 100}], None), ([], None), (None, None), ([{"unit": "credit"}, "x"], None)])
+    ([{"unit": "token", "usage": 100}], None), ([], None), (None, None), ([{"unit": "credit"}, "x"], None),
+    ([{"unit": "credit", "usage": 0.25}, {"unit": "credit", "usage": -1}], None),
+    ([{"unit": "credit", "usage": "1"}, {"unit": "credit", "usage": 0.25}], None),
+    ([{"unit": "credit", "usage": sys.float_info.max}] * 2, None)])
 def test_req287_only_entries_in_credits_count(entries, credits, make_ctx):
     engine = idle_engine(make_ctx())
     engine.sent = True
     engine._handle({"method": "session/update", "params": {"update": {"sessionUpdate": "session_info_update", "_meta": {
         "kiro": {"kind": "turn_completion", "promptTurnSummaries": entries}}}}})
     assert engine.reported and engine.credits() == credits
+
+
+def test_req292_the_descendants_are_looked_for_before_the_cancel_is_sent(make_ctx):
+    """What the engine ends upon the cancel may leave children whose parent link is then lost."""
+    engine, order = idle_engine(make_ctx()), []
+    engine.found = SimpleNamespace(update=lambda: order.append("look"))
+    engine.connection = SimpleNamespace(notify=lambda method, params: order.append(method))
+    engine.reported = True
+    engine._cancel()
+    assert order == ["look", "session/cancel"]
 
 
 def test_a_folder_that_cannot_be_removed_is_told(stand, make_ctx, monkeypatch):

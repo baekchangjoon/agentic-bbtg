@@ -440,6 +440,31 @@ def test_req193_an_earlier_cleanup_error_is_kept_and_the_context_error_follows_i
     assert "docker is gone" in first and separator == "; " and "PermissionError" in second
 
 
+def test_req292_what_sessions_left_is_told_after_the_earlier_cleanup_errors(make_ctx, fake_runtime, monkeypatch):
+    from harness.runtime.proctree import Process, note_folder, note_survivors
+    from harness.sandbox import Sandbox
+
+    def containers_stay(run_id):
+        raise RuntimeError("docker is gone")
+
+    ctx = make_ctx()
+    for _ in range(2):   # by the delegated session and by the main one
+        note_survivors(ctx.state_dir, [Process(4242, "start", "stuck"), Process(0, "", "(process table unreadable)")])
+    note_folder(ctx.state_dir, "/tmp/some-folder")
+    monkeypatch.setattr(Sandbox, "remove_for_run", staticmethod(containers_stay))
+    record = run(ctx, fake_runtime([lambda tools, message: "done"]))
+    first, second = record["cleanup_error"].split("; ")
+    assert "docker is gone" in first and record["stop_reason"] == "completed"
+    assert second.endswith(": 4242 stuck, ? (process table unreadable), folder left behind: /tmp/some-folder")
+
+
+def test_req292_a_list_of_what_was_left_that_cannot_be_read_is_told(make_ctx, fake_runtime):
+    ctx = make_ctx()
+    (ctx.state_dir / "survivors.txt").mkdir(parents=True)
+    record = run(ctx, fake_runtime([lambda tools, message: "done"]))
+    assert "IsADirectoryError" in record["cleanup_error"] and record["stop_reason"] == "completed"
+
+
 def test_req193_a_context_folder_that_is_a_link_is_not_followed(make_ctx, fake_runtime, tmp_path):
     ctx = make_ctx()
     outside = tmp_path / "outside"

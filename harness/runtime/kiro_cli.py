@@ -14,6 +14,7 @@ import shutil
 import sys
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
@@ -187,6 +188,9 @@ class _Engine:
                                          new_session=self.runtime.outermost)
         self.found = Descendants(self.connection.process.pid)
         self._ask("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
+        # The engine has answered, so it is there, and it starts the tool server only when asked for a session: seen now,
+        # it leads to a tool server that it leaves behind at once.
+        self.found.update()
         session = self._ask("session/new", {
             "cwd": str(scratch), "mcpServers": [],
             "_meta": {"kiro": {"modeId": AGENT_NAME, "modelId": self.runtime.model}}})
@@ -409,7 +413,8 @@ class _Engine:
                     self.noted.record(stopped)
                 if self.sent and self.spent is None:
                     self.spent = credits_from_session_file(self.home)
-                note_survivors(state_dir, left)
+                # masked before it is cut, for the record tells it too
+                note_survivors(state_dir, [replace(one, command=self.records.redact(one.command)) for one in left])
         finally:
             if self.own_folder is not None:
                 shutil.rmtree(self.own_folder, ignore_errors=True)
@@ -498,11 +503,14 @@ def credits_from_session_file(home: Path) -> float | None:
 
 
 def _credits(entries) -> float | None:
-    """The sum of the entries in credits; None when there is none, for then the cost is not known."""
+    """The sum of the entries in credits. None when there is none or one of them is no amount, for then the cost is
+    not known: a sum of the others would be too small."""
     used = [entry.get("usage") for entry in _dicts(entries) if entry.get("unit") == "credit"]
-    numbers = [float(one) for one in used if isinstance(one, (int, float)) and not isinstance(one, bool)
-               and 0 <= one <= sys.float_info.max]   # neither nan nor what no float can hold
-    return sum(numbers) if numbers else None
+    if not used or not all(isinstance(one, (int, float)) and not isinstance(one, bool)
+                           and 0 <= one <= sys.float_info.max for one in used):   # nor nan, nor what no float can hold
+        return None
+    total = sum(map(float, used))
+    return total if math.isfinite(total) else None
 
 
 def _dict(value) -> dict:
