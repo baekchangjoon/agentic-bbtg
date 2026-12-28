@@ -35,6 +35,21 @@ STREAM_GRACE_S = 10
 """Seconds past a streamed command's in-container limit before the host ends its docker exec client."""
 HOST_OUTPUT_CAP_BYTES = 100_000_000
 """A host command that writes more than this is ended."""
+LISTING_LIMIT = 1 << 28   # bytes of one list of paths
+
+# How the harness runs git in a container.
+GIT_BASE = (
+    # replace refs (refs/replace/, which a shell in the sandbox can write) would show objects other than the ones a
+    # commit stores: never followed, by the option and by the environment
+    "env", "GIT_NO_REPLACE_OBJECTS=1", "git", "--no-replace-objects", "-C", "/work",
+    "-c", "safe.directory=/work",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "core.fsmonitor=false",
+    "-c", "diff.ignoreSubmodules=all",   # never step into a repository nested in the working folder
+    "-c", "submodule.recurse=false",
+    "-c", "user.name=bbtg",
+    "-c", "user.email=bbtg@localhost",
+)
 
 # Runs the command with its output sent to a file, so that a process the command leaves
 # running in the background cannot hold the exec open. Prints the tail of that file and a
@@ -48,6 +63,10 @@ _WRAPPER = (
 
 class ArchiveError(Exception):
     """One state of the repository could not be written out. The message says why."""
+
+
+class ListingError(RuntimeError):
+    """A list of paths could not be taken out of the container whole. The message says why."""
 
 
 @dataclass
@@ -226,6 +245,28 @@ class Sandbox:
         if code == 137:   # ended by the in-container limit (128 + SIGKILL)
             return None, over
         return code, over
+
+    def paths(self, command: str, timeout_s: int = 300) -> list[str]:
+        """Every path a shell command prints, each ended by NUL. Not cut at OUTPUT_LIMIT, unlike exec.
+
+        Raises ListingError when the command fails, takes too long or prints more than LISTING_LIMIT, or when the
+        last path is cut: there is no partial answer. A command made of several must itself fail when one of them does.
+        A name that is not UTF-8 is kept through surrogateescape.
+        """
+        with tempfile.TemporaryFile() as out:
+            code, over = self.exec_stream(["bash", "-c", command], stdin=None, out=out, limit=LISTING_LIMIT,
+                                          timeout=timeout_s)
+            if over:
+                raise ListingError(f"the list of paths is larger than {LISTING_LIMIT} bytes")
+            if code is None:
+                raise ListingError(f"listing the paths was ended before it was done (its limit is {timeout_s} s)")
+            if code != 0:
+                raise ListingError(f"listing the paths failed with exit code {code}")
+            out.seek(0)
+            listed = out.read()
+        if listed and not listed.endswith(b"\0"):
+            raise ListingError("the list of paths is cut")
+        return [path.decode("utf-8", errors="surrogateescape") for path in listed.split(b"\0")[:-1]]
 
     def remove(self) -> None:
         Sandbox.remove_for_run(self.run_id)
