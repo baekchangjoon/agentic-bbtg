@@ -329,6 +329,8 @@ def _content_problems(kind: str, data: bytes, policy, run_id: str) -> list[str]:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return ["not UTF-8 text"]
+    if len(text) > READ_LIMIT:   # context_write never replaces an item it cannot read whole
+        return [f"too long: {len(text)} characters, and an item holds at most {READ_LIMIT}"]
     try:
         parsed = json.loads(text)
     except (ValueError, RecursionError) as failure:

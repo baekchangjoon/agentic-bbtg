@@ -15,6 +15,7 @@ import pytest
 from harness.context_store import commit_check
 from harness.context_store.commit_check import (ALL_PATHS, TracesProblem, blob_id, can_be_left_out,
                                                 check_staged_traces, parse_cat_file_batch, shown_text)
+from harness.context_store.limits import READ_LIMIT
 from harness.sandbox import CommandResult, stream_process
 from harness.tools.executor import GIT_BASE
 
@@ -145,6 +146,19 @@ def test_req186_a_broken_manifest_is_a_problem(repo, content, words):
     _, problems, _ = check(path)
     assert paths(problems) and set(paths(problems)) == {".bbtg/manifest.json"}
     assert any(words in found.problem for found in problems)
+
+
+@pytest.mark.parametrize("letter", ["a", "가"])
+def test_req186_an_item_longer_than_one_read_is_a_problem_and_one_as_long_is_not(repo, letter):
+    """context_write never replaces an item longer than READ_LIMIT characters, so none is committed."""
+    path = repo()
+    fill = READ_LIMIT - len(json.dumps(note(body=""), ensure_ascii=False))
+    put(path, ".bbtg/notes/fits.json", json.dumps(note(body=letter * fill), ensure_ascii=False))
+    put(path, ".bbtg/notes/long.json", json.dumps(note(body=letter * (fill + 1)), ensure_ascii=False))
+    stage(path)
+    _, problems, _ = check(path)
+    assert paths(problems) == [".bbtg/notes/long.json"]
+    assert str(READ_LIMIT) in problems[0].problem and str(READ_LIMIT + 1) in problems[0].problem
 
 
 @pytest.mark.parametrize("relative", [".bbtg/other.txt", ".bbtg/notes/deep/x.json", ".bbtg/notes/x.txt",
