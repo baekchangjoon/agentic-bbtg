@@ -275,7 +275,10 @@ def repeat(name: str, check: Callable[[Observation], tuple[bool, list[str]]],
                "kinds": obs.outcome_kinds(), "stop_reason": obs.stop_reason, "cost_usd": obs.cost_usd,
                "sessions": obs.sessions, "model": model(), "workdir": str(workdir)}
         if measure:
-            row["measured"] = measure(obs, workdir)
+            try:
+                row["measured"] = measure(obs, workdir)
+            except Exception as failure:   # the run is paid for: its result is kept and the next run goes on
+                row["measured"] = {"error": f"{type(failure).__name__}: {failure}"}
         rows.append(row)
         with results_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")

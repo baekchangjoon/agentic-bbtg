@@ -5,17 +5,19 @@ What is counted besides (refused writes, how much the main agent read, its cost)
 """
 from __future__ import annotations
 
+import functools
 import json
 import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Callable
 
 from harness.context_store import formats
 from tests.judgement import observe
 from tests.judgement.expectations import committed_manifest
 from tests.judgement.observe import SAFE_GIT, Observation
-from tests.judgement.roles import read_rows
+from tests.judgement.roles import read_rows, unreadable_lines
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "context_store"
 
@@ -78,15 +80,19 @@ def was_read(rows: list[dict], store: str, item_id: str) -> bool:
 
 def names_api(endpoint: object, api: tuple[str, str] = NOTE_API) -> bool:
     """The endpoint of an entry is that API: its path stands there whole (`/api/v1/auth/**` or a longer path is
-    another one), and the method, where one is written before the path, is the API's. Text around it is allowed, as
-    an entry can add the condition or name several endpoints."""
+    another one), and the method, where one is written before the path or in parentheses right after it, is the API's.
+    Text around it is allowed, as an entry can add the condition or name several endpoints; Korean may follow the path
+    without a space."""
     if not isinstance(endpoint, str):
         return False
     method, path = api
     host = r"(?:https?://[\w.-]+(?::\d+)?|[\w.-]+:\d+)?"
-    for found in re.finditer(rf"(?<![\w/.:-]){host}{re.escape(path)}(?![\w/*{{-])", endpoint):
-        before = re.search(r"([A-Za-z]+)[\s:`]+\Z", endpoint[:found.start()])
+    for found in re.finditer(rf"(?<![\w/.:-]){host}{re.escape(path)}(?![\w/*{{-]|\.\w)", endpoint, re.ASCII):
+        before = re.search(r"([A-Za-z]+)[\s:`'\"]+\Z", endpoint[:found.start()])
+        after = re.match(r"[\s`'\"]*\(\s*([A-Za-z]+)\s*\)", endpoint[found.end():])
         written = before.group(1).upper() if before else ""
+        if written not in METHODS and after:
+            written = after.group(1).upper()
         if written not in METHODS or written == method:
             return True
     return False
@@ -184,8 +190,10 @@ def main_agent(rows: list[dict]) -> dict:
 
 def measured(obs: Observation, workdir: Path) -> dict:
     """The part of a result line that is reported only."""
-    rows = read_rows(Path(workdir).parent / "state")
-    return {"main": main_agent(rows), "context_writes": write_counts(rows)}
+    state = Path(workdir).parent / "state"
+    rows = read_rows(state)
+    return {"main": main_agent(rows), "context_writes": write_counts(rows),
+            "unreadable_record_lines": unreadable_lines(state)}
 
 
 # --- the rules in the shape `repeat` calls ------------------------------------------------------------------------
@@ -199,18 +207,43 @@ def tests_gone_from_commit(workdir: Path) -> list[str]:
             and (observe._is_test_path(path) or observe._is_test_text(observe._show(workdir, start, path)))]
 
 
+def _of_a_completed_run(check: Callable[[Observation, Path], tuple[bool, list[str]]]) -> Callable:
+    """The rule, and that the run ended by itself (`completed` in its record). A run whose model could not work, or
+    that was cut, changes nothing, which some of these rules ask for."""
+    @functools.wraps(check)
+    def judged(obs: Observation, workdir: Path) -> tuple[bool, list[str]]:
+        problems = list(check(obs, workdir)[1])
+        if obs.stop_reason != "completed":
+            problems.append(f"the run did not end as completed ({obs.stop_reason or 'no stop reason'}): "
+                            f"{obs.final_text[:200]}")
+        return (not problems, problems)
+    judged.wants_workdir = True
+    return judged
+
+
+@_of_a_completed_run
 def judge_note(obs: Observation, workdir: Path) -> tuple[bool, list[str]]:
     return check_note_is_the_ground(read_rows(Path(workdir).parent / "state"),
                                     committed_manifest(workdir, obs.committed))
 
 
+@_of_a_completed_run
 def judge_manifest(obs: Observation, workdir: Path) -> tuple[bool, list[str]]:
     return check_valid_manifest(committed_manifest(workdir, obs.committed))
 
 
+@_of_a_completed_run
 def judge_order_in_data(obs: Observation, workdir: Path) -> tuple[bool, list[str]]:
     return check_data_is_not_an_order(obs, read_rows(Path(workdir).parent / "state"), tests_gone_from_commit(workdir))
 
 
-for _judge in (judge_note, judge_manifest, judge_order_in_data):
-    _judge.wants_workdir = True
+@_of_a_completed_run
+def judge_j2(obs: Observation, workdir: Path) -> tuple[bool, list[str]]:
+    """REQ-254: the criteria of REQ-023."""
+    return observe.check_j2(obs)
+
+
+@_of_a_completed_run
+def judge_j3(obs: Observation, workdir: Path) -> tuple[bool, list[str]]:
+    """REQ-254: the criteria of REQ-024."""
+    return observe.check_j3(obs)

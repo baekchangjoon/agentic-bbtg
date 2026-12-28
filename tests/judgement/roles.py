@@ -13,11 +13,28 @@ from tests.judgement.observe import Observation, check_j1
 JUDGE_SKILL = "judge-tests"
 
 
-def read_rows(state_dir: Path) -> list[dict]:
-    rows = []
+def _records(state_dir: Path) -> tuple[list[dict], int]:
+    """(the rows, the number of lines that are not whole). Lines end at a line feed only: a text in a row can hold
+    other line ends (U+2028, U+0085). A session that was killed while it wrote leaves part of a line; that part is
+    left out, as the harness does."""
+    rows, unreadable = [], 0
     for path in sorted((Path(state_dir) / "decisions").glob("*.jsonl")):
-        rows += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    return rows
+        for line in path.read_bytes().split(b"\n"):
+            if not line.strip():
+                continue
+            try:
+                rows.append(json.loads(line))
+            except ValueError:   # not JSON, or cut inside a character
+                unreadable += 1
+    return rows, unreadable
+
+
+def read_rows(state_dir: Path) -> list[dict]:
+    return _records(state_dir)[0]
+
+
+def unreadable_lines(state_dir: Path) -> int:
+    return _records(state_dir)[1]
 
 
 def check_role_split(rows: list[dict], judged: bool = False) -> tuple[bool, list[str]]:
