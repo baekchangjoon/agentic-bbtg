@@ -103,7 +103,7 @@ def test_req292_a_second_signal_does_not_wait(bbtg):
 
 
 def test_req292_a_delegated_session_that_fails_to_start_leaves_the_main_one(bbtg):
-    run = bbtg(delegating({"steps": [DELEGATE, ["sleep", 1], ["say", "끝"]]}, {"silent": "session/new"}), wait=False,
+    run = bbtg(delegating({"steps": [DELEGATE, ["sleep", 4], ["say", "끝"]]}, {"silent": "session/new"}), wait=False,
                env={"BBTG_KIRO_START_LIMIT_S": "3"})
     wait_until(lambda: the_delegated_one_is_back(run), "the delegated session did not end")
     main, sub = (set(pids_of(run, depth).values()) for depth in (0, 1))
@@ -121,6 +121,13 @@ def test_req292_the_engine_dies_during_the_start(bbtg):
     nothing_left(run)
     assert "tool_server" in pids_of(run, 0)
     assert run.exit_code == 1 and run.record["stop_reason"] == "error" and run.record["cleanup_error"] is None
+
+
+def test_req292_the_engine_of_a_delegated_session_dies_during_the_start(bbtg):
+    run = completed(bbtg(delegating(sub={"die_in_start": True})))
+    nothing_left(run)
+    assert "tool_server" in pids_of(run, 1) and len(run.pids()) == 2 * LAYERS
+    assert json.loads(run.sessions[0].calls[0][1])["stop_reason"] == "error"
 
 
 def test_req292_the_engine_is_looked_for_before_it_can_start_the_tool_server(stand, make_ctx, monkeypatch):

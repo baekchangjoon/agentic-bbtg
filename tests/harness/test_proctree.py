@@ -233,6 +233,22 @@ def test_req293_a_group_whose_number_was_reused_is_not_taken(between):
     assert [process.pid for process in found.alive()] == [root]
 
 
+@pytest.mark.parametrize("leader_lives, seconds, taken", [(False, 9, True), (False, 11, False), (True, 11, True)])
+def test_req293_a_group_not_looked_at_for_long_is_followed_only_with_its_leader(leader_lives, seconds, taken):
+    """Its number may have gone to another group meanwhile, whose leader has ended too. A look that failed is none."""
+    root, leader, member = NO_PID + 1, NO_PID + 2, NO_PID + 3
+    now = [100.0]
+    table = FakeTable({root: row(1), leader: row(root, group=leader)})
+    found = Descendants(root, table, lambda: now[0])
+    now[0] += seconds - 1
+    table.error = OSError()
+    found.update()
+    now[0] += 1
+    table.error = None
+    table.rows = {root: row(1), member: row(1, group=leader), **({leader: row(1, group=leader)} if leader_lives else {})}
+    assert (member in [process.pid for process in found.alive()]) == taken
+
+
 def test_req293_the_group_the_root_was_born_into_is_not_taken():
     """The kiro-cli of a delegated session shares the group of the main session's engine and tool server."""
     root, engine, server = NO_PID + 1, NO_PID + 2, NO_PID + 3
