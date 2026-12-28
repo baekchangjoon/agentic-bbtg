@@ -16,7 +16,8 @@ import pytest
 
 from evaluator.procgroup import Terminated
 from harness.runtime import proctree
-from harness.runtime.proctree import Descendants, Process, end, note_survivors, process_table, read_survivors
+from harness.runtime.proctree import (Descendants, Process, end, note_survivors, process_table, read_survivors,
+                                      signals_noted)
 
 NO_PID = 10_000_000
 """Above the largest PID of macOS and Linux: signalling such a number reaches nothing."""
@@ -397,6 +398,43 @@ def test_req292_end_works_on_a_worker_thread(tree):
     worker.start()
     worker.join(timeout=10)
     assert results == [([], None)]
+
+
+def test_req292_noting_signals_around_end_keeps_the_outer_notes(tree):
+    """The adapter notes signals for the whole session, and end does so again inside it."""
+    handlers = [signal.getsignal(number) for number in proctree.HELD]
+    process = tree.start(LEAF)
+    noted = signals_noted()
+    try:
+        noted.install()
+        os.kill(os.getpid(), signal.SIGTERM)
+        os.kill(os.getpid(), signal.SIGHUP)
+        left, inner = stop(process, Descendants(process.pid),
+                           close_input=lambda: os.kill(os.getpid(), signal.SIGINT))
+        assert left == [] and isinstance(inner, KeyboardInterrupt)
+        first = noted.first
+        assert isinstance(first, Terminated)
+        os.kill(os.getpid(), signal.SIGINT)   # the outer one notes again
+    finally:
+        noted.restore()
+    assert noted.first is first
+    assert [signal.getsignal(number) for number in proctree.HELD] == handlers
+
+
+def test_req292_noting_installs_nothing_on_a_worker_thread():
+    handlers = [signal.getsignal(number) for number in proctree.HELD]
+    seen = []
+
+    def work():
+        noted = signals_noted()
+        noted.install()
+        seen.append([signal.getsignal(number) for number in proctree.HELD])
+        noted.restore()
+
+    worker = threading.Thread(target=work)
+    worker.start()
+    worker.join(timeout=10)
+    assert seen == [handlers]
 
 
 def test_req292_a_close_input_that_raises_anything_does_not_stop_the_cleanup(tree):

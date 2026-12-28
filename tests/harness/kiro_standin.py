@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import shlex
 import shutil
 import signal
@@ -41,9 +42,22 @@ DEFAULTS = {
 
 # --- the processes ---------------------------------------------------------------------------------------------------
 
+VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def replaced(value: str) -> str:
+    """What the real engine does with each value of a server entry; a name that is not set stays as it is."""
+    return VARIABLE.sub(lambda found: os.environ.get(found[1], found[0]), value)
+
+
 def note_pid(folder: Path, name: str, pid: int) -> None:
+    """The PID at once, so that it is known whatever happens next, and then the start time, which `ps` has to tell."""
     with open(folder / "pids", "a") as out:
         out.write(f"{name} {pid}\n")
+    started = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+                             env={**os.environ, "LC_ALL": "C"}).stdout
+    with open(folder / "starts", "a") as out:
+        out.write(f"{pid} {' '.join(started.split())}\n")
 
 
 def cli(scenario: str, records: str, *argv: str) -> int:
@@ -74,10 +88,12 @@ class ToolServer:
     """The tool server of the agent file, spoken to over MCP, one message per line."""
 
     def __init__(self, server: dict, folder: Path):
-        self.process = subprocess.Popen([server["command"], *server["args"]], env={**os.environ, **server["env"]},
-                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        given = {name: replaced(value) for name, value in server["env"].items()}
+        (folder / "server_env.json").write_text(json.dumps(given, ensure_ascii=False), encoding="utf-8")
+        self.process = subprocess.Popen([replaced(one) for one in (server["command"], *server["args"])],
+                                        env={**os.environ, **given}, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         note_pid(folder, "tool_server", self.process.pid)
-        self.answers: queue.SimpleQueue = queue.SimpleQueue()
+        self.answers: queue.Queue = queue.Queue()
         self.last_id = 0
         threading.Thread(target=self._read, daemon=True).start()
 
@@ -133,12 +149,13 @@ class Engine:
         self.script = {**DEFAULTS, **given.get("sub" if self.depth else "main", {})}
         self.home = Path(os.environ.get("KIRO_HOME") or Path(os.environ["HOME"]) / ".kiro")
         self.session_id = f"sess_00000000-0000-0000-0000-{os.getpid():012d}"
-        self.requests: queue.SimpleQueue = queue.SimpleQueue()
-        self.answers: queue.SimpleQueue = queue.SimpleQueue()
+        self.requests: queue.Queue = queue.Queue()
+        self.answers: queue.Queue = queue.Queue()
         self.cancelled = threading.Event()
         self.output = threading.Lock()
         self.tools: ToolServer | None = None
         self.connected = False
+        self.ending = False
         self.last_id = 0
         self.tool_calls = 0
         self._note_surroundings()
@@ -173,6 +190,7 @@ class Engine:
         self._exit(0)
 
     def _exit(self, code: int) -> None:
+        self.ending = True   # what fails on the main thread from here on is no failure of the stand-in
         if self.tools is not None:
             self.tools.end()
         os._exit(code)
@@ -351,6 +369,7 @@ class StandInSession:
     agent: dict             # the agent file
     settings: dict | None   # settings/cli.json of its home folder
     env: dict               # the engine's environment
+    server_env: dict        # what it gave the tool server besides
     cwd: Path
     files: list[str]        # what was in the working folder
     received: list[dict]    # every message, in order
@@ -373,7 +392,7 @@ class StandInSession:
 
 @dataclass
 class KiroRun:
-    process: subprocess.Popen
+    process: subprocess.Popen | None   # None: the adapter is called from the test's own process
     project_root: Path
     records_folder: Path   # the stand-in's
     home: Path             # $HOME of the run
@@ -386,18 +405,25 @@ class KiroRun:
         try:
             self.stdout, self.stderr = self.process.communicate(timeout=timeout_s)
         except subprocess.TimeoutExpired:
+            self.process.send_signal(signal.SIGABRT)   # PYTHONFAULTHANDLER: it says on stderr where it hangs
+            time.sleep(1)
             self.kill()
             stdout, stderr = self.process.communicate()
-            raise AssertionError(f"the run did not end in {timeout_s} s: {stdout!r} {stderr!r}") from None
+            raise AssertionError(f"the run did not end in {timeout_s} s: {stdout}\n{stderr}") from None
         self.exit_code = self.process.returncode
-        failures = [path.read_text(encoding="utf-8") for path in self.records_folder.glob("*/failure")]
+        failures = self.failures()
         assert not failures, "the stand-in failed:\n" + "\n".join(failures)
         return self
 
+    def failures(self) -> list[str]:
+        """What went wrong in the stand-in itself."""
+        return [path.read_text(encoding="utf-8") for path in self.records_folder.glob("*/failure")]
+
     def kill(self) -> None:
         """Ends the harness and whatever the stand-ins wrote down; for a run that went wrong."""
-        self.process.kill()
-        for pid in self.pids():
+        if self.process is not None:
+            self.process.kill()
+        for pid in self._same(certain=True):
             try:
                 os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -408,7 +434,22 @@ class KiroRun:
                 for line in path.read_text().splitlines()]
 
     def left_running(self) -> list[int]:
-        return [pid for pid in self.pids() if _exists(pid)]
+        return self._same(certain=False)
+
+    def _same(self, certain: bool) -> list[int]:
+        """The recorded processes still running. A PID with another start time is another process. One whose start
+        time was not written down in time counts unless it has to be certain, as before a signal."""
+        from harness.runtime.proctree import process_table   # not at the top: the stand-in runs without the harness
+
+        starts = dict(line.split(" ", 1) for path in self.records_folder.glob("*/starts")
+                      for line in path.read_text().splitlines())
+        table, found = process_table(), []
+        for pid in self.pids():
+            started = starts.get(str(pid), "").strip()
+            if pid in table and not table[pid][2].startswith("Z") \
+                    and (table[pid][1] == started or (not started and not certain)):
+                found.append(pid)
+        return found
 
     def left_folders(self) -> list[Path]:
         return list(self.temp.glob("bbtg-kiro-*"))
@@ -432,14 +473,6 @@ class KiroRun:
         return [_read_session(path.parent) for path in sorted(self.records_folder.glob("*/depth"))]
 
 
-def _exists(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
-
-
 def _read_session(folder: Path) -> StandInSession:
     def value(name: str):
         return json.loads((folder / name).read_text(encoding="utf-8"))
@@ -451,6 +484,7 @@ def _read_session(folder: Path) -> StandInSession:
 
     return StandInSession(depth=int((folder / "depth").read_text()), agent=value("agent.json"),
                           settings=value("settings.json"), env=value("env.json"),
+                          server_env=value("server_env.json") if (folder / "server_env.json").exists() else {},
                           cwd=Path((folder / "cwd").read_text(encoding="utf-8")), files=value("files.json"),
                           received=lines("received.jsonl"), calls=lines("calls.jsonl"),
                           early_prompt=(folder / "early_prompt").exists())
@@ -477,7 +511,7 @@ def install(tmp_path: Path, scenario: dict, kiro: bool = True) -> tuple[dict, Pa
     # without a stand-in kiro-cli, nothing but the system's own folders: the real one must not be found
     path = os.environ["PATH"] if kiro else f"/usr/bin{os.pathsep}/bin"
     env = {**os.environ, "PATH": f"{fake_bin}{os.pathsep}{path}", "HOME": str(home), "TMPDIR": str(temp),
-           "PYTHONPATH": str(REPO_ROOT)}
+           "PYTHONPATH": str(REPO_ROOT), "PYTHONFAULTHANDLER": "1"}
     for name in ("KIRO_HOME", "BBTG_KIRO_RUN_FOLDER"):   # the harness has to set these itself
         env.pop(name, None)
     for name in ("kiro-cli", "claude", "docker"):
@@ -495,7 +529,7 @@ def run_bbtg(tmp_path: Path, workdir: Path, project_root: Path, scenario: dict, 
     made, records = install(tmp_path, scenario, kiro)
     full = {**made, **(env or {})}
     assert full["PATH"] == made["PATH"]
-    request = [] if "--request-file" in args else ["--request", "요청"]
+    request = [] if {"--request", "--request-file"} & set(args) else ["--request", "요청"]
     process = subprocess.Popen(
         [sys.executable, "-m", "harness.cli", "run", "--workdir", str(workdir), *request,
          "--project-root", str(project_root), "--runtime", "kiro", *args],
@@ -508,8 +542,11 @@ def run_bbtg(tmp_path: Path, workdir: Path, project_root: Path, scenario: dict, 
 if __name__ == "__main__":
     if sys.argv[1] == "cli":
         raise SystemExit(cli(*sys.argv[2:]))
+    engine = None
     try:
-        Engine(*sys.argv[2:]).run()
+        engine = Engine(*sys.argv[2:])
+        engine.run()
     except BaseException:
-        Path(sys.argv[3], "failure").write_text(traceback.format_exc(), encoding="utf-8")
+        if engine is None or not engine.ending:
+            Path(sys.argv[3], "failure").write_text(traceback.format_exc(), encoding="utf-8")
         os._exit(3)   # at once: an ordinary exit would abort on the reading thread

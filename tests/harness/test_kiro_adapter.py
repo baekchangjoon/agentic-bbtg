@@ -1,5 +1,4 @@
 """The ACP connection against small peers, and the kiro adapter called from this process."""
-import json
 import os
 import shutil
 import signal
@@ -10,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from evaluator.procgroup import Terminated
 from harness.context import MAIN_AGENT, AgentRef, build_sub_prompt, build_system_prompt
 from harness.policy import load_policy
 from harness.records import RecordStore
@@ -17,11 +17,12 @@ from harness.runtime import acp, kiro_cli, tool_server
 from harness.runtime.base import SessionSpec
 from harness.runtime.claude_cli import ClaudeCliRuntime
 from harness.runtime.kiro_cli import CORRECTION, RUN_FOLDER_ENV, KiroCliRuntime
-from harness.runtime.proctree import Process, read_survivors
+from harness.runtime.proctree import Process, read_survivors, signals_noted
 from harness.skills import list_skills
 from tests.harness.claude_standin import run_bbtg_claude
 from tests.harness.conftest import REPO_ROOT, write_policy
 from tests.harness.kiro_standin import KiroRun, install, run_bbtg
+from tests.harness.test_kiro_run import in_the_turn
 
 
 # --- the connection --------------------------------------------------------------------------------------------------
@@ -100,6 +101,23 @@ def test_a_peer_that_does_not_read_blocks_nothing(connect):
     assert time.monotonic() - started < 2
 
 
+def test_signals_at_the_end_of_the_wait_do_not_make_it_endless(connect):
+    """queue.SimpleQueue.get waits for ever when a handler that returns ran right at its deadline (CPython 3.12)."""
+    connection = connect("import sys, time; time.sleep(8); print('{}', flush=True); time.sleep(30)")   # wakes it at last
+    previous = signal.signal(signal.SIGALRM, lambda *_: None)
+    started, longest = time.monotonic(), 0.0
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.0003, 0.0003)
+        while time.monotonic() - started < 2:
+            before = time.monotonic()
+            connection.next(0.002)
+            longest = max(longest, time.monotonic() - before)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+    assert longest < 1
+
+
 def test_messages_before_the_end_come_first(connect):
     connection = connect("print('{\"a\": 1}\\nnoise\\n[1]\\n\\n{\"a\": 2}')")
     connection.process.wait()
@@ -125,6 +143,16 @@ def test_an_input_that_cannot_be_written_closes_the_connection(connect):
     connection.notify("into nothing", {})
     assert rest(connection, 5) == []
     assert connection.process.poll() is None
+
+
+def test_what_comes_soon_after_a_failed_write_is_still_received(connect):
+    connection = connect("import os, time; os.close(0); print('{}', flush=True); time.sleep(0.25); "
+                         "print('{\"last\": 1}', flush=True); time.sleep(30)")
+    assert connection.next(10) == {}
+    connection.notify("into nothing", {})
+    started = time.monotonic()
+    assert rest(connection, 5) == [{"last": 1}]
+    assert time.monotonic() - started < 2
 
 
 def test_the_end_of_stderr_is_kept_and_a_lot_of_it_blocks_nothing(connect):
@@ -172,10 +200,9 @@ class Stand:
 def stand(tmp_path, monkeypatch):
     made = Stand(tmp_path, monkeypatch)
     yield made
-    left = made.run.left_running()
-    for pid in left:
-        os.kill(pid, signal.SIGKILL)
-    assert left == []
+    left, failures = made.run.left_running(), made.run.failures()
+    made.run.kill()
+    assert left == [] and failures == []
 
 
 def test_the_runtime_says_what_it_is():
@@ -272,9 +299,7 @@ def test_an_interruption_during_the_turn_goes_on_after_the_cleanup(stand, make_c
 
     def interrupt():
         deadline = time.monotonic() + 30
-        while time.monotonic() < deadline and not list(run.records_folder.glob("*/pids")):
-            time.sleep(0.05)
-        while time.monotonic() < deadline and not any(s.sent("session/prompt") for s in _whole(run)):
+        while time.monotonic() < deadline and not in_the_turn(run):
             time.sleep(0.05)
         os.kill(os.getpid(), signal.SIGINT)
 
@@ -286,12 +311,21 @@ def test_an_interruption_during_the_turn_goes_on_after_the_cleanup(stand, make_c
     assert len(run.pids()) == 3 and run.left_running() == [] and run.left_folders() == []
 
 
-def _whole(run):
-    """The sessions, while they are being written."""
-    try:
-        return run.sessions
-    except (json.JSONDecodeError, FileNotFoundError):
-        return []
+def test_an_interruption_raised_by_other_means_leads_through_the_cleanup(stand, make_ctx, monkeypatch):
+    run = stand.play({"main": {"steps": [["sleep", 60]]}})
+    before = [signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)]
+    following = acp.Connection.next
+
+    def interrupted(connection, timeout_s):
+        if in_the_turn(run):
+            raise Terminated("SIGTERM")
+        return following(connection, timeout_s)
+
+    monkeypatch.setattr(acp.Connection, "next", interrupted)
+    with pytest.raises(Terminated):
+        KiroCliRuntime(outermost=True).start_session(make_spec(make_ctx())).send("x")
+    assert len(run.pids()) == 3 and run.left_running() == [] and run.left_folders() == []
+    assert [signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)] == before
 
 
 def test_what_could_not_be_ended_is_noted(stand, make_ctx, monkeypatch):
@@ -334,6 +368,23 @@ def test_the_folder_goes_also_when_noting_the_survivors_fails(stand, make_ctx, m
     assert run.left_folders() == []
 
 
+def test_a_stop_signal_is_not_lost_when_the_cleanup_fails(stand, make_ctx, monkeypatch):
+    def full(*_):
+        os.kill(os.getpid(), signal.SIGINT)
+        raise OSError("no space left")
+
+    run = stand.play({})
+    monkeypatch.setattr(kiro_cli, "note_survivors", full)
+    with pytest.raises(KeyboardInterrupt):
+        KiroCliRuntime(outermost=True).start_session(make_spec(make_ctx())).send("x")
+    assert run.left_folders() == []
+
+
+def idle_engine(ctx):
+    """One that was not started, to hand messages to."""
+    return kiro_cli._Engine(KiroCliRuntime(), make_spec(ctx), signals_noted())
+
+
 SAY, CALL, LOAD = "agent_message_chunk", "tool_call", "tool_call_update"
 
 
@@ -345,22 +396,43 @@ SAY, CALL, LOAD = "agent_message_chunk", "tool_call", "tool_call_update"
     ([(SAY, "앞"), ("agent_thought_chunk", "생각")], "앞"),
     ([(CALL, "")], "")])
 def test_req284_which_text_is_the_final_one(updates, final, make_ctx):
-    engine = kiro_cli._Engine(KiroCliRuntime(), make_spec(make_ctx()))
+    engine = idle_engine(make_ctx())
     for kind, text in updates:
         engine._handle({"method": "session/update", "params": {"update": {
             "sessionUpdate": kind, "content": {"type": "text", "text": text}}}})
     assert engine.text.final() == final
 
 
+@pytest.mark.parametrize("odd", [[], {}, ["x"], {"a": 1}, None, True, 1.5])
+def test_names_and_numbers_of_another_shape_read_as_absent(odd, make_ctx):
+    engine = idle_engine(make_ctx())
+    for message in ({"id": odd, "result": {}}, {"id": odd, "method": "session/request_permission", "params": {}},
+                    {"id": 1, "method": odd}, {"method": odd},
+                    {"method": "_kiro/mcp/status", "params": {"servers": [
+                        {"name": odd, "status": "connected"}, {"name": "bbtg", "status": odd}]}},
+                    {"method": "_kiro/tools/didChange", "params": {"tags": [{"tag": odd}, {"tag": "read"}]}}):
+        engine._handle(message)
+    assert engine.answers.keys() <= {1} and engine.servers == {"bbtg": None} and engine.tags == {"read"}
+
+
 @pytest.mark.parametrize("entries, credits", [
     ([{"unit": "credit", "usage": 0.25}, {"unit": "token", "usage": 100}], 0.25), ([{"unit": "credit", "usage": 0}], 0.0),
     ([{"unit": "token", "usage": 100}], None), ([], None), (None, None), ([{"unit": "credit"}, "x"], None)])
 def test_req287_only_entries_in_credits_count(entries, credits, make_ctx):
-    engine = kiro_cli._Engine(KiroCliRuntime(), make_spec(make_ctx()))
+    engine = idle_engine(make_ctx())
     engine.sent = True
     engine._handle({"method": "session/update", "params": {"update": {"sessionUpdate": "session_info_update", "_meta": {
         "kiro": {"kind": "turn_completion", "promptTurnSummaries": entries}}}}})
     assert engine.reported and engine.credits() == credits
+
+
+def test_a_folder_that_cannot_be_removed_is_told(stand, make_ctx, monkeypatch):
+    run = stand.play({})
+    monkeypatch.setattr(kiro_cli.shutil, "rmtree", lambda *args, **options: None)
+    ctx = make_ctx()
+    KiroCliRuntime(outermost=True).start_session(make_spec(ctx)).send("x")
+    (folder,) = run.left_folders()
+    assert read_survivors(ctx.state_dir) == [f"folder left behind: {folder.resolve()}"]
 
 
 def test_a_limit_reached_before_the_request_cost_nothing(stand, make_ctx, project_root):
