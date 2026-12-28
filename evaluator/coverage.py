@@ -28,9 +28,9 @@ from evaluator.errors import ToolError
 from evaluator.findings import Finding
 from evaluator.jacoco import Jacoco, LineCounts, require_mountable
 from evaluator.selection import Selection
-from evaluator.structure.common import file_finding
-from evaluator.java_source import TypeDecl
-from evaluator.structure.event_declared import KIND_TAGS, REST_TAG, kinds_of_tests
+from evaluator.structure.common import file_finding, read_superclass
+from evaluator.java_source import JavaFile, TypeDecl
+from evaluator.structure.event_declared import KIND_TAGS, REST_TAG, class_kind_tags
 
 if TYPE_CHECKING:
     from evaluator.config import RuleConfig
@@ -104,9 +104,11 @@ def check(runs: RunsResult, selection: Selection, config: RuleConfig, class_argu
     listing = list_coverage_folder(folder, root, set(target.executed))
     cases = sorted(target.executed)
     reasons: dict[str, list[str]] = {key: [] for key in cases}
-    rest_cases = _rest_cases(selection)
+    rest_cases = _rest_cases(selection, root)
     measured_empty: set[str] = set()
-    """Cases with a result file that pjacoco's sidecar says was measured while no instrumented code ran."""
+    """Cases with a result file that pjacoco's sidecar says was measured while no instrumented code ran. The
+    output marks a case `measured_empty` when it passed and none of its files holds execution data."""
+    with_data: set[str] = set()
     dropped_probes: dict[str, int] = {}
     """For each case: the dropped probes its sidecars report, which explain a low line coverage."""
     to_inspect: list[str] = []
@@ -165,6 +167,7 @@ def check(runs: RunsResult, selection: Selection, config: RuleConfig, class_argu
                 if dropped:
                     dropped_probes[key] = dropped_probes.get(key, 0) + dropped
                 if entries[position] != 0:
+                    with_data.add(key)
                     continue
                 name = _shown(listed.name)
                 if sidecar is None or sidecar["classCount"] != 0 or sidecar["recordedProbes"] != 0:
@@ -189,7 +192,7 @@ def check(runs: RunsResult, selection: Selection, config: RuleConfig, class_argu
         counts = lines[job_of[key]] if key in job_of else None
         block["cases"][key] = {"present": not reasons[key], "files": len(listing.files.get(key, [])),
                                "line_pct": counts.percent if counts else None}
-        if key in measured_empty:
+        if key in measured_empty and not reasons[key] and key not in with_data:
             block["cases"][key]["measured_empty"] = True
         if key in dropped_probes:
             block["cases"][key]["dropped_probes"] = dropped_probes[key]
@@ -245,44 +248,56 @@ def list_coverage_folder(folder: Path, root: Path, wanted: set[str]) -> Listing:
     return listing
 
 
-def _rest_cases(selection: Selection) -> set[str]:
+def _rest_cases(selection: Selection, root: Path) -> set[str]:
     """`<class>#<method>` of the test cases that reach `rest-api` and no event tag.
 
-    A key stands for every declaration it can name (overloads, classes of the same name in two files):
-    all of them must be REST tests. A test method a concrete class inherits is a case of that class;
-    JUnit inherits `@Tag`, so the tags on the way up to the declaring class count too. Superclasses are
-    looked for among the selected files by simple name; a case whose declaration is not found gets no pass.
+    A test method a class inherits is a case of that class, and JUnit inherits `@Tag`: a case carries the
+    tags of its method, of its class (and the classes around a `@Nested` class) and of every superclass.
+    A superclass is looked for among the selected files by simple name and, when it is not there, in the
+    working folder where the import or the package of the extending file says it is. When a superclass
+    cannot be found, or two selected types share its name, no case of the class gets the pass. A key
+    stands for every declaration it can name (overloads, classes of one name in two files): all of them
+    must be REST tests.
     """
-    declarations = [(java, declaration) for java in [*selection.tests, *selection.helpers]
-                    for declaration in java.types]
-    by_name: dict[str, list[TypeDecl]] = {}
-    for _java, declaration in declarations:
-        by_name.setdefault(declaration.name, []).append(declaration)
-    own: dict[str, list[set[str]]] = {}
-    """For each `<class>#<method>` declared in a selected file: the kind tags of each such declaration."""
-    kinds_by_declaration: dict[int, dict[str, list[set[str]]]] = {}
-    for java, _declaration in declarations:
-        for declaration, method, kinds in kinds_of_tests(java):
-            own.setdefault(f"{declaration.binary_name}#{method.name}", []).append(kinds)
-            kinds_by_declaration.setdefault(id(declaration), {}).setdefault(method.name, []).append(kinds)
-    cases: dict[str, list[set[str]]] = {key: list(found) for key, found in own.items()}
-    for _java, declaration in declarations:
-        inherited_tags: set[str] = set(declaration.tags).intersection(KIND_TAGS)
-        parent, hops = declaration, 0
-        while parent.superclass and hops < MAX_SUPERCLASS_HOPS:
-            name = parent.superclass.split("<")[0].split(".")[-1].strip()
-            candidates = by_name.get(name, [])
-            if len(candidates) != 1:
-                break
-            parent, hops = candidates[0], hops + 1
-            for method_name, found in kinds_by_declaration.get(id(parent), {}).items():
-                key = f"{declaration.binary_name}#{method_name}"
-                cases.setdefault(key, []).extend(kinds | inherited_tags for kinds in found)
-            inherited_tags |= set(parent.tags).intersection(KIND_TAGS)
-        if inherited_tags - {REST_TAG}:
-            for key in [key for key in cases if key.startswith(f"{declaration.binary_name}#")]:
-                cases[key].append(set(inherited_tags))
-    return {key for key, found in cases.items() if found and all(kinds == {REST_TAG} for kinds in found)}
+    files = [*selection.tests, *selection.helpers]
+    by_name: dict[str, list[tuple[JavaFile, TypeDecl]]] = {}
+    for java in files:
+        for declaration in java.types:
+            by_name.setdefault(declaration.name, []).append((java, declaration))
+    class_tags = {java.path: class_kind_tags(java) for java in files}
+
+    def parent_of(java: JavaFile, declaration: TypeDecl) -> tuple[JavaFile, TypeDecl] | None:
+        name = declaration.superclass.split("<")[0].split(".")[-1].strip()
+        selected = by_name.get(name, [])
+        if len(selected) == 1:
+            return selected[0]
+        if selected:
+            return None
+        read = read_superclass(java, name, root)
+        if read is None:
+            return None
+        class_tags.setdefault(read.path, class_kind_tags(read))
+        return next(((read, found) for found in read.types if found.name == name), None)
+
+    cases: dict[str, list[set[str]]] = {}
+    for java in files:
+        for declaration in java.types:
+            tags = set(class_tags[java.path][id(declaration)])
+            methods = [method for method in declaration.methods if method.is_test]
+            known = True
+            at, hops = (java, declaration), 0
+            while at[1].superclass:
+                parent = parent_of(*at) if hops < MAX_SUPERCLASS_HOPS else None
+                if parent is None:
+                    known = False
+                    break
+                at, hops = parent, hops + 1
+                tags |= class_tags[at[0].path][id(at[1])]
+                methods += [method for method in at[1].methods if method.is_test]
+            for method in methods:
+                kinds = tags | set(method.tags).intersection(KIND_TAGS) if known else set()
+                cases.setdefault(f"{declaration.binary_name}#{method.name}", []).append(kinds)
+    return {key for key, found in cases.items() if all(kinds == {REST_TAG} for kinds in found)}
 
 
 def _sidecar(folder: Path, exec_name: str) -> dict | None:
@@ -309,7 +324,10 @@ def _sidecar(folder: Path, exec_name: str) -> dict | None:
         status = os.fstat(descriptor)
         if not stat.S_ISREG(status.st_mode) or status.st_size > MAX_SIDECAR_BYTES:
             return None
-        sidecar = json.loads(os.read(descriptor, MAX_SIDECAR_BYTES + 1).decode("utf-8"))
+        raw = os.read(descriptor, MAX_SIDECAR_BYTES + 1)
+        if len(raw) > MAX_SIDECAR_BYTES:
+            return None
+        sidecar = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError, RecursionError):
         return None
     finally:

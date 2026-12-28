@@ -22,9 +22,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from evaluator.findings import Finding
-from evaluator.java_source import JavaFile, Method, SourceError, TypeDecl, parse_java
+from evaluator.java_source import JavaFile, Method, TypeDecl
 from evaluator.selection import Selection
-from evaluator.structure.common import file_finding
+from evaluator.structure.common import file_finding, read_superclass
 from evaluator.structure.db_compare import MAX_DEPTH, reached_text
 from evaluator.structure.event_declared import has_rest
 
@@ -114,33 +114,11 @@ def _superclass_files(java: JavaFile, selection: Selection, cwd: Path) -> list[J
             simple = name.split("<")[0].split(".")[-1].strip()
             if simple in declared:
                 continue
-            parent = evaluated.get(simple) or _read_superclass(child, simple, cwd)
+            parent = evaluated.get(simple) or read_superclass(child, simple, cwd)
             if parent is not None and parent.path not in found and parent.path != java.path:
                 found[parent.path] = parent
                 pending.append(parent)
     return list(found.values())
-
-
-def _read_superclass(child: JavaFile, name: str, cwd: Path) -> JavaFile | None:
-    folder = Path(child.path).parent
-    candidates = [folder / f"{name}.java"]
-    package_parts = child.package.split(".") if child.package else []
-    if package_parts and list(folder.parts[-len(package_parts):]) == package_parts:
-        root = Path(*folder.parts[:len(folder.parts) - len(package_parts)])
-        for imported in child.imports:
-            if imported.is_static:
-                continue
-            if imported.is_wildcard:
-                candidates.append(root / Path(*imported.name.split(".")) / f"{name}.java")
-            elif imported.name.endswith(f".{name}"):
-                candidates.append(root / Path(*imported.name.split(".")).with_suffix(".java"))
-    for candidate in candidates:
-        if (cwd / candidate).is_file():
-            try:
-                return parse_java(cwd / candidate, cwd)
-            except (SourceError, OSError):
-                return None
-    return None
 
 
 def _after_test_code(java: JavaFile, parents: list[JavaFile], selection: Selection, reached: str) -> str:

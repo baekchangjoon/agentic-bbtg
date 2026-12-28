@@ -1120,7 +1120,7 @@ def test_req227_lost_coverage_is_a_finding_that_names_the_dropped_probes(tmp_pat
     findings, block, _problems = sidecar_check(tmp_path, {**EMPTY_SIDECAR, "droppedProbes": 4})
     [finding] = findings
     assert "커버리지를 잃은 결과 파일" in finding.message and "droppedProbes 4" in finding.message
-    assert block["cases"][ONE]["present"] is False
+    assert block["cases"][ONE]["present"] is False and block["cases"][ONE]["dropped_probes"] == 4
 
 
 def _link_to(target: dict):
@@ -1174,7 +1174,7 @@ def test_req226_the_sidecar_of_an_invocation_file_has_the_invocation_in_its_name
     findings, block, _problems = unit_check(tmp_path, repo, stub)
     [finding] = findings
     assert "[2].exec" in finding.message and "[1].exec" not in finding.message
-    assert block["cases"][ONE]["present"] is False
+    assert block["cases"][ONE]["present"] is False and "measured_empty" not in block["cases"][ONE]
 
 
 def test_req227_dropped_probes_of_a_case_with_execution_data_are_reported_not_a_finding(tmp_path):
@@ -1255,3 +1255,73 @@ def test_a_folder_named_like_a_sidecar_leaks_no_descriptor(tmp_path):
     for _attempt in range(50):
         assert coverage._sidecar(folder, "a.exec") is None
     assert len(os.listdir("/dev/fd")) == before
+
+
+@pytest.mark.parametrize("selected", [True, False], ids=["base-among-the-files", "base-read-from-the-folder"])
+def test_req226_a_superclass_outside_the_test_files_is_found_or_the_pass_is_not_given(tmp_path, selected):
+    """`unit_check` selects src/test/java only: a base elsewhere is read from the folder through the import."""
+    repo = repo_with(tmp_path, (CHILD_SOURCE % "").replace("import org.junit.jupiter.api.Tag;",
+                                                          "import org.junit.jupiter.api.Tag;\nimport shared.Base;"))
+    base = (BASE_SOURCE % '@Tag("rest-api")').replace("package fixture;", "package shared;").replace(
+        "abstract class Base", "public abstract class Base")
+    java(repo, ("src/test/java" if selected else "src/shared/java") + "/shared/Base.java", base)
+    plant(repo, {ONE_EXEC: "empty.exec", TWO_EXEC: TWO_EXEC})
+    folder = repo / ".bbtg-eval" / "coverage" / "run"
+    (folder / ONE_EXEC.replace(".exec", ".json")).write_text(json.dumps(EMPTY_SIDECAR), encoding="utf-8")
+    entries = {ONE_EXEC: 0, TWO_EXEC: 1}
+    stub = {"inspect": lambda folder, names, jobs, classes: Inspection([entries[name] for name in names], [])}
+    findings, block, _problems = unit_check(tmp_path, repo, stub)
+    assert (findings == []) is selected  # a base in another source root is not found: no pass
+    assert block["cases"][ONE].get("measured_empty", False) is selected
+
+
+def test_req226_a_nested_class_takes_the_tags_of_the_class_around_it(tmp_path):
+    source = """
+        package fixture;
+
+        import org.junit.jupiter.api.Nested;
+        import org.junit.jupiter.api.Tag;
+        import org.junit.jupiter.api.Test;
+
+        @Tag("event-api")
+        class CaseIT {
+            @Test
+            void two() {}
+
+            @Nested
+            @Tag("rest-api")
+            class Inner {
+                @Test
+                void one() {}
+            }
+        }
+    """
+    repo = repo_with(tmp_path, source)
+    inner = "fixture.CaseIT$Inner#one"
+    folder = repo / ".bbtg-eval" / "coverage" / "run"
+    plant(repo, {f"{inner}.exec": "empty.exec"})
+    (folder / f"{inner}.json").write_text(json.dumps(EMPTY_SIDECAR), encoding="utf-8")
+    selection = select(repo.resolve(), [TEST_GLOB], None)
+    assert inner not in coverage._rest_cases(selection, repo.resolve())
+
+
+def test_req227_dropped_probes_are_summed_over_the_files_of_a_case_and_data_takes_measured_empty_away(tmp_path):
+    repo = repo_with(tmp_path, REST_SOURCE)
+    first, second = f"{ONE}[1].exec", f"{ONE}[2].exec"
+    plant(repo, {first: ONE_EXEC, second: "empty.exec", TWO_EXEC: TWO_EXEC})
+    folder = repo / ".bbtg-eval" / "coverage" / "run"
+    (folder / f"{ONE}[1].json").write_text(json.dumps(
+        {"classCount": 1, "recordedProbes": 5, "droppedProbes": 2, "keySource": "control,header"}))
+    (folder / f"{ONE}[2].json").write_text(json.dumps(EMPTY_SIDECAR))
+    entries = {first: 1, second: 0, TWO_EXEC: 1}
+    stub = {"inspect": lambda folder, names, jobs, classes: Inspection([entries[name] for name in names], [])}
+    findings, block, _problems = unit_check(tmp_path, repo, stub)
+    assert findings == []
+    assert block["cases"][ONE]["dropped_probes"] == 2 and "measured_empty" not in block["cases"][ONE]
+
+
+@pytest.mark.parametrize("sidecar", [{**EMPTY_SIDECAR, "keySource": "control"}, {"classCount": 0, "recordedProbes": 0}],
+                         ids=["control-only", "no-key-source"])
+def test_req226_a_test_whose_identifier_never_reached_the_target_is_told_so(tmp_path, sidecar):
+    [finding] = sidecar_check(tmp_path, sidecar)[0]
+    assert "keySource" in finding.message

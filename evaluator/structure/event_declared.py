@@ -53,19 +53,28 @@ def kinds_of_tests(java: JavaFile) -> Iterator[tuple[TypeDecl, Method, set[str]]
     """Each JUnit 5 test method of the file with its type and the kind tags it reaches: its own, its
     class's, and those of the classes around a `@Nested` class (a static nested class is a test class
     of its own)."""
-    by_binary_name = {declaration.binary_name: declaration for declaration in java.types}
+    class_tags = class_kind_tags(java)
     for declaration in java.types:
-        class_tags = set(declaration.tags)
+        for method in declaration.methods:
+            if method.is_test:
+                yield declaration, method, class_tags[id(declaration)] | set(method.tags).intersection(KIND_TAGS)
+
+
+def class_kind_tags(java: JavaFile) -> dict[int, set[str]]:
+    """For each type of the file (by `id`): the kind tags on it and on the classes around a `@Nested` class."""
+    by_binary_name = {declaration.binary_name: declaration for declaration in java.types}
+    found = {}
+    for declaration in java.types:
+        tags = set(declaration.tags)
         inner = declaration
         while inner.nested and "$" in inner.binary_name:
             outer = by_binary_name.get(inner.binary_name.rsplit("$", 1)[0])
             if outer is None:
                 break
-            class_tags.update(outer.tags)
+            tags.update(outer.tags)
             inner = outer
-        for method in declaration.methods:
-            if method.is_test:
-                yield declaration, method, (class_tags | set(method.tags)).intersection(KIND_TAGS)
+        found[id(declaration)] = tags.intersection(KIND_TAGS)
+    return found
 
 
 def declared_events(selection: Selection | None) -> dict[str, int]:
