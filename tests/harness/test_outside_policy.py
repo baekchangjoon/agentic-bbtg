@@ -96,6 +96,17 @@ def test_req160_a_store_that_is_off_is_checked_like_the_others(load, off_entry, 
         load([off_entry])
 
 
+def test_req160_a_store_that_is_off_needs_the_keys_its_schema_requires(load):
+    schema = {**token_schema("token_env"), "required": ["token_env"]}
+    with pytest.raises(ValueError, match="'token_env' is a required property"):
+        load([entry(enabled=False)], [{"config_schema": schema}])
+
+
+def test_req160_a_store_that_is_off_may_not_lie_in_the_working_folder(load, workdir):
+    with pytest.raises(ValueError, match="the location lies in the working folder"):
+        load([entry(enabled=False, location=str(workdir / "answers"))])
+
+
 def test_req160_a_store_that_is_off_still_counts_for_the_name_and_the_shared_check(load):
     with pytest.raises(ValueError, match="twice"):
         load([entry("ext", enabled=False), entry("ext")])
@@ -167,6 +178,11 @@ def test_req169_two_classes_of_a_kind_with_different_defaults_are_refused(load):
         load([entry(only_b="x")], adapters)
 
 
+def test_req169_a_default_that_only_one_class_of_the_kind_declares_is_taken(load):
+    silent = {key: value for key, value in TWO_VERSIONS[0].items() if key != "default_version"}
+    assert load([entry(only_b="x")], [silent, TWO_VERSIONS[1]]).context.store("ext").version == "b"
+
+
 def load_with_written_version(project_root, make_ctx, monkeypatch, tmp_path, written: str):
     """The policy text has `version: <written>` as it stands, without quotes."""
     folder = fake_adapter_module(tmp_path, kind="fake_out", versions=("2022-11-28",))
@@ -174,8 +190,8 @@ def load_with_written_version(project_root, make_ctx, monkeypatch, tmp_path, wri
     write_policy(project_root, context={"service": "svc", "stores": [entry(version="PLACEHOLDER")]})
     path = project_root / "policy/policy.yaml"
     text = path.read_text()
-    assert "'PLACEHOLDER'" in text or "PLACEHOLDER" in text
-    path.write_text(text.replace("'PLACEHOLDER'", written).replace("PLACEHOLDER", written))
+    assert text.count("version: PLACEHOLDER\n") == 1
+    path.write_text(text.replace("version: PLACEHOLDER\n", f"version: {written}\n"))
     return load_policy(path, make_ctx())
 
 
@@ -185,7 +201,7 @@ def test_a_version_yaml_reads_as_a_date_is_that_version(project_root, make_ctx, 
 
 
 def test_a_version_that_is_a_date_with_a_time_is_refused(project_root, make_ctx, monkeypatch, tmp_path):
-    with pytest.raises(ValueError, match="version"):
+    with pytest.raises(ValueError, match="is not one the kind"):
         load_with_written_version(project_root, make_ctx, monkeypatch, tmp_path, "2022-11-28 10:00:00")
 
 
@@ -210,6 +226,15 @@ def test_req274_an_option_that_is_not_a_variable_name_is_not_registered(load, mo
     assert policy.secret_env_names == ["FAKE_TOKEN"]
     assert load([entry("one", kind="fake_env", token_env="FAKE_TOKEN", user_env=5)], [adapter]).secret_env_names \
         == ["FAKE_TOKEN"]
+
+
+@pytest.mark.parametrize("env_options", ["token_env", ["token_env"], ("token_env", 5)],
+                         ids=["a string", "a list", "not all strings"])
+def test_req274_an_adapter_that_names_its_secret_variables_wrongly_is_refused(load, env_options):
+    adapter = {"kind": "fake_env", "versions": ("1",), "env_options": env_options,
+               "config_schema": token_schema("token_env")}
+    with pytest.raises(ValueError, match="env_options must be a tuple of strings"):
+        load([entry("one", kind="fake_env", token_env="FAKE_TOKEN")], [adapter])
 
 
 def test_req274_a_store_that_is_off_still_has_its_variables_hidden(load, monkeypatch):
