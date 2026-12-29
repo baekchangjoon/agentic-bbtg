@@ -15,7 +15,7 @@ from typing import ClassVar, TypeVar
 from urllib.parse import parse_qs, urlsplit
 
 from harness.context_store.adapter import StoreBusy, StoreConfig, StoreRuntime
-from harness.context_store.adapters._http import Budget, Http, Limits, OutsideError
+from harness.context_store.adapters._http import Budget, Http, Limits, OutsideError, Secret
 from harness.context_store.adapters._outside import (COMMON_PROPERTIES, UNKNOWN_EDITOR, Found, OutsideAdapter, Post,
                                                      env_value)
 
@@ -100,7 +100,8 @@ class SlackAdapter(OutsideAdapter):
             raise ValueError(f"thread_lookback_days: must be a whole number of days, 0 to {MAX_LOOK_BACK_DAYS}")
 
     def _headers(self, budget: Budget) -> dict[str, str]:
-        return {"Authorization": f"Bearer {env_value(self._options, 'token_env')}", "Accept": "application/json"}
+        return {"Authorization": Secret(f"Bearer {env_value(self._options, 'token_env')}"),
+                "Accept": "application/json"}
 
     # --- what OutsideAdapter asks for ---------------------------------------------------------------------------------
 

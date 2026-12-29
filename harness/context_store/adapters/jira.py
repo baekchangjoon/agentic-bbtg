@@ -15,7 +15,7 @@ from typing import ClassVar, TypeVar
 from urllib.parse import urlsplit
 
 from harness.context_store.adapter import StoreConfig, StoreRuntime
-from harness.context_store.adapters._http import (Budget, Http, Limits, OutsideError, Reply, check_base_url,
+from harness.context_store.adapters._http import (Budget, Http, Limits, OutsideError, Reply, Secret, check_base_url,
                                                   segment)
 from harness.context_store.adapters._outside import (COMMON_PROPERTIES, UNKNOWN_EDITOR, Found, OutsideAdapter, Post,
                                                      env_value, utc)
@@ -74,8 +74,9 @@ class JiraCloudAdapter(OutsideAdapter):
             raise ValueError("base_url: the address of a Jira Cloud site has no path")
 
     def _headers(self, budget: Budget) -> dict[str, str]:
-        account = f"{env_value(self._options, 'user_env')}:{env_value(self._options, 'token_env')}"
-        return {"Authorization": "Basic " + base64.b64encode(account.encode()).decode(), "Accept": "application/json"}
+        account = Secret(f"{env_value(self._options, 'user_env')}:{env_value(self._options, 'token_env')}")
+        return {"Authorization": Secret("Basic " + base64.b64encode(account.encode()).decode()),
+                "Accept": "application/json"}
 
     # --- what OutsideAdapter asks for ---------------------------------------------------------------------------------
 

@@ -13,7 +13,8 @@ from functools import partial
 from typing import ClassVar, TypeVar
 
 from harness.context_store.adapter import StoreConfig, StoreRuntime
-from harness.context_store.adapters._http import Budget, Http, Limits, OutsideError, check_base_url, link_next, segment
+from harness.context_store.adapters._http import (Budget, Http, Limits, OutsideError, Secret, check_base_url, link_next,
+                                                  segment)
 from harness.context_store.adapters._outside import (COMMON_PROPERTIES, Found, OutsideAdapter, Post, env_value, iso,
                                                      utc)
 
@@ -72,7 +73,7 @@ class GithubAdapter(OutsideAdapter):
     def _headers(self, budget: Budget) -> dict[str, str]:
         token = env_value(self._options, "token_env")
         return {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": self.versions[0],
-                **({} if token is None else {"Authorization": f"Bearer {token}"})}
+                **({} if token is None else {"Authorization": Secret(f"Bearer {token}")})}
 
     # --- what OutsideAdapter asks for ---------------------------------------------------------------------------------
 
