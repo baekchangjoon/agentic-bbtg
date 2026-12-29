@@ -12,7 +12,7 @@ from evaluator.procgroup import run_group
 from evaluator.reports import (MARKED_ERROR, MARKED_EXPECTED, MARKED_NOT_RUN, MARKED_PASSING, REPORT_PATTERNS,
                                ReportError, fold, fold_marked, new_reports, read_cases, snapshot)
 from evaluator.selection import Selection
-from evaluator.structure.event_declared import EVENT_TAGS, events_by_test
+from evaluator.structure.event_declared import KIND_TAGS, events_by_test
 from evaluator.structure.suspected_defect import Marks
 
 RUN_ID_PREFIX = "bbtg-eval-"
@@ -56,7 +56,7 @@ class RunsResult:
     set_mismatch: list[str]
     fault: dict
     executed_events: dict[str, int]
-    """For each event tag, the tagged tests the last repeat without problems executed."""
+    """For each kind tag, the tagged tests the last repeat without problems executed."""
     unmet: list[str] = field(default_factory=list)
     """Validity checks that failed: exit code 1 unless something is not evaluated."""
     not_evaluated: list[str] = field(default_factory=list)
@@ -116,7 +116,7 @@ def evaluate_runs(selection: Selection, cwd: Path, command: str, repeats: int, t
                   faults: dict[str, str], coverage_root: Path | None) -> RunsResult:
     root = cwd.resolve()
     targets = _targets(selection)
-    result = RunsResult([], [], [], {"ran": False, "reason": "", "failed": []}, dict.fromkeys(EVENT_TAGS, 0))
+    result = RunsResult([], [], [], {"ran": False, "reason": "", "failed": []}, dict.fromkeys(KIND_TAGS, 0))
     repeated: list[_Run] = []
     docker = _DockerWatch()
     result.in_container = container = in_container()
@@ -539,7 +539,7 @@ def _coverage_target(runs: list[_Run]) -> CoverageTarget | None:
 
 
 def _executed_events(selection: Selection, runs: list[_Run]) -> dict[str, int]:
-    counts = dict.fromkeys(EVENT_TAGS, 0)
+    counts = dict.fromkeys(KIND_TAGS, 0)
     last_good = next((run for run in reversed(runs) if not run.not_evaluated), None)
     if last_good is None:
         return counts

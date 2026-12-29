@@ -28,7 +28,7 @@ ORDER_SOURCE = """
     import org.junit.jupiter.api.Tag;
     import org.junit.jupiter.api.Test;
 
-    @Tag("event-api")
+    @Tag("rest-api")
     class OrderIT {
         @Test
         void places() {}
@@ -162,7 +162,7 @@ def test_req061_abstract_bases_and_factories_are_checked_by_class(tmp_path):
         import org.junit.jupiter.api.Tag;
         import org.junit.jupiter.api.Test;
 
-        @Tag("event-api")
+        @Tag("rest-api")
         abstract class BaseIT {
             @Test
             void inherited() {}
@@ -174,7 +174,7 @@ def test_req061_abstract_bases_and_factories_are_checked_by_class(tmp_path):
         import org.junit.jupiter.api.Tag;
         import org.junit.jupiter.api.Test;
 
-        @Tag("event-api")
+        @Tag("rest-api")
         interface ContractIT {
             @Test
             default void fromInterface() {}
@@ -189,7 +189,7 @@ def test_req061_abstract_bases_and_factories_are_checked_by_class(tmp_path):
         import org.junit.jupiter.api.Test;
         import org.junit.jupiter.api.TestFactory;
 
-        @Tag("event-api")
+        @Tag("rest-api")
         class PaymentIT extends BaseIT implements ContractIT {
             @Test
             void pays() {}
@@ -223,7 +223,7 @@ CHANGED_ABSTRACT = """
     import org.junit.jupiter.api.Tag;
     import org.junit.jupiter.api.Test;
 
-    @Tag("event-api")
+    @Tag("rest-api")
     abstract class ChangedIT {
         @Test
         void important() {}
@@ -235,7 +235,7 @@ CHANGED_INTERFACE = """
     import org.junit.jupiter.api.Tag;
     import org.junit.jupiter.api.Test;
 
-    @Tag("event-api")
+    @Tag("rest-api")
     interface ChangedIfIT {
         @Test
         default void important() {}
@@ -269,7 +269,7 @@ def test_req061_unrelated_selected_class_does_not_carry_an_abstract_type(repo, t
         import org.junit.jupiter.api.Tag;
         import org.junit.jupiter.api.Test;
 
-        @Tag("event-api")
+        @Tag("rest-api")
         abstract class BaseIT {
             @Test
             void places() {}
@@ -297,7 +297,7 @@ def test_req061_only_factory_and_template_methods_never_count_as_carried(repo, t
         import org.junit.jupiter.api.Tag;
         import org.junit.jupiter.api.TestFactory;
 
-        @Tag("event-api")
+        @Tag("rest-api")
         abstract class FactoryIT {
             @TestFactory
             Stream<DynamicTest> refunds() { return Stream.empty(); }
@@ -344,7 +344,7 @@ def test_req062_not_evaluated(repo, tmp_path):
     assert all_skipped.code == 2, all_skipped.stdout
     assert all_skipped.data["runs"][0]["skipped"] == 2
 
-    java(repo, "src/test/java/com/example/OrderIT.java", ORDER_SOURCE.replace('@Tag("event-api")', ""))
+    java(repo, "src/test/java/com/example/OrderIT.java", ORDER_SOURCE.replace('@Tag("rest-api")', ""))
     finding_and_no_run = full(repo, tmp_path, {"runs": [{"exit_code": 1}]}, "--repeats", "1",
                               rules=format_off(tmp_path, event_declared="block"))
     assert finding_and_no_run.code == 2, finding_and_no_run.stdout

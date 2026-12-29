@@ -24,7 +24,7 @@ HELPER_SOURCE = """
 """
 
 
-EVENT_TAGS = ("event-time", "event-api", "event-process", "event-message")
+KIND_TAGS = ("event-time", "rest-api", "event-process", "event-message")
 
 
 def junit_source(name: str) -> str:
@@ -89,7 +89,7 @@ def test_json_frame_has_every_key(tmp_path, structure_off):
                              "helpers": ["src/test/java/com/example/Api.java"]}
     assert data["findings"] == []
     assert data["ignored"] == 0
-    assert data["events"] == {tag: {"declared": 0, "executed": 0} for tag in EVENT_TAGS}
+    assert data["events"] == {tag: {"declared": 0, "executed": 0} for tag in KIND_TAGS}
     assert data["runs"] == []
     assert data["flaky"] == []
     assert data["set_mismatch"] == []
@@ -161,7 +161,7 @@ ORDER_TAGGED = """
     import org.junit.jupiter.api.Tag;
     import org.junit.jupiter.api.Test;
 
-    @Tag("event-api")
+    @Tag("rest-api")
     class OrderIT {
         @Test
         void places() {}
@@ -227,8 +227,8 @@ def test_req068_json_and_exit_codes(tmp_path):
         assert run["skipped"] == 1
         assert run["failed"] == []
 
-    # Two event-api tests, one disabled with a reason: declared 2, executed 1 (matched to the reports).
-    assert data["events"]["event-api"] == {"declared": 2, "executed": 1}
+    # Two rest-api tests, one disabled with a reason: declared 2, executed 1 (matched to the reports).
+    assert data["events"]["rest-api"] == {"declared": 2, "executed": 1}
     assert data["events"]["event-process"] == {"declared": 1, "executed": 1}
 
     # Format only: the declared counts per event kind, nothing executed.
@@ -236,7 +236,7 @@ def test_req068_json_and_exit_codes(tmp_path):
     assert format_only.code == 0, format_only.stdout
     assert format_only.data["events"] == {
         "event-time": {"declared": 0, "executed": 0},
-        "event-api": {"declared": 2, "executed": 0},
+        "rest-api": {"declared": 2, "executed": 0},
         "event-process": {"declared": 1, "executed": 0},
         "event-message": {"declared": 0, "executed": 0},
     }

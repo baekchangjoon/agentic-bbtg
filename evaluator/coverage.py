@@ -9,9 +9,9 @@ A result file without execution data is read together with its pjacoco sidecar, 
 name ending in `.json`: the sidecar tells "measured, and no instrumented code ran" (`classCount` 0,
 no `droppedProbes`, a `keySource` that shows a request or message of the test reached the target) from
 "coverage was lost" (`droppedProbes` 1 or more). The first passes only for a
-REST Assured API test (`@Tag("rest-api")` and no event tag): there a request that code outside the
-instrumented packages answers (a 400 of request conversion, a 404, a 405) is an ordinary case. For an
-event-based behaviour test no instrumented code having run means the event did not reach the target,
+test driven through the API (`@Tag("rest-api")` and no other kind tag): there a request that code outside the
+instrumented packages answers (a 400 of request conversion, a 404, a 405) is an ordinary case. For a
+test driven by time, a process or a message no instrumented code having run means the event did not reach the target,
 so it stays a finding. Without a sidecar that says the first, such a file stays a finding too.
 """
 from __future__ import annotations
@@ -249,7 +249,7 @@ def list_coverage_folder(folder: Path, root: Path, wanted: set[str]) -> Listing:
 
 
 def _rest_cases(selection: Selection, root: Path) -> set[str]:
-    """`<class>#<method>` of the test cases that reach `rest-api` and no event tag.
+    """`<class>#<method>` of the test cases that reach `rest-api` and no other kind tag.
 
     A test method a class inherits is a case of that class, and JUnit inherits `@Tag`: a case carries the
     tags of its method, of its class, of the classes around a `@Nested` class and of every superclass of

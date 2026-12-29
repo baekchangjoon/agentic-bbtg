@@ -14,7 +14,7 @@ from evaluator.findings import Finding, apply_ignores
 from tests.evaluator.conftest import java, patterns_only, rules_dir, run_eval
 
 STRUCTURE_RULES = ["out-of-process", "db-compare", "parallel-on", "event-declared", "suspected-defect-reason",
-                   "rest-db-fixture", "rest-stub-fixture", "coverage-per-test"]
+                   "db-fixture", "stub-fixture", "coverage-per-test"]
 PATTERN_RULES = ["no-in-process-boot", "no-fixed-wait", "no-unexplained-skip"]
 IGNORE_FORMAT = "// bbtg-eval:ignore <식별자> <이유>"
 
@@ -224,7 +224,7 @@ def test_req057_structure_rule_levels(tmp_path):
     assert switched_off.code == 0
     assert switched_off.data["findings"] == []
 
-    tagged = source.replace("@Test", '@Test\n        @org.junit.jupiter.api.Tag("event-api")')
+    tagged = source.replace("@Test", '@Test\n        @org.junit.jupiter.api.Tag("rest-api")')
     parallel_broken = eval_source(tmp_path, tagged, patterns_only(tmp_path, parallel_on="block"))
     assert parallel_broken.code == 1, parallel_broken.stdout
     assert levels_of(parallel_broken, "parallel-on") == ["block"]

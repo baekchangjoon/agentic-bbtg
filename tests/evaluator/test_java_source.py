@@ -18,7 +18,7 @@ SOURCE = """
     import org.junit.jupiter.api.*;
     import org.junit.jupiter.api.Tag;
 
-    @Tag("event-api")
+    @Tag("rest-api")
     class OrderIT extends BaseIT {
 
         @Test
@@ -40,7 +40,7 @@ SOURCE = """
 
         @Nested
         class WhenPaid {
-            @Tags({@Tag("event-time"), @Tag("event-api")})
+            @Tags({@Tag("event-time"), @Tag("rest-api")})
             @Test
             void ships() {}
         }
@@ -70,12 +70,12 @@ def test_types_and_nested_binary_names(order_file):
     outer, inner = order_file.types
     assert (outer.name, outer.binary_name, outer.superclass) == ("OrderIT", "com.example.orders.OrderIT", "BaseIT")
     assert (outer.first_line, outer.line) == (7, 8)
-    assert outer.tags == ["event-api"]
+    assert outer.tags == ["rest-api"]
     assert [method.name for method in outer.methods] == ["placesOrder", "refunds", "cancels", "helper"]
     assert (inner.name, inner.binary_name, inner.superclass) == (
         "WhenPaid", "com.example.orders.OrderIT$WhenPaid", None)
     assert [method.name for method in inner.methods] == ["ships"]
-    assert inner.methods[0].tags == ["event-time", "event-api"]
+    assert inner.methods[0].tags == ["event-time", "rest-api"]
 
 
 def test_method_facts(order_file):
@@ -113,30 +113,30 @@ JUNIT_RESOLUTION_CASES = {
     "foreign-test-import": ("import com.evil.Test;\nclass A { @Test void a() {} }", False, []),
     "foreign-test-qualified": ("class A { @com.evil.Test void a() {} }", False, []),
     "unimported-test": ("class A { @Test void a() {} }", True, []),
-    "unimported-tag": ("class A { @Test @Tag(\"event-api\") void a() {} }", True, []),
+    "unimported-tag": ("class A { @Test @Tag(\"rest-api\") void a() {} }", True, []),
     "test-type-nested-elsewhere-in-the-file": (
         "import org.junit.jupiter.api.*;\nclass ATest { static class Fixtures { static class Test {} }\n"
         "@Test void realJupiterTest() {} }", True, []),
-    "import-split-around-a-dot": ("import org.junit.jupiter.api\n    .Tag;\nclass A { @Test @Tag(\"event-api\") void a() {} }",
-                                  True, ["event-api"]),
+    "import-split-around-a-dot": ("import org.junit.jupiter.api\n    .Tag;\nclass A { @Test @Tag(\"rest-api\") void a() {} }",
+                                  True, ["rest-api"]),
     "foreign-parameterized-test-import": ("import com.other.ParameterizedTest;\nclass A { @ParameterizedTest void a() {} }",
                                           False, []),
     "wildcard-shadowed-by-single-import": (
-        "import org.junit.jupiter.api.*;\nimport com.evil.Tag;\nclass A { @Test @Tag(\"event-api\") void a() {} }",
+        "import org.junit.jupiter.api.*;\nimport com.evil.Tag;\nclass A { @Test @Tag(\"rest-api\") void a() {} }",
         True, []),
     "wildcard-shadowed-by-own-type": (
         "import org.junit.jupiter.api.*;\nclass A { @interface Tag { String value(); }\n"
-        "@Test @Tag(\"event-api\") void a() {} }", True, []),
+        "@Test @Tag(\"rest-api\") void a() {} }", True, []),
     "foreign-tag-qualified": (
-        "import org.junit.jupiter.api.Test;\nclass A { @Test @com.evil.Tag(\"event-api\") void a() {} }", True, []),
+        "import org.junit.jupiter.api.Test;\nclass A { @Test @com.evil.Tag(\"rest-api\") void a() {} }", True, []),
     "junit-tag-qualified": (
-        "import org.junit.jupiter.api.Test;\nclass A { @Test @org.junit.jupiter.api.Tag(\"event-api\") void a() {} }",
-        True, ["event-api"]),
+        "import org.junit.jupiter.api.Test;\nclass A { @Test @org.junit.jupiter.api.Tag(\"rest-api\") void a() {} }",
+        True, ["rest-api"]),
     "concatenated-value": (
-        "import org.junit.jupiter.api.*;\nclass A { @Test @Tag(\"event-api\" + \"x\") void a() {} }", True, []),
+        "import org.junit.jupiter.api.*;\nclass A { @Test @Tag(\"rest-api\" + \"x\") void a() {} }", True, []),
     "named-value": (
-        "import org.junit.jupiter.api.*;\nclass A { @Test @Tag(value = \"event-api\") void a() {} }",
-        True, ["event-api"]),
+        "import org.junit.jupiter.api.*;\nclass A { @Test @Tag(value = \"rest-api\") void a() {} }",
+        True, ["rest-api"]),
     "foreign-tag-inside-junit-tags": (
         "import org.junit.jupiter.api.*;\nclass A { @Test @Tags({@com.evil.Tag(\"x\"), @Tag(\"y\")}) void a() {} }",
         True, ["y"]),

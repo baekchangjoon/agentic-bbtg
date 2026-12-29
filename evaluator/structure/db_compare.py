@@ -14,7 +14,6 @@ from evaluator.findings import Finding
 from evaluator.java_source import JavaFile, TypeDecl
 from evaluator.selection import Selection
 from evaluator.structure.common import file_finding
-from evaluator.structure.event_declared import rest_only
 
 if TYPE_CHECKING:
     from evaluator.config import RuleConfig
@@ -33,8 +32,6 @@ def check(selection: Selection, cwd: Path, config: RuleConfig, command: str | No
     assertions = [re.compile(pattern) for pattern in options.get("assert_patterns", DEFAULT_ASSERT_PATTERNS)]
     findings = []
     for java in selection.tests:
-        if rest_only(java):
-            continue
         reached = reached_text(java, selection.tests, selection.helpers)
         has_query = any(pattern.search(reached) for pattern in queries)
         has_assertion = any(pattern.search(reached) for pattern in assertions)

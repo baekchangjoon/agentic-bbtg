@@ -70,7 +70,7 @@ def free_port() -> int:
 def entry(commit: str, **overrides) -> dict:
     values = {"req": "REQ-079", "repo": "owner/target", "commit": commit, "module": "app",
               "request_file": "requests/t1.txt", "start": "run the jar", "host_commands": False,
-              "host_ports": [], "event_tag": "event-api", "fault": {"env": {"FAULT": "F01"}},
+              "host_ports": [], "event_tag": "rest-api", "fault": {"env": {"FAULT": "F01"}},
               "classes": ["app/target/classes"], "confirmed_by_user": True}
     values.update(overrides)
     return values
@@ -973,7 +973,7 @@ def commit_row(**overrides) -> dict:
             "verified": True, **overrides}
 
 
-TARGET = SimpleNamespace(name="t1", event_tag="event-api", host_commands=False, classes=["app/target/classes"],
+TARGET = SimpleNamespace(name="t1", event_tag="rest-api", host_commands=False, classes=["app/target/classes"],
                          fault_env={"FAULT": "F01"}, fault_patch=None, subdir="", host_ports=[], marked_tests="none")
 
 
@@ -1067,7 +1067,7 @@ def test_grade_refuses_a_run_without_a_working_folder():
     assert "no working folder" in grade(EventRun("not_started", ["x"], None, None, None), TARGET)["refused"]
 
 
-MET = {"verdict": "met", "exit_code": 0, "events": {"event-api": {"declared": 1, "executed": 2}},
+MET = {"verdict": "met", "exit_code": 0, "events": {"rest-api": {"declared": 1, "executed": 2}},
        "fault": {"ran": False, "failed": []}}
 
 
@@ -1125,7 +1125,7 @@ def test_grade_runs_the_recorded_command_whole_on_a_fresh_checkout_and_judges_th
 @pytest.mark.parametrize("data, code, failed", [
     ({**MET}, 1, "evaluation_met"),
     ({**MET}, 2, "evaluation_met"),
-    ({**MET, "events": {"event-api": {"declared": 1, "executed": 0}}}, 0, "event_executed"),
+    ({**MET, "events": {"rest-api": {"declared": 1, "executed": 0}}}, 0, "event_executed"),
     ({**MET, "events": {"event-time": {"declared": 1, "executed": 3}}}, 0, "event_executed"),
 ], ids=["unmet", "not-evaluated", "event-not-executed", "other-event"])
 def test_grade_fails_when_the_evaluation_is_not_met_or_the_event_was_not_executed(tmp_path, monkeypatch, data, code,

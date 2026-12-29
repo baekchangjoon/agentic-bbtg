@@ -250,7 +250,7 @@ def test_req092_named_tools_declared(make_ctx, fake_runtime, project_root):
     # the result file's name and where it goes.
     for text in ("저장소와 중간 장치", "대역", "stub", "설정을 넣어", "곧 동작하게 한다", "테스트 케이스마다",
                  "`<테스트 클래스의 전체 이름>#<메서드 이름>.exec`", "`BBTG_EVAL_COVERAGE_DIR`",
-                 "`event-time`", "`event-api`", "`event-process`", "`event-message`", "병렬 실행을 켠",
+                 "`event-time`", "`rest-api`", "`event-process`", "`event-message`", "병렬 실행을 켠",
                  "`bbtg-eval rules`", "JUnit XML 결과 보고서"):
         assert text in body, text
 

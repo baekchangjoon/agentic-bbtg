@@ -1,4 +1,4 @@
-"""`rest-db-fixture`, `rest-stub-fixture`: a file of REST tests that changes DB rows or registers WireMock
+"""`db-fixture`, `stub-fixture`: a test file that changes DB rows or registers WireMock
 stubs also undoes it in code that runs after the test.
 
 Matching is on source with comments blanked out. What the file sets up is looked for in the file, the
@@ -26,18 +26,19 @@ from evaluator.java_source import JavaFile, Method, TypeDecl
 from evaluator.selection import Selection
 from evaluator.structure.common import file_finding, read_superclass
 from evaluator.structure.db_compare import MAX_DEPTH, reached_text
-from evaluator.structure.event_declared import has_rest
 
 if TYPE_CHECKING:
     from evaluator.config import RuleConfig
 
-DB_RULE = "rest-db-fixture"
-STUB_RULE = "rest-stub-fixture"
+DB_RULE = "db-fixture"
+STUB_RULE = "stub-fixture"
 TABLE = r'[\w.$\\"`\[\]]+'
 UPDATE = rf"update\s+{TABLE}(?:\s+(?:as\s+)?\w+)?\s+set"
 DB_WRITE = re.compile(rf"(?i)\b(insert\s+into|replace\s+into|merge\s+into|{UPDATE})\b")
-DB_CLEAN = re.compile(rf"(?i)\b(delete\s+from|truncate\b|{UPDATE}\b)")
-"""An `update` after the test counts: a test that changed a row it did not make puts the old value back."""
+DB_CLEAN = re.compile(rf"(?i)\b(delete\s+from|{UPDATE}\b)")
+"""An `update` after the test counts: a test that changed a row it did not make puts the old value back.
+`drop` and `truncate` do not: the database is made once and shared by tests that run together, and a test
+removes its own rows only."""
 ADMIN_MAPPINGS = r'__admin/mappings/?"'
 STUB_SET = re.compile(rf"\b(stubFor|givenThat)\s*\(|(?i:\bpost\b[^;]{{0,300}}{ADMIN_MAPPINGS}|{ADMIN_MAPPINGS}[^;]{{0,300}}\bpost\b)")
 STUB_REGISTER = re.compile(r"\bregister\s*\(")
@@ -68,8 +69,9 @@ NAME = re.compile(r"[A-Za-z_$][\w$]*+")
 
 def check_db(selection: Selection, cwd: Path, config: RuleConfig, command: str | None) -> list[Finding]:
     return _check(selection, cwd, DB_RULE, lambda reached: bool(DB_WRITE.search(reached)), DB_CLEAN,
-                  "DB에 행을 넣거나 바꾸는데 후처리가 없다. 지우거나 되돌리는 SQL(delete, truncate, update)이 "
-                  "테스트 뒤에 도는 곳(@AfterEach, @AfterAll, finally)에 있어야 한다.")
+                  "DB에 행을 넣거나 바꾸는데 후처리가 없다. 지우거나 되돌리는 SQL(delete, update)이 "
+                  "테스트 뒤에 도는 곳(@AfterEach, @AfterAll, finally)에 있어야 한다. DB는 한 번 만들어 "
+                  "함께 쓰고, 테스트는 자기 행만 넣고 지운다. DROP과 TRUNCATE는 후처리로 보지 않는다.")
 
 
 def check_stub(selection: Selection, cwd: Path, config: RuleConfig, command: str | None) -> list[Finding]:
@@ -88,8 +90,6 @@ def _sets_stub(reached: str) -> bool:
 def _check(selection: Selection, cwd: Path, rule: str, sets, cleans: re.Pattern, message: str) -> list[Finding]:
     findings = []
     for java in selection.tests:
-        if not has_rest(java):
-            continue
         parents = _superclass_files(java, selection, cwd)
         reached = "\n".join([reached_text(java, selection.tests, selection.helpers),
                              *(parent.code for parent in parents)])

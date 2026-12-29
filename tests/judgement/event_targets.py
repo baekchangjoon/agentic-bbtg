@@ -22,7 +22,7 @@ import yaml
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 TARGETS = FIXTURES / "event-targets.yaml"
-EVENT_TAGS = ("event-api", "event-message", "event-process", "event-time")
+EVENT_TAGS = ("rest-api", "event-message", "event-process", "event-time")
 COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 REPO_PATTERN = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 NAME_PATTERN = re.compile(r"^[a-z0-9_-]+$")
