@@ -925,6 +925,51 @@ def test_req135_the_clean_copy_run_on_the_host_gets_the_policys_image(host_execu
     assert list(host_temp.iterdir()) == []
 
 
+# A host command does not get the tokens and accounts of the outside stores.
+
+STORES_WITH_SECRETS = [
+    {"name": "tickets", "kind": "jira", "access": "read_only", "base_url": "https://jira.example.test",
+     "project": "ORD", "user_env": "BBTG_T_USER", "token_env": "BBTG_T_TOKEN"},
+    {"name": "code", "kind": "github", "access": "read_only", "repo": "octo/shop", "enabled": False,
+     "token_env": "BBTG_T_OFF_TOKEN"}]
+SHOWS_WHAT_IT_GOT = ('echo "user=${BBTG_T_USER-gone} token=${BBTG_T_TOKEN-gone} off=${BBTG_T_OFF_TOKEN-gone} '
+                     'build=${BBTG_T_OF_THE_BUILD-gone} plain=${BBTG_T_PLAIN-gone}"; exit 5')
+WITHOUT_THE_SECRETS = "user=gone token=gone off=gone build=dummy-of_the_build plain=dummy-plain"
+
+
+@pytest.fixture
+def executor_with_stores(make_ctx, project_root, fake_runtime, monkeypatch):
+    for name in ("USER", "TOKEN", "OFF_TOKEN", "OF_THE_BUILD", "PLAIN"):
+        monkeypatch.setenv(f"BBTG_T_{name}", f"dummy-{name.lower()}")
+    return lambda role: executor_as(make_ctx, project_root, fake_runtime, role, host_commands=True, clean_run=True,
+                                    context={"stores": STORES_WITH_SECRETS},
+                                    secrets={"env_names": ["BBTG_T_OF_THE_BUILD", "BBTG_T_TOKEN"]})
+
+
+def test_req274_a_host_command_does_not_get_the_secrets_of_the_stores(executor_with_stores):
+    import os
+
+    out = executor_with_stores("judge_and_work").call("run_command", {"command": SHOWS_WHAT_IT_GOT, "where": "host"})
+    assert out["exit_code"] == 5 and WITHOUT_THE_SECRETS in out["output"], out
+    assert os.environ["BBTG_T_TOKEN"] == "dummy-token"   # the harness still has it, to read the store
+
+
+def test_req274_nor_does_the_check_before_a_commit(executor_with_stores, monkeypatch):
+    main = executor_with_stores("judge_only")
+    monkeypatch.setattr(main, "_working_folder_state", lambda: "the same state")
+    refusal, _ = main._verify_without_changing(SHOWS_WHAT_IT_GOT, "host")
+    assert refusal["exit_code"] == 5 and WITHOUT_THE_SECRETS in refusal["output"], refusal
+
+
+def test_req274_nor_does_the_check_in_the_clean_copy(executor_with_stores, monkeypatch, tmp_path, host_temp):
+    main = executor_with_stores("judge_and_work")
+    answers = {"write-tree": "tree-1", "rev-parse": "head-1"}   # git in a container, stood in for
+    monkeypatch.setattr(main, "_git", lambda *args: (0, answers[args[0]] + "\n"))
+    with _archive_of(tmp_path, [*HISTORY, ("./a.txt", "file", b"a")]).open("rb") as archive:
+        refusal = main._clean_run_on_host(SHOWS_WHAT_IT_GOT, "tree-1", archive, 1)
+    assert refusal["exit_code"] == 5 and WITHOUT_THE_SECRETS in refusal["output"], refusal
+
+
 def test_req135_a_copy_the_command_made_hard_to_remove_is_still_removed(tmp_path, host_temp):
     from harness.sandbox import run_on_a_host_copy
 
