@@ -429,9 +429,9 @@ Slack 앱은 자기 워크스페이스용으로 만든 것(사내용 앱)이어�
 - 정책에 적은 프로젝트나 채널 안에서 토큰의 계정이 볼 수 있는 글은 모두 에이전트가 읽을 수 있다. GitLab의 내부 노트와 비공개 이슈, Jira의 제한된 코멘트도 그렇다. 그런 글을 넘기기 싫으면 그 권한이 없는 계정의 토큰을 쓴다.
 - 저장소의 `version`을 바꿔 같은 종류를 다른 방법으로 읽게 되면, 글쓴이의 표기와 글의 id가 달라질 수 있다. `answer_authors`와, 흔적에 적어 둔 `tracker_ref`(결함 의심을 다룬 글의 자리)가 새 값과 맞는지 다시 본다.
 
-**실제 서비스에서 확인한 것.** 2026-12-29에 실제 서비스 둘을 읽어, 어댑터가 낸 항목을 같은 서비스의 응답과 견줬다. GitLab CE 16.11.10에서는 시험용 프로젝트의 이슈와 MR, 댓글을 `in:`과 `since:`로 읽었다. github.com에서는 공개 PR 하나를 토큰 없이 `in:`으로만 읽었다. GitHub의 이슈, `since:` 목록, 토큰을 쓴 읽기는 실제 서비스에서 확인하지 않았다. Jira Cloud, Slack, Teams(Graph API)는 공개된 문서를 따라 만들었고 실제 서비스에서 확인하지 않았다. 알아볼 수 없는 응답이면 오류를 내고 목록을 주지 않는다. 모양은 맞는데 뜻이 문서와 다른 경우는 알아채지 못한다.
+**실제 서비스에서 확인한 것.** 2026-12-29에 실제 서비스 셋을 읽어, 어댑터가 낸 항목을 같은 서비스의 응답과 견줬다. GitLab CE 16.11.10에서는 시험용 프로젝트의 이슈와 MR, 댓글을 `in:`과 `since:`로 읽었다. github.com에서는 공개 PR 하나를 토큰 없이 `in:`으로만 읽었다. GitHub의 이슈, `since:` 목록, 토큰을 쓴 읽기는 실제 서비스에서 확인하지 않았다. Jira Cloud에서는 한 사람이 쓴 티켓 8개와 코멘트 3개의 시험용 프로젝트를 `in:`과 `since:`로 읽었고, 틀린 토큰이 빈 목록이 아니라 오류로 끝나는 것을 봤다. 여러 사람이 쓴 글, 고친 코멘트, 옮긴 티켓은 실제 Jira에서 확인하지 않았다. Slack, Teams(Graph API)는 공개된 문서를 따라 만들었고 실제 서비스에서 확인하지 않았다. 알아볼 수 없는 응답이면 오류를 내고 목록을 주지 않는다. 모양은 맞는데 뜻이 문서와 다른 경우는 알아채지 못한다.
 
-Jira를 처음 켜면 시험 티켓에 코멘트를 달고, 몇 분 뒤 `since:` 목록에 그 코멘트가 나오는지 확인한다. 이 저장소는 새 코멘트가 티켓의 갱신 시각(`updated`)을 바꾼다고 보고 만들었다. 나오지 않으면 그 가정이 틀린 것이다.
+Jira는 새 코멘트가 티켓의 갱신 시각(`updated`)을 바꾼다고 보고 만들었다. 시험용 프로젝트에서는 7개월 전 티켓에 새로 단 코멘트가 `since:` 목록에 나왔다. 처음 켤 때 시험 티켓에 코멘트를 달고 몇 분 뒤 목록에 나오는지 보면, 쓰는 사이트에서도 그런지 알 수 있다.
 
 실제 서비스를 읽는 테스트는 `tests/live/`에 있고, `BBTG_LIVE=1`이 없으면 테스트가 하나도 선택되지 않는다. GitHub 쪽은 토큰 없이 돌며 시간당 요청 한도 60번의 일부를 쓴다.
 
@@ -450,6 +450,20 @@ export BBTG_GITLAB_TOKEN
 export BBTG_GITLAB_URL=https://gitlab.example.com
 export BBTG_GITLAB_PROJECT=team/order-service-fixtures
 BBTG_LIVE=1 uv run pytest tests/live/test_live_gitlab.py -q
+```
+
+Jira 쪽은 사이트의 주소(`BBTG_JIRA_URL`), 프로젝트 키(`BBTG_JIRA_PROJECT`), 계정의 이메일(`BBTG_JIRA_USER`)과 API 토큰(`BBTG_JIRA_TOKEN`)을 환경 변수로 받는다. 프로젝트에는 코멘트가 있는 티켓 둘, 코멘트가 없는 티켓 하나, 본문이 없는 티켓 하나가 있어야 한다. 그리고 티켓이 만들어지고 하루 넘게 지난 뒤에 단 코멘트가 하나 있어야 한다. 읽기만 한다.
+
+```bash
+read -rs BBTG_JIRA_TOKEN
+```
+
+```bash
+export BBTG_JIRA_TOKEN
+export BBTG_JIRA_URL=https://your-site.atlassian.net
+export BBTG_JIRA_PROJECT=ORD
+export BBTG_JIRA_USER=you@example.com
+BBTG_LIVE=1 uv run pytest tests/live/test_live_jira.py -q
 ```
 
 `--full-trace`는 쓰지 않는다. 실패했을 때 화면에 나오는 변수의 값이 늘어난다. 실패 글에는 서비스의 주소와 글쓴이의 이름이 나올 수 있으므로 공개된 곳에 그대로 붙이지 않는다.
@@ -557,7 +571,7 @@ uv run python -m tests.support.dep_cache prepare evaluator
 
 캐시는 호스트의 `~/.m2`에서 Central에서 온 것만 복사해 `tests/judgement/work/cache/deps/evaluator/`에 만든다. 이 예제를 처음 돌릴 때 캐시에 없는 나머지를 Central에서 받아 채운다.
 
-**실제 서비스 테스트.** `tests/live/`는 실제 GitHub와 GitLab을 읽는다. `BBTG_LIVE=1`이 없으면 하나도 돌지 않는다. 쓰는 법은 [개발팀의 답을 읽는 저장소](#개발팀의-답을-읽는-저장소)에 있다.
+**실제 서비스 테스트.** `tests/live/`는 실제 GitHub, GitLab, Jira Cloud를 읽는다. `BBTG_LIVE=1`이 없으면 하나도 돌지 않는다. 쓰는 법은 [개발팀의 답을 읽는 저장소](#개발팀의-답을-읽는-저장소)에 있다.
 
 **판단 층 테스트.** 실제 런타임으로 시험 대상 서비스의 사본에서 돌린다. 맥락이 다른 요청에 에이전트가 서로 다른 일을 하는지를 본다. 실행마다 비용이 들기 때문에 `BBTG_JUDGEMENT=1`과 쓸 수 있는 합계 `BBTG_BUDGET`을 줘야 실행된다.
 
