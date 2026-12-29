@@ -90,6 +90,11 @@ secrets:
 #     folder       호스트의 폴더를 읽기만 한다. location: 있는 폴더의 절대 경로
 #     git_repo     여러 서비스가 함께 쓰는 git 저장소. location: ssh://, git@host:path, https:// 주소 또는 호스트의 절대 경로
 #                  (주소 안에 사용자 이름이나 비밀번호를 넣지 않는다. 인증은 호스트의 git 설정을 쓴다), branch: 기본 main
+#     github, gitlab, jira, slack, teams
+#                  개발팀이 답을 적는 서비스를 읽기만 한다(PR·MR, 이슈, 티켓, 채널의 글). access는 read_only다.
+#                  토큰은 값이 아니라 환경 변수의 이름으로 적는다(token_env, jira는 user_env도). 종류마다의 키와 토큰의 최소 권한은 README의
+#                  "개발팀의 답을 읽는 저장소"에 있다. answer_authors(개발팀으로 치는 글쓴이)와 item_urls(글의 웹 주소를 주고 기록할지, 기본 true)는 공통이다.
+#     enabled      모든 저장소의 공통 키. false면 그 저장소는 없는 것과 같다(에이전트에게 보이지 않는다). 기본 true. traces에는 적을 수 없다
 # write_needs_permission: true인 저장소에 쓰는 일은 actions.write_context(execute 또는 notify_only)를 따른다.
 # 정책 요약에는 저장소의 이름, 종류, 읽기 전용 여부만 나오고 위치는 나오지 않는다.
 # 예:
@@ -108,3 +113,49 @@ secrets:
 #       kind: folder
 #       location: /abs/path/to/docs
 #       access: read_only
+
+# 바깥 저장소의 예: 개발팀이 답을 적는 서비스. 토큰은 환경 변수의 이름으로만 적고, 값은 이 파일에 적지 않는다.
+# context:
+#   stores:
+#     - name: gitlab-order
+#       kind: gitlab
+#       version: "v4"
+#       access: read_only
+#       base_url: https://gitlab.example.com
+#       project: team/order-service
+#       include: [merge_requests, issues]   # 기본은 둘 다
+#       token_env: BBTG_GITLAB_TOKEN
+#       answer_authors: [alice, bob]        # 개발팀으로 치는 글쓴이(GitLab의 사용자 이름)
+#     - name: github-order
+#       kind: github
+#       version: "2022-11-28"
+#       access: read_only
+#       repo: example/order-service
+#       include: [pull_requests, issues]
+#       token_env: BBTG_GITHUB_TOKEN        # 선택. 적지 않으면 토큰 없이 부른다(공개 저장소, 시간당 60번)
+#       enabled: false                      # 끄는 법. 항목을 지우지 않고 없는 것처럼 둔다
+#     - name: jira-order
+#       kind: jira
+#       version: "cloud-3"
+#       access: read_only
+#       base_url: https://example.atlassian.net
+#       project: ORD
+#       user_env: BBTG_JIRA_USER            # 계정의 이메일이 든 환경 변수의 이름
+#       token_env: BBTG_JIRA_TOKEN
+#     - name: slack-order
+#       kind: slack
+#       version: "web-api"
+#       access: read_only
+#       channels: [C0123ABCD]
+#       token_env: BBTG_SLACK_TOKEN
+#       thread_lookback_days: 14            # 선택
+#     - name: teams-order-graph
+#       kind: teams
+#       version: "graph-v1.0"
+#       access: read_only
+#       tenant_id: 00000000-0000-0000-0000-000000000000
+#       client_id: 00000000-0000-0000-0000-000000000000
+#       team_id: 00000000-0000-0000-0000-000000000000
+#       channels: ["19:abc@thread.tacv2"]
+#       chats: ["19:def@thread.v2"]         # 그룹 채팅. channels와 chats 가운데 하나는 있어야 한다
+#       token_env: BBTG_TEAMS_CLIENT_SECRET
