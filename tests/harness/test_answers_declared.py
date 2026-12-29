@@ -106,24 +106,24 @@ def uncommented_example() -> str:
     return "\n".join(block) + "\n"
 
 
-@pytest.mark.parametrize("turned_on", [False, True], ids=["as written", "every store turned on"])
-def test_req275_the_example_in_the_policy_file_can_be_used(tmp_path, monkeypatch, turned_on):
+@pytest.mark.parametrize("turned_off", [False, True], ids=["as written", "the switch uncommented"])
+def test_req275_the_example_in_the_policy_file_can_be_used(tmp_path, monkeypatch, turned_off):
     from harness.context_store import registry
     from harness.policy import load_policy
 
     for name, value in EXAMPLE_ENVIRONMENT.items():
         monkeypatch.setenv(name, value)
     example = uncommented_example()
-    assert "enabled: false" in example   # the example shows the switch
-    if turned_on:
-        example = example.replace("enabled: false", "enabled: true")
+    assert example.count("# enabled: false") == 1   # the example shows the switch, and leaves the store on
+    if turned_off:
+        example = example.replace("# enabled: false", "enabled: false")
     path = tmp_path / "policy.yaml"
     path.write_text(read("policy/policy.yaml").split(EXAMPLE_MARK, 1)[0] + example, encoding="utf-8")
 
     stores = {store.name: store for store in load_policy(path).context.stores}
     outside = {name: store for name, store in stores.items() if name != "traces"}
     kinds = {"github", "gitlab", "jira", "slack", "teams"}
-    assert {store.kind for store in outside.values()} == (kinds if turned_on else kinds - {"github"})
+    assert {store.kind for store in outside.values()} == (kinds - {"github"} if turned_off else kinds)
     assert outside["teams-order-graph"].version == "graph-v1.0"
     known = registry.adapters()
     assert all((store.kind, store.version) in known for store in outside.values())
