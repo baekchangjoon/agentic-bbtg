@@ -1,10 +1,21 @@
-"""REQ-270: the `gitlab` store reads a real GitLab 16.11.10, whose project holds fixtures made for this (read only).
+"""REQ-270: the `gitlab` store reads a real GitLab (16.11.10 was the version it was made and checked with), whose
+project holds fixtures made for this (read only).
 
-Every item is compared, field by field, with what a plain GET of the same service gives (tests/live/plain.py)."""
+Where to read comes from the environment: BBTG_GITLAB_URL (the address of the instance), BBTG_GITLAB_PROJECT (the
+`<group>/<name>` of the project) and BBTG_GITLAB_TOKEN (a `read_api` token). The project must hold at least: the issues
+1 and 2 and the merge requests 1 and 2; on issue 1 and on merge request 1 at least one comment of a person and a system
+note (e.g. "mentioned in commit"), the notes written at different times, and on the merge request a link that closes
+issue 1 ("Closes #1"); authors that are known (not deleted accounts), one of them with a note on issue 1 or merge
+request 1.
+
+Every item is compared, field by field, with what a plain GET of the same service gives (tests/live/plain.py): the
+titles, the names of the authors and the numbers of the notes are read from those answers, not written here."""
 from __future__ import annotations
 
 from datetime import timedelta
+import os
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -12,28 +23,37 @@ from harness.context_store.adapter import StoreConfig, StoreRuntime
 from harness.context_store.adapters.gitlab import GitlabAdapter
 from tests.live.plain import gitlab_get_all, gitlab_token_is_set, moment
 
-BASE_URL = "https://gitlab.example.com"
-PROJECT = "example/fixtures"
-API = "/projects/example%2Ffixtures"
 WORDS = {"merge_requests": "merge_request", "issues": "issue"}
 
 
+def where() -> tuple[str, str]:
+    """The address and the project, from the environment. A message names the variable, never the value."""
+    for name in ("BBTG_GITLAB_URL", "BBTG_GITLAB_PROJECT"):
+        if not os.environ.get(name, "").strip():
+            pytest.fail(f"{name} is not set: these tests read a real GitLab and need to be told where "
+                        "(BBTG_LIVE=1 asks for them)")
+    return os.environ["BBTG_GITLAB_URL"].strip(), os.environ["BBTG_GITLAB_PROJECT"].strip()
+
+
 @pytest.fixture(autouse=True)
-def _the_token_is_given():
+def _the_token_and_the_place_are_given():
     if not gitlab_token_is_set():
         pytest.fail("BBTG_GITLAB_TOKEN is not set: these tests read a real GitLab and cannot run without its token "
                     "(BBTG_LIVE=1 asks for them)")
+    where()
 
 
 def make_store(tmp_path: Path, **options) -> GitlabAdapter:
+    base_url, project = where()
     config = StoreConfig(name="live-gitlab", kind="gitlab", version="v4", access="read_only", service=None,
-                         options={"base_url": BASE_URL, "project": PROJECT, "token_env": "BBTG_GITLAB_TOKEN",
+                         options={"base_url": base_url, "project": project, "token_env": "BBTG_GITLAB_TOKEN",
                                   **options})
     return GitlabAdapter(config, StoreRuntime(workdir=tmp_path, state_dir=tmp_path, run_id="live"))
 
 
 def plain(path: str, **query: str):
-    return gitlab_get_all(BASE_URL, API + path, **query)
+    base_url, project = where()
+    return gitlab_get_all(base_url, f"/projects/{quote(project, safe='')}" + path, **query)
 
 
 def plain_bodies() -> dict[str, dict]:
@@ -87,10 +107,10 @@ def test_req270_the_gitlab_fixtures_are_read(tmp_path):
     before = everything
     assert {"issues/1", "issues/2", "merge_requests/1", "merge_requests/2"} <= set(everything)
 
-    for body_id, notes_count in (("issues/1", 4), ("merge_requests/1", 5)):
+    for body_id in ("issues/1", "merge_requests/1"):
         listed = store.list(f"in:{body_id}")
         assert sorted(each.id for each in listed) == sorted([body_id, *plain_notes(body_id)])
-        assert len(listed) == 1 + notes_count
+        assert len(listed) > 2   # the body, a comment and a system note at the least
         for summary in listed:
             row = everything[summary.id]
             assert summary.kind == kind_of(summary.id, row)
