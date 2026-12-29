@@ -115,6 +115,7 @@ secrets:
 #       access: read_only
 
 # 바깥 저장소의 예: 개발팀이 답을 적는 서비스. 토큰은 환경 변수의 이름으로만 적고, 값은 이 파일에 적지 않는다.
+# 쓸 항목만 주석을 푼다. context:와 stores:는 파일에 한 번만 둔다(둘이면 오류 없이 뒤의 것만 쓰인다). 이미 있으면 항목만 옮긴다.
 # context:
 #   stores:
 #     - name: gitlab-order

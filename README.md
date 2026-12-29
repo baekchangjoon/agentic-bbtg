@@ -323,7 +323,7 @@ jq -c 'select(.kind == "decision" and .level == "upper") | {subject, chosen, rat
 
 ### 정책에 저장소 적기
 
-`policy/policy.yaml`의 `context` 항목에 적는다. 적지 않으면 `traces` 하나만 있고, 지금의 정책 파일은 고치지 않아도 된다. 이 절의 종류(`repo_folder`, `folder`, `git_repo`)는 셋이다. 개발팀의 답을 읽는 다섯 종류는 [아래](#개발팀의-답을-읽는-저장소)에 따로 있다.
+`policy/policy.yaml`의 `context` 항목에 적는다. 적지 않으면 `traces` 하나만 있고, 지금의 정책 파일은 고치지 않아도 된다. 이 절에서는 `repo_folder`, `folder`, `git_repo` 세 종류를 다룬다. 개발팀의 답을 읽는 다섯 종류는 [아래](#개발팀의-답을-읽는-저장소)에 따로 있다.
 
 ```yaml
 context:
@@ -370,23 +370,32 @@ context:
       answer_authors: [alice, bob]        # 개발팀으로 치는 글쓴이
 ```
 
-토큰은 파일에 적지 않고 환경 변수에 둔다. 아래처럼 하면 입력한 값이 화면에 나오지 않고 셸의 이력에도 남지 않는다. 그 셸에서 실행한다.
+토큰은 파일에 적지 않고 환경 변수에 둔다. 먼저 다음 한 줄만 실행하고, 토큰을 붙여 넣은 뒤 Enter를 누른다. 화면에는 아무것도 나오지 않고, 값은 셸의 이력에도 남지 않는다.
 
 ```bash
-read -rs BBTG_GITLAB_TOKEN    # 토큰을 붙여 넣고 Enter
+read -rs BBTG_GITLAB_TOKEN
+```
+
+그다음 같은 셸에서 내보내고 실행한다.
+
+```bash
 export BBTG_GITLAB_TOKEN
 uv run bbtg run --workdir /path/to/copy --request "이 저장소의 변경을 봐 달라."
 ```
 
-`policy/policy.yaml`의 끝에 다섯 종류의 예가 주석으로 들어 있다. 주석을 풀고 값을 고쳐 쓴다. 모르는 키와 틀린 값은 `bbtg run`이 모델을 부르기 전에 거절한다.
+`policy/policy.yaml`의 끝에 다섯 종류의 예가 주석으로 들어 있다. 쓸 항목만 주석을 풀고 값을 고친다. `context:`와 `stores:`는 파일에 한 번만 있어야 한다. 이미 있으면 `- name:`으로 시작하는 항목만 그 `stores:` 아래로 옮긴다. `context:`가 둘이면 오류 없이 뒤의 것만 쓰인다. 모르는 키, 틀린 값, 이름이 겹치는 항목은 `bbtg run`이 모델을 부르기 전에 거절한다. 토큰은 이때 확인하지 않는다. 환경 변수가 비었거나 토큰이 틀리면 에이전트가 그 저장소를 읽을 때 오류를 받는다. 읽었는지는 실행 뒤 `.bbtg/decisions/`의 기록에서 `context_list`와 `context_read` 호출로 본다.
+
+모든 항목에는 `name`(영문 소문자로 시작하고 소문자, 숫자, `_`, `-`만 쓴다), `kind`, `access: read_only`를 적는다. 표의 "반드시 적는 키"는 여기에 더하는 것이다. `version`은 적지 않아도 된다(종류마다 지금은 하나뿐이고, 정책 파일의 예에 적혀 있다. Teams는 `graph-v1.0`). `base_url`은 `https://`로 시작해야 한다.
 
 | 종류 | 읽는 것 | 반드시 적는 키 | 토큰의 최소 권한 |
 |---|---|---|---|
-| `github` | PR의 본문, 댓글, 리뷰, 리뷰 댓글, 이슈의 본문과 댓글 | `repo` (`<소유자>/<이름>`) | 그 저장소에 `Pull requests: Read`와 `Issues: Read`를 준 토큰. `token_env`는 선택이고, 없으면 토큰 없이 부른다(공개 저장소만, 시간당 60번) |
-| `gitlab` | MR의 본문과 댓글, 이슈의 본문과 댓글 | `base_url`, `project`(`<그룹>/<이름>` 또는 번호), `token_env` | `read_api` |
-| `jira` | 티켓의 본문과 코멘트(Jira Cloud) | `base_url`, `project`(키), `user_env`, `token_env` | 그 프로젝트를 볼 수 있는 계정의 API 토큰. `user_env`는 그 계정의 이메일이 든 환경 변수의 이름이다 |
-| `slack` | 채널의 메시지와 스레드의 답글 | `channels`(채널 id), `token_env` | `channels:history`, 비공개 채널은 `groups:history`, 글쓴이의 이름을 알아보는 `users:read`. 앱은 자기 워크스페이스용으로 만든 것(사내용 앱)이어야 한다. 밖에 배포한 앱은 2025년 5월부터 메시지를 분당 한 번 정도만 읽게 한다 |
-| `teams` | 채널의 메시지와 답글, 그룹 채팅의 메시지(Microsoft Graph API, `version: "graph-v1.0"`) | `tenant_id`, `client_id`, `token_env`(앱의 비밀 값), `channels`를 읽으려면 `team_id`. `channels`와 `chats` 가운데 하나는 있어야 한다 | 앱 권한(application permissions)으로 채널은 `ChannelMessage.Read.All`, 그룹 채팅은 `Chat.Read.All`. 둘 다 조직 관리자의 동의가 필요하다 |
+| `github` | PR의 본문, 댓글, 리뷰, 리뷰 댓글, 이슈의 본문과 댓글 | `repo`(`<소유자>/<이름>`). `token_env`는 선택이고, 없으면 토큰 없이 부른다(공개 저장소만, 시간당 60번). GitHub Enterprise Server는 `base_url`에 `https://<호스트>/api/v3`를 적는다(실제 서버에서 확인하지 않았다) | 그 저장소에 `Pull requests: Read`와 `Issues: Read` |
+| `gitlab` | MR의 본문과 댓글, 이슈의 본문과 댓글 | `base_url`, `project`(`<그룹>/<이름>` 또는 번호), `token_env` | `read_api` 범위의 개인 또는 프로젝트 액세스 토큰 |
+| `jira` | 티켓의 본문과 코멘트(Jira Cloud) | `base_url`, `project`(키), `user_env`(계정의 이메일이 든 환경 변수의 이름), `token_env` | 그 프로젝트를 볼 수 있는 계정의 API 토큰 |
+| `slack` | 채널의 메시지와 스레드의 답글 | `channels`(채널 id), `token_env` | 봇 토큰(`xoxb-`)에 `channels:history`, 비공개 채널은 `groups:history`. `users:read`는 글쓴이의 이름을 보이는 데만 쓰고, 없어도 글은 읽힌다. 앱을 읽을 채널마다 초대한다(`/invite @<앱 이름>`) |
+| `teams` | 채널의 메시지와 답글, 그룹 채팅의 메시지(Microsoft Graph API) | `tenant_id`, `client_id`, `token_env`(앱의 비밀 값), `team_id`(`channels`를 읽을 때). `channels`와 `chats` 가운데 하나는 있어야 한다 | 앱 권한(application permissions)으로 채널은 `ChannelMessage.Read.All`, 그룹 채팅은 `Chat.Read.All`. 둘 다 관리자 동의가 필요하다. 더 좁은 권한 `ChannelMessage.Read.Group`, `ChatMessage.Read.Chat`이 있으나 여기서는 써 보지 않았다 |
+
+Slack 앱은 자기 워크스페이스용으로 만든 것(사내용 앱)이어야 한다. 밖에 배포한 앱은 Marketplace에 올리지 않았다면 2025-05-29부터 메시지를 분당 한 번쯤만 읽게 한다.
 
 모든 종류에 공통인 키는 다음과 같다.
 
@@ -404,31 +413,42 @@ uv run bbtg run --workdir /path/to/copy --request "이 저장소의 변경을 �
   목록이 비었거나 없으면 글쓴이를 가르지 않는다. 서비스가 스스로 쓴 글만 `false`고 나머지는 `null`이다. 누구나 댓글을 달 수 있는 공개 저장소에서 목록 없이 쓰면, 개발팀이 아닌 사람이 쓴 글도 답으로 읽힐 위험이 크다. 이런 곳에는 목록을 적는다. 봇이 쓴 글은 목록이 있으면 `false`다.
 - `item_urls`: 글의 웹 주소를 에이전트에게 주고 기록에 남길지 정한다. 기본은 `true`이고, 그러면 회사 서비스의 호스트 이름이 대상 저장소의 기록에 남는다. 남기기 싫으면 `false`로 둔다.
 - `include`(`github`, `gitlab`): 읽을 종류를 줄인다. `github`은 `pull_requests`, `issues`, `gitlab`은 `merge_requests`, `issues`이고 기본은 둘 다다.
-
-`slack`과 `teams`는 `thread_lookback_days`(스레드를 거슬러 훑는 날수, 기본 14)도 받는다.
+- `thread_lookback_days`(`slack`, `teams`): 스레드를 거슬러 훑는 날수. 기본 14이고, `since:`의 시각에서 거슬러 센다.
 
 알아 둘 것은 다음과 같다.
 
 - 저장소는 읽기만 한다. 글을 쓰거나 고치지 않는다.
-- 질의에는 `since:<시각>`이나 `in:<id>`가 반드시 있어야 한다. 한 번에 글 1,000개, 150초, 요청 200번을 넘으면 목록을 자르지 않고 거절한다. 그러면 `since:`를 늦추거나 `in:`으로 좁혀 다시 부른다.
+- 에이전트는 `since:<시각>`(그 뒤에 처음 쓰인 글)이나 `in:<id>`(그 글과 딸린 글)로 범위를 정해 목록을 부른다. 한 번에 글 1,000개, 150초, 요청 200번 가운데 하나를 넘으면 잘린 목록 대신 오류를 받고, 에이전트가 범위를 좁혀 다시 부른다.
 - Slack과 Teams에서 `thread_lookback_days`보다 오래된 스레드에 새로 달린 답글은 `in:<스레드 첫 글의 id>`로만 찾을 수 있다.
 - 전달한 글은 Slack과 Teams에서 내용을 싣지 않고 전달한 글이 있다는 표시만 남긴다.
-- 누가 글을 고쳤는지는 Slack의 메시지와 Jira의 코멘트에서만 안다. 남이 고친 글은 쓴 사람과 고친 사람이 모두 `answer_authors`에 있을 때만 `true`다.
-- 토큰의 계정이 볼 수 있는 것은 에이전트에게 간다. GitLab의 내부 노트와 비공개 이슈, Jira의 제한된 코멘트가 그렇다. 그런 글을 넘기기 싫으면 그 권한이 없는 계정의 토큰을 쓴다.
+- 누가 글을 고쳤는지는 Slack의 메시지와 Jira의 코멘트에서만 안다. 여기서는 쓴 사람과 고친 사람이 모두 `answer_authors`에 있을 때만 `true`다. GitHub, GitLab, Teams의 글과 Jira 티켓의 본문은 다른 사람이 고쳤어도 쓴 사람만 보고 `true`가 된다.
+- 정책에 적은 프로젝트나 채널 안에서 토큰의 계정이 볼 수 있는 글은 모두 에이전트가 읽을 수 있다. GitLab의 내부 노트와 비공개 이슈, Jira의 제한된 코멘트도 그렇다. 그런 글을 넘기기 싫으면 그 권한이 없는 계정의 토큰을 쓴다.
 - 저장소의 `version`을 바꿔 같은 종류를 다른 방법으로 읽게 되면, 글쓴이의 표기와 글의 id가 달라질 수 있다. `answer_authors`와, 흔적에 적어 둔 `tracker_ref`(결함 의심을 다룬 글의 자리)가 새 값과 맞는지 다시 본다.
 
-**실제 서비스에서 확인한 것.** 2026-12-29에 GitLab CE 16.11.10과 github.com을 실제로 읽어, 어댑터가 낸 항목을 같은 서비스의 응답과 하나씩 견줬다. Jira Cloud, Slack, Teams(Graph API)는 공개된 문서를 따라 만들었고 실제 서비스에서 확인하지 않았다. 알아볼 수 없는 응답이면 오류를 내고 목록을 주지 않는다. 모양은 맞는데 뜻이 문서와 다른 경우는 알아채지 못한다. Jira는 먼저 새 코멘트가 티켓의 갱신 시각(`updated`)을 옮기는지 본다. 코멘트를 달았는데 `since:` 목록에 그 티켓이 나오지 않으면 그 가정이 틀린 것이다.
+**실제 서비스에서 확인한 것.** 2026-12-29에 실제 서비스 둘을 읽어, 어댑터가 낸 항목을 같은 서비스의 응답과 견줬다. GitLab CE 16.11.10에서는 시험용 프로젝트의 이슈와 MR, 댓글을 `in:`과 `since:`로 읽었다. github.com에서는 공개 PR 하나를 토큰 없이 `in:`으로만 읽었다. GitHub의 이슈, `since:` 목록, 토큰을 쓴 읽기는 실제 서비스에서 확인하지 않았다. Jira Cloud, Slack, Teams(Graph API)는 공개된 문서를 따라 만들었고 실제 서비스에서 확인하지 않았다. 알아볼 수 없는 응답이면 오류를 내고 목록을 주지 않는다. 모양은 맞는데 뜻이 문서와 다른 경우는 알아채지 못한다.
 
-실제 서비스를 읽는 테스트는 `tests/live/`에 있고, `BBTG_LIVE=1`을 줘야만 돈다. 없으면 모은 것이 없다. GitHub 쪽은 토큰 없이 돌며 시간당 요청 한도 60번의 일부를 쓴다. GitLab 쪽은 주소(`BBTG_GITLAB_URL`)와 프로젝트(`BBTG_GITLAB_PROJECT`), `read_api` 토큰을 환경 변수로 받는다. 프로젝트에는 이슈 1·2번과 MR 1·2번이 있고, 이슈 1번과 MR 1번에 사람의 댓글과 GitLab이 적은 글(예: 커밋에서 언급됨)이 있으며, MR 1번이 이슈 1번을 닫는(`Closes #1`) 것이어야 한다. 읽기만 하므로 그 프로젝트는 바뀌지 않는다.
+Jira를 처음 켜면 시험 티켓에 코멘트를 달고, 몇 분 뒤 `since:` 목록에 그 코멘트가 나오는지 확인한다. 이 저장소는 새 코멘트가 티켓의 갱신 시각(`updated`)을 바꾼다고 보고 만들었다. 나오지 않으면 그 가정이 틀린 것이다.
+
+실제 서비스를 읽는 테스트는 `tests/live/`에 있고, `BBTG_LIVE=1`이 없으면 테스트가 하나도 선택되지 않는다. GitHub 쪽은 토큰 없이 돌며 시간당 요청 한도 60번의 일부를 쓴다.
 
 ```bash
 BBTG_LIVE=1 uv run pytest tests/live/test_live_github.py -q
-read -rs BBTG_GITLAB_TOKEN; export BBTG_GITLAB_TOKEN
-export BBTG_GITLAB_URL=https://gitlab.example.com BBTG_GITLAB_PROJECT=team/order-service-fixtures
+```
+
+GitLab 쪽은 주소(`BBTG_GITLAB_URL`)와 프로젝트(`BBTG_GITLAB_PROJECT`), `read_api` 토큰을 환경 변수로 받는다. 프로젝트에는 이슈 1·2번과 MR 1·2번이 있고, 이슈 1번과 MR 1번에 사람의 댓글과 GitLab이 적은 글(예: 커밋에서 언급됨)이 서로 다른 시각에 있으며, MR 1번이 이슈 1번을 닫는(`Closes #1`) 것이어야 한다. 읽기만 하므로 그 프로젝트는 바뀌지 않는다. 먼저 토큰을 위와 같이 입력한다.
+
+```bash
+read -rs BBTG_GITLAB_TOKEN
+```
+
+```bash
+export BBTG_GITLAB_TOKEN
+export BBTG_GITLAB_URL=https://gitlab.example.com
+export BBTG_GITLAB_PROJECT=team/order-service-fixtures
 BBTG_LIVE=1 uv run pytest tests/live/test_live_gitlab.py -q
 ```
 
-`--full-trace`는 쓰지 않는다. 실패했을 때 화면에 나오는 변수의 값이 늘어난다.
+`--full-trace`는 쓰지 않는다. 실패했을 때 화면에 나오는 변수의 값이 늘어난다. 실패 글에는 서비스의 주소와 글쓴이의 이름이 나올 수 있으므로 공개된 곳에 그대로 붙이지 않는다.
 
 ### 정책 옵션
 
