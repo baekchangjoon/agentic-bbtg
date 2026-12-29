@@ -1,0 +1,86 @@
+"""A plain GET of a service's JSON, made by a test itself: what the adapters are compared with.
+
+The token never leaves this module: the header is built here and the callers get parsed data only, so that no local
+variable of a test, no assertion message and no traceback can show it."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+from datetime import datetime
+from urllib.parse import urlencode
+
+NEXT_LINK = re.compile(r'<([^>]+)>\s*;\s*rel="next"')
+
+
+class Secret(dict):
+    """Headers that may hold a token: whatever prints them (a failure shows arguments and locals) gets no value."""
+
+    def __repr__(self) -> str:
+        return "<headers redacted>"
+
+    __str__ = __repr__
+
+
+def _request(url: str, headers: Secret) -> urllib.request.Request:
+    __tracebackhide__ = True
+    return urllib.request.Request(url, headers={"User-Agent": "bbtg-live-test", **headers})
+
+
+def _get(url: str, headers: Secret) -> tuple:
+    __tracebackhide__ = True
+    request = _request(url, headers)
+    try:
+        with urllib.request.urlopen(request, timeout=20) as answer:
+            return json.loads(answer.read()), answer.headers
+    except urllib.error.HTTPError as failure:
+        raise AssertionError(f"GET {url.split('?')[0]} was answered with status {failure.code}") from None
+    except (urllib.error.URLError, OSError, ValueError) as failure:
+        raise AssertionError(f"GET {url.split('?')[0]} failed: {type(failure).__name__}") from None
+
+
+def _gitlab_headers() -> Secret:
+    __tracebackhide__ = True
+    return Secret({"PRIVATE-TOKEN": os.environ["BBTG_GITLAB_TOKEN"]})
+
+
+def gitlab_token_is_set() -> bool:
+    return bool(os.environ.get("BBTG_GITLAB_TOKEN", "").strip())
+
+
+def gitlab_get_all(base_url: str, path: str, **query: str) -> list | dict:
+    """A whole listing of the REST API v4 (all pages), or the one object a path gives."""
+    __tracebackhide__ = True
+    page, rows = "1", []
+    while True:
+        data, headers = _get(f"{base_url}/api/v4{path}?{urlencode({**query, 'per_page': '100', 'page': page})}",
+                             _gitlab_headers())
+        if not isinstance(data, list):
+            return data
+        rows.extend(data)
+        page = headers.get("x-next-page", "")
+        if not page:
+            return rows
+
+
+def github_get_all(path: str, pages: int = 100, **query: str) -> list | dict:
+    """As gitlab_get_all for GitHub, without a token, but at most `pages` pages: GitHub gives 60 requests an hour."""
+    __tracebackhide__ = True
+    url = f"https://api.github.com{path}?{urlencode({**query, 'per_page': '100'})}"
+    rows = []
+    while url and pages > 0:
+        pages -= 1
+        data, headers = _get(url, Secret({"Accept": "application/vnd.github+json",
+                                         "X-GitHub-Api-Version": "2022-11-28"}))
+        if not isinstance(data, list):
+            return data
+        rows.extend(data)
+        link = NEXT_LINK.search(headers.get("link", ""))
+        url = link[1] if link else ""
+    return rows
+
+
+def moment(text: str) -> datetime:
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
