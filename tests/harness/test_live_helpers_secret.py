@@ -49,5 +49,29 @@ def test_a_live_file_named_on_the_command_line_is_not_collected_without_bbtg_liv
         [sys.executable, "-m", "pytest", "tests/live/test_live_github.py", "tests/live/test_live_gitlab.py", "--co",
          "-q", "-p", "no:cacheprovider"],
         cwd=REPO_ROOT, capture_output=True, text=True, timeout=120, env=environment)
+    assert run.returncode == 5   # nothing collected
     assert "test_req27" not in run.stdout
     assert "no tests collected" in run.stdout + run.stderr or "deselected" in run.stdout
+
+
+def test_the_report_of_a_live_test_hides_the_values_of_the_token_variables(tmp_path):
+    """The second barrier (the hook of tests/live/conftest.py) on a plain local, a message and captured output."""
+    (tmp_path / "conftest.py").write_text("from tests.live.conftest import pytest_runtest_makereport  # noqa: F401\n")
+    (tmp_path / "test_leaks.py").write_text(textwrap.dedent("""
+        import os
+
+
+        def test_a_plain_local_is_shown():
+            value = os.environ["BBTG_GITLAB_TOKEN"]
+            print("captured", value)
+            assert value == "no", value
+    """))
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", str(tmp_path / "test_leaks.py"), "--showlocals", "-p", "no:cacheprovider",
+         "--rootdir", str(tmp_path), "-q", "--color=no"],
+        cwd=REPO_ROOT, capture_output=True, text=True, timeout=120,
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT), "BBTG_GITLAB_TOKEN": DUMMY})
+    output = run.stdout + run.stderr
+    assert "1 failed" in output
+    assert DUMMY not in output
+    assert "<secret>" in output

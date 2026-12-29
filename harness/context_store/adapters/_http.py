@@ -139,6 +139,10 @@ class _Cutoff:
                 self._sock.close()
                 self._sock = None
 
+    def over(self) -> bool:
+        """Whether the time limit has come (a timeout of a socket a hair early included)."""
+        return self.passed or time.monotonic() >= self._ends - 0.05
+
     def _cut(self) -> None:
         with self._lock:
             self.passed = True
@@ -409,7 +413,7 @@ class Http:
             except (OSError, HTTPException) as failure:
                 failure = failure.reason if isinstance(failure, URLError) else failure
                 problem = f"서비스에 닿지 못했다({type(failure).__name__})."
-                if isinstance(failure, TimeoutError):
+                if isinstance(failure, TimeoutError) and cutoff.over():   # else the system gave up before our limit
                     cutoff.passed = True
             except ValueError:   # of http.client, and it quotes the header
                 problem = "요청을 만들지 못했다. 토큰이나 주소에 줄바꿈처럼 쓸 수 없는 글자가 있는지 보아야 한다."
@@ -430,7 +434,8 @@ class Http:
 
 
 def _hide_tokens(pairs: list[tuple[str, object]]) -> dict:
-    """The answer of a token request: its strings are secrets, they stay out of any frame that shows them."""
+    """The answer of a token request: its strings `access_token` and `refresh_token` are made Secret, so that they
+    stay out of any frame that shows them."""
     return {key: Secret(value) if isinstance(value, str) and key in ("access_token", "refresh_token") else value
             for key, value in pairs}
 
