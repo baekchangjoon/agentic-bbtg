@@ -334,7 +334,8 @@ class ContextService:
         self.records = records
         self.notify = notify
         self.lock_wait_s = lock_wait_s
-        self._runtime = StoreRuntime(workdir=ctx.workdir, state_dir=ctx.state_dir, run_id=ctx.run_id)
+        self._runtime = StoreRuntime(workdir=ctx.workdir, state_dir=ctx.state_dir, run_id=ctx.run_id,
+                                     secret_env_names=policy.context.secret_env_names)
         self._adapters: dict[str, StoreAdapter] = {}
 
     # --- shared helpers (the write half uses them as well) -----------------------------------------------------------

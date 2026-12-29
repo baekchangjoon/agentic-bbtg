@@ -82,7 +82,8 @@ def test_req178_the_system_prompt_of_both_roles_holds_the_rules(role, path, proj
 
 README_WORDS = ("enabled: false", "Pull requests: Read", "Issues: Read", "read_api", "channels:history",
                 "groups:history", "users:read", "ChannelMessage.Read.All", "Chat.Read.All", "graph-v1.0", "16.11.10",
-                "사내용 앱", "누구나 댓글을 달 수 있는 공개 저장소에서 목록 없이", "answer_authors", "tracker_ref", "BBTG_LIVE=1", "실제 서비스에서 확인하지 않았다")
+                "사내용 앱", "누구나 댓글을 달 수 있는 공개 저장소에서 목록 없이", "answer_authors", "`attributes.author_kind`", "`attributes.edited_by`",
+                "완전한 차단이 아니다", "tracker_ref", "BBTG_LIVE=1", "실제 서비스에서 확인하지 않았다")
 EXAMPLE_MARK = "# 바깥 저장소의 예:"
 EXAMPLE_ENVIRONMENT = {"BBTG_GITHUB_TOKEN": "dummy-github-token", "BBTG_GITLAB_TOKEN": "dummy-gitlab-token",
                        "BBTG_JIRA_USER": "dummy-user@example.test", "BBTG_JIRA_TOKEN": "dummy-jira-token",
