@@ -320,10 +320,11 @@ def _climbs(url: str) -> bool:
 
 
 def link_next(reply: Reply) -> str | None:
-    """The address of the next page in the Link header. A header too long to be true is taken for none."""
+    """The address of the next page in the Link header; None at the end of a listing. A header too long to be true is
+    an error: taken for none, it would end the listing short."""
     header = reply.headers.get("link", "")
     if len(header) > LINK_LENGTH:
-        return None
+        raise OutsideError("서비스의 답을 알아볼 수 없다. 다음 쪽을 알려 주는 Link 헤더가 너무 길다.")
     for url, parameters in re.findall(r'<([^<>]*)>((?:"[^"]*"|[^",])*)', header):
         relation = re.search(r';\s*rel\s*=\s*"?([^";]*)', parameters, re.IGNORECASE)
         if relation and "next" in relation[1].lower().split():

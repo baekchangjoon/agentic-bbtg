@@ -7,18 +7,22 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import ClassVar
 
-from harness.context_store.adapter import Item, ItemSummary, StoreConfig, StoreDescription, StoreRuntime, WriteResult
+from harness.context_store.adapter import (Item, ItemSummary, NoSuchItem, StoreConfig, StoreDescription, StoreRuntime,
+                                           WriteResult)
 from harness.context_store.adapters._http import Budget, Limits, OutsideError, Secret
 from harness.context_store.paths import check_item_id
 
 WORDS = ("질의는 빈칸으로 나눈 since:<시각>과 in:<id>이고, 둘 가운데 하나는 반드시 있어야 한다. "
          "since:는 그 시각이거나 그 뒤에 처음 쓰인 글(시간대가 있는 ISO 8601, 예: since:2026-12-26T09:00:00Z), "
          "in:은 그 항목과 거기에 딸린 글이다(예: in:<목록이 준 id>).")
+GONE = (404, 410)   # of one item: not there, or not any more
+CLOCK_SLACK = timedelta(minutes=5)   # a since: later than now by up to this is taken for a clock that differs
 UNKNOWN_EDITOR = "?"   # an `edited_by` that stands for an editor who is not known or not a person: never a listed name
 COMMON_PROPERTIES: dict = {"answer_authors": {"type": "array", "items": {"type": "string"}},
                            "item_urls": {"type": "boolean"}}
@@ -73,6 +77,10 @@ def utc(text: str) -> datetime:
     except (ValueError, OverflowError):   # 0001-01-01T00:00:00+14:00 has no UTC time
         pass
     raise ValueError("시간대가 있는 ISO 8601 시각이 아니다")
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def iso(moment: datetime) -> str:
@@ -161,10 +169,11 @@ class OutsideAdapter:
     authors_ignore_case: ClassVar[bool] = False   # whether the service takes Alice and alice for one account
 
     def __init__(self, config: StoreConfig, runtime: StoreRuntime, *, limits: Limits = Limits(),
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic, now: Callable[[], datetime] = utc_now) -> None:
         self._options = config.options
         self._limits = limits
         self._clock = clock
+        self._now = now
         self._listings: dict[Query, tuple[float, list[Post]]] = {}   # oldest first
         # Calls overlap in threads. Held for work on _listings only, never while collecting: a call that waits for
         # another's requests would do so outside its own time limit.
@@ -180,7 +189,8 @@ class OutsideAdapter:
         raise NotImplementedError
 
     def collect_inside(self, budget: Budget, item_id: str, found: Found) -> None:
-        """The item and what belongs to it; for the id of a comment or reply, that one."""
+        """The item and what belongs to it; for the id of a comment or reply, that one. The item itself is read
+        `with self.single(item_id)`."""
         raise NotImplementedError
 
     def fetch(self, budget: Budget, item_id: str) -> Post:
@@ -199,16 +209,17 @@ class OutsideAdapter:
                                 query_help=" ".join(filter(None, (WORDS, limit, self.query_notes))), write_formats=[])
 
     def list(self, query: str | None) -> list[ItemSummary]:
-        return [self._summary(post) for post in self._posts(parse_query(query))]
+        words = parse_query(query)
+        now = self._now()
+        if words.since is not None and words.since > now + CLOCK_SLACK:   # its empty listing would look like no answer
+            raise ValueError(f"since:의 시각이 지금보다 뒤다. 지금은 UTC로 {iso(now.replace(microsecond=0))}이다. "
+                             "시각의 시간대가 맞는지 보아야 한다. 요청을 보내지 않았다.")
+        return [self._summary(post) for post in self._posts(words)]
 
     def read(self, item_id: str) -> Item:
         self.check_scope(item_id)
-        try:
+        with self.single(item_id):
             return self._item(self.fetch(self._budget(), item_id))
-        except OutsideError as failure:
-            if failure.status != 404:
-                raise
-            raise FileNotFoundError(item_id) from None
 
     def write(self, item_id: str, text: str, based_on: str | None) -> WriteResult:
         return WriteResult(written=False, id=item_id, error="a store of an outside service is read-only")
@@ -217,6 +228,20 @@ class OutsideAdapter:
         return None
 
     # --- shared -------------------------------------------------------------------------------------------------------
+
+    @contextmanager
+    def single(self, item_id: str) -> Iterator[None]:
+        """Around the reading of the one item that was asked for: that it is not there is told in the same words by
+        all the kinds."""
+        try:
+            yield
+            return
+        except FileNotFoundError:
+            pass
+        except OutsideError as failure:
+            if failure.status not in GONE:
+                raise
+        raise NoSuchItem(f"{item_id}라는 항목이 없다. 지워졌거나, 처음부터 없거나, 이 저장소의 토큰에게 보이지 않는 것이다.")
 
     def kept(self, item_id: str) -> Post | None:
         """The post as the newest listing that is still kept has it."""

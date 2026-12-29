@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from tests.harness.outside_support import (CASES, GITLAB_API, GITLAB_WEB, SINCE, STORE, gitlab_issue,
-                                           gitlab_merge_request, gitlab_note, gitlab_serve, gitlab_user)
+                                           gitlab_merge_request, gitlab_note, gitlab_serve, gitlab_user, no_such_item)
 
 CASE = CASES["gitlab"]
 LATER = "2026-12-26T10:00:00Z"
@@ -21,9 +21,7 @@ def kinds(answer: dict) -> dict[str, str]:
 
 
 def missing(store, item_id: str) -> None:
-    answer = store.read(STORE, item_id)
-    assert answer == {"ok": False, "error": f"there is no item {item_id!r} in the store {STORE!r}"}
-    assert store.list(STORE, f"in:{item_id}", None)["ok"] is False
+    assert store.read(STORE, item_id) == store.list(STORE, f"in:{item_id}", None) == no_such_item(item_id)
 
 
 def paths(fakes) -> list[str]:
@@ -349,6 +347,35 @@ def test_what_the_service_answers_with_another_id_is_not_given(store, fakes, ite
                                      "issues/3", "merge_requests/3/notes/60"])
 def test_a_number_of_the_other_kind_or_of_another_item_is_not_given(store, item_id):
     missing(store, item_id)
+
+
+@pytest.mark.parametrize("item_id, row", [
+    ("issues/4/notes/60", gitlab_note(60, 5, "guest", LATER)),
+    ("issues/4/notes/60", gitlab_note(60, 4, "guest", LATER, merge_request=True)),
+    ("issues/4/notes/60", gitlab_note(60, 4, "guest", LATER, noteable_type="Commit", noteable_iid=None)),
+    ("issues/04/notes/60", gitlab_note(60, 4, "guest", LATER)),
+], ids=["of another issue", "of a merge request", "of a commit", "another notation of the issue"])
+def test_req164_a_note_of_something_else_is_not_given(store, fakes, item_id, row):
+    fakes.outside.on("GET", f"{GITLAB_API}/{item_id}", (200, {}, row))
+    missing(store, item_id)
+
+
+@pytest.mark.parametrize("change", [{"noteable_type": None}, {"noteable_iid": None}, {"noteable_iid": "4"},
+                                    {"noteable_iid": 5}, {"noteable_type": "Commit"}])
+def test_a_listing_with_a_note_of_something_else_is_not_understood(store, fakes, change):
+    gitlab_serve(fakes.outside, issues=[gitlab_issue(4, "x", LATER)])
+    fakes.outside.on("GET", GITLAB_API + "/issues/4/notes", (200, {}, [gitlab_note(1, 4, "x", LATER, **change)]))
+    for query in ("in:issues/4", f"since:{SINCE}"):
+        answer = store.list(STORE, query, None)
+        assert answer["ok"] is False and "알아볼 수 없다" in answer["error"]
+
+
+@pytest.mark.parametrize("field", ["noteable_type", "noteable_iid"])
+def test_a_note_that_does_not_say_what_it_is_of_is_not_understood(store, fakes, field):
+    row = {key: value for key, value in gitlab_note(60, 4, "guest", LATER).items() if key != field}
+    fakes.outside.on("GET", GITLAB_API + "/issues/4/notes/60", (200, {}, row))
+    answer = store.read(STORE, "issues/4/notes/60")
+    assert answer["ok"] is False and "알아볼 수 없다" in answer["error"]
 
 
 # --- who wrote it -----------------------------------------------------------------------------------------------------

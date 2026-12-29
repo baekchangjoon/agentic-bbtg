@@ -28,7 +28,8 @@ from urllib.parse import urlsplit
 from harness.context_store.adapter import StoreConfig, StoreRuntime
 from harness.context_store.adapters._http import (Budget, Http, Limits, OutsideError, Reply, ResponseTooLarge,
                                                   Secret, segment)
-from harness.context_store.adapters._outside import COMMON_PROPERTIES, Found, OutsideAdapter, Post, env_value, utc
+from harness.context_store.adapters._outside import (COMMON_PROPERTIES, Found, OutsideAdapter, Post, env_value,
+                                                     utc, utc_now)
 from harness.context_store.adapters._text import QUOTED, html_to_text
 
 Made = TypeVar("Made")
@@ -120,8 +121,9 @@ class TeamsGraphAdapter(OutsideAdapter):
                        "thread_lookback_days": {"type": "integer"}, "token_env": {"type": "string"}}}
 
     def __init__(self, config: StoreConfig, runtime: StoreRuntime, *, api_base: str = GRAPH, login_base: str = LOGIN,
-                 limits: Limits = Limits(), clock: Callable[[], float] = time.monotonic) -> None:
-        super().__init__(config, runtime, limits=limits, clock=clock)
+                 limits: Limits = Limits(), clock: Callable[[], float] = time.monotonic,
+                 now: Callable[[], datetime] = utc_now) -> None:
+        super().__init__(config, runtime, limits=limits, clock=clock, now=now)
         self._http = Http(api_base, self._headers,
                           token_url=f"{login_base}/{segment(self._options['tenant_id'])}/oauth2/v2.0/token")
         self._look_back = timedelta(days=self._options.get("thread_lookback_days", DEFAULT_LOOK_BACK_DAYS))
@@ -163,7 +165,9 @@ class TeamsGraphAdapter(OutsideAdapter):
                     break
 
     def collect_inside(self, budget: Budget, item_id: str, found: Found) -> None:
-        found.add(self._read_one(budget, item_id))
+        with self.single(item_id):
+            post = self._read_one(budget, item_id)
+        found.add(post)
         ref = teams_ref(item_id, self._options)
         if ref.kind == "channels" and ref.reply is None:
             for row in self._replies(budget, ref):

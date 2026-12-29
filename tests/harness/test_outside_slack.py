@@ -8,7 +8,8 @@ import pytest
 from harness.context_store.adapters._http import Limits
 from harness.context_store.adapters.slack import moment_of, ts_of
 from tests.harness.outside_support import (CASES, SINCE, SLACK_API, SLACK_CHANNEL, SLACK_MAIN, SLACK_USERS, STORE,
-                                           slack_message, slack_parent, slack_reply, slack_serve, slack_ts)
+                                           no_such_item, slack_message, slack_parent, slack_reply, slack_serve,
+                                           slack_ts)
 
 CASE = CASES["slack"]
 FAR = "2026-12-26T10:00:00Z"
@@ -34,9 +35,7 @@ def kinds(answer: dict) -> dict[str, str]:
 
 
 def missing(store, item_id: str) -> None:
-    answer = store.read(STORE, item_id)
-    assert answer == {"ok": False, "error": f"there is no item {item_id!r} in the store {STORE!r}"}
-    assert store.list(STORE, f"in:{item_id}", None)["ok"] is False
+    assert store.read(STORE, item_id) == store.list(STORE, f"in:{item_id}", None) == no_such_item(item_id)
 
 
 def serve(fakes, history: list[dict] = (), threads: dict[str, list[dict]] | None = None, **more) -> None:

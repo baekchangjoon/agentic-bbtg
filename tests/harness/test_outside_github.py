@@ -5,7 +5,8 @@ import pytest
 
 from harness.context_store.adapters._http import Limits
 from tests.harness.outside_support import (CASES, GITHUB_REPO, GITHUB_WEB, SINCE, STORE, github_body, github_comment,
-                                           github_review, github_review_comment, github_serve, github_user)
+                                           github_review, github_review_comment, github_serve, github_user,
+                                           no_such_item)
 
 CASE = CASES["github"]
 LATER = "2026-12-26T10:00:00Z"
@@ -22,9 +23,7 @@ def kinds(answer: dict) -> dict[str, str]:
 
 
 def missing(store, item_id: str) -> None:
-    answer = store.read(STORE, item_id)
-    assert answer == {"ok": False, "error": f"there is no item {item_id!r} in the store {STORE!r}"}
-    assert store.list(STORE, f"in:{item_id}", None)["ok"] is False
+    assert store.read(STORE, item_id) == store.list(STORE, f"in:{item_id}", None) == no_such_item(item_id)
 
 
 # --- the items --------------------------------------------------------------------------------------------------------
@@ -249,6 +248,20 @@ def test_the_next_pages_are_read(store, fakes):
     fakes.outside.on("GET", path, page)
     assert set(kinds(store.list(STORE, "in:issues/7", None))) == {"issues/7", "issues/7/comments/1",
                                                                   "issues/7/comments/2"}
+
+
+@pytest.mark.parametrize("pages", [1, 2], ids=["to itself", "in a circle"])
+def test_a_next_page_that_was_there_before_is_an_error(store, fakes, pages):
+    path = GITHUB_REPO + "/issues/7/comments"
+
+    def page(seen):
+        following = (int(seen.query.get("page", "0")) + 1) % pages
+        return 200, {"Link": f'<{fakes.outside.url}{path}?page={following}>; rel="next"'}, []
+
+    fakes.outside.on("GET", path, page)
+    answer = store.list(STORE, "in:issues/7", None)
+    assert answer["ok"] is False and "알아볼 수 없다" in answer["error"]
+    assert len(fakes.outside.requests) <= 5
 
 
 def test_a_since_from_before_there_was_github_is_no_error(store):

@@ -17,8 +17,8 @@ from urllib.parse import urlsplit
 from harness.context_store.adapter import StoreConfig, StoreRuntime
 from harness.context_store.adapters._http import (Budget, Http, Limits, OutsideError, Reply, Secret, check_base_url,
                                                   segment)
-from harness.context_store.adapters._outside import (COMMON_PROPERTIES, UNKNOWN_EDITOR, Found, OutsideAdapter, Post,
-                                                     env_value, utc)
+from harness.context_store.adapters._outside import (COMMON_PROPERTIES, GONE, UNKNOWN_EDITOR, Found, OutsideAdapter,
+                                                     Post, env_value, utc, utc_now)
 from harness.context_store.adapters._text import adf_to_text
 
 Made = TypeVar("Made")
@@ -52,8 +52,8 @@ class JiraCloudAdapter(OutsideAdapter):
                        "user_env": {"type": "string"}, "token_env": {"type": "string"}}}
 
     def __init__(self, config: StoreConfig, runtime: StoreRuntime, *, limits: Limits = Limits(),
-                 clock: Callable[[], float] = time.monotonic) -> None:
-        super().__init__(config, runtime, limits=limits, clock=clock)
+                 clock: Callable[[], float] = time.monotonic, now: Callable[[], datetime] = utc_now) -> None:
+        super().__init__(config, runtime, limits=limits, clock=clock, now=now)
         self._base_url = check_base_url(self._options["base_url"])
         self._http = Http(self._base_url, self._headers)
         project = re.escape(self._options["project"])
@@ -117,7 +117,8 @@ class JiraCloudAdapter(OutsideAdapter):
             self._check_project(budget)
 
     def collect_inside(self, budget: Budget, item_id: str, found: Found) -> None:
-        post = self.fetch(budget, item_id)
+        with self.single(item_id):
+            post = self.fetch(budget, item_id)
         found.add(post)
         if post.parent is not None:
             return
@@ -132,18 +133,18 @@ class JiraCloudAdapter(OutsideAdapter):
             row = self._get(budget, f"{API}/issue/{segment(key)}",
                             {"fields": FIELDS if number is None else "summary"}).data
         except OutsideError as failure:
-            if failure.status == 404:
+            if failure.status in GONE:
                 self._check_project(budget)   # a wrong token is told as such, not as "no such item"
             raise
         if _understood(_key_of, row) != key:   # moved to another project, or not what was asked for
-            raise FileNotFoundError(f"{item_id}라는 항목이 없다")
+            raise FileNotFoundError(item_id)
         if number is None:
             post = _understood(partial(_ticket, address=self._base_url), row)
         else:
             reply = self._get(budget, f"{API}/issue/{segment(key)}/comment/{segment(number)}").data
             post = _understood(partial(_comment, key=key, address=self._base_url), reply)
         if post.id != item_id:
-            raise FileNotFoundError(f"{item_id}라는 항목이 없다")
+            raise FileNotFoundError(item_id)
         return post
 
     # --- shared -------------------------------------------------------------------------------------------------------
@@ -162,7 +163,7 @@ class JiraCloudAdapter(OutsideAdapter):
         try:
             data = self._get(budget, f"{API}/project/{segment(project)}").data
         except OutsideError as failure:
-            if failure.status != 404:
+            if failure.status not in GONE:
                 raise
             data = None
         else:

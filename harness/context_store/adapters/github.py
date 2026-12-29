@@ -15,8 +15,8 @@ from typing import ClassVar, TypeVar
 from harness.context_store.adapter import StoreConfig, StoreRuntime
 from harness.context_store.adapters._http import (Budget, Http, Limits, OutsideError, Secret, check_base_url, link_next,
                                                   segment)
-from harness.context_store.adapters._outside import (COMMON_PROPERTIES, Found, OutsideAdapter, Post, env_value, iso,
-                                                     utc)
+from harness.context_store.adapters._outside import (COMMON_PROPERTIES, GONE, Found, OutsideAdapter, Post, env_value,
+                                                     iso, utc, utc_now)
 
 Made = TypeVar("Made")
 BASE_URL = "https://api.github.com"
@@ -50,8 +50,8 @@ class GithubAdapter(OutsideAdapter):
                        "include": {"type": "array", "items": {"type": "string"}}, "token_env": {"type": "string"}}}
 
     def __init__(self, config: StoreConfig, runtime: StoreRuntime, *, limits: Limits = Limits(),
-                 clock: Callable[[], float] = time.monotonic) -> None:
-        super().__init__(config, runtime, limits=limits, clock=clock)
+                 clock: Callable[[], float] = time.monotonic, now: Callable[[], datetime] = utc_now) -> None:
+        super().__init__(config, runtime, limits=limits, clock=clock, now=now)
         self._http = Http(self._options.get("base_url", BASE_URL), self._headers)
         self._repo = "/repos/" + "/".join(map(segment, self._options["repo"].split("/")))
         self._include = self._options.get("include", list(INCLUDE.values()))
@@ -128,7 +128,8 @@ class GithubAdapter(OutsideAdapter):
             yield row
 
     def collect_inside(self, budget: Budget, item_id: str, found: Found) -> None:
-        post = self.fetch(budget, item_id)
+        with self.single(item_id):
+            post = self.fetch(budget, item_id)
         found.add(post)
         if post.parent is not None:
             return
@@ -151,7 +152,7 @@ class GithubAdapter(OutsideAdapter):
         if post is not None and post.id == item_id and word == "review_comments":
             post = _understood(partial(_review_comment, reviews=self._review_of(budget, row)), row)
         if post is None or post.id != item_id:
-            raise FileNotFoundError(f"{item_id}라는 항목이 없다")
+            raise FileNotFoundError(item_id)
         return post
 
     # --- shared -------------------------------------------------------------------------------------------------------
@@ -177,7 +178,7 @@ class GithubAdapter(OutsideAdapter):
         try:
             row = self._http.get(budget, f"{self._repo}/{_pull_of(comment)}/reviews/{number}").data
         except OutsideError as failure:
-            if failure.status != 404:
+            if failure.status not in GONE:
                 raise
             return {}
         return {number: _understood(_review, row)}
@@ -193,6 +194,7 @@ class GithubAdapter(OutsideAdapter):
 
     def _rows(self, budget: Budget, path: str, **query: str) -> Iterator[object]:
         """What a listing holds. A page is asked for when the ones before it are used up."""
+        links: set[str] = set()
         reply = self._http.get(budget, self._repo + path, {**query, "per_page": "100"})
         while True:
             if not isinstance(reply.data, list):
@@ -201,6 +203,9 @@ class GithubAdapter(OutsideAdapter):
             following = link_next(reply)
             if following is None:
                 return
+            if following in links:
+                raise OutsideError(NOT_UNDERSTOOD)
+            links.add(following)
             reply = self._http.get_next(budget, following)
 
 

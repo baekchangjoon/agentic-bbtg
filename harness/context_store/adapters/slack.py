@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 from harness.context_store.adapter import StoreBusy, StoreConfig, StoreRuntime
 from harness.context_store.adapters._http import Budget, Http, Limits, OutsideError, Secret
 from harness.context_store.adapters._outside import (COMMON_PROPERTIES, UNKNOWN_EDITOR, Found, OutsideAdapter, Post,
-                                                     env_value)
+                                                     env_value, utc_now)
 
 Made = TypeVar("Made")
 API = "https://slack.com/api"
@@ -78,8 +78,8 @@ class SlackAdapter(OutsideAdapter):
                        "thread_lookback_days": {"type": "integer"}, "token_env": {"type": "string"}}}
 
     def __init__(self, config: StoreConfig, runtime: StoreRuntime, *, api_base: str = API, limits: Limits = Limits(),
-                 clock: Callable[[], float] = time.monotonic) -> None:
-        super().__init__(config, runtime, limits=limits, clock=clock)
+                 clock: Callable[[], float] = time.monotonic, now: Callable[[], datetime] = utc_now) -> None:
+        super().__init__(config, runtime, limits=limits, clock=clock, now=now)
         self._http = Http(api_base, self._headers)
         self._channels: list[str] = self._options["channels"]
         self._look_back = timedelta(days=self._options.get("thread_lookback_days", DEFAULT_LOOK_BACK_DAYS))
@@ -126,7 +126,8 @@ class SlackAdapter(OutsideAdapter):
                         self._add_replies(budget, channel, row["ts"], ts_of(since), found)
 
     def collect_inside(self, budget: Budget, item_id: str, found: Found) -> None:
-        post, row = self._read_one(budget, item_id)
+        with self.single(item_id):
+            post, row = self._read_one(budget, item_id)
         found.add(post)
         channel, ts, reply = ITEM_ID.fullmatch(item_id).groups()
         if reply is None and _understood(_thread, row)[0]:
@@ -195,18 +196,13 @@ class SlackAdapter(OutsideAdapter):
         else:
             method, wanted = "conversations.replies", reply
             query = {"channel": channel, "ts": ts, "oldest": reply, "latest": reply, "inclusive": "true"}
-        try:
-            for rows in self._pages(budget, method, query):
-                for row in rows:
-                    if row.get("ts") == wanted:
-                        post = _understood(partial(_post, channel=channel, channels=self._channels), row)
-                        if post is None or post.id != item_id:
-                            raise FileNotFoundError(item_id)
-                        return post, row
-        except OutsideError as failure:
-            if failure.status == 404:
-                raise FileNotFoundError(item_id) from None
-            raise
+        for rows in self._pages(budget, method, query):
+            for row in rows:
+                if row.get("ts") == wanted:
+                    post = _understood(partial(_post, channel=channel, channels=self._channels), row)
+                    if post is None or post.id != item_id:
+                        raise FileNotFoundError(item_id)
+                    return post, row
         raise FileNotFoundError(item_id)
 
     def _author_name(self, budget: Budget, post: Post) -> str | None:
