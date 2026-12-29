@@ -5,6 +5,10 @@ from pathlib import Path
 
 from evaluator.findings import Finding
 from evaluator.java_source import JavaFile, SourceError, parse_java
+from evaluator.selection import Selection
+
+MAX_SUPERCLASS_FILES = 8
+"""Superclass files read from the working folder for one test file when they are not among the evaluated files."""
 
 
 def file_finding(rule: str, java: JavaFile, message: str) -> Finding:
@@ -63,3 +67,26 @@ def read_superclass(child: JavaFile, written: str, cwd: Path) -> JavaFile | None
         if found is not None:
             return found
     return None
+
+
+def superclass_files(java: JavaFile, selection: Selection, cwd: Path) -> list[JavaFile]:
+    """The files that declare a superclass of the file's classes: a lifecycle method of a superclass runs
+    for the test although the test never calls it. A superclass that is not among the evaluated files
+    (`--base` chooses changed files only) is read from the working folder, where its import or the
+    package of the file that extends it says it is."""
+    others = [other for other in [*selection.tests, *selection.helpers] if other is not java]
+    evaluated = {declaration.name: other for other in others for declaration in other.types}
+    found: dict[str, JavaFile] = {}
+    pending = [java]
+    while pending and len(found) < MAX_SUPERCLASS_FILES:
+        child = pending.pop()
+        declared = {declaration.name for declaration in child.types}
+        for name in {declaration.superclass for declaration in child.types} - {None}:
+            simple = name.split("<")[0].split(".")[-1].strip()
+            if simple in declared:
+                continue
+            parent = evaluated.get(simple) or read_superclass(child, name, cwd)
+            if parent is not None and parent.path not in found and parent.path != java.path:
+                found[parent.path] = parent
+                pending.append(parent)
+    return list(found.values())
