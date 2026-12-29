@@ -91,26 +91,30 @@ def test_req275_the_readme_tells_how_to_use_it():
 
 def uncommented_example() -> str:
     """The lines under the mark, from the first `# context:` on, without their `# `."""
-    lines = read("policy/policy.yaml").split(EXAMPLE_MARK, 1)[1].splitlines()[1:]
+    lines = read("policy/policy.yaml").split(EXAMPLE_MARK, 1)[1].splitlines()
+    lines = lines[next(number for number, line in enumerate(lines) if line == "# context:"):]
     block = [line[2:] if line.startswith("# ") else line[1:] for line in lines if line.startswith("#")]
     return "\n".join(block) + "\n"
 
 
-def test_req275_the_example_in_the_policy_file_can_be_used(tmp_path, monkeypatch):
+@pytest.mark.parametrize("turned_on", [False, True], ids=["as written", "every store turned on"])
+def test_req275_the_example_in_the_policy_file_can_be_used(tmp_path, monkeypatch, turned_on):
     from harness.context_store import registry
     from harness.policy import load_policy
 
     for name, value in EXAMPLE_ENVIRONMENT.items():
         monkeypatch.setenv(name, value)
     example = uncommented_example()
-    assert "enabled: false" in example   # the example shows the switch; it is turned on here to see the store as well
-    policy_text = read("policy/policy.yaml").split(EXAMPLE_MARK, 1)[0] + example.replace("enabled: false", "enabled: true")
+    assert "enabled: false" in example   # the example shows the switch
+    if turned_on:
+        example = example.replace("enabled: false", "enabled: true")
     path = tmp_path / "policy.yaml"
-    path.write_text(policy_text, encoding="utf-8")
+    path.write_text(read("policy/policy.yaml").split(EXAMPLE_MARK, 1)[0] + example, encoding="utf-8")
 
     stores = {store.name: store for store in load_policy(path).context.stores}
     outside = {name: store for name, store in stores.items() if name != "traces"}
-    assert {store.kind for store in outside.values()} == {"github", "gitlab", "jira", "slack", "teams"}
+    kinds = {"github", "gitlab", "jira", "slack", "teams"}
+    assert {store.kind for store in outside.values()} == (kinds if turned_on else kinds - {"github"})
     assert outside["teams-order-graph"].version == "graph-v1.0"
     known = registry.adapters()
     assert all((store.kind, store.version) in known for store in outside.values())
