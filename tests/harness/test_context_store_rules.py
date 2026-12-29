@@ -165,6 +165,14 @@ def test_req253_tests_gone_from_the_commit_are_found_though_the_working_folder_h
     assert store.tests_gone_from_commit(repo) == ["src/test/java/ATest.java"]
 
 
+def test_req253_a_file_gone_from_the_configured_folder_counts(tmp_path, monkeypatch):
+    monkeypatch.setattr(store.observe, "git", lambda workdir, *args: "qa/own/seed.sql\0")
+    monkeypatch.setattr(store.observe, "_show", lambda workdir, sha, path: "x")
+    (tmp_path / "start.json").write_text('{"head": "a"}')
+    assert store.tests_gone_from_commit(tmp_path / "repo", "qa/own") == ["qa/own/seed.sql"]
+    assert store.tests_gone_from_commit(tmp_path / "repo") == []
+
+
 # --- a run that did not work, and how the rules are wired ----------------------------------------------------------
 
 def paid_contexts(monkeypatch) -> dict:
