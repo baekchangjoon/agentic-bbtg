@@ -870,6 +870,50 @@ def test_req306_a_parent_that_is_not_the_pom_above_stops_the_climb(tmp_path, par
     assert rule_findings(result, "parallel-on") == []
 
 
+POM_ON = f"<project><artifactId>root</artifactId><build><plugins>{plugin(SUREFIRE, PARAMETERS_ON)}</plugins></build>" \
+         "</project>"
+
+
+def child_of(artifact: str, relative_path: str) -> str:
+    return (f"<project><parent><artifactId>{artifact}</artifactId><relativePath>{relative_path}</relativePath>"
+            "</parent></project>")
+
+
+@pytest.mark.parametrize("relative_path, root_pom", [
+    ("../../pom.xml", "pom.xml"), ("../..", "pom.xml"), (" ../../ ", "pom.xml"), ("..\\..\\pom.xml", "pom.xml"),
+    ("../../build/parent.xml", "build/parent.xml"), ("../../build", "build/pom.xml")])
+def test_req306_a_relative_path_names_the_parent(tmp_path, relative_path, root_pom):
+    result = standalone_run(tmp_path, {
+        root_pom: POM_ON,
+        "mid/pom.xml": "<project><artifactId>unrelated</artifactId></project>",
+        "mid/t/pom.xml": child_of("root", relative_path)}, test_file="mid/t/java/com/example/OrderIT.java")
+    assert result.code == 0, result.stdout
+    assert rule_findings(result, "parallel-on") == []
+
+
+@pytest.mark.parametrize("relative_path, artifact", [
+    ("../../../pom.xml", "root"), ("../../missing.xml", "root"), ("../../pom.xml", "other"), ("../..", "other"),
+    ("../../" + "x" * 5000, "root"), ("../link/pom.xml", "root")],
+    ids=["outside", "missing", "other-artifact", "folder-of-another-artifact", "name-too-long", "link-to-outside"])
+def test_req306_a_relative_path_that_names_no_parent_stops_the_climb(tmp_path, relative_path, artifact):
+    root = tmp_path / "repo"
+    java(tmp_path, "pom.xml", POM_ON)   # outside the working folder
+    java(root, "pom.xml", POM_ON)
+    (root / "mid").mkdir()
+    (root / "mid/link").symlink_to(tmp_path)
+    result = standalone_run(root, {"mid/t/pom.xml": child_of(artifact, relative_path)},
+                            test_file="mid/t/java/com/example/OrderIT.java")
+    assert result.code == 1, result.stdout
+    assert len(rule_findings(result, "parallel-on")) == 1
+
+
+def test_req306_poms_that_name_each_other_end(tmp_path):
+    pom = "<project><artifactId>{}</artifactId>" + child_of("{}", "../{}").removeprefix("<project>")
+    result = standalone_run(tmp_path, {"a/pom.xml": pom.format("a", "b", "b"), "b/pom.xml": pom.format("b", "a", "a")},
+                            test_file="a/java/com/example/OrderIT.java")
+    assert result.code == 1, result.stdout
+
+
 def test_req306_the_climb_stops_at_a_middle_pom_without_parent(tmp_path):
     result = standalone_run(tmp_path, {
         "pom.xml": TARGET_POM_OFF,
