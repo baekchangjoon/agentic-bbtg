@@ -859,3 +859,14 @@ def test_req234_every_test_is_compared_with_the_database_whatever_drives_it():
     # Work after or outside the response keeps the definition of the event-based tests.
     assert "응답 뒤나 응답 밖에서 하는 일" in definition
     assert "`measured_empty`" in write_event_tests and "`measured_empty`" in evaluate
+
+
+def test_req235_tests_that_collide_in_the_shared_database_are_locked_only_where_they_collide():
+    from tests.harness.conftest import REPO_ROOT
+
+    for path in ("agent/context/test-definition.md", "skills/write-tests/SKILL.md", "skills/write-event-tests/SKILL.md"):
+        text = (REPO_ROOT / path).read_text(encoding="utf-8")
+        assert "부딪히는 부분만 한 번에 하나씩 돌린다" in text, path
+        assert "잡을 기동하는 동안만 잠근다" in text and "`@ResourceLock`" in text, path
+        assert "결함 의심으로 표시해 따로 둔다" in text, path
+    assert "필요한 것보다 넓게 잠갔으면 돌려준다" in (REPO_ROOT / "skills/evaluate-tests/SKILL.md").read_text(encoding="utf-8")
