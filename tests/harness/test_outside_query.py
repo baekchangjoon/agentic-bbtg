@@ -377,6 +377,21 @@ def test_req174_what_a_post_does_not_have_is_left_out():
     assert item.revision == "2026-12-26T09:00:00Z"
 
 
+@pytest.mark.parametrize("listed", [None, ["U1", "U2"]], ids=["no list", "a list"])
+@pytest.mark.parametrize("more, expected", [
+    ({}, {}),
+    ({"edited_at": NINE}, {}),   # by the author, or the service does not say
+    ({"edited_by": "U2"}, {"edited_by": "U2"}),
+    ({"edited_by": UNKNOWN_EDITOR}, {"edited_by": "unknown"}),
+    ({"writer": "bot"}, {"author_kind": "bot"}),
+    ({"writer": "service", "edited_by": "U2"}, {"author_kind": "service", "edited_by": "U2"}),
+])
+def test_req173_who_edited_it_and_that_no_person_wrote_it_are_told(service_with, more, expected, listed):
+    toy = Toy([post(**more)], {} if listed is None else {"answer_authors": listed})
+    attributes = service_with(toy).read("ext", FIRST)["attributes"]
+    assert {key: value for key, value in attributes.items() if key != "edited_at"} == expected
+
+
 def test_req174_no_address_when_item_urls_is_false():
     posts = [post(url="https://service.test/1")]
     assert "url" not in Toy(posts, {"item_urls": False}).read(FIRST).attributes

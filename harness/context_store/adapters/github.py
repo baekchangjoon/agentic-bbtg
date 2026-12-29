@@ -39,6 +39,7 @@ class GithubAdapter(OutsideAdapter):
     format_name: ClassVar[str] = "github.rest"
     item_kinds: ClassVar[list[str]] = ["pull_request", "issue", "comment", "review"]
     query_notes: ClassVar[str] = (f"id의 모양: {ID_SHAPES}. "
+                                  "GitHub 앱이 사람의 이름으로 쓴 글은 봇의 글로 본다. "
                                   "정책에 토큰이 없으면 GitHub는 한 시간에 요청을 60번까지만 받는다.")
     authors_ignore_case: ClassVar[bool] = True
     env_options: ClassVar[tuple[str, ...]] = ("token_env",)
@@ -261,7 +262,9 @@ def _review(row: dict) -> Post | None:
 def _common(row: dict) -> dict:
     user = row.get("user")   # null when the account was deleted
     user = user if isinstance(user, dict) else {}
-    return {"author": _text(user, "login"), "writer": "bot" if user.get("type") == "Bot" else "person",
+    # An app that acts for a person writes in the person's name.
+    by_app = user.get("type") == "Bot" or row.get("performed_via_github_app") is not None
+    return {"author": _text(user, "login"), "writer": "bot" if by_app else "person",
             "text": _text(row, "body") or "", "url": _text(row, "html_url"), "changed_at": _moment(row, "updated_at")}
 
 

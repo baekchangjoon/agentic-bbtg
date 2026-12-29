@@ -55,6 +55,11 @@ def test_req174_only_the_agreed_attributes_go_through_and_are_cut(read_one):
     assert got == {"edited_at": None, "url": "u" * 2000, "labels": ["a"] * 50}
 
 
+def test_req174_who_edited_it_and_what_kind_of_author_go_through(read_one):
+    given = {"edited_at": None, "edited_by": "U2", "author_kind": "bot"}
+    assert read_one(attributes=given)["attributes"] == given
+
+
 def test_req174_one_label_longer_than_the_limit_is_cut(read_one):
     got = read_one(attributes={"labels": ["l" * 2001, "short"]})["attributes"]
     assert got == {"labels": ["l" * 2000, "short"]}

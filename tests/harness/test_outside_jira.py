@@ -627,7 +627,7 @@ def test_missing_users_and_texts_do_not_break_a_listing(store, fakes):
                     "issues/ORD-12/comments/3"):
         item = store.read(STORE, item_id)
         assert (item["text"], item.get("author"), item.get("author_name")) == ("", None, None)
-        assert set(item["attributes"]) <= {"edited_at", "url"}
+        assert set(item["attributes"]) <= {"edited_at", "edited_by", "url"}   # updateAuthor is there, author is not
 
 
 @pytest.mark.parametrize("change", [{"created": None}, {"created": "odd-value"}, {"created": "2026-12-26T09:00:00"},
