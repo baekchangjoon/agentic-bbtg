@@ -4,6 +4,7 @@ The token never leaves this module: the header is built here and the callers get
 variable of a test, no assertion message and no traceback can show it."""
 from __future__ import annotations
 
+import base64
 import http.client
 import json
 import os
@@ -68,6 +69,20 @@ def gitlab_get_all(base_url: str, path: str, **query: str) -> list | dict:
         page = headers.get("x-next-page", "")
         if not page:
             return rows
+
+
+def _jira_headers() -> dict:
+    __tracebackhide__ = True
+    account = Secret(f"{os.environ['BBTG_JIRA_USER']}:{os.environ['BBTG_JIRA_TOKEN']}")
+    return {"Authorization": Secret("Basic " + base64.b64encode(account.encode()).decode()), "Accept": "application/json"}
+
+
+def jira_get(base_url: str, path: str, **query: str) -> dict:
+    """One GET of the REST API of a Jira Cloud site, asked of the given address only. The account and the token are
+    read here and go nowhere but into the header."""
+    __tracebackhide__ = True
+    url = base_url.rstrip("/") + path + (f"?{urlencode(query)}" if query else "")
+    return _get(url, _jira_headers())[0]
 
 
 def github_get_all(path: str, pages: int = 100, **query: str) -> list | dict:
