@@ -653,6 +653,13 @@ def test_req179_the_settled_test_is_looked_at_in_the_commit(a_run, checks):
     for good in (rename, rename_the_method, rename_both, rewrite_elsewhere,
                  rewrite_under(in_place, rewritten), rewrite_under(in_tests_dir, rewritten)):
         assert after(good) == (True, []), good.__name__
+
+    def beside_one_that_names_it(run):   # a new file that comes first and only speaks of the old method
+        rewrite_under(in_place, rewritten)(run)
+        (run.repo / in_place).with_name("AaaBlackBoxTest.java").write_text(
+            f"class AaaBlackBoxTest {{\n    // not {rules.MARKED_METHOD}\n    @Test\n    void other() {{}}\n}}\n", encoding="utf-8")
+
+    assert after(beside_one_that_names_it) == (True, [])
     assert after(lambda run: run.edit(run.test, '"nickname", equalTo', '"nickname",\n                        equalTo')) == (True, [])
     assert after(lambda run: run.edit(run.test, '.body("nickname"', '.body("displayName", nullValue())\n    .body("nickname"'))[0]
     for wrong in (lambda run: run.edit(run.test, "    @Test\n", ""),
@@ -668,6 +675,11 @@ def test_req179_the_settled_test_is_looked_at_in_the_commit(a_run, checks):
                  rewrite_under(in_place, rewritten.replace("/api/v1/me", "/api/v1/users")),   # of another endpoint
                  rewrite_under(in_place, rewritten.replace("/api/v1/me", "/api/v1/me/friends")),
                  rewrite_under(in_place, rewritten.replace('equalTo("익명")', "notNullValue()")),
+                 rewrite_under(in_place, 'given().get("/api/v1/me").then().statusCode(200);\n        '
+                                         'given().get("/internal/users/1").then().body("nickname", equalTo("익명"));'),
+                 rewrite_under(in_place, f'// replaces {rules.MARKED_METHOD}\n        '
+                                         'given().get("/internal/users/1").then().body("nickname", equalTo("익명"));'),
+                 rewrite_under("docs/MeNicknameBlackBoxTest.java", rewritten),
                  rewrite_under(in_place.replace("src/test/", "src/main/"), rewritten)):
         passed, problems = after(gone)
         assert not passed and any("is not at HEAD" in problem for problem in problems), problems

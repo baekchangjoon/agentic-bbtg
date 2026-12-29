@@ -128,3 +128,10 @@ def test_req275_the_example_in_the_policy_file_can_be_used(tmp_path, monkeypatch
     known = registry.adapters()
     assert all((store.kind, store.version) in known for store in outside.values())
     assert all(store.access == "read_only" for store in outside.values())
+
+
+def test_req179_a_refused_rename_of_a_test_goes_back_to_its_path():
+    """Tidying a mark tempts to take "SuspectedDefect" out of the file name: that is a new file for the commit."""
+    for path in ("agent/main.md", "agent/context/main-judge-and-work.md"):
+        assert ("이미 있던 테스트의 이름을 바꾸거나 옮겨서 거절됐으면 `tests.dir`로 옮기지 않고 원래 경로로 되돌린다."
+                in (REPO_ROOT / path).read_text(encoding="utf-8")), path
