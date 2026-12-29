@@ -323,7 +323,7 @@ jq -c 'select(.kind == "decision" and .level == "upper") | {subject, chosen, rat
 
 ### 정책에 저장소 적기
 
-`policy/policy.yaml`의 `context` 항목에 적는다. 적지 않으면 `traces` 하나만 있고, 지금의 정책 파일은 고치지 않아도 된다. 종류는 셋이다.
+`policy/policy.yaml`의 `context` 항목에 적는다. 적지 않으면 `traces` 하나만 있고, 지금의 정책 파일은 고치지 않아도 된다. 이 절의 종류(`repo_folder`, `folder`, `git_repo`)는 셋이다. 개발팀의 답을 읽는 다섯 종류는 [아래](#개발팀의-답을-읽는-저장소)에 따로 있다.
 
 ```yaml
 context:
@@ -349,8 +349,85 @@ context:
 - `manifest`의 `service`에 적는 값은 정책의 `context.service`다. 정책에 없으면 대상의 `.bbtg/manifest.json`에 이미 적힌 `service`이고, 그것도 없으면 대상 저장소의 폴더 이름이다(뒤의 둘은 64자까지 쓴다. 실행을 시작할 때 한 번 정해지고 그 실행 동안 바뀌지 않는다. `git_repo`가 있으면 정책에 반드시 적는다. 임시 이름의 폴더에서 처음 실행하면 그 이름이 적히므로 그럴 때도 정책에 적는다). 정책 요약에 그 값이 나오고, 다른 값을 적은 `manifest`는 저장되지 않는다. 이름에는 영문자, 숫자, `_`, `.`, `-`를 쓰고 `.`으로 시작하지 않는다.
 - `folder`의 `location`은 있는 폴더의 절대 경로다. 작업 폴더, 정책 파일, harness 코드와 겹치면 거절된다.
 - `git_repo`의 `location`은 `ssh://`, `git@host:path`, `https://` 주소나 호스트의 절대 경로다. 주소 안에 사용자 이름이나 비밀번호를 넣은 것, `-`로 시작하는 값, 그 밖의 전송 방식(`ext::`, `file://` 등)은 거절된다. 인증은 호스트의 git 설정을 쓰고, 묻는 일이 생기면 기다리지 않고 오류가 돌아온다. harness는 실행에서 처음 닿을 때 한 번 실행 상태 폴더에 사본을 받아 쓰고, 실행이 끝나면 지운다. 사본에서는 저장소가 담은 hook이 돌지 않고 서브모듈은 받지 않는다. 사본에는 작업 트리가 없고 글은 git 객체에서 바로 읽고 쓰므로 filter는 돌지 않는다. 호스트의 전역 git 설정에 둔 filter(예: git-lfs)도 돌지 않는다. LFS로 올린 파일은 포인터 글 그대로 읽힌다. 한 번의 쓰기가 커밋 하나와 push 하나다. `location`이 이 컴퓨터의 경로면 push할 때 그 저장소 자신의 hook(예: `pre-receive`)이 이 컴퓨터에서 돈다. 같은 항목을 다른 실행이 먼저 바꿨으면 쓰지 않고 충돌(`conflict`)과 지금의 글을 돌려준다.
-- 토큰이 필요한 외부 어댑터에는 토큰 값이 아니라 환경 변수의 이름을 적는다(예: `token_env: CONTEXT_REPO_TOKEN`). 어댑터의 `config_schema`에 `token_env`를 선언해 둔다. 함께 들어 있는 세 종류는 받지 않는다. 그 이름은 `secrets.env_names`에 더해져 기록에서 값이 가려진다.
+- 토큰이 필요한 외부 어댑터에는 토큰 값이 아니라 환경 변수의 이름을 적는다(예: `token_env: CONTEXT_REPO_TOKEN`). 어댑터의 `config_schema`에 `token_env`를 선언해 둔다. `repo_folder`, `folder`, `git_repo`는 받지 않는다. 그 이름은 `secrets.env_names`에 더해져 기록에서 값이 가려진다.
 - 정책 요약(에이전트가 받는 것)에는 저장소의 이름, 종류, 읽기 전용 여부만 나온다.
+
+### 개발팀의 답을 읽는 저장소
+
+결함으로 의심해 표시한 테스트는 개발팀의 답으로 정리된다. 고쳤다는 답이면 표시를 지우고, 지금의 동작이 맞다는 답이면 기대를 바꾼다. 그 답이 적히는 서비스(GitHub, GitLab, Jira, Slack, Teams)를 읽기만 하는 저장소가 있고, 어떤 글이 답인지와 언제 읽을지는 에이전트가 정한다.
+
+가장 짧은 예는 GitLab 저장소 하나다. `policy/policy.yaml`에 적는다.
+
+```yaml
+context:
+  stores:
+    - name: gitlab-order
+      kind: gitlab
+      access: read_only
+      base_url: https://gitlab.example.com
+      project: team/order-service
+      token_env: BBTG_GITLAB_TOKEN        # 토큰의 값이 아니라 환경 변수의 이름
+      answer_authors: [alice, bob]        # 개발팀으로 치는 글쓴이
+```
+
+토큰은 파일에 적지 않고 환경 변수에 둔다. 아래처럼 하면 입력한 값이 화면에 나오지 않고 셸의 이력에도 남지 않는다. 그 셸에서 실행한다.
+
+```bash
+read -rs BBTG_GITLAB_TOKEN    # 토큰을 붙여 넣고 Enter
+export BBTG_GITLAB_TOKEN
+uv run bbtg run --workdir /path/to/copy --request "이 저장소의 변경을 봐 달라."
+```
+
+`policy/policy.yaml`의 끝에 다섯 종류의 예가 주석으로 들어 있다. 주석을 풀고 값을 고쳐 쓴다. 모르는 키와 틀린 값은 `bbtg run`이 모델을 부르기 전에 거절한다.
+
+| 종류 | 읽는 것 | 반드시 적는 키 | 토큰의 최소 권한 |
+|---|---|---|---|
+| `github` | PR의 본문, 댓글, 리뷰, 리뷰 댓글, 이슈의 본문과 댓글 | `repo` (`<소유자>/<이름>`) | 그 저장소에 `Pull requests: Read`와 `Issues: Read`를 준 토큰. `token_env`는 선택이고, 없으면 토큰 없이 부른다(공개 저장소만, 시간당 60번) |
+| `gitlab` | MR의 본문과 댓글, 이슈의 본문과 댓글 | `base_url`, `project`(`<그룹>/<이름>` 또는 번호), `token_env` | `read_api` |
+| `jira` | 티켓의 본문과 코멘트(Jira Cloud) | `base_url`, `project`(키), `user_env`, `token_env` | 그 프로젝트를 볼 수 있는 계정의 API 토큰. `user_env`는 그 계정의 이메일이 든 환경 변수의 이름이다 |
+| `slack` | 채널의 메시지와 스레드의 답글 | `channels`(채널 id), `token_env` | `channels:history`, 비공개 채널은 `groups:history`, 글쓴이의 이름을 알아보는 `users:read`. 앱은 자기 워크스페이스용으로 만든 것(사내용 앱)이어야 한다. 밖에 배포한 앱은 2025년 5월부터 메시지를 분당 한 번 정도만 읽게 한다 |
+| `teams` | 채널의 메시지와 답글, 그룹 채팅의 메시지(Microsoft Graph API, `version: "graph-v1.0"`) | `tenant_id`, `client_id`, `token_env`(앱의 비밀 값), `channels`를 읽으려면 `team_id`. `channels`와 `chats` 가운데 하나는 있어야 한다 | 앱 권한(application permissions)으로 채널은 `ChannelMessage.Read.All`, 그룹 채팅은 `Chat.Read.All`. 둘 다 조직 관리자의 동의가 필요하다 |
+
+모든 종류에 공통인 키는 다음과 같다.
+
+- `enabled: false`: 항목을 지우지 않고 끈다. 꺼진 저장소는 에이전트에게 보이지 않고 닿지도 않는다. 설정은 켠 것과 똑같이 검사한다. 적지 않으면 `true`다. `traces`는 끌 수 없다.
+- `answer_authors`: 개발팀으로 치는 글쓴이의 목록이다. 글마다 `author_listed`가 `true`(목록에 있다), `false`(없다), `null`(가를 수 없다)로 붙는다. 서비스마다 적는 이름이 다르다.
+
+  | 종류 | 적는 이름 |
+  |---|---|
+  | `github` | 로그인 이름(대소문자를 가리지 않는다) |
+  | `gitlab` | 사용자 이름(대소문자를 가리지 않는다) |
+  | `jira` | 계정 id(`accountId`). 이메일이나 표시 이름이 아니다 |
+  | `slack` | 사용자 id(`U`로 시작하는 값). 표시 이름이 아니다 |
+  | `teams` | 사용자의 객체 id(UUID) |
+
+  목록이 비었거나 없으면 글쓴이를 가르지 않는다. 서비스가 스스로 쓴 글만 `false`고 나머지는 `null`이다. 누구나 댓글을 달 수 있는 공개 저장소에서 목록 없이 쓰면, 개발팀이 아닌 사람이 쓴 글도 답으로 읽힐 위험이 크다. 이런 곳에는 목록을 적는다. 봇이 쓴 글은 목록이 있으면 `false`다.
+- `item_urls`: 글의 웹 주소를 에이전트에게 주고 기록에 남길지 정한다. 기본은 `true`이고, 그러면 회사 서비스의 호스트 이름이 대상 저장소의 기록에 남는다. 남기기 싫으면 `false`로 둔다.
+- `include`(`github`, `gitlab`): 읽을 종류를 줄인다. `github`은 `pull_requests`, `issues`, `gitlab`은 `merge_requests`, `issues`이고 기본은 둘 다다.
+
+`slack`과 `teams`는 `thread_lookback_days`(스레드를 거슬러 훑는 날수, 기본 14)도 받는다.
+
+알아 둘 것은 다음과 같다.
+
+- 저장소는 읽기만 한다. 글을 쓰거나 고치지 않는다.
+- 질의에는 `since:<시각>`이나 `in:<id>`가 반드시 있어야 한다. 한 번에 글 1,000개, 150초, 요청 200번을 넘으면 목록을 자르지 않고 거절한다. 그러면 `since:`를 늦추거나 `in:`으로 좁혀 다시 부른다.
+- Slack과 Teams에서 `thread_lookback_days`보다 오래된 스레드에 새로 달린 답글은 `in:<스레드 첫 글의 id>`로만 찾을 수 있다.
+- 전달한 글은 Slack과 Teams에서 내용을 싣지 않고 전달한 글이 있다는 표시만 남긴다.
+- 누가 글을 고쳤는지는 Slack의 메시지와 Jira의 코멘트에서만 안다. 남이 고친 글은 쓴 사람과 고친 사람이 모두 `answer_authors`에 있을 때만 `true`다.
+- 토큰의 계정이 볼 수 있는 것은 에이전트에게 간다. GitLab의 내부 노트와 비공개 이슈, Jira의 제한된 코멘트가 그렇다. 그런 글을 넘기기 싫으면 그 권한이 없는 계정의 토큰을 쓴다.
+- 저장소의 `version`을 바꿔 같은 종류를 다른 방법으로 읽게 되면, 글쓴이의 표기와 글의 id가 달라질 수 있다. `answer_authors`와, 흔적에 적어 둔 `tracker_ref`(결함 의심을 다룬 글의 자리)가 새 값과 맞는지 다시 본다.
+
+**실제 서비스에서 확인한 것.** 2026-12-29에 GitLab CE 16.11.10과 github.com을 실제로 읽어, 어댑터가 낸 항목을 같은 서비스의 응답과 하나씩 견줬다. Jira Cloud, Slack, Teams(Graph API)는 공개된 문서를 따라 만들었고 실제 서비스에서 확인하지 않았다. 응답의 모양이 문서와 다르면 어댑터는 오류를 내고 목록을 주지 않는다. Jira는 먼저 새 코멘트가 티켓의 갱신 시각(`updated`)을 옮기는지 본다. 코멘트를 달았는데 `since:` 목록에 그 티켓이 나오지 않으면 그 가정이 틀린 것이다.
+
+실제 서비스를 읽는 테스트는 `tests/live/`에 있고, `BBTG_LIVE=1`을 줘야만 돈다. 없으면 모은 것이 없다. GitHub 쪽은 토큰 없이 돌며 시간당 요청 한도 60번의 일부를 쓴다. GitLab 쪽은 시험용 서버를 읽으므로 그 서버의 토큰이 있어야 한다.
+
+```bash
+BBTG_LIVE=1 uv run pytest tests/live/test_live_github.py -q
+read -rs BBTG_GITLAB_TOKEN; export BBTG_GITLAB_TOKEN
+BBTG_LIVE=1 uv run pytest tests/live/test_live_gitlab.py -q
+```
+
+`--full-trace`는 쓰지 않는다. 실패했을 때 화면에 나오는 변수의 값이 늘어난다.
 
 ### 정책 옵션
 
@@ -417,6 +494,7 @@ export BBTG_CONTEXT_ADAPTER_PATHS=/opt/bbtg-adapters
 - 어댑터는 `harness/context_store/adapter.py`의 `StoreAdapter`를 따르는 클래스다. 클래스 속성으로 `kind`, `versions`, `writable`, `shared`, `secret_options`, `config_schema`, `adapter_version`을 두고, `detect`, `describe`, `list`, `read`, `write`, `baseline`을 구현한다. 생성자는 `__init__(self, config: StoreConfig, runtime: StoreRuntime)`이다. 메서드의 서명과 주고받는 값(`StoreConfig`, `StoreRuntime`, `StoreDescription`, `Item`, `ItemSummary`, `WriteResult`)은 모두 `harness.context_store.adapter`에 있다. `harness/context_store/adapters/folder.py`가 가장 짧은 예다.
 - 저장소 밖의 폴더에는 모듈 하나(`x.py`)나 패키지(`x/__init__.py`)를 둔다. 이름이 `_`로 시작하는 것은 읽지 않는다. 패키지는 자기 하위 모듈을 상대 경로로 가져온다(`from .impl import X`). harness가 다른 모듈과 겹치지 않는 이름을 붙여 읽으므로 `import x.impl` 같은 절대 이름으로는 찾을 수 없다. `__init__.py`가 하위 모듈에서 가져온 어댑터 클래스도 등록된다.
 - 정책에서 받는 키는 `config_schema`(JSON Schema)로 선언한다. 정책 읽기가 그것으로 검사한다.
+- 클래스 속성 가운데 고르는 것이 셋 있다. `outside`(사람이 바깥 서비스에 쓴 글을 읽는 저장소면 `True`, 없으면 `False`), `env_options`(환경 변수의 이름을 담는 설정 키의 목록. 예: `("token_env", "user_env")`. 정책 읽기가 그 변수의 값을 기록과 오류 글에서 가린다. 없으면 `token_env` 하나만 본다), `default_version`(정책에 `version`이 없을 때 쓰는 버전)이다. `harness/context_store/adapters/_outside.py`의 `OutsideAdapter`가 바깥 서비스를 읽는 저장소의 공통 부분이다.
 - `shared`는 여러 서비스가 함께 쓰는 저장소라는 표시다. `true`면 `manifest`의 자리가 `<service>/manifest.json`이 되고(`<service>`는 정책의 `context.service`), `context.service`가 없는 정책은 거절되며, `format_check: off`인 동안 그 저장소에 쓰는 일은 거절된다.
 - `secret_options`는 값을 드러내면 안 되는 설정 키의 목록이다(보통 `location`). 그 값은 오류 글과 요약에서 가려지고, 값이 절대 경로면 붙인 폴더와 같은 경로 검사를 받는다.
 - 같은 `(kind, version)`이 둘이면 시작할 때 오류가 난다. 정책에 `version`을 적지 않으면 그 종류의 어댑터들의 `detect`로 고르고, 하나가 아니면 오류가 난다.
@@ -429,7 +507,7 @@ export BBTG_CONTEXT_ADAPTER_PATHS=/opt/bbtg-adapters
 
 ## 테스트
 
-테스트는 세 층이다. 샌드박스 이미지의 이름이 `bbtg-sandbox:local`이 아니면 Docker를 쓰는 테스트에 `BBTG_SANDBOX_IMAGE=<이미지 이름>`을 준다.
+테스트는 네 층이다. 샌드박스 이미지의 이름이 `bbtg-sandbox:local`이 아니면 Docker를 쓰는 테스트에 `BBTG_SANDBOX_IMAGE=<이미지 이름>`을 준다.
 
 **harness 테스트.** 대본대로 도구를 부르는 가짜 런타임으로 harness를 검증한다. 비용이 들지 않는다. Docker가 떠 있어야 한다.
 
@@ -453,6 +531,8 @@ uv run python -m tests.support.dep_cache prepare evaluator
 ```
 
 캐시는 호스트의 `~/.m2`에서 Central에서 온 것만 복사해 `tests/judgement/work/cache/deps/evaluator/`에 만든다. 이 예제를 처음 돌릴 때 캐시에 없는 나머지를 Central에서 받아 채운다.
+
+**실제 서비스 테스트.** `tests/live/`는 실제 GitHub와 GitLab을 읽는다. `BBTG_LIVE=1`이 없으면 하나도 돌지 않는다. 쓰는 법은 [개발팀의 답을 읽는 저장소](#개발팀의-답을-읽는-저장소)에 있다.
 
 **판단 층 테스트.** 실제 런타임으로 시험 대상 서비스의 사본에서 돌린다. 맥락이 다른 요청에 에이전트가 서로 다른 일을 하는지를 본다. 실행마다 비용이 들기 때문에 `BBTG_JUDGEMENT=1`과 쓸 수 있는 합계 `BBTG_BUDGET`을 줘야 실행된다.
 

@@ -1,6 +1,7 @@
 """A request of an adapter that fails must not print a token in what pytest shows of the failure: not in the default
 output (it shows the arguments of the frames), and not with --showlocals --full-trace. Each of the five HTTP adapters
-fails with a 401, on a closed port and on a malformed status line; the dummy secrets, and their base64, are looked for
+fails in five ways: a 401, a 401 of the API after a good token answer (api_401), a token answer that is not understood
+(bad_token), a malformed status line and a closed port; the dummy secrets, and their base64, are looked for
 in the whole output. No network: the service is a small server on this computer, run by the child process."""
 import base64
 import os

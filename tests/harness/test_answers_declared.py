@@ -68,3 +68,50 @@ def test_req178_the_system_prompt_of_both_roles_holds_the_rules(role, path, proj
     prompt = runtime.specs[0].system_prompt
     for word in RULE_WORDS:
         assert word in prompt, (role, word)
+
+
+# --- REQ-275: how to turn the stores on is written down ---------------------------------------------------------------
+
+README_WORDS = ("enabled: false", "Pull requests: Read", "Issues: Read", "read_api", "channels:history",
+                "groups:history", "users:read", "ChannelMessage.Read.All", "Chat.Read.All", "graph-v1.0", "16.11.10",
+                "사내용 앱", "answer_authors", "tracker_ref", "BBTG_LIVE=1", "실제 서비스에서 확인하지 않았다")
+EXAMPLE_MARK = "# 바깥 저장소의 예:"
+EXAMPLE_ENVIRONMENT = {"BBTG_GITHUB_TOKEN": "dummy-github-token", "BBTG_GITLAB_TOKEN": "dummy-gitlab-token",
+                       "BBTG_JIRA_USER": "dummy-user@example.test", "BBTG_JIRA_TOKEN": "dummy-jira-token",
+                       "BBTG_SLACK_TOKEN": "dummy-slack-token", "BBTG_TEAMS_CLIENT_SECRET": "dummy-client-secret"}
+
+
+def test_req275_the_readme_tells_how_to_use_it():
+    text = read("README.md")
+    for word in README_WORDS:
+        assert word in text, word
+    assert "종류는 셋이다" not in text
+    assert "### 개발팀의 답을 읽는 저장소" in text
+
+
+def uncommented_example() -> str:
+    """The lines under the mark, from the first `# context:` on, without their `# `."""
+    lines = read("policy/policy.yaml").split(EXAMPLE_MARK, 1)[1].splitlines()[1:]
+    block = [line[2:] if line.startswith("# ") else line[1:] for line in lines if line.startswith("#")]
+    return "\n".join(block) + "\n"
+
+
+def test_req275_the_example_in_the_policy_file_can_be_used(tmp_path, monkeypatch):
+    from harness.context_store import registry
+    from harness.policy import load_policy
+
+    for name, value in EXAMPLE_ENVIRONMENT.items():
+        monkeypatch.setenv(name, value)
+    example = uncommented_example()
+    assert "enabled: false" in example   # the example shows the switch; it is turned on here to see the store as well
+    policy_text = read("policy/policy.yaml").split(EXAMPLE_MARK, 1)[0] + example.replace("enabled: false", "enabled: true")
+    path = tmp_path / "policy.yaml"
+    path.write_text(policy_text, encoding="utf-8")
+
+    stores = {store.name: store for store in load_policy(path).context.stores}
+    outside = {name: store for name, store in stores.items() if name != "traces"}
+    assert {store.kind for store in outside.values()} == {"github", "gitlab", "jira", "slack", "teams"}
+    assert outside["teams-order-graph"].version == "graph-v1.0"
+    known = registry.adapters()
+    assert all((store.kind, store.version) in known for store in outside.values())
+    assert all(store.access == "read_only" for store in outside.values())
