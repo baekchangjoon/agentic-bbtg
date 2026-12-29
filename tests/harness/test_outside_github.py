@@ -291,19 +291,27 @@ def test_req173_a_bot_in_the_list_is_not_true(open_store, fakes):
 def test_req173_what_an_app_wrote_in_a_persons_name_is_a_bots(open_store, fakes):
     app = {"performed_via_github_app": {"id": 1, "slug": "helper"}}
     store = open_store(CASE, fakes, answer_authors=["dev-listed"])
-    github_serve(fakes.outside, [github_body(3, "dev-listed", LATER, pull=True, **app)],
-                 [github_comment(1, 3, "dev-listed", LATER, pull=True, **app),
-                  github_comment(5, 3, "dev-listed", LATER, pull=True, performed_via_github_app=None)],
-                 [github_review_comment(2, 3, "dev-listed", LATER, **app)],
-                 [github_review(4, 3, "dev-listed", LATER, **app)])
-    for item_id in ("pulls/3", "pulls/3/comments/1", "pulls/3/review_comments/2", "pulls/3/reviews/4"):
+    github_serve(fakes.outside, [github_body(3, "dev-listed", LATER, pull=True, **app),
+                                 github_body(4, "dev-listed", LATER, **app)],
+                 [github_comment(1, 3, "dev-listed", LATER, pull=True, **app)])
+    for item_id in ("pulls/3", "issues/4", "pulls/3/comments/1"):
         item = store.read(STORE, item_id)
         assert (item["author"], item["author_listed"], item["attributes"].get("author_kind")) == (
             "dev-listed", False, "bot"), item_id
-    own = store.read(STORE, "pulls/3/comments/5")
-    assert own["author_listed"] is True and "author_kind" not in own["attributes"]
+
+
+def test_req173_without_word_of_an_app_the_writer_is_the_person(open_store, fakes):
+    """The key is null for a body and a comment; a review and its comments do not have it."""
+    store = open_store(CASE, fakes, answer_authors=["dev-listed"])
+    for item_id in ("pulls/12", "issues/7/comments/88", "pulls/12/reviews/9", "pulls/12/review_comments/77"):
+        item = store.read(STORE, item_id)
+        assert item["author_listed"] is True and "author_kind" not in item["attributes"], item_id
+
+
+def test_the_description_tells_where_github_names_the_app(store):
     [shown] = [found for found in store.stores()["stores"] if found["name"] == STORE]
-    assert "GitHub 앱" in shown["query_help"]
+    assert ("PR과 이슈의 본문과 일반 댓글은 앱이 사람 이름으로 쓴 것이면 봇의 글로 본다. "
+            "리뷰와 리뷰 댓글은 GitHub가 그 사실을 알려 주지 않는다.") in shown["query_help"]
 
 
 def test_req173_the_case_of_a_login_does_not_count(open_store, fakes):

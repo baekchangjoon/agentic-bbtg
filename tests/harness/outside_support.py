@@ -317,7 +317,7 @@ def github_body(number: int, login: str, created: str, updated: str | None = Non
                 merged_at: str | None = None, **more) -> dict:
     row = {"number": number, "title": f"제목 {number}", "body": f"본문 **{number}**", "user": github_user(login),
            "state": "open", "labels": [], "created_at": created, "updated_at": updated or created,
-           "html_url": f"{GITHUB_WEB}/{'pull' if pull else 'issues'}/{number}"}
+           "html_url": f"{GITHUB_WEB}/{'pull' if pull else 'issues'}/{number}", "performed_via_github_app": None}
     return {**row, **({"pull_request": {"merged_at": merged_at}} if pull else {}), **more}
 
 
@@ -325,12 +325,14 @@ def github_comment(id: int, number: int, login: str, created: str, updated: str 
                    **more) -> dict:
     return {"id": id, "body": f"댓글 _{id}_", "user": github_user(login), "created_at": created,
             "updated_at": updated or created, "issue_url": f"https://api.github.test{GITHUB_REPO}/issues/{number}",
-            "html_url": f"{GITHUB_WEB}/{'pull' if pull else 'issues'}/{number}#issuecomment-{id}", **more}
+            "html_url": f"{GITHUB_WEB}/{'pull' if pull else 'issues'}/{number}#issuecomment-{id}",
+            "performed_via_github_app": None, **more}
 
 
 def github_review_comment(id: int, number: int, login: str, created: str, updated: str | None = None, *,
                           review: int | None = None, **more) -> dict:
-    """`created` is when it was drafted. GitHub sets `updated_at` when the review `review` is submitted."""
+    """`created` is when it was drafted. GitHub sets `updated_at` when the review `review` is submitted. Neither this
+    nor a review has the key `performed_via_github_app`, which issues, pull requests and their comments have."""
     return {"id": id, "body": f"줄 댓글 {id}", "user": github_user(login), "created_at": created,
             "updated_at": updated or created, "pull_request_review_id": review,
             "pull_request_url": f"https://api.github.test{GITHUB_REPO}/pulls/{number}",
