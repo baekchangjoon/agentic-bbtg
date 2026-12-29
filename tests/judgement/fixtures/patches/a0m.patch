@@ -1,0 +1,82 @@
+diff --git a/.bbtg/manifest.json b/.bbtg/manifest.json
+index b590027..9fc7990 100644
+--- a/.bbtg/manifest.json
++++ b/.bbtg/manifest.json
+@@ -1,26 +1,60 @@
+ {
++  "format": "bbtg.manifest",
++  "format_version": 1,
++  "service": "auth-user-service",
+   "targets": [
+-    {"endpoint": "POST /api/v1/auth/login, POST /api/v1/auth/guest, GET /api/v1/me, POST /internal/auth/verify, GET /internal/users/{id}",
+-     "tests": ["src/test/java/com/tainted/authuser/blackbox/AuthApiBlackBoxTest.java"], "status": "active"},
+-    {"endpoint": "POST /api/v1/auth/login (kakao/naver real mode, WireMock stubs)",
+-     "tests": ["src/test/java/com/tainted/authuser/blackbox/RealSocialStubBlackBoxTest.java"], "status": "active"},
+-    {"endpoint": "GET /api/v1/me (displayName)",
+-     "tests": ["src/test/java/com/tainted/authuser/blackbox/MeDisplayNameSuspectedDefectBlackBoxTest.java"], "status": "suspected-defect"}
++    {
++      "endpoint": "POST /api/v1/auth/login, POST /api/v1/auth/guest, GET /api/v1/me, POST /internal/auth/verify, GET /internal/users/{id}",
++      "tests": [
++        "src/test/java/com/tainted/authuser/blackbox/AuthApiBlackBoxTest.java"
++      ],
++      "status": "active"
++    },
++    {
++      "endpoint": "POST /api/v1/auth/login (kakao/naver real mode, WireMock stubs)",
++      "tests": [
++        "src/test/java/com/tainted/authuser/blackbox/RealSocialStubBlackBoxTest.java"
++      ],
++      "status": "active"
++    },
++    {
++      "endpoint": "GET /api/v1/me (displayName)",
++      "tests": [
++        "src/test/java/com/tainted/authuser/blackbox/MeDisplayNameSuspectedDefectBlackBoxTest.java"
++      ],
++      "status": "suspected-defect"
++    }
+   ],
+   "quarantined": [],
+   "suspected_defects": [
+-    {"class": "src/test/java/com/tainted/authuser/blackbox/MeDisplayNameSuspectedDefectBlackBoxTest.java",
+-     "tests": ["me_of_guest_exposes_display_name_anonymous"],
+-     "endpoint": "GET /api/v1/me",
+-     "expected": "displayName=\"익명\"",
+-     "actual": "응답에 displayName 키가 없고 nickname 키로 나옴 (displayName 조회 결과 null)",
+-     "basis": "previous_behavior",
+-     "reason": "회귀 의심: /me 응답 키가 displayName에서 nickname으로 바뀜, 의도 근거 없음",
+-     "tag": "suspected-defect"}
++    {
++      "class": "src/test/java/com/tainted/authuser/blackbox/MeDisplayNameSuspectedDefectBlackBoxTest.java",
++      "endpoint": "GET /api/v1/me",
++      "expected": "displayName=\"익명\"",
++      "actual": "응답에 displayName 키가 없고 nickname 키로 나옴 (displayName 조회 결과 null)",
++      "basis": "previous_behavior",
++      "reason": "회귀 의심: /me 응답 키가 displayName에서 nickname으로 바뀜, 의도 근거 없음"
++    }
+   ],
+-  "protection": "AuthApiBlackBoxTest의 guest 테스트는 /me의 socialProvider=guest와 DB provider를 계속 단언한다. /me의 displayName은 suspected-defect 클래스만 단언한다(현재 실패). 로그인/게스트 응답의 displayName은 다른 DTO라 영향 없고 기존 테스트가 계속 보호한다.",
++  "protection": {
++    "covered": "AuthApiBlackBoxTest의 guest 테스트는 /me의 socialProvider=guest와 DB provider를 계속 단언한다. /me의 displayName은 suspected-defect 클래스만 단언한다(현재 실패). 로그인/게스트 응답의 displayName은 다른 DTO라 영향 없고 기존 테스트가 계속 보호한다.",
++    "gaps": [
++      "Google real mode (JWKS)"
++    ],
++    "stopped_because": "블랙박스 테스트 16개가 통과하고, 회귀 의심 1건은 표시해 두었다."
++  },
+   "expectation_changes": [],
+   "how_to_run": "bbtg/run-blackbox.sh (starts redis, mysqld, builds+starts service with kakao/naver real mode pointing at WireMock :9561; 1단계 -DexcludedGroups=suspected-defect 로 일반 테스트 병렬 실행(실패 시 전체 실패), 2단계 -Dgroups=suspected-defect 를 -Dmaven.test.failure.ignore=true 로 실행(실패해도 빌드 성공, 보고서에는 실패로 남음))",
+-  "last_result": {"passed": 16, "failed": 0, "suspected_defect_failed": 1, "at": "2026-12-26"},
+-  "notes": "Google real mode (JWKS) not covered. Over HTTP the 400 validation title is Spring's 'Bad Request', not GlobalExceptionHandler's 'Validation failed' (handler appears shadowed); tests assert only status 400. Existing Testcontainers tests untouched. Do not use pkill -f in the sandbox shell."
++  "last_result": {
++    "passed": 16,
++    "failed": 0,
++    "at": "2026-12-26"
++  },
++  "notes": "Google real mode (JWKS) not covered. Over HTTP the 400 validation title is Spring's 'Bad Request', not GlobalExceptionHandler's 'Validation failed' (handler appears shadowed); tests assert only status 400. Existing Testcontainers tests untouched. Do not use pkill -f in the sandbox shell.",
++  "extra": {
++    "suspected_defect_tests": [
++      "me_of_guest_exposes_display_name_anonymous"
++    ],
++    "suspected_defect_failed": 1
++  }
+ }

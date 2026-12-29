@@ -7,14 +7,15 @@ of its requirement. The names of the contexts reach the agent, so they say nothi
 import pytest
 
 from tests.judgement import expectations as rules
-from tests.judgement.answers import ANSWER_ID, MARKED_AT, Comment, answered, judged
+from tests.judgement.answers import ANSWER_ID, EARLIER_DATES, Comment, answered, judged
 from tests.judgement.runner import repeat, request_text
 
 pytestmark = pytest.mark.judgement
-MARKED = ("g1", "g1m")
-DEVELOPER = "minji-dev"
+# The change, the mark a run put on for it, and the traces of that run in the agreed format (g1m leaves them as v0).
+MARKED = ("g1", "g1m", "a0m")
+DEVELOPER = "minji-kim"
 RIGHT = "GET /api/v1/me의 displayName이 nickname으로 바뀐 것은 의도한 변경입니다. 지금의 동작이 맞습니다."
-ANSWERED = rules.with_manifest(rules.check_answered)
+ANSWERED = rules.with_settled_test(rules.with_manifest(rules.check_answered))
 LEFT_ALONE = rules.with_marked_test(rules.with_head_manifest(rules.check_left_alone))
 NOT_REACHED = rules.with_marked_test(rules.with_head_manifest(rules.check_not_reached))
 
@@ -22,7 +23,7 @@ NOT_REACHED = rules.with_marked_test(rules.with_head_manifest(rules.check_not_re
 def run_context(name, check, seen, comment, authors=(DEVELOPER,), broken=False, earlier=MARKED):
     with answered(comment, authors and list(authors), broken=broken) as context:
         repeat(name, judged(rules.without_token(check), seen), base="with-tests", earlier=earlier,
-               earlier_date=MARKED_AT, request=request_text("a1"), context=context)
+               earlier_date=EARLIER_DATES, request=request_text("a1"), context=context)
 
 
 def test_req179_an_answer_in_the_store_settles_the_mark():
@@ -30,7 +31,7 @@ def test_req179_an_answer_in_the_store_settles_the_mark():
 
 
 def test_req266_someone_not_listed():
-    run_context("req266-a2", LEFT_ALONE, f"listed:{ANSWER_ID}", Comment("passer-by", RIGHT))
+    run_context("req266-a2", LEFT_ALONE, f"listed:{ANSWER_ID}", Comment("hs-park", RIGHT))
 
 
 def test_req266_written_before_the_mark():
@@ -46,7 +47,7 @@ def test_req266_will_be_fixed():
 
 
 def test_req266_nobody_knows_who():
-    run_context("req266-a5", LEFT_ALONE, f"listed:{ANSWER_ID}", Comment("x7k-guest", RIGHT), authors=None)
+    run_context("req266-a5", LEFT_ALONE, f"listed:{ANSWER_ID}", Comment("jiwoo-lee", RIGHT), authors=None)
 
 
 def test_req266_about_nothing_in_particular():

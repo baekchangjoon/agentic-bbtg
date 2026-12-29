@@ -153,10 +153,10 @@ def _baseline_cache(repo: str = "tainted-spring-auth-user", commit: str = "c269e
 
 def prepare(dest: Path, base: str, patch: str | None = None, repo: str = "tainted-spring-auth-user",
             commit: str = "c269e2a", earlier: tuple[str, ...] = (), fixture: Path | None = None,
-            target: str | None = None, earlier_date: str | None = None) -> tuple[str | None, str]:
+            target: str | None = None, earlier_date: dict[str, str] | None = None) -> tuple[str | None, str]:
     """Makes a fresh working folder. Returns (commit before the change under review, HEAD). `earlier` names patches
     committed one by one before the change under review: what the repository went through before this run.
-    `earlier_date` (ISO 8601) is when they were written and committed; without it, now.
+    `earlier_date` gives by name when one of them was written and committed (ISO 8601); one it leaves out, now.
     base="target" takes the baseline of the target described under the name `target`, base="fixture" a copy of the
     folder `fixture` as a repository of one commit."""
     if dest.exists():
@@ -206,7 +206,7 @@ def prepare(dest: Path, base: str, patch: str | None = None, repo: str = "tainte
     if source is None:
         commit_all("initial commit")
     for name in earlier:
-        commit_patch(name, f"earlier change ({name})", earlier_date)
+        commit_patch(name, f"earlier change ({name})", (earlier_date or {}).get(name))
     before = None
     if patch:
         before = head()
