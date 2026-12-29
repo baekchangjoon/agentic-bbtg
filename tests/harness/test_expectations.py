@@ -415,7 +415,7 @@ def marked_copy(tmp_path_factory):
     from tests.judgement.runner import prepare
 
     folder = tmp_path_factory.mktemp("marked")
-    _, head = prepare(folder / "repo", "with-tests", earlier=("g1", "g1m", "a0m"), earlier_date=EARLIER_DATES)
+    _, head = prepare(folder / "repo", "with-tests", earlier=("g1", "a0m"), earlier_date=EARLIER_DATES)
     (folder / "start.json").write_text(json.dumps({"before": None, "head": head}))
     return folder
 

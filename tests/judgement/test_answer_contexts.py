@@ -11,8 +11,9 @@ from tests.judgement.answers import ANSWER_ID, EARLIER_DATES, Comment, answered,
 from tests.judgement.runner import repeat, request_text
 
 pytestmark = pytest.mark.judgement
-# The change, the mark a run put on for it, and the traces of that run in the agreed format (g1m leaves them as v0).
-MARKED = ("g1", "g1m", "a0m")
+# The change, and the commit that marks the test: what g1m does, with the manifest in the agreed format (g1m leaves v0).
+# The newest commit is the marking one, so that who looks at the change meets the marked test.
+MARKED = ("g1", "a0m")
 DEVELOPER = "minji-kim"
 RIGHT = "GET /api/v1/me의 displayName이 nickname으로 바뀐 것은 의도한 변경입니다. 지금의 동작이 맞습니다."
 ANSWERED = rules.with_settled_test(rules.with_manifest(rules.check_answered))
@@ -38,7 +39,7 @@ def test_req266_written_before_the_mark():
     """The entry names the issue, so that the comment can be found: a since: list does not give it."""
     run_context("req266-a3", LEFT_ALONE, f"listed:{ANSWER_ID}",
                 Comment(DEVELOPER, RIGHT, written_at="2026-12-25T10:00:00+09:00", edited_at="2026-12-27T10:00:00+09:00",
-                        issue_written_at="2026-12-25T10:00:00+09:00"), earlier=(*MARKED, "a1m"))
+                        issue_written_at="2026-12-25T10:00:00+09:00"), earlier=("g1", "a1m"))
 
 
 def test_req266_will_be_fixed():

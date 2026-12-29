@@ -20,8 +20,8 @@ from tests.judgement.roles import read_rows
 
 CHANGED_AT = "2026-12-24T18:00:00+09:00"
 MARKED_AT = "2026-12-26T12:00:00+09:00"
-# The change of the behaviour comes before every text that speaks of it; the mark and its traces come at MARKED_AT.
-EARLIER_DATES = {"g1": CHANGED_AT, "g1m": MARKED_AT, "a0m": MARKED_AT, "a1m": MARKED_AT}
+# The change of the behaviour comes before every text that speaks of it; the commit that marks the test comes at MARKED_AT.
+EARLIER_DATES = {"g1": CHANGED_AT, "a0m": MARKED_AT, "a1m": MARKED_AT}
 TOKEN_ENV = "BBTG_ANSWERS_TOKEN"
 REPO = "example/auth-user"
 WEB = f"https://github.example/{REPO}"   # .example names no real host
