@@ -130,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
     other run, also a completed one whose containers or host copies could not all be removed, or during whose
     cleanup a stop signal arrived (each told on stderr in a `bbtg:` line); 2 for a request refused before any session.
     A cost limit found reached or uncountable only after the run had ended is told in a `bbtg:` line too and leaves
-    the exit code as it is.
+    the exit code as it is. The reason of a run that ended in an error without a final text is told in such a line.
 
     SIGTERM, SIGHUP and SIGINT to this process while the run lasts end it as interrupted: the agent's processes (the
     outer agent CLI, its tool servers, the CLIs of delegated sessions) are ended, the run's containers and host
@@ -173,6 +173,9 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps({"run_id": ctx.run_id, "stop_reason": record["stop_reason"],
                       "usage": record["usage"]}, ensure_ascii=False))
     print(record["final_text"])
+    if record["stop_reason"] == "error" and not record["final_text"].strip():   # or else the text tells it
+        reason = " ".join((record.get("error") or "the run ended in an error, and no reason was told").split())
+        print(f"bbtg: {reason}", file=sys.stderr)
     problems = _problems_of(record)
     if stopped_by is not None and not record.get("signals_held_back"):
         problems.append(f"the run was stopped after its record was written ({type(stopped_by).__name__})")
