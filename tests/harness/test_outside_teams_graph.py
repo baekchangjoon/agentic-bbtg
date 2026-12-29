@@ -280,15 +280,114 @@ OLD, OLDER = bare("2026-12-01T09:00:00Z"), bare("2026-11-20T09:00:00Z")
 def test_a_channel_is_read_on_after_a_page_that_does_not_show_the_rest_is_older(store, fakes, page):
     serve(fakes)
     asked = channel_pages(fakes, page, [bare(FAR)], [OLD], [bare("2026-12-26T11:00:00Z")])
-    assert mid(FAR) in since(store) and len(asked) == 3   # and the third page, which is older, ends it
+    # The third page, which is older, ends it; then the first again. An empty one tells nothing: that takes two looks.
+    assert mid(FAR) in since(store) and len(asked) == (4 if page else 8)
 
 
-@pytest.mark.parametrize("days, reads", [(0, 1), (14, 2)])
+@pytest.mark.parametrize("days, reads", [(0, 1), (14, 3)])   # with the first page again
 def test_the_look_back_is_a_policy_option(open_store, fakes, days, reads):
     store = open_store(CASE, fakes, thread_lookback_days=days)
     serve(fakes)
     asked = channel_pages(fakes, [bare("2026-12-20T09:00:00Z")], [OLD], [OLDER])
     assert since(store) == set() and len(asked) == reads
+
+
+def moving_channel(fakes, *looks: list[dict]) -> list[str]:
+    """The first page as it is at each look (the last one stays), and a second page that is always older."""
+    asked = []
+
+    def reply(seen):
+        if "page" in seen.query:
+            return 200, {}, {"value": [OLD]}
+        asked.append(seen.path)
+        rows = looks[min(len(asked), len(looks)) - 1]
+        return 200, {}, {"value": rows, "@odata.nextLink": f"{fakes.outside.url}{seen.path}?page=1"}
+    fakes.outside.on("GET", CHANNEL_PATH, reply)
+    return asked
+
+
+def moved(moment: str, *replies: str) -> dict:
+    return bare(moment, *map(teams_message, replies))
+
+
+FIRST = "2026-12-26T09:30:00Z"
+EARLY, LATE = "2026-12-20T09:00:00Z", [f"2026-12-26T1{hour}:00:00Z" for hour in range(1, 7)]
+
+
+def test_a_thread_that_moves_to_the_front_while_the_channel_is_read_is_found(store, fakes):
+    serve(fakes)
+    asked = moving_channel(fakes, [bare(FIRST)], [moved(EARLY, FAR, LATE[0]), bare(FIRST)])
+    assert since(store) == {mid(FIRST), rid(EARLY, FAR), rid(EARLY, LATE[0])}
+    assert len(asked) == 3   # the third look shows nothing newer than the second
+
+
+def test_an_empty_first_page_does_not_make_the_second_look_read_everything(store, fakes):
+    serve(fakes)
+    asked = channel_pages(fakes, [], [OLD], *[[OLDER]] * 5)
+    assert since(store) == set() and len(asked) == 4
+
+
+def test_every_page_of_moved_threads_is_read(store, fakes):
+    serve(fakes)
+    pages = [[bare(FIRST)], [OLD], [moved(EARLY, LATE[0])], [moved("2026-12-21T09:00:00Z", FAR), bare(FIRST)]]
+
+    def reply(seen):
+        page = int(seen.query.get("page", 0 if len(fakes.outside.requests) == 1 else 2))   # later the front is page 2
+        link = f"{fakes.outside.url}{seen.path}?page={page + 1}" if page in (0, 2) else None
+        return 200, {}, {"value": pages[page], "@odata.nextLink": link}
+    fakes.outside.on("GET", CHANNEL_PATH, reply)
+    assert since(store) == {mid(FIRST), rid(EARLY, LATE[0]), rid("2026-12-21T09:00:00Z", FAR)}
+
+
+def test_a_channel_that_never_rests_is_looked_at_three_times_more(store, fakes):
+    serve(fakes)
+    asked = moving_channel(fakes, [bare(FIRST)], *([moved(EARLY, *LATE[:count])] for count in range(1, 7)))
+    assert since(store) == {mid(FIRST), *(rid(EARLY, moment) for moment in LATE[:3])}
+    assert len(asked) == 4
+
+
+def long_channel(fakes, rows: list[dict], heavy: int) -> list[str]:
+    """A channel that keeps to $top, also in its next addresses. The row `heavy` makes a page of several too long."""
+    asked = []
+
+    def reply(seen):
+        top, start = seen.query["$top"], int(seen.query.get("$skiptoken", 0))
+        asked.append(top)
+        end = start + int(top)
+        page = [dict(row) for row in rows[start:end]]
+        if start <= heavy < end and len(page) > 1:
+            page[0]["summary"] = "x" * 100_000
+        link = f"{fakes.outside.url}{seen.path}?$top={top}&$skiptoken={end}" if end < len(rows) else None
+        return 200, {}, {"value": page, "@odata.nextLink": link}
+    fakes.outside.on("GET", CHANNEL_PATH, reply)
+    return asked
+
+
+@pytest.mark.parametrize("count, heavy, tops", [
+    (4, 0, ["20", "5", *["1"] * 5]), (24, 21, ["20", "20", *["5"] * 5, *["1"] * 25]),
+    (24, 23, ["20", "20", *["5"] * 5, *["1"] * 25])])
+def test_a_page_that_is_too_long_is_asked_for_in_smaller_ones(open_store, fakes, count, heavy, tops):
+    store = open_store(CASE, fakes, limits=Limits(response_bytes=90_000))
+    moments = [f"2026-12-26T10:{minute:02}:00Z" for minute in range(59, 59 - count, -1)]
+    serve(fakes)
+    asked = long_channel(fakes, [bare(moment) for moment in moments], heavy)
+    assert since(store) == {mid(moment) for moment in moments} and asked == tops
+
+
+def test_a_thread_that_is_too_long_alone_is_an_error(open_store, fakes):
+    store = open_store(CASE, fakes, limits=Limits(response_bytes=90_000))
+    serve(fakes)
+    asked = long_channel(fakes, [bare(FAR, summary="x" * 100_000)], 0)
+    answer = store.list(STORE, f"since:{SINCE}", None)
+    assert answer["ok"] is False and "90000바이트" in answer["error"] and asked == ["20", "5", "1"]
+
+
+def test_req177_the_total_limit_holds_for_the_smaller_pages_too(open_store, fakes):
+    store = open_store(CASE, fakes, limits=Limits(response_bytes=90_000, total_bytes=120_000))
+    serve(fakes)
+    asked = long_channel(fakes, [bare(FAR, summary="x" * 100_000)], 0)
+    answer = store.list(STORE, f"since:{SINCE}", None)
+    assert answer["ok"] is False and "120000바이트" in answer["error"] and asked == ["20", "5"]
 
 
 def test_a_since_from_the_beginning_of_the_calendar_is_no_error(open_store, fakes):
@@ -543,7 +642,7 @@ def test_req169_graph_is_used_when_named_and_refuses_the_keys_of_the_other(load,
 
 def test_the_tool_description_names_what_cannot_be_found(store):
     [shown] = [each for each in store.stores()["stores"] if each["name"] == STORE]
-    for word in ("channels/19:", "/replies/", "chats/19:", "thread_lookback_days", "in:<", "전달한 글", "인용한 글"):
+    for word in ("channels/19:", "/replies/", "chats/19:", "thread_lookback_days", "in:<", "전달한 글", "인용한 글", "마지막 몇 순간"):
         assert word in shown["query_help"]
 
 
@@ -585,11 +684,13 @@ def test_req167_html_becomes_text_with_addresses():
     ('<attachment id="1"></attachment>\n답', "답"), ('<attachment id="1">답', "답"), ("<systemEventMessage/>", ""),
     ("</p></s></a></ul></li></table></td></blockquote>a", "a"), ("<![if !x]>a<![endif]><!-- b -->c<?d?>e", "ace"),
     ("<at id='0'>@Alice</at>, <at id='1'></at>b", "@Alice, b"),
-    ('a<br style="text-decoration:line-through">b', "a\nb"), ('<img style="text-decoration:line-through">b', "[그림]b"),
+    ('a<br style="text-decoration:line-through">b', "a\nb"),
+    ('<img style="text-decoration:line-through">b', "[그림]b"),
     ('<input hidden>a<wbr style="display:none">b<img hidden alt="x"><hr hidden>c', "abc"),
     ('a<span hidden>x<span>y</span>z</span>b', "ab"), ('a<div style="DISPLAY : none">x</div>b', "ab"),
     ('a<i style="visibility:hidden">x</i>b', "ab"), ("a<span hidden>x<b>y", "a"), ("<p hidden>x<p>a", "a"),
-    ('<blockquote hidden>x<ul><li>y</blockquote>a', "a"), ('<ol><li>a</li><li hidden>x</li><li>b</li></ol>', "1. a\n2. b"),
+    ('<blockquote hidden>x<ul><li>y</blockquote>a', "a"), ('<a href="u">x</a><a href="v"></a>', "x (u)v"),
+    ('<ol><li>a</li><li hidden>x</li><li>b</li></ol>', "1. a\n2. b"),
     ('<span hidden><img alt="x"><emoji alt="x"></emoji><a href="u">x</a><br></span>a', "a"),
     ('<div hidden><script>x</script></div>a', "a"),
     *((f'{before}<blockquote itemscope itemtype="{scheme}://schema.skype.com/Reply" itemid="1"><strong>Alice</strong>'
@@ -636,7 +737,8 @@ def test_no_text_makes_the_reader_fail():
     pieces = [*(f"<{tag}>" for tag in tags), *(f"</{tag}>" for tag in tags), *(f"<{tag} " for tag in tags),
               "<![CDATA[", "<![if", "<![", "]]>", "]>", "<!", "<!DOCTYPE", "<!--", "-->", "--!>", "<?", ">", "<", "/>",
               "&", "&#", "&#x", ";", "&amp", "&nbsp;", "9" * 5000, "0" * 9, "f" * 9, "=", "'", '"', " hidden ",
-              " href='u' ", ' style="text-decoration:line-through" ', " start=9999999999 ", "\0", "\ud800", "\n", "가", "٣"]
+              " href='u' ", ' style="text-decoration:line-through" ', " start=9999999999 ",
+              "\0", "\ud800", "\n", "가", "٣"]
     for _ in range(20_000):
         source = "".join(chance.choices(pieces, k=chance.randint(1, 25)))
         assert isinstance(html_to_text(source), str)
