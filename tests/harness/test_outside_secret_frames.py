@@ -1,8 +1,9 @@
 """A request of an adapter that fails must not print a token in what pytest shows of the failure: not in the default
 output (it shows the arguments of the frames), and not with --showlocals --full-trace. Each of the five HTTP adapters
-fails in five ways: a 401, a 401 of the API after a good token answer (api_401), a token answer that is not understood
-(bad_token), a malformed status line and a closed port; the dummy secrets, and their base64, are looked for
-in the whole output. No network: the service is a small server on this computer, run by the child process."""
+fails in six ways: a 401, a 401 of the API after a good token answer (api_401), a token answer that is not understood
+(bad_token) or over the limit of a response (big_token), a malformed status line and a closed port. A token request by
+itself fails at each of the two limits of size. The dummy secrets, and their base64, are looked for in the whole output.
+No network: the service is a small server on this computer, run by the child process."""
 import base64
 import os
 import subprocess
@@ -36,13 +37,16 @@ CHILD = textwrap.dedent('''
     from harness.context_store.adapters.slack import SlackAdapter
     from harness.context_store.adapters.teams import TeamsGraphAdapter
     from harness.context_store.adapter import StoreBusy
-    from harness.context_store.adapters._http import OutsideError
+    from harness.context_store.adapters._http import Budget, Http, Limits, OutsideError
     from tests.harness.outside_support import (SLACK_CHANNEL, SLACK_MAIN, TEAMS_CHANNEL, TEAMS_CLIENT, TEAMS_MAIN,
                                                TEAMS_TEAM, TEAMS_TENANT)
 
     TOKEN, USER, CLIENT_SECRET, ACCESS_TOKEN = {secrets!r}
     BAD_ANSWER = b'{{"token_type": "Bearer", "access_token": "' + ACCESS_TOKEN.encode() + b'", "expires_in": "soon"}}'
     TOKEN_ANSWER = b'{{"token_type": "Bearer", "access_token": "' + ACCESS_TOKEN.encode() + b'", "expires_in": 3600}}'
+    BIG_ANSWER = b'{{"access_token": "' + ACCESS_TOKEN.encode() * 250_000 + b'"}}'   # any piece of it shows the token
+    ANSWERS = {{"api_401": TOKEN_ANSWER, "bad_token": BAD_ANSWER, "big_token": BIG_ANSWER}}
+    assert len(BIG_ANSWER) > Limits().response_bytes
 
 
     class Handler(socketserver.StreamRequestHandler):
@@ -56,15 +60,15 @@ CHILD = textwrap.dedent('''
             mode = self.server.mode
             if mode == "malformed":
                 self.wfile.write(b"this is not http\\r\\n\\r\\n")
-            elif mode in ("api_401", "bad_token") and line.split()[1].endswith(b"/token"):
-                answer = TOKEN_ANSWER if mode == "api_401" else BAD_ANSWER   # the second is not understood
+            elif mode in ANSWERS and line.split()[1].endswith(b"/token"):
+                answer = ANSWERS[mode]
                 self.wfile.write(b"HTTP/1.1 200 OK\\r\\nContent-Type: application/json\\r\\nContent-Length: "
                                  + str(len(answer)).encode() + b"\\r\\nConnection: close\\r\\n\\r\\n" + answer)
             else:
                 self.wfile.write(b"HTTP/1.1 401 Unauthorized\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n")
 
 
-    @pytest.fixture(params=["401", "api_401", "bad_token", "malformed", "closed"])
+    @pytest.fixture(params=["401", "api_401", "bad_token", "big_token", "malformed", "closed"])
     def address(request):
         if request.param == "closed":
             with socket.socket() as sock:   # closed before the test runs: nothing listens, and the answer is a refusal
@@ -137,6 +141,12 @@ CHILD = textwrap.dedent('''
                                                    "channels": [TEAMS_CHANNEL], "token_env": "T_CLIENT_SECRET"}},
                               api_base=address, login_base=address
                               ).read(f"channels/{{TEAMS_CHANNEL}}/messages/{{TEAMS_MAIN}}"))
+
+
+    @pytest.mark.parametrize("address", ["big_token"], indirect=True)
+    @pytest.mark.parametrize("limits", [Limits(), Limits(total_bytes=100_000)], ids=["one answer", "all together"])
+    def test_a_token_answer_over_a_limit(address, limits):   # without an adapter, whose own error hides the first one
+        fails(lambda: Http(address, lambda budget: {{}}, token_url=address + "/token").post_token(Budget(limits), {{}}))
 ''').format(secrets=SECRETS)
 
 
@@ -149,7 +159,7 @@ def test_the_adapters_print_no_secret_when_a_request_fails(tmp_path, options):
         cwd=REPO_ROOT, capture_output=True, text=True, timeout=300,
         env={**os.environ, "PYTHONPATH": str(REPO_ROOT), "T_MARKS": str(tmp_path / "marks")})
     output = run.stdout + run.stderr
-    assert (tmp_path / "marks").read_text().split("\n")[:-1] == ["outside"] * 25, "every failure is OutsideError/StoreBusy"
-    assert "25 failed" in output, "every one of the 25 requests must fail for this check to mean anything"
+    assert (tmp_path / "marks").read_text().split("\n")[:-1] == ["outside"] * 32, "every failure is OutsideError/StoreBusy"
+    assert "32 failed" in output, "every one of the 32 requests must fail for this check to mean anything"
     found = [each for each in (*SECRETS, *ENCODED) if each in output]
     assert found == [], f"{len(found)} secret(s) in the output of pytest, first {found[0][:6]!r}..." if found else ""

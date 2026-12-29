@@ -58,7 +58,7 @@ def gitlab_token_is_set() -> bool:
 def gitlab_get_all(base_url: str, path: str, **query: str) -> list | dict:
     """A whole listing of the REST API v4 (all pages), or the one object a path gives."""
     __tracebackhide__ = True
-    page, rows = "1", []
+    base_url, page, rows = base_url.rstrip("/"), "1", []
     while True:
         data, headers = _get(f"{base_url}/api/v4{path}?{urlencode({**query, 'per_page': '100', 'page': page})}",
                              _gitlab_headers())

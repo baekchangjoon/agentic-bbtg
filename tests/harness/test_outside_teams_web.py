@@ -246,6 +246,16 @@ def test_an_answer_that_is_not_of_a_browser(browser, fake, reply):
     assert asked(browser) == [OPENED]
 
 
+def test_an_answer_that_was_cut_off_by_the_time_limit_is_none(browser, fake):
+    _, _, made = browser.replies[OPENED]
+    whole = b"HTTP/1.1 200 OK\r\n\r\n" + json.dumps(made).encode()   # nothing says how long it is
+    browser.on(*OPENED, Drip(whole, b" " * 1000))
+    with pytest.raises(OutsideError, match="브라우저에 붙지 못했다"):
+        with open_tab(browser, fake, Budget(Limits(request_s=0.3))):
+            pass
+    assert fake.connected == []
+
+
 def test_a_new_tab_is_opened_and_only_it_is_closed(browser, fake):
     with open_tab(browser, fake):
         assert asked(browser) == [OPENED]
@@ -461,6 +471,29 @@ def test_a_load_from_before_does_not_count(browser, fake):
     fake.answers["Page.navigate"] = lambda id: [LOADED, {"id": id, "result": {"loaderId": "L"}}]
     with open_tab(browser, fake) as tab:
         with pytest.raises(OutsideError, match="초 안에.*대화 상자"):
+            tab.go(PAGE)
+
+
+def navigated(loader) -> dict:
+    return {"method": "Page.frameNavigated", "params": {"frame": {"id": "F", "loaderId": loader}}}
+
+
+def test_a_page_that_loads_before_its_answer_comes_is_not_waited_for(browser, fake):
+    fake.answers["Page.navigate"] = lambda id: [
+        navigated("OLD"), LOADED, navigated("L"), LOADED, {"id": id, "result": {"loaderId": "L"}}, {"method": "after"}]
+    with open_tab(browser, fake) as tab:
+        tab.go(PAGE)
+    assert fake.coming == [{"method": "after"}]
+
+
+@pytest.mark.parametrize("before", [
+    [navigated("OLD"), LOADED], [LOADED, navigated("L")], [navigated(None), LOADED],
+    [{"method": "Page.frameNavigated", "params": [SECRET]}, {"method": "Page.frameNavigated", "params": {"frame": 1}},
+     LOADED]], ids=["another page", "before it began", "no loader", "odd shapes"])
+def test_a_load_that_is_not_its_own_is_not_taken_for_it(browser, fake, before):
+    fake.answers["Page.navigate"] = lambda id: [*before, {"id": id, "result": {"loaderId": "L"}}]
+    with open_tab(browser, fake) as tab:
+        with pytest.raises(OutsideError, match="초 안에"):
             tab.go(PAGE)
 
 

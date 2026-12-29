@@ -785,3 +785,12 @@ def test_no_text_makes_the_reader_fail():
 def test_req177_the_item_limit_is_kept_for_the_replies_of_a_thread(open_store, fakes):
     answer = open_store(CASE, fakes, limits=Limits(items=2)).list(STORE, f"in:{CASE.main_id}", None)
     assert answer["ok"] is False and "2개" in answer["error"]
+
+
+@pytest.mark.parametrize("source, text", [
+    ('<a href="https://one.test" href="https://two.test">x</a>', "x (https://one.test)"),
+    ('a<span style="display:none" style="">b</span>c', "ac"),
+    ('a<span style="" style="display:none">b</span>c', "abc"),
+    ('<img alt alt="two">', "[그림]")])
+def test_of_an_attribute_that_is_there_twice_the_first_counts(source, text):
+    assert html_to_text(source) == text   # as in a browser

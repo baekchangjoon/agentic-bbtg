@@ -546,17 +546,14 @@ def test_req171_a_since_that_is_still_to_come_sends_nothing(open_store, fakes, c
 def test_req273_what_is_not_there_is_told_in_the_same_words(open_store, fakes, case, status):
     """Of a read and of in:, whether the service says "not found" or "gone"."""
     store = open_store(case, fakes)
-    if case.kind == "jira":   # its project is there: without that the answer is about the token
-        project = fakes.outside.replies[("GET", "/rest/api/3/project/ORD")]
-    fakes.outside.replies.clear()
-    fakes.outside.always = None if case.kind == "jira" else (status, {}, {"message": "odd-value"})
-    if case.kind == "jira":
-        fakes.outside.on("GET", "/rest/api/3/project/ORD", project)
-        fakes.outside.on("GET", "/rest/api/3/issue/ORD-12", (status, {}, {"message": "odd-value"}))
+    gone = (status, {}, {"message": "odd-value"})
+    if case.kind == "jira":   # its project must be there: without that the answer is about the token
+        fakes.outside.on("GET", "/rest/api/3/issue/ORD-12", gone)
+    else:
+        fakes.outside.always = gone
     assert store.read(STORE, case.main_id) == no_such_item(case.main_id)
     assert store.list(STORE, f"in:{case.main_id}", None) == no_such_item(case.main_id)
-    fakes.outside.always = (status, {}, {}) if case.kind != "jira" else None
-    if case.kind != "jira":
+    if case.kind != "jira":   # of a since: it is the place itself that is missing
         assert "항목이 없다" not in store.list(STORE, f"since:{SINCE}", None)["error"]
 
 
