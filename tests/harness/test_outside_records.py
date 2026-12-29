@@ -42,6 +42,12 @@ def test_req175_title_names_labels_and_state_become_measures():
         "ext", "issues/7", "issue", "alice", WRITTEN, True)
 
 
+def test_req175_the_id_of_an_editor_and_the_kind_of_an_author_stay():
+    given = {"edited_at": WRITTEN, "edited_by": "U2", "author_kind": "service"}
+    _, view = record_view("context_read", {}, envelope(attributes=given), redact=keep)
+    assert view["attributes"] == given
+
+
 def test_req175_a_display_name_in_author_becomes_a_measure():
     _, view = record_view("context_read", {}, envelope(author="Alice Kim", author_is_name=True), redact=keep)
     assert view["author"] == measure("Alice Kim")

@@ -287,7 +287,9 @@ class OutsideAdapter:
     def _item(self, post: Post) -> Item:
         attributes: dict = {"edited_at": post.edited_at and iso(post.edited_at)}
         url = post.url if self._options.get("item_urls", True) else None
-        for key, text in (("url", url), ("author_name", post.author_name), ("state", post.state)):
+        for key, text in (("edited_by", "unknown" if post.edited_by == UNKNOWN_EDITOR else post.edited_by),
+                          ("author_kind", None if post.writer == "person" else post.writer),
+                          ("url", url), ("author_name", post.author_name), ("state", post.state)):
             if text is not None:
                 attributes[key] = _clean(text)
         for key, texts in (("labels", post.labels), ("attachments", post.attachments)):

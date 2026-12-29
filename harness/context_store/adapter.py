@@ -70,7 +70,8 @@ class Item:
     format_version: str | None = None
     author_listed: bool | None = None
     author_is_name: bool = False
-    # Of an outside store: edited_at, url, author_name, state, labels, attachments (the common layer keeps these only).
+    # Of an outside store: edited_at, edited_by, author_kind, url, author_name, state, labels, attachments (the common
+    # layer keeps these only).
     attributes: dict | None = None
 
 

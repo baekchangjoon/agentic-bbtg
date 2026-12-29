@@ -288,6 +288,24 @@ def test_req173_a_bot_in_the_list_is_not_true(open_store, fakes):
     assert (item["author"], item["author_listed"]) == ("helper[bot]", False)
 
 
+def test_req173_what_an_app_wrote_in_a_persons_name_is_a_bots(open_store, fakes):
+    app = {"performed_via_github_app": {"id": 1, "slug": "helper"}}
+    store = open_store(CASE, fakes, answer_authors=["dev-listed"])
+    github_serve(fakes.outside, [github_body(3, "dev-listed", LATER, pull=True, **app)],
+                 [github_comment(1, 3, "dev-listed", LATER, pull=True, **app),
+                  github_comment(5, 3, "dev-listed", LATER, pull=True, performed_via_github_app=None)],
+                 [github_review_comment(2, 3, "dev-listed", LATER, **app)],
+                 [github_review(4, 3, "dev-listed", LATER, **app)])
+    for item_id in ("pulls/3", "pulls/3/comments/1", "pulls/3/review_comments/2", "pulls/3/reviews/4"):
+        item = store.read(STORE, item_id)
+        assert (item["author"], item["author_listed"], item["attributes"].get("author_kind")) == (
+            "dev-listed", False, "bot"), item_id
+    own = store.read(STORE, "pulls/3/comments/5")
+    assert own["author_listed"] is True and "author_kind" not in own["attributes"]
+    [shown] = [found for found in store.stores()["stores"] if found["name"] == STORE]
+    assert "GitHub 앱" in shown["query_help"]
+
+
 def test_req173_the_case_of_a_login_does_not_count(open_store, fakes):
     assert open_store(CASE, fakes, answer_authors=["Dev-Listed"]).read(STORE, "pulls/12")["author_listed"] is True
 
