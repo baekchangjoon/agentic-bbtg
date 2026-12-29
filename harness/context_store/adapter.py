@@ -18,6 +18,10 @@ class StoreBusy(Exception):
         self.retry_after_s = retry_after_s
 
 
+class NoSuchItem(FileNotFoundError):
+    """No item of that id, in words for the agent: they are given as they are."""
+
+
 @dataclass(frozen=True)
 class StoreConfig:
     name: str

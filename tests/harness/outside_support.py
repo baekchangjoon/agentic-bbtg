@@ -166,6 +166,7 @@ def unused_port() -> int:
 # --- the kinds of stores ----------------------------------------------------------------------------------------------
 
 SINCE = "2026-12-26T09:00:00Z"
+NOW = "2026-12-31T00:00:00Z"   # what the adapters of the tests take for the time now, whatever today is
 STORE = "ext"
 SECOND_STORE = "other"
 
@@ -187,6 +188,12 @@ class Fakes:
         if self.login is None:
             self.login = FakeOutside().__enter__()
         return self.login
+
+
+def no_such_item(item_id: str) -> dict:
+    """The answer to a read or in: of what is not there, the same of every kind."""
+    return {"ok": False, "error": f"the store {STORE!r}: {item_id}라는 항목이 없다. 지워졌거나, 처음부터 없거나, "
+                                  "이 저장소의 토큰에게 보이지 않는 것이다."}
 
 
 @contextmanager
@@ -799,7 +806,8 @@ CASES: dict[str, Case] = {
         entry=lambda fakes: {"base_url": fakes.outside.url, "repo": "octo/shop", "token_env": "FAKE_GITHUB_TOKEN"},
         env={"FAKE_GITHUB_TOKEN": "fake-github-token-0001"},
         fill=_fill_github,
-        build=lambda config, runtime, fakes, limits, clock: GithubAdapter(config, runtime, limits=limits, clock=clock),
+        build=lambda config, runtime, fakes, limits, clock: GithubAdapter(config, runtime, limits=limits, clock=clock,
+                                                                           now=lambda: utc(NOW)),
         required=("repo",),
         main_id="pulls/12", listed_author="dev-listed", at_since_id="pulls/12/comments/345",
         old_edited_id="pulls/12/comments/340", second_page_id="issues/7/comments/88",
@@ -810,7 +818,8 @@ CASES: dict[str, Case] = {
         entry=lambda fakes: {"base_url": fakes.outside.url, "project": "group/name", "token_env": "FAKE_GITLAB_TOKEN"},
         env={"FAKE_GITLAB_TOKEN": "fake-gitlab-token-0001"},
         fill=_fill_gitlab,
-        build=lambda config, runtime, fakes, limits, clock: GitlabAdapter(config, runtime, limits=limits, clock=clock),
+        build=lambda config, runtime, fakes, limits, clock: GitlabAdapter(config, runtime, limits=limits, clock=clock,
+                                                                           now=lambda: utc(NOW)),
         required=("base_url", "project", "token_env"),
         main_id="merge_requests/3", listed_author="dev-listed", at_since_id="merge_requests/3/notes/55",
         old_edited_id="merge_requests/3/notes/50", second_page_id="merge_requests/3/notes/58",
@@ -824,7 +833,7 @@ CASES: dict[str, Case] = {
         env={"FAKE_JIRA_USER": "fake-user@example.test", "FAKE_JIRA_TOKEN": "fake-jira-token-0001"},
         fill=_fill_jira,
         build=lambda config, runtime, fakes, limits, clock: JiraCloudAdapter(config, runtime, limits=limits,
-                                                                              clock=clock),
+                                                                              clock=clock, now=lambda: utc(NOW)),
         required=("base_url", "project", "user_env", "token_env"),
         main_id="issues/ORD-12", listed_author="acc-dev-listed", at_since_id="issues/ORD-12/comments/10002",
         old_edited_id="issues/ORD-12/comments/10001", second_page_id="issues/ORD-16/comments/10040",
@@ -839,7 +848,8 @@ CASES: dict[str, Case] = {
         env={"FAKE_SLACK_TOKEN": SLACK_TOKEN},
         fill=_fill_slack,
         build=lambda config, runtime, fakes, limits, clock: SlackAdapter(
-            config, runtime, api_base=fakes.outside.url + SLACK_API, limits=limits, clock=clock),
+            config, runtime, api_base=fakes.outside.url + SLACK_API, limits=limits, clock=clock,
+            now=lambda: utc(NOW)),
         required=("channels", "token_env"),
         main_id=f"channels/{SLACK_CHANNEL}/messages/{SLACK_MAIN}", listed_author="U0LISTED",
         at_since_id=f"channels/{SLACK_CHANNEL}/messages/{SLACK_MAIN}/replies/{slack_ts(SINCE)}",
@@ -862,7 +872,8 @@ CASES: dict[str, Case] = {
         env={"FAKE_TEAMS_SECRET": TEAMS_SECRET},
         fill=_fill_teams,
         build=lambda config, runtime, fakes, limits, clock: TeamsGraphAdapter(
-            config, runtime, api_base=fakes.outside.url, login_base=fakes.start_login().url, limits=limits, clock=clock),
+            config, runtime, api_base=fakes.outside.url, login_base=fakes.start_login().url, limits=limits, clock=clock,
+            now=lambda: utc(NOW)),
         required=("tenant_id", "client_id", "token_env"),
         main_id=f"channels/{TEAMS_CHANNEL}/messages/{TEAMS_MAIN}", listed_author=TEAMS_LISTED,
         at_since_id=f"channels/{TEAMS_CHANNEL}/messages/{TEAMS_MAIN}/replies/{teams_mid(SINCE)}",

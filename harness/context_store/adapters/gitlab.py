@@ -15,10 +15,11 @@ from typing import ClassVar, TypeVar
 from harness.context_store.adapter import StoreConfig, StoreRuntime
 from harness.context_store.adapters._http import Budget, Http, Limits, OutsideError, check_base_url, segment
 from harness.context_store.adapters._outside import (COMMON_PROPERTIES, Found, OutsideAdapter, Post, env_value, iso,
-                                                     utc)
+                                                     utc, utc_now)
 
 Made = TypeVar("Made")
 INCLUDE = {"merge_requests": "merge_requests", "issues": "issues"}   # first word of an id -> its word in the policy
+NOTEABLE = {"MergeRequest": "merge_requests", "Issue": "issues"}   # what a note says it is of -> first word of an id
 PROJECT = re.compile(r"[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*")
 ITEM_ID = re.compile(r"(merge_requests|issues)/[0-9]+(/notes/[0-9]+)?")
 ID_SHAPES = "merge_requests/3, merge_requests/3/notes/55, issues/4, issues/4/notes/60"
@@ -31,7 +32,7 @@ NOT_UNDERSTOOD = "서비스의 답을 알아볼 수 없다. 이 저장소가 아
 # that body would never be listed. Two minutes leave room for that; `Found` still filters by when a text was written.
 UPDATED_LOOKBACK = timedelta(minutes=2)
 NEWEST_FIRST = {"sort": "desc", "order_by": "created_at"}
-NOT_SEEN = (401, 403, 404)   # what the list of the issues a merge request closes may answer without failing the read
+NOT_SEEN = (401, 403, 404, 410)   # what the list of the issues a merge request closes may answer without failing the read
 
 
 class GitlabAdapter(OutsideAdapter):
@@ -50,8 +51,8 @@ class GitlabAdapter(OutsideAdapter):
                        "include": {"type": "array", "items": {"type": "string"}}, "token_env": {"type": "string"}}}
 
     def __init__(self, config: StoreConfig, runtime: StoreRuntime, *, limits: Limits = Limits(),
-                 clock: Callable[[], float] = time.monotonic) -> None:
-        super().__init__(config, runtime, limits=limits, clock=clock)
+                 clock: Callable[[], float] = time.monotonic, now: Callable[[], datetime] = utc_now) -> None:
+        super().__init__(config, runtime, limits=limits, clock=clock, now=now)
         self._http = Http(check_base_url(self._options["base_url"]) + "/api/v4", self._headers)
         self._project = "/projects/" + segment(str(self._options["project"]))   # one part: group%2Fname
         self._include = self._options.get("include", list(INCLUDE.values()))
@@ -98,20 +99,21 @@ class GitlabAdapter(OutsideAdapter):
                     self._notes_since(budget, body, since, found)
 
     def collect_inside(self, budget: Budget, item_id: str, found: Found) -> None:
-        post = self.fetch(budget, item_id)
+        with self.single(item_id):
+            post = self.fetch(budget, item_id)
         found.add(post)
         if post.parent is not None:
             return
         for row in self._rows(budget, f"/{item_id}/notes", **NEWEST_FIRST):
-            found.add(_understood(partial(_note, parent=post.id, address=post.url), row))
+            found.add(_note_of(post, row))
 
     def fetch(self, budget: Budget, item_id: str) -> Post:
         word, number, *own = item_id.split("/")
         parent = f"{word}/{number}"
         row = self._http.get(budget, f"{self._project}/{item_id}").data
         if own:
-            post = _understood(partial(_note, parent=parent, address=None), row)
-            if post.id == item_id and self._options.get("item_urls", True):
+            post = _understood(partial(_note, address=None), row)
+            if post is not None and post.id == item_id and self._options.get("item_urls", True):
                 # The answer for a note has no address. The one of the merge request or issue gives it.
                 address = _understood(_web_url, self._http.get(budget, f"{self._project}/{parent}").data)
                 post = replace(post, url=None if address is None else _note_url(address, post.id))
@@ -119,8 +121,8 @@ class GitlabAdapter(OutsideAdapter):
             post = _understood(partial(_body, word), row)
             if post.id == item_id and word == "merge_requests":
                 post = replace(post, refers_to=self._closed_by(budget, post.id, row.get("project_id")))
-        if post.id != item_id:
-            raise FileNotFoundError(f"{item_id}라는 항목이 없다")
+        if post is None or post.id != item_id:
+            raise FileNotFoundError(item_id)
         return post
 
     # --- shared -------------------------------------------------------------------------------------------------------
@@ -131,7 +133,7 @@ class GitlabAdapter(OutsideAdapter):
     def _notes_since(self, budget: Budget, body: Post, since: datetime, found: Found) -> None:
         """The notes come newest first; the ones after the first page that is all older than `since` are older too."""
         for page in self._pages(budget, f"/{body.id}/notes", **NEWEST_FIRST):
-            posts = [_understood(partial(_note, parent=body.id, address=body.url), row) for row in page]
+            posts = [_note_of(body, row) for row in page]
             for post in posts:
                 found.add(post)
             # An empty page is no sign: GitLab drops the notes a token may not see after it has paged.
@@ -190,8 +192,23 @@ def _body(word: str, row: dict) -> Post:
                 url=_text(row, "web_url"), **_common(row, "description"))
 
 
-def _note(row: dict, parent: str, address: str | None) -> Post:
-    """`address` is the web address of the merge request or issue it is on; the note's own answer does not have it."""
+def _note_of(body: Post, row: object) -> Post:
+    """A note from the listing of the notes of `body`; one of something else does not belong there."""
+    post = _understood(partial(_note, address=body.url), row)
+    if post is None or post.parent != body.id:
+        raise OutsideError(NOT_UNDERSTOOD)
+    return post
+
+
+def _note(row: dict, address: str | None) -> Post | None:
+    """None for a note of what is no item here (a commit, a snippet). `address` is the web address of the merge
+    request or issue it is on; the note's own answer does not have it."""
+    kind = row["noteable_type"]
+    if not isinstance(kind, str):
+        raise TypeError
+    if kind not in NOTEABLE:
+        return None
+    parent = f"{NOTEABLE[kind]}/{_number(row['noteable_iid'])}"
     written_at, updated_at, number = utc(row["created_at"]), _moment(row, "updated_at"), _number(row["id"])
     system = row.get("system", False)
     if type(system) is not bool:

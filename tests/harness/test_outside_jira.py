@@ -9,7 +9,7 @@ import pytest
 from harness.context_store.adapters._http import Limits
 from harness.context_store.adapters._text import adf_to_text
 from tests.harness.outside_support import (CASES, JIRA_API, SINCE, STORE, jira_adf, jira_comment, jira_person,
-                                           jira_serve, jira_ticket, jira_time)
+                                           jira_serve, jira_ticket, jira_time, no_such_item)
 
 CASE = CASES["jira"]
 LATER = "2026-12-26T10:00:00Z"
@@ -26,9 +26,7 @@ def kinds(answer: dict) -> dict[str, str]:
 
 
 def missing(store, item_id: str) -> None:
-    answer = store.read(STORE, item_id)
-    assert answer == {"ok": False, "error": f"there is no item {item_id!r} in the store {STORE!r}"}
-    assert store.list(STORE, f"in:{item_id}", None)["ok"] is False
+    assert store.read(STORE, item_id) == store.list(STORE, f"in:{item_id}", None) == no_such_item(item_id)
 
 
 def paths(fakes) -> list[str]:

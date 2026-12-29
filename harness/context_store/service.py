@@ -22,7 +22,8 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 from harness.context import AgentRef, RunContext
 from harness.context_store import formats, registry
-from harness.context_store.adapter import Item, ItemSummary, StoreAdapter, StoreBusy, StoreConfig, StoreRuntime
+from harness.context_store.adapter import (Item, ItemSummary, NoSuchItem, StoreAdapter, StoreBusy, StoreConfig,
+                                           StoreRuntime)
 from harness.context_store.limits import LIST_PAGE, READ_LIMIT
 from harness.context_store.locks import LockBusy, store_lock
 from harness.context_store.paths import check_item_id, slot
@@ -394,6 +395,8 @@ class ContextService:
         if isinstance(failure, StoreBusy):
             after = RETRY_AFTER_S if failure.retry_after_s is None else failure.retry_after_s
             return {"ok": False, "error": self._hide(str(failure), config), "retry_after_s": after}
+        if isinstance(failure, NoSuchItem) and config is not None:
+            return {"ok": False, "error": f"the store {config.name!r}: {self._hide(str(failure), config)}"}
         if isinstance(failure, FileNotFoundError) and item_id is not None and config is not None:
             return {"ok": False, "error": self._hide(f"there is no item {item_id!r} in the store {config.name!r}",
                                                      config)}

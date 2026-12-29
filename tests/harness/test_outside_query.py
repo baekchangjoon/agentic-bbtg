@@ -25,7 +25,8 @@ from harness.policy import load_policy
 from harness.records import RecordStore
 from tests.harness.conftest import write_policy
 from tests.harness.context_support import fake_adapter_module
-from tests.harness.outside_support import SINCE, STORE, FakeClock, each_case, each_http_case
+from tests.harness.outside_support import (CASES, NOW, SINCE, STORE, FakeClock, each_case, each_http_case,
+                                           no_such_item)
 
 NINE = datetime(2026, 12, 26, 9, tzinfo=timezone.utc)
 FIRST = "channels/C1/messages/1"
@@ -45,7 +46,8 @@ class Toy(OutsideAdapter):
     query_notes = "답글은 14일 앞까지 본다."
 
     def __init__(self, posts=(), options=None, **more) -> None:
-        super().__init__(StoreConfig("ext", "toy", None, "read_only", options or {}, None), None, **more)
+        super().__init__(StoreConfig("ext", "toy", None, "read_only", options or {}, None), None,
+                         **{"now": lambda: utc(NOW), **more})
         self.posts = posts
         self.calls: list[tuple] = []
         self.failure: Exception | None = None
@@ -145,6 +147,21 @@ def test_req171_in_with_a_comment_gives_that_one_and_a_channel_alone_is_refused(
 def test_req171_since_includes_its_own_moment():
     before = post("channels/C1/messages/2", NINE - timedelta(microseconds=1), edited_at=NINE + timedelta(hours=1))
     assert ids(Toy([before, post()]).list("since:2026-12-26T09:00:00Z")) == {FIRST}
+
+
+@pytest.mark.parametrize("words", ["", f" in:{FIRST}"])
+def test_req171_a_since_that_is_still_to_come_is_refused_with_the_time_now(words):
+    toy = Toy([post()], now=lambda: NINE + timedelta(microseconds=7))
+    with pytest.raises(ValueError, match="2026-12-26T09:00:00Z") as refused:
+        toy.list(f"since:2026-12-26T18:05:01+00:00{words}")   # the local time of Seoul, said to be UTC
+    assert "UTC" in str(refused.value) and toy.calls == []
+    toy.list(f"since:2026-12-26T09:05:00Z{words}")   # five minutes for clocks that differ
+    assert len(toy.calls) == 1
+
+
+def test_the_time_now_is_the_computers_when_none_is_given():
+    assert abs(_outside.utc_now() - datetime.now(timezone.utc)) < timedelta(seconds=5)
+    assert _outside.utc_now().tzinfo is timezone.utc
 
 
 def test_req171_both_words_ask_for_the_item_and_drop_what_is_older():
@@ -432,7 +449,7 @@ def test_an_item_the_service_does_not_find_is_no_item():
     with pytest.raises(FileNotFoundError):
         toy.read(FIRST)
     with pytest.raises(OutsideError):   # of a listing it may be the project that is missing
-        toy.list(f"in:{FIRST}")
+        toy.list("since:2026-12-26T09:00:00Z")
     toy.failure = OutsideError("이 토큰으로는 볼 권한이 없다(HTTP 403).", status=403)
     with pytest.raises(OutsideError):
         toy.read(FIRST)
@@ -516,3 +533,35 @@ def test_req171_a_refused_query_sends_nothing(open_store, fakes, case):
         answer = store.list(STORE, query, None)
         assert answer["ok"] is False and "since:" in answer["error"] and "in:" in answer["error"]
     assert fakes.calls() == 0
+
+
+@each_http_case
+def test_req171_a_since_that_is_still_to_come_sends_nothing(open_store, fakes, case):
+    answer = open_store(case, fakes).list(STORE, "since:2026-12-31T00:06:00Z", None)
+    assert answer["ok"] is False and NOW in answer["error"] and fakes.calls() == 0
+
+
+@pytest.mark.parametrize("status", [404, 410])
+@each_http_case
+def test_req273_what_is_not_there_is_told_in_the_same_words(open_store, fakes, case, status):
+    """Of a read and of in:, whether the service says "not found" or "gone"."""
+    store = open_store(case, fakes)
+    if case.kind == "jira":   # its project is there: without that the answer is about the token
+        project = fakes.outside.replies[("GET", "/rest/api/3/project/ORD")]
+    fakes.outside.replies.clear()
+    fakes.outside.always = None if case.kind == "jira" else (status, {}, {"message": "odd-value"})
+    if case.kind == "jira":
+        fakes.outside.on("GET", "/rest/api/3/project/ORD", project)
+        fakes.outside.on("GET", "/rest/api/3/issue/ORD-12", (status, {}, {"message": "odd-value"}))
+    assert store.read(STORE, case.main_id) == no_such_item(case.main_id)
+    assert store.list(STORE, f"in:{case.main_id}", None) == no_such_item(case.main_id)
+    fakes.outside.always = (status, {}, {}) if case.kind != "jira" else None
+    if case.kind != "jira":
+        assert "항목이 없다" not in store.list(STORE, f"since:{SINCE}", None)["error"]
+
+
+def test_req273_what_belongs_to_an_item_that_was_read_and_is_not_found_is_no_missing_item(open_store, fakes):
+    store = open_store(CASES["github"], fakes)
+    fakes.outside.on("GET", "/repos/octo/shop/issues/7/comments", (404, {}, {}))
+    answer = store.list(STORE, "in:issues/7", None)
+    assert answer["ok"] is False and "HTTP 404" in answer["error"] and "항목이 없다" not in answer["error"]

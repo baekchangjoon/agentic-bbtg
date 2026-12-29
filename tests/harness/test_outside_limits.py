@@ -110,8 +110,9 @@ def test_req177_a_server_that_never_shakes_hands_is_cut_off_at_the_request_limit
 def test_req177_a_long_link_header_takes_no_time(outside):
     outside.on("GET", "/x", (200, {"Link": "<" * 65_000}, []))
     started = time.monotonic()
-    assert link_next(Reply(200, {"link": "<" * 65_000}, [])) is None
-    assert link_next(client(outside).get(Budget(Limits()), "/x")) is None
+    for reply in (Reply(200, {"link": "<" * 65_000}, []), client(outside).get(Budget(Limits()), "/x")):
+        with pytest.raises(OutsideError, match="알아볼 수 없다"):   # the listing would end short, and not say so
+            link_next(reply)
     assert time.monotonic() - started < 1
 
 
@@ -120,7 +121,9 @@ def test_req177_a_link_header_is_read_up_to_its_limit():
         end = '>; rel="next"'
         return Reply(200, {"link": "<" + "a" * (size - 1 - len(end)) + end}, [])
 
-    assert link_next(linked(8192)) and link_next(linked(8193)) is None
+    assert link_next(linked(8192))
+    with pytest.raises(OutsideError, match="알아볼 수 없다"):
+        link_next(linked(8193))
 
 
 @pytest.mark.parametrize("status", [200, 404])

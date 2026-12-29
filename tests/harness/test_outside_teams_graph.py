@@ -14,8 +14,8 @@ from harness.policy import load_policy
 from tests.harness.conftest import write_policy
 from tests.harness.outside_support import (CASES, SINCE, STORE, TEAMS_ACCESS, TEAMS_CHANNEL, TEAMS_CHAT, TEAMS_CLIENT,
                                            TEAMS_GUEST, TEAMS_LISTED, TEAMS_MAIN, TEAMS_PLACES, TEAMS_SECRET,
-                                           TEAMS_TEAM, TEAMS_TENANT, TEAMS_TOKEN_PATH, FakeClock, teams_message,
-                                           teams_mid, teams_serve, teams_thread)
+                                           TEAMS_TEAM, TEAMS_TENANT, TEAMS_TOKEN_PATH, FakeClock, no_such_item,
+                                           teams_message, teams_mid, teams_serve, teams_thread)
 
 CASE = CASES["teams-graph"]
 FAR = "2026-12-26T10:00:00Z"
@@ -62,8 +62,7 @@ def since(store, moment: str = SINCE) -> set[str]:
 
 
 def missing(store, item_id: str) -> None:
-    assert store.read(STORE, item_id) == {"ok": False, "error": f"there is no item {item_id!r} in the store {STORE!r}"}
-    assert store.list(STORE, f"in:{item_id}", None)["ok"] is False
+    assert store.read(STORE, item_id) == store.list(STORE, f"in:{item_id}", None) == no_such_item(item_id)
 
 
 def serve(fakes, *threads: dict, chat: list[dict] = ()) -> None:
