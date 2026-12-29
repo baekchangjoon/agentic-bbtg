@@ -19,8 +19,9 @@ def stop_path(state_dir: Path) -> Path:
 
 
 def read_stop(state_dir: Path) -> str | None:
+    """The reason of the stop, or None. A marker without a reason (see write_stop) is a stop too, told as "limit"."""
     path = stop_path(state_dir)
-    return path.read_text(encoding="utf-8").strip() if path.exists() else None
+    return (path.read_text(encoding="utf-8").strip() or "limit") if path.exists() else None
 
 
 def write_stop(state_dir: Path, reason: str) -> None:
@@ -32,7 +33,13 @@ def write_stop(state_dir: Path, reason: str) -> None:
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as file:
             file.write(reason)
-        os.link(name, path)
+        try:
+            os.link(name, path)
+        except FileExistsError:
+            raise
+        except OSError:   # a file system without hard links; here a reader may see the marker before its reason
+            with open(path, "x", encoding="utf-8") as file:
+                file.write(reason)
     except FileExistsError:
         pass
     finally:
@@ -41,7 +48,8 @@ def write_stop(state_dir: Path, reason: str) -> None:
 
 def total_usage(rows: list[dict], cost_unit: str = "usd", ended: bool = False) -> dict:
     """The sum over the sessions that ended. In a credits run a session whose credits are not known marks the sum
-    with credits_incomplete. ended: the run is over, so that a session without an end is one of those.
+    with credits_incomplete. A session without an end is one of those when its parent has ended, whose tool server
+    would have written the end, and when the run is over (ended).
     """
     total = {"cost_usd": 0.0, "input_tokens": 0, "output_tokens": 0}
     credits, unknown, finished = 0.0, False, set()
@@ -58,8 +66,8 @@ def total_usage(rows: list[dict], cost_unit: str = "usd", ended: bool = False) -
             credits += usage["credits"]
     if cost_unit == "credits":
         total["credits"] = credits
-        if unknown or (ended and any(row["kind"] == "session" and row.get("agent_id") not in finished
-                                     for row in rows)):
+        if unknown or any(row["kind"] == "session" and row.get("agent_id") not in finished
+                          and (ended or row.get("parent_agent_id") in finished) for row in rows):
             total["credits_incomplete"] = True
     return total
 
