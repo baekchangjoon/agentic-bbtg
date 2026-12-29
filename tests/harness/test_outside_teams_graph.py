@@ -704,7 +704,7 @@ def test_what_html_says(source, text):
 
 @pytest.mark.parametrize("unit", ["<div>", "<b>x", "<blockquote>x", "<ul><li>x", "<ol><li>", "<table><tr><td>x", "<s>x",
                                   '<a href="u">x', "<a href='", "<at>", "<", "<!--", "<![", "</b>", "&", "&#", "x<br>",
-                                  "<pre>\n", "<script>", " ", "<span style='line-through'>x", "<td>", "<img alt='",
+                                  "<pre>\n", "<script>", " ", "<span style='text-decoration:line-through'>x", "<td>", "<img alt='",
                                   "<span hidden>x", "&#1", "&#" + "1" * 5000 + ";"])
 def test_hostile_html_is_read_in_time_and_without_a_deep_stack(unit):
     read_in_time(unit * (1_000_000 // len(unit)))
@@ -714,6 +714,26 @@ def test_hostile_ends_of_a_link_are_read_in_time():
     read_in_time('<a href="u">' + "x " * 200_000 + "</a>" * 150_000)
     read_in_time("&#" + "1" * 1_000_000)
     read_in_time("&#x" + "0" * 1_000_000)
+
+
+@pytest.mark.parametrize("style, text", [
+    ("backface-visibility:hidden", "abc"), ("-webkit-backface-visibility: hidden", "abc"), ("x-display:none", "abc"),
+    ("display:none !important", "ac"), ("color:red; DISPLAY : NONE!Important ;", "ac"), ("visibility:\nhidden", "ac"),
+    ("display:none;display:block", "abc"), ("display:block;display:none", "ac"),
+    ("display:none!important;display:block", "ac"), ("display:none;visibility:visible", "ac"),
+    ("display:nonesuch", "abc"), ("display", "abc"), ("content:'x;display:none;y'", "abc"),
+    ("background:url(x;display:none;y)", "abc"), ("/* a */display:none", "ac"),
+    ("text-decoration:underline Line-Through red", "a~~b~~c"), ("text-decoration-line:line-through", "a~~b~~c"),
+    ("text-decoration:line-through;text-decoration:none", "abc"), ("text-decoration:line-throughs", "abc"),
+    ("font-family:line-through", "abc"), ("font-family:'x;text-decoration:line-through;'", "abc"),
+    ("background:url(line-through.png)", "abc"), ("-x-text-decoration:line-through", "abc")])
+def test_only_a_style_that_hides_or_strikes_a_text_does(style, text):
+    assert html_to_text(f'a<span style="{style}">b</span>c') == text
+
+
+@pytest.mark.parametrize("unit", ["(", "&quot;", "'", "/*", ";", ":", "!", " ", "display:none;", "/*/", "url('"])
+def test_a_hostile_style_is_read_in_time(unit):
+    read_in_time(f'<b style="{unit * (1_000_000 // len(unit))}">x</b>')
 
 
 def read_in_time(source: str) -> None:

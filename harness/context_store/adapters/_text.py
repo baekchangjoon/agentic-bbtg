@@ -30,6 +30,10 @@ HTML_VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
 # How older clients of Teams put a message they answer into the body. From memory: the documentation does not show it.
 OLD_QUOTE = re.compile(r"https?://schema\.skype\.com/reply/?", re.IGNORECASE)
 QUOTED = "[인용한 글: 내용은 싣지 않음]"
+# What may hold a ";" that ends no declaration. Without its end it goes on to the end of the style.
+STYLE_INSIDES = re.compile(r"""/\*.*?(?:\*/|\Z)|"[^"]*(?:"|\Z)|'[^']*(?:'|\Z)|\([^)]*(?:\)|\Z)""", re.DOTALL)
+STYLE_NAMES = {"display": "display", "visibility": "visibility", "text-decoration": "line",
+               "text-decoration-line": "line"}
 LONG_REFERENCE = re.compile(r"&#(?:([0-9]{8,})|[xX]([0-9a-fA-F]{8,}));?")
 MAX_INDENTS = 10   # quotes and lists deeper than this are not set in further: a prefix is on every line
 
@@ -236,8 +240,8 @@ class _HtmlText(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         given = {name: value or "" for name, value in attrs}
-        style = "".join(given.get("style", "").lower().split())
-        hidden = "hidden" in given or "display:none" in style or "visibility:hidden" in style
+        style = _style(given.get("style", ""))
+        hidden = "hidden" in given or style.get("display") == "none" or style.get("visibility") == "hidden"
         if tag == "p":   # it ends one that was not closed
             while self._effects.get(tag):
                 self._end_effect(tag)
@@ -248,7 +252,7 @@ class _HtmlText(HTMLParser):
                 self._block()
             hidden = True
         if tag not in HTML_VOID:
-            self._begin_effect(tag, tag in HTML_STRUCK or "line-through" in style, hidden)
+            self._begin_effect(tag, tag in HTML_STRUCK or "line-through" in style.get("line", "").split(), hidden)
         if tag in HTML_UNSEEN:
             self._unseen = True
         elif hidden or self._hidden:
@@ -452,6 +456,22 @@ class _HtmlText(HTMLParser):
             self._line.append(" | ")
         self._cells[-1] += 1
         self._in_cell = True
+
+
+def _style(text: str) -> dict[str, str]:
+    """The declarations that hide or strike a text: the last of each, but an important one before the others."""
+    found: dict[str, str] = {}
+    fixed = set()
+    for declaration in STYLE_INSIDES.sub(" ", text).lower().split(";"):
+        name, _, value = declaration.partition(":")
+        name = STYLE_NAMES.get(name.strip())
+        value, mark, important = value.partition("!")
+        if name is None or mark and important.strip() != "important" or name in fixed and not mark:
+            continue
+        found[name] = value.strip()
+        if mark:
+            fixed.add(name)
+    return found
 
 
 def _short_reference(match: re.Match) -> str:
