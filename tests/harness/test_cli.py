@@ -442,3 +442,28 @@ def test_req112_a_run_without_the_goal_file_is_refused_in_one_line(workdir, proj
     err = capsys.readouterr().err
     assert err.startswith("bbtg: ") and len(err.splitlines()) == 1 and str(goal_path(project_root)) in err
     assert not (workdir / ".bbtg").exists() or not any((workdir / ".bbtg").rglob("*.json"))   # no record was written
+
+
+@pytest.mark.parametrize("fields, told", [
+    ({"error": "FileNotFoundError: no\nclaude"}, ["bbtg: FileNotFoundError: no claude"]),
+    ({"error": None, "final_text": " "}, ["bbtg: the run ended in an error, and no reason was told"]),
+    ({"error": None, "final_text": "why"}, []), ({"error": "e", "stop_reason": "limit:max_cost"}, [])])
+def test_an_error_without_a_final_text_tells_its_reason(fields, told, workdir, project_root, monkeypatch, capsys):
+    record = _record(**{"stop_reason": "error", "final_text": "", **fields})
+    code, output = _main_with(lambda ctx, runtime: record, workdir, project_root, monkeypatch, capsys)
+    assert code == 1 and output.err.splitlines() == told
+
+
+def test_a_run_without_an_installed_claude_tells_so(workdir, project_root, tmp_path, monkeypatch, capsys):
+    from harness import cli
+
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    (folder / "docker").write_text("#!/bin/sh\nexit 0\n")
+    (folder / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", str(folder))
+    code = cli.main(["run", "--workdir", str(workdir), "--request", "r", "--project-root", str(project_root),
+                     "--runtime", "claude"])
+    output = capsys.readouterr()
+    assert code == 1 and '"stop_reason": "error"' in output.out
+    assert output.err.startswith("bbtg: ") and len(output.err.splitlines()) == 1 and "claude" in output.err
