@@ -1,4 +1,5 @@
 """The unit of cost and the limit in credits, with the scripted runtime standing in for a runtime that reports credits."""
+import errno
 import os
 import threading
 from pathlib import Path
@@ -8,7 +9,7 @@ import yaml
 
 from harness.context import MAIN_AGENT, AgentRef
 from harness.entry import run
-from harness.limits import check_limits, read_stop, total_usage, write_stop
+from harness.limits import check_limits, read_stop, stop_path, total_usage, write_stop
 from harness.policy import load_policy
 from harness.records import RecordStore
 from harness.runtime.base import Usage
@@ -192,6 +193,46 @@ def test_req290_a_running_session_is_not_unknown(project_root, make_ctx):
     assert "credits_incomplete" not in total_usage(records.read_all(), "credits")
 
 
+def listed_after(executor_with_policy, note) -> dict:
+    """What a tool call of the main session answers after `note` has written rows, in a run limited to 1 credit."""
+    executor = executor_with_policy(runtime=credit_runtime([], []), limits={"max_credits": 1})
+    executor.records.append_session(MAIN_AGENT, "main", None)
+    note(executor.records)
+    return executor.call("list_files", {"path": "."})
+
+
+CHILD, GRANDCHILD = AgentRef("child", "main", 1), AgentRef("grandchild", "child", 2)
+
+
+def test_req290_a_delegated_session_still_running_does_not_stop_the_run(executor_with_policy):
+    def note(records):
+        records.append_session(CHILD, None, None)
+        records.append_session(GRANDCHILD, None, None)
+        records.append_session(AgentRef("other", "main", 1), None, None)
+        records.append_session_end(AgentRef("other", "main", 1), _credits(0.1), "completed")
+
+    assert listed_after(executor_with_policy, note)["ok"] is True
+
+
+def test_req290_a_session_left_open_by_one_that_ended_is_unknown_during_the_run(executor_with_policy):
+    """Its parent's tool server would have written its end."""
+    def note(records):
+        records.append_session(CHILD, None, None)
+        records.append_session(GRANDCHILD, None, None)
+        records.append_session_end(CHILD, _credits(0.1), "completed")
+
+    answer = listed_after(executor_with_policy, note)
+    assert answer == {"ok": False, "stopped": True, "error": "run stopped: limit:credits_unknown"}
+
+
+def test_req290_a_session_left_open_is_no_matter_in_a_usd_run():
+    rows = [{"kind": "session", "agent_id": "child", "parent_agent_id": "main"},
+            {"kind": "session", "agent_id": "grandchild", "parent_agent_id": "child"},
+            {"kind": "session_end", "agent_id": "child", "usage": {"cost_usd": 1.0}}]
+    assert total_usage(rows) == {"cost_usd": 1.0, "input_tokens": 0, "output_tokens": 0}
+    assert total_usage(rows, "credits")["credits_incomplete"] is True
+
+
 def test_req290_a_session_without_an_end_is_unknown_at_the_end(make_ctx):
     ctx = make_ctx()
     records = RecordStore(ctx.state_dir, ctx.run_id, [])
@@ -243,6 +284,53 @@ def test_req289_the_first_stop_reason_stays(tmp_path, monkeypatch):
     assert read_stop(tmp_path) == theirs
     assert linked == [mine]   # the reason was whole before it could be seen as the marker
     assert [path.name for path in tmp_path.iterdir()] == ["stop"]   # no temporary file is left
+
+
+@pytest.fixture(params=[errno.ENOTSUP, errno.EPERM], ids=["ENOTSUP", "EPERM"])
+def no_hard_links(request, monkeypatch):
+    """A file system without them."""
+    def link(source, target):
+        raise OSError(request.param, os.strerror(request.param))
+
+    monkeypatch.setattr(os, "link", link)
+
+
+def test_a_limit_stops_the_run_also_without_hard_links(no_hard_links, project_root, make_ctx):
+    write_policy(project_root, limits={"max_sessions": 2})
+    ctx, answers = make_ctx(), []
+
+    def main(tools, message):
+        answers.extend(tools.call("delegate", {"mode": "session", "task": "x"}) for _ in range(3))
+        answers.append(tools.call("list_files", {"path": "."}))
+        return "done"
+
+    record = run(ctx, FakeRuntime([main, sub, sub, sub]))
+    assert [answer["ok"] for answer in answers] == [True, False, False, False]
+    assert {answer.get("error") for answer in answers[1:]} == {"run stopped: limit:max_sessions"}
+    assert record["stop_reason"] == "limit:max_sessions"
+    assert not list(ctx.state_dir.glob("stop*"))
+
+
+def test_the_first_reason_stays_also_without_hard_links(no_hard_links, tmp_path):
+    write_stop(tmp_path, "limit:max_wall_minutes")
+    write_stop(tmp_path, "limit:max_credits")
+    assert read_stop(tmp_path) == "limit:max_wall_minutes"
+    assert [path.name for path in tmp_path.iterdir()] == ["stop"]
+
+
+def test_a_marker_without_a_reason_stops_the_run(make_ctx):
+    """Seen between its creation and the writing of its reason, or left so by a writer that was killed."""
+    ctx, answers = make_ctx(), []
+    assert read_stop(ctx.state_dir) is None
+
+    def main(tools, message):
+        stop_path(ctx.state_dir).touch()
+        answers.append(tools.call("list_files", {"path": "."}))
+        return "done"
+
+    record = run(ctx, FakeRuntime([main]))
+    assert answers == [{"ok": False, "stopped": True, "error": "run stopped: limit"}]
+    assert record["stop_reason"] == "limit"
 
 
 def test_req289_a_stopped_tool_names_the_recorded_reason(executor, monkeypatch):
