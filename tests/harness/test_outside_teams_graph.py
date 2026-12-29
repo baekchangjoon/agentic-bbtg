@@ -731,6 +731,23 @@ def test_only_a_style_that_hides_or_strikes_a_text_does(style, text):
     assert html_to_text(f'a<span style="{style}">b</span>c') == text
 
 
+@pytest.mark.parametrize("style, text", [
+    ("background:url(&quot;)&quot;);display:none", "ac"), ("background:url(')');display:none", "ac"),
+    ("content:&quot;a\\&quot;;display:none;b&quot;", "abc"), ("content:'a\\';display:none;b'", "abc"),
+    ("content:&quot;a\\\\&quot;;display:none", "ac"),
+    ("display:none;display:x", "ac"), ("display:none;display:", "ac"), ("display:none;display:block", "abc"),
+    ("display:none;display:x !important", "ac"), ("display:none;display:block !important", "abc"),
+    ("display:none !important;display:block", "ac"), ("display:none;display:inherit", "abc"),
+    ("display:none;display:Inline-Block", "abc"), ("display:none;display:block flow", "abc"),
+    ("visibility:hidden;visibility:x", "ac"), ("visibility:hidden;visibility:", "ac"),
+    ("visibility:hidden;visibility:visible", "abc"), ("visibility:hidden;visibility:visible!important", "abc"),
+    ("visibility:hidden;visibility:x!important", "ac"), ("visibility:hidden;visibility:revert-layer", "abc"),
+    ("text-decoration:line-through;text-decoration:", "a~~b~~c"),
+    ("text-decoration:line-through;text-decoration:x", "abc")])
+def test_a_declaration_a_browser_would_ignore_does_not_count(style, text):
+    assert html_to_text(f'a<span style="{style}">b</span>c') == text
+
+
 @pytest.mark.parametrize("unit", ["(", "&quot;", "'", "/*", ";", ":", "!", " ", "display:none;", "/*/", "url('"])
 def test_a_hostile_style_is_read_in_time(unit):
     read_in_time(f'<b style="{unit * (1_000_000 // len(unit))}">x</b>')

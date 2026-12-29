@@ -88,6 +88,7 @@ class JiraCloudAdapter(OutsideAdapter):
         project = self._options["project"]
         jql = f'project = "{project}" AND updated >= "{earlier:%Y-%m-%d %H:%M}" ORDER BY updated ASC'
         self._check_project(budget)
+        dropped = False
         for row in self._search(budget, jql):
             key = _understood(_key_of, row)
             if not self._key.fullmatch(key):   # a ticket that was moved to another project since it was indexed
@@ -97,14 +98,19 @@ class JiraCloudAdapter(OutsideAdapter):
             try:
                 posts = [body, *self._comments_since(budget, key, since, found, body)]
             except OutsideError as failure:
-                if failure.status == 404:   # deleted, or moved where the account cannot see it, since it was indexed
-                    continue
-                raise
+                # Deleted, or moved where the account cannot see it, since it was indexed. A ticket that is still there
+                # under its key is not that: the 404 is something else, and is told.
+                if failure.status != 404 or self._is_still(budget, key):
+                    raise
+                dropped = True
+                continue
             # The search can lag behind a move, and then the comments are those of what the ticket is now. Asked for
             # after the comments, so that what was read is known to belong to the key; not at all without anything new.
             if any(post.written_at >= since for post in posts) and self._is_still(budget, key):
                 for post in posts:
                     found.add(post)
+        if dropped:   # a token lost on the way answers 404 everywhere, and must not end as a listing without them
+            self._check_project(budget)
 
     def collect_inside(self, budget: Budget, item_id: str, found: Found) -> None:
         post = self.fetch(budget, item_id)
@@ -146,7 +152,8 @@ class JiraCloudAdapter(OutsideAdapter):
 
     def _check_project(self, budget: Budget) -> None:
         """Jira answers a search of an account it does not know as it does one of an empty project (200, no tickets),
-        and so it does one of a project whose key has changed. Neither is an answer; the project itself says."""
+        and so it does one of a project whose key has changed; a single read of it is answered "not found". Neither is
+        an answer; the project itself says."""
         project = self._options["project"]
         try:
             data = self._get(budget, f"{API}/project/{segment(project)}").data
@@ -159,7 +166,8 @@ class JiraCloudAdapter(OutsideAdapter):
                 raise OutsideError(NOT_UNDERSTOOD)
         if data is None or data["key"] != project:
             raise OutsideError("정책의 프로젝트를 볼 수 없다. 토큰이 틀렸거나, 이 계정에 그 프로젝트를 볼 권한이 없거나, "
-                               "프로젝트의 키가 바뀌었을 수 있다. 검색은 이럴 때 오류가 아니라 빈 목록으로 답하므로 읽지 않았다.")
+                               "프로젝트의 키가 바뀌었을 수 있다. Jira는 이럴 때 검색에는 빈 목록으로, 읽기에는 없는 항목이라고 답하므로 "
+                               "그 답을 믿지 않았다.")
 
     def _is_still(self, budget: Budget, key: str) -> bool:
         try:
@@ -265,7 +273,7 @@ def _comment(row: dict, key: str, address: str) -> Post:
     written_at, updated_at = utc(row["created"]), _moment(row, "updated")
     person = _person(row.get("author"))
     edited = updated_at not in (None, written_at)
-    editor = _editor(row.get("updateAuthor"), edited)
+    editor = _editor(row.get("updateAuthor"), edited, person["author"])
     return Post(id=f"issues/{key}/comments/{number}", kind="comment", parent=f"issues/{key}", written_at=written_at,
                 edited_at=updated_at if edited else None, changed_at=updated_at,
                 edited_by=editor if editor != person["author"] or editor == UNKNOWN_EDITOR else None,
@@ -273,14 +281,17 @@ def _comment(row: dict, key: str, address: str) -> Post:
                 **person)
 
 
-def _editor(user: object, edited: bool) -> str | None:
+def _editor(user: object, edited: bool, author: str | None) -> str | None:
     """The last editor of a comment. The person that is named is the editor, whatever the times say. For an edited
     comment one who is not known, or is an app, stands as UNKNOWN_EDITOR: what an app or nobody known made of somebody's
-    words is not the person's. An unedited comment without one is the author's own."""
+    words is not the person's. So does an app that is not the author, whatever the times say. An unedited comment
+    without an editor is the author's own."""
     person = _person(user)
     if person["author"] is not None and person["writer"] == "person":
         return person["author"]
-    return UNKNOWN_EDITOR if edited else None
+    if edited or person["writer"] == "bot" and person["author"] != author:
+        return UNKNOWN_EDITOR
+    return None
 
 
 def _person(user: object) -> dict:

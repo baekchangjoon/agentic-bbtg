@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from harness.context_store.adapters._http import Limits
 from tests.harness.outside_support import (CASES, GITHUB_REPO, GITHUB_WEB, SINCE, STORE, github_body, github_comment,
                                            github_review, github_review_comment, github_serve, github_user)
 
@@ -96,6 +97,47 @@ def test_req163_a_review_comment_is_written_when_its_review_is_submitted(store, 
     assert times(store, "pulls/3/review_comments/2") == (LATER, edited_at)
 
 
+@pytest.mark.parametrize("updated, edited_at", [
+    ("2026-12-26T10:00:01Z", None), ("2026-12-26T10:00:02Z", None), ("2026-12-26T10:00:03Z", "2026-12-26T10:00:03Z")])
+def test_req163_the_second_after_a_review_is_submitted_is_no_edit_of_its_comment(store, fakes, updated, edited_at):
+    github_serve(fakes.outside, [github_body(3, "x", DRAFTED, LATER, pull=True)],
+                 review_comments=[github_review_comment(2, 3, "x", DRAFTED, updated, review=4)],
+                 reviews=[github_review(4, 3, "x", LATER)])
+    assert times(store, "pulls/3/review_comments/2") == (LATER, edited_at)
+
+
+def test_a_comment_without_its_review_has_no_such_second(store, fakes):
+    github_serve(fakes.outside, [github_body(3, "x", DRAFTED, pull=True)],
+                 review_comments=[github_review_comment(2, 3, "x", LATER, "2026-12-26T10:00:01Z", review=None)])
+    assert times(store, "pulls/3/review_comments/2") == (LATER, "2026-12-26T10:00:01Z")
+
+
+def test_a_review_submitted_while_the_listing_is_read_does_not_lose_its_comment(store, fakes):
+    submitted = "2026-12-26T11:00:00Z"
+    github_serve(fakes.outside, [github_body(3, "x", DRAFTED, LATER, pull=True)],
+                 review_comments=[github_review_comment(2, 3, "x", DRAFTED, submitted, review=4)],
+                 reviews=[github_review(4, 3, "x", submitted)])
+
+    def reviews(seen):   # the review is submitted after the rows of review comments were asked for, not before
+        asked = any(each.path == GITHUB_REPO + "/pulls/comments" for each in fakes.outside.requests)
+        return 200, {}, [github_review(4, 3, "x", submitted)] if asked else []
+
+    fakes.outside.on("GET", GITHUB_REPO + "/pulls/3/reviews", reviews)
+    found = kinds(store.list(STORE, f"since:{SINCE}", None))
+    assert found["pulls/3/review_comments/2"] == "comment" and found["pulls/3/reviews/4"] == "review"
+
+
+def test_review_comments_that_pass_the_limit_stop_the_requests_before_the_reviews(open_store, fakes):
+    store = open_store(CASE, fakes, limits=Limits(items=2))
+    github_serve(fakes.outside, [github_body(3, "x", DRAFTED, LATER, pull=True)],
+                 review_comments=[github_review_comment(id, 3, "x", LATER, review=4) for id in range(1, 7)],
+                 reviews=[github_review(4, 3, "x", LATER)])
+    answer = store.list(STORE, f"since:{SINCE}", None)
+    assert answer["ok"] is False and "2개" in answer["error"]
+    paths = [seen.path.removeprefix(GITHUB_REPO) for seen in fakes.outside.requests]
+    assert paths.count("/pulls/comments") == 2 and "/pulls/3/reviews" not in paths
+
+
 @pytest.mark.parametrize("review", [None, 4], ids=["no review", "a review that is not found"])
 def test_req163_a_review_comment_without_its_review_is_written_when_created(store, fakes, review):
     github_serve(fakes.outside, [github_body(3, "x", DRAFTED, pull=True)],
@@ -166,7 +208,7 @@ def test_req274_without_token_env_no_authorization_is_sent(open_store, fakes):
 def test_reviews_are_asked_for_of_the_changed_pull_requests_only(store, fakes):
     store.list(STORE, f"since:{SINCE}", None)
     assert [seen.path.removeprefix(GITHUB_REPO) for seen in fakes.outside.requests] == [
-        "/issues", "/issues/comments", "/issues/comments", "/pulls/12/reviews", "/pulls/comments"]
+        "/issues", "/issues/comments", "/issues/comments", "/pulls/comments", "/pulls/12/reviews"]
     assert {seen.query["per_page"] for seen in fakes.outside.requests} == {"100"}
     query = fakes.outside.requests[0].query
     # oldest change first: what changes while the pages are read comes again at the end

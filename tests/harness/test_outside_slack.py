@@ -303,6 +303,26 @@ def test_a_forwarded_message_of_a_channel_of_the_policy_is_linked(open_store, fa
     assert item["text"] == "\n".join([MARK] * 6) and ORIGINAL not in str(item)
 
 
+def test_a_forwarded_reply_is_found_by_the_thread_of_its_link(open_store, fakes):
+    store = open_store(CASE, fakes, channels=[SLACK_CHANNEL, "C0INSIDE99"])
+    other, thread = slack_ts("2026-12-20T08:00:00Z"), slack_ts("2026-12-19T08:00:00Z")
+    link = f"https://acme.slack.com/archives/C0INSIDE99/p{other.replace('.', '')}"
+    serve(fakes, [slack_message(FAR, text="", attachments=[
+        shared("C0INSIDE99", other, from_url=f"{link}?thread_ts={thread}&cid=C0INSIDE99"),   # taken
+        shared("C0INSIDE99", other, thread_ts=thread, from_url=f"{link}?thread_ts={other}&cid=C0INSIDE99"),   # own wins
+        shared("C0INSIDE99", other, from_url=f"{link}?thread_ts={thread}&cid=C0OTHER999"),   # another channel
+        shared("C0INSIDE99", other, from_url=f"{link}?thread_ts={thread}"),   # no channel to compare
+        shared("C0INSIDE99", other, from_url=f"{link}?thread_ts=17668&cid=C0INSIDE99"),   # not a ts
+        shared("C0INSIDE99", other, from_url=f"{link}?thread_ts={thread}&thread_ts={other}&cid=C0INSIDE99"),
+        shared("C0INSIDE99", other, from_url=link), shared("C0INSIDE99", other, from_url=5)])])
+    ids = [found["id"] for found in store.read(STORE, mid(slack_ts(FAR)))["links"]]
+    assert ids == [f"channels/C0INSIDE99/messages/{thread}/replies/{other}", f"channels/C0INSIDE99/messages/{other}"]
+
+
+def test_the_notes_say_a_forwarded_link_can_miss_a_reply(store):
+    assert "항목이 없다" in [found["query_help"] for found in store.stores()["stores"] if found["name"] == STORE][0]
+
+
 @pytest.mark.parametrize("writer", [{"bot_id": "B0BOT"}, {"subtype": "pinned_item"}])
 def test_a_bot_or_slack_without_text_says_its_attachments_but_not_a_forwarded_message(store, fakes, writer):
     serve(fakes, [slack_message(FAR, text="", attachments=[shared(), {"text": "안내"}], **writer)])

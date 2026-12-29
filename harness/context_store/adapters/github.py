@@ -25,6 +25,9 @@ ITEM_ID = re.compile(r"pulls/[0-9]+(/(comments|reviews|review_comments)/[0-9]+)?
 ID_SHAPES = ("pulls/12, pulls/12/comments/345, pulls/12/reviews/9, pulls/12/review_comments/77, "
              "issues/7, issues/7/comments/88")
 BEFORE_GITHUB = datetime(2000, 1, 1, tzinfo=timezone.utc)
+# GitHub writes `updated_at` of a comment of a review about a second after the review is submitted, for a comment
+# nobody edited. What is later than this is an edit.
+REVIEW_SETTLE = timedelta(seconds=2)
 Reviews = dict[int, Post | None]   # by the number of the review; None: not submitted yet
 NOT_UNDERSTOOD = "서비스의 답을 알아볼 수 없다. 이 저장소가 아는 GitHub REST API의 모양이 아니다."
 
@@ -93,15 +96,29 @@ class GithubAdapter(OutsideAdapter):
         for post in self._posts_at(budget, "/issues/comments", _comment, **changed):
             if self._is_on(post.id):
                 found.add(post)
-        for pull in pulls:
+        # The rows of review comments come before the reviews: a review that is submitted in between is then in the
+        # reviews, and its comments do not stay at the time they were drafted (which may be before `since`).
+        rows = []
+        if "pull_requests" in self._include:
+            rows = list(self._review_comment_rows(budget, "/pulls/comments", changed, since, found))
+        for pull in [*pulls, *(_understood(_pull_of, row) for row in rows)]:
             if pull not in reviews:
                 reviews[pull] = self._reviews(budget, pull, found)
-        if "pull_requests" in self._include:
-            for row in self._rows(budget, "/pulls/comments", **changed):
-                pull = _understood(_pull_of, row)
-                if pull not in reviews:
-                    reviews[pull] = self._reviews(budget, pull, found)
-                self._add_review_comment(row, reviews[pull], found)
+        for row in rows:
+            self._add_review_comment(row, reviews[_understood(_pull_of, row)], found)
+
+    def _review_comment_rows(self, budget: Budget, path: str, query: dict[str, str], since: datetime | None,
+                             found: Found) -> Iterator[object]:
+        """The rows of review comments. A comment is at the earliest written when it was drafted, so the ones drafted
+        at or after `since` (all of them, without it) are certain to be items: when they alone pass the limit, nothing
+        more is asked for."""
+        certain: list[Post] = []
+        for row in self._rows(budget, path, **query):
+            post = _understood(partial(_review_comment, reviews={}), row)
+            if post is not None and (since is None or post.written_at >= since):
+                certain.append(post)
+                found.check(certain)
+            yield row
 
     def collect_inside(self, budget: Budget, item_id: str, found: Found) -> None:
         post = self.fetch(budget, item_id)
@@ -111,8 +128,9 @@ class GithubAdapter(OutsideAdapter):
         for each in self._posts_at(budget, f"/issues/{item_id.split('/')[1]}/comments", _comment):
             found.add(each)
         if post.kind == "pull_request":
+            rows = list(self._review_comment_rows(budget, f"/{item_id}/comments", {}, None, found))
             reviews = self._reviews(budget, item_id, found)
-            for row in self._rows(budget, f"/{item_id}/comments"):
+            for row in rows:
                 self._add_review_comment(row, reviews, found)
 
     def fetch(self, budget: Budget, item_id: str) -> Post:
@@ -215,13 +233,15 @@ def _review_comment(row: dict, reviews: Reviews) -> Post | None:
         if review is None:
             return None
         written_at = max(written_at, review.written_at)
-    return _below(_pull_of(row), "review_comments", written_at, row)
+    return _below(_pull_of(row), "review_comments", written_at, row,
+                  REVIEW_SETTLE if number in reviews else timedelta(0))
 
 
-def _below(parent: str, word: str, written_at: datetime, row: dict) -> Post:
+def _below(parent: str, word: str, written_at: datetime, row: dict, settle: timedelta = timedelta(0)) -> Post:
     updated_at = _moment(row, "updated_at")
     return Post(id=f"{parent}/{word}/{_number(row['id'])}", kind="comment", parent=parent, written_at=written_at,
-                edited_at=updated_at if updated_at is not None and updated_at > written_at else None, **_common(row))
+                edited_at=updated_at if updated_at is not None and updated_at > written_at + settle else None,
+                **_common(row))
 
 
 def _review(row: dict) -> Post | None:
