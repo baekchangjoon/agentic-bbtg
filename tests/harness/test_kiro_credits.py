@@ -42,12 +42,23 @@ def test_req288_max_cost_is_not_applied_to_kiro(bbtg, project_root):
     assert [json.loads(text)["ok"] for _, text in run.sessions[0].calls] == [True, True]
 
 
+def test_req288_only_max_credits_is_refused_before_claude_starts(tmp_path, workdir, project_root):
+    write_policy(project_root, limits={"max_credits": 1})
+    run = run_bbtg_claude(tmp_path, workdir, project_root)
+    assert run.exit_code == 2 and run.sessions == [] and run.record is None
+    assert run.stderr.startswith("bbtg: ") and len(run.stderr.splitlines()) == 1 and "limits.max_cost" in run.stderr
+
+
 def test_req288_max_credits_is_not_applied_to_claude(tmp_path, workdir, project_root):
     write_policy(project_root, limits={"max_cost": 100, "max_credits": 1})
     run = run_bbtg_claude(tmp_path, workdir, project_root, delegate=True, total_cost_usd=5.0)
     assert run.exit_code == 0 and run.record["stop_reason"] == "completed", (run.stdout, run.stderr, run.record)
     assert [(tool, json.loads(text)["ok"]) for tool, text in run.calls] == [("delegate", True), ("list_files", True)]
     assert run.record["usage"]["cost_usd"] == 10.0   # both sessions were counted
+    assert run.record["cost_unit"] == "usd"
+    assert "credits" not in run.record["usage"] and "credits_incomplete" not in run.record["usage"]
+    ends = [row["usage"] for row in run.rows if row["kind"] == "session_end"]
+    assert len(ends) == 2 and all("credits" not in usage for usage in ends)
 
 
 # --- the limit -------------------------------------------------------------------------------------------------------

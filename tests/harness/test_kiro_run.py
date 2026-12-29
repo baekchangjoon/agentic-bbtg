@@ -222,6 +222,8 @@ def test_lines_that_are_not_json_are_skipped(bbtg):
     assert completed(bbtg({"main": {"steps": [*noise, ["say", "끝"]]}})).record["final_text"] == "끝"
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="the request goes to the tool server in one environment variable, "
+                                                     "of which Linux takes at most 128 KB")
 def test_a_request_of_nearly_a_megabyte_arrives_whole(bbtg, tmp_path):
     request = "처음 " + "가나다" * 100_000 + " 마지막"   # 900 KB: the tool server is given it in its environment too
     (tmp_path / "request.txt").write_text(request, encoding="utf-8")

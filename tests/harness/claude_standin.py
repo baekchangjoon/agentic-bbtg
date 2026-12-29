@@ -75,6 +75,7 @@ class StandInRun:
     record: dict | None                # the run record, None when no run started
     sessions: list[tuple[int, list]]   # (delegation depth, arguments of the claude command), by depth
     calls: list[list[str]]             # [tool, its answer] of the main session's calls, with delegate=True
+    rows: list[dict]                   # the harness's record of decisions, tool calls and sessions
 
 
 def run_bbtg_claude(tmp_path: Path, workdir: Path, project_root: Path, *args: str, delegate: bool = False,
@@ -118,4 +119,6 @@ def run_bbtg_claude(tmp_path: Path, workdir: Path, project_root: Path, *args: st
         record=json.loads(records[0].read_text()) if records else None,
         sessions=sorted((int(path.name.split("-")[0]), json.loads(path.read_text())) for path in sessions.iterdir()),
         calls=json.loads(calls.read_text()) if calls.exists() else [],
+        rows=[json.loads(line) for path in project_root.glob(".run-state/*/decisions/*.jsonl")
+              for line in path.read_text(encoding="utf-8").splitlines()],
     )
