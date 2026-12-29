@@ -1,5 +1,6 @@
 """The helpers of tests/live read a token from the environment: a failing test must never print it, not even with
 --showlocals and --full-trace. Runs without the network (the address is a closed port on this computer)."""
+import base64
 import os
 import subprocess
 import sys
@@ -9,6 +10,8 @@ from tests.harness.conftest import REPO_ROOT
 from tests.live import plain
 
 DUMMY = "dummy-live-token-0f3a9c1e"
+DUMMY_USER = "dummy.live.user@example.invalid"
+DUMMY_BASIC = base64.b64encode(f"{DUMMY_USER}:{DUMMY}".encode()).decode()
 FAILING = textwrap.dedent("""
     from tests.live import plain
 
@@ -43,15 +46,46 @@ def test_the_token_is_in_no_output_of_a_failing_helper(tmp_path):
     assert "<secret>" in output
 
 
+FAILING_JIRA = textwrap.dedent("""
+    from tests.live import plain
+
+
+    def test_a_request_that_fails():
+        plain.jira_get("http://127.0.0.1:9", "/rest/api/3/project/X")
+
+
+    def test_a_failure_with_the_request_and_the_headers_in_its_locals():
+        headers = plain._jira_headers()
+        request = plain._request("http://127.0.0.1:9/x", headers)
+        assert request is None, request
+""")
+
+
+def test_neither_the_account_nor_the_token_of_jira_is_in_an_output_of_a_failing_helper(tmp_path):
+    (tmp_path / "test_failing.py").write_text(FAILING_JIRA)
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", str(tmp_path / "test_failing.py"), "--showlocals", "--full-trace", "-p",
+         "no:cacheprovider", "--rootdir", str(tmp_path)],
+        cwd=REPO_ROOT, capture_output=True, text=True, timeout=120,
+        env={**os.environ, "BBTG_JIRA_USER": DUMMY_USER, "BBTG_JIRA_TOKEN": DUMMY, "PYTHONPATH": str(REPO_ROOT)})
+    output = run.stdout + run.stderr
+    assert "2 failed" in output, "the failing tests must fail for this check to mean anything"
+    for secret in (DUMMY, DUMMY_USER, DUMMY_BASIC):
+        assert secret not in output
+    assert "<secret>" in output
+
+
 def test_a_live_file_named_on_the_command_line_is_not_collected_without_bbtg_live():
     """collect_ignore_glob does not apply to a path that is named: the hook in tests/live/conftest.py does."""
     environment = {key: value for key, value in os.environ.items() if key != "BBTG_LIVE"}
     run = subprocess.run(
-        [sys.executable, "-m", "pytest", "tests/live/test_live_github.py", "tests/live/test_live_gitlab.py", "--co",
+        [sys.executable, "-m", "pytest", "tests/live/test_live_github.py", "tests/live/test_live_gitlab.py", "tests/live/test_live_jira.py",
+         "--co",
          "-q", "-p", "no:cacheprovider"],
         cwd=REPO_ROOT, capture_output=True, text=True, timeout=120, env=environment)
     assert run.returncode == 5   # nothing collected
     assert "test_req27" not in run.stdout
+    assert "test_req310" not in run.stdout
     assert "no tests collected" in run.stdout + run.stderr or "deselected" in run.stdout
 
 
@@ -82,3 +116,29 @@ def test_the_address_of_the_instance_may_end_with_a_slash(outside, monkeypatch):
     monkeypatch.setenv("BBTG_GITLAB_TOKEN", DUMMY)
     outside.on("GET", "/gitlab/api/v4/projects/1", (200, {}, {"id": 1}))
     assert plain.gitlab_get_all(outside.url + "/gitlab/", "/projects/1") == {"id": 1}
+
+
+def test_the_report_of_a_live_test_hides_the_jira_account_and_the_base64_of_account_and_token(tmp_path):
+    """The account is no token variable, and the header of Basic is neither: the hook knows both."""
+    (tmp_path / "conftest.py").write_text("from tests.live.conftest import pytest_runtest_makereport  # noqa: F401\n")
+    (tmp_path / "test_leaks.py").write_text(textwrap.dedent("""
+        import base64
+        import os
+
+
+        def test_plain_locals_are_shown():
+            user = os.environ["BBTG_JIRA_USER"]
+            basic = base64.b64encode(f"{user}:{os.environ['BBTG_JIRA_TOKEN']}".encode()).decode()
+            print("captured", user, basic)
+            assert user == "no", (user, basic)
+    """))
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", str(tmp_path / "test_leaks.py"), "--showlocals", "-p", "no:cacheprovider",
+         "--rootdir", str(tmp_path), "-q", "--color=no"],
+        cwd=REPO_ROOT, capture_output=True, text=True, timeout=120,
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT), "BBTG_JIRA_USER": DUMMY_USER, "BBTG_JIRA_TOKEN": DUMMY})
+    output = run.stdout + run.stderr
+    assert "1 failed" in output
+    for secret in (DUMMY, DUMMY_USER, DUMMY_BASIC):
+        assert secret not in output
+    assert "<secret>" in output
