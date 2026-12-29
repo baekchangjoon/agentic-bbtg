@@ -134,7 +134,7 @@ secrets:
 #       repo: example/order-service
 #       include: [pull_requests, issues]
 #       token_env: BBTG_GITHUB_TOKEN        # 선택. 적지 않으면 토큰 없이 부른다(공개 저장소, 시간당 60번)
-#       enabled: false                      # 끄는 법. 항목을 지우지 않고 없는 것처럼 둔다
+#       # enabled: false                    # 끄려면 이 줄의 주석도 푼다. 항목을 지우지 않고 없는 것처럼 둔다
 #     - name: jira-order
 #       kind: jira
 #       version: "cloud-3"

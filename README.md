@@ -385,7 +385,13 @@ uv run bbtg run --workdir /path/to/copy --request "이 저장소의 변경을 �
 
 `policy/policy.yaml`의 끝에 다섯 종류의 예가 주석으로 들어 있다. 쓸 항목만 주석을 풀고 값을 고친다. `context:`와 `stores:`는 파일에 한 번만 있어야 한다. 이미 있으면 `- name:`으로 시작하는 항목만 그 `stores:` 아래로 옮긴다. `context:`가 둘이면 오류 없이 뒤의 것만 쓰인다. 모르는 키, 틀린 값, 이름이 겹치는 항목은 `bbtg run`이 모델을 부르기 전에 거절한다.
 
-토큰은 이때 확인하지 않는다. 환경 변수가 비었거나 토큰이 틀리면 에이전트가 그 저장소를 읽을 때 오류를 받는다. 읽었는지는 실행 뒤 `.bbtg/decisions/`의 기록에서 `context_list`와 `context_read` 호출로 본다.
+실행하지 않고 정책만 읽혀 볼 수도 있다. 켜진 저장소의 이름이 나오면 읽힌 것이다. 틀린 곳이 있으면 오류의 마지막 줄에 나온다. 비용이 들지 않는다.
+
+```bash
+uv run python -c 'from harness.policy import load_policy; print([s.name for s in load_policy("policy/policy.yaml").context.stores])'
+```
+
+토큰은 이때 확인하지 않는다. `token_env`에 이름 대신 토큰의 값을 잘못 적어도 거절되지 않으므로, 적은 것이 환경 변수의 이름인지 직접 본다. 환경 변수가 비었거나 토큰이 틀리면 에이전트가 그 저장소를 읽을 때 오류를 받는다. 읽었는지는 실행 뒤 `.bbtg/decisions/`의 기록에서 `context_list`와 `context_read` 호출로 본다.
 
 모든 항목에는 `name`(영문 소문자로 시작하고 소문자, 숫자, `_`, `-`만 쓴다), `kind`, `access: read_only`를 적는다. 표의 "반드시 적는 키"는 여기에 더하는 것이다. `version`은 적지 않아도 된다(종류마다 지금은 하나뿐이고, 정책 파일의 예에 적혀 있다). Teams는 `version: graph-v1.0`으로 적는다. Teams를 읽는 다른 방법이 더해질 예정이고, `version`을 적지 않으면 그 방법이 기본이 되기 때문이다. `base_url`은 `https://`로 시작해야 한다.
 
@@ -394,15 +400,15 @@ uv run bbtg run --workdir /path/to/copy --request "이 저장소의 변경을 �
 | `github` | PR의 본문, 댓글, 리뷰, 리뷰 댓글, 이슈의 본문과 댓글 | `repo`(`<소유자>/<이름>`). `token_env`는 선택이고, 없으면 토큰 없이 부른다(공개 저장소만, 시간당 60번). GitHub Enterprise Server는 `base_url`에 `https://<호스트>/api/v3`를 적는다(실제 서버에서 확인하지 않았다) | 그 저장소에 `Pull requests: Read`와 `Issues: Read` |
 | `gitlab` | MR의 본문과 댓글, 이슈의 본문과 댓글 | `base_url`, `project`(`<그룹>/<이름>` 또는 번호), `token_env` | `read_api` 범위의 개인 또는 프로젝트 액세스 토큰 |
 | `jira` | 티켓의 본문과 코멘트(Jira Cloud) | `base_url`, `project`(키), `user_env`(계정의 이메일이 든 환경 변수의 이름), `token_env` | 그 프로젝트를 볼 수 있는 계정의 API 토큰 |
-| `slack` | 채널의 메시지와 스레드의 답글 | `channels`(채널 id), `token_env` | 봇 토큰(`xoxb-`)에 `channels:history`, 비공개 채널은 `groups:history`. `users:read`는 글쓴이의 이름을 보이는 데만 쓰고, 없어도 글은 읽힌다. 앱을 읽을 채널마다 초대한다(`/invite @<앱 이름>`) |
-| `teams` | 채널의 메시지와 답글, 그룹 채팅의 메시지(Microsoft Graph API) | `tenant_id`, `client_id`, `token_env`(앱의 비밀 값), `team_id`(`channels`를 읽을 때). `channels`와 `chats` 가운데 하나는 있어야 한다 | 앱 권한(application permissions)으로 채널은 `ChannelMessage.Read.All`, 그룹 채팅은 `Chat.Read.All`. 둘 다 관리자 동의가 필요하다. 더 좁은 권한 `ChannelMessage.Read.Group`, `ChatMessage.Read.Chat`이 있으나 여기서는 써 보지 않았다 |
+| `slack` | 채널의 메시지와 스레드의 답글 | `channels`(`C`나 `G`로 시작하는 채널 id. Slack의 채널 세부 정보 아래쪽에 나온다), `token_env` | 봇 토큰(`xoxb-`)에 `channels:history`, 비공개 채널은 `groups:history`. `users:read`는 글쓴이의 이름을 보이는 데만 쓰고, 없어도 글은 읽힌다. 앱을 읽을 채널마다 초대한다(`/invite @<앱 이름>`) |
+| `teams` | 채널의 메시지와 답글, 그룹 채팅의 메시지(Microsoft Graph API) | `tenant_id`, `client_id`, `token_env`(앱의 비밀 값), `team_id`(`channels`를 읽을 때). `channels`와 `chats` 가운데 하나는 있어야 한다. 둘 다 `19:`로 시작하고 `@thread.tacv2`, `@thread.skype`, `@thread.v2`로 끝나는 id다. 둘이서 나눈 채팅은 읽지 못한다 | 앱 권한(application permissions)으로 채널은 `ChannelMessage.Read.All`, 그룹 채팅은 `Chat.Read.All`. 둘 다 관리자 동의가 필요하다. 더 좁은 권한 `ChannelMessage.Read.Group`, `ChatMessage.Read.Chat`이 있으나 여기서는 써 보지 않았다 |
 
 Slack 앱은 자기 워크스페이스용으로 만든 것(사내용 앱)이어야 한다. 밖에 배포하는 앱 가운데 Marketplace에 없고 2025-05-29부터 만들었거나 새로 설치한 것은 Slack이 메시지를 분당 한 번쯤만 읽게 한다.
 
 모든 종류에 공통인 키는 다음과 같다.
 
 - `enabled: false`: 항목을 지우지 않고 끈다. 꺼진 저장소는 에이전트에게 보이지 않고 닿지도 않는다. 설정은 켠 것과 똑같이 검사한다. 적지 않으면 `true`다. `traces`는 끌 수 없다.
-- `answer_authors`: 개발팀으로 치는 글쓴이의 목록이다. 글마다 `author_listed`가 `true`(목록에 있다), `false`(없다), `null`(가를 수 없다)로 붙는다. 서비스마다 적는 이름이 다르다.
+- `answer_authors`: 개발팀으로 치는 글쓴이의 목록이다. 글마다 `author_listed`가 `true`(목록에 있다), `false`(없다), `null`(가를 수 없다)로 붙는다. 서비스마다 적는 이름이 다르다. 모양이 틀린 이름도 거절되지 않고, 그 사람의 글이 `false`가 되어 답으로 쓰이지 않는다.
 
   | 종류 | 적는 이름 |
   |---|---|
