@@ -214,8 +214,7 @@ def test_req177_nothing_is_asked_for_after_the_item_past_the_limit(open_store, f
 
     monkeypatch.setattr(Found, "add", watch(Found.add))
     monkeypatch.setattr(Found, "check", watch(Found.check))   # an adapter that holds a ticket's posts back asks it
-    answer = open_store(case, fakes, limits=Limits(items=3)).list(STORE, query, None)
-    assert answer["ok"] is False and "3개" in answer["error"]
+    answer = open_store(case, fakes, limits=Limits(items=2)).list(STORE, query, None)
+    assert answer["ok"] is False and "2개" in answer["error"]
     assert at_refusal == [len(fakes.outside.requests)]
-    # GitHub asks for the reviews after the review comments, and the review that passes the limit is in the last request
-    assert at_refusal[0] < for_all or case.kind == "github" and at_refusal[0] == for_all
+    assert at_refusal[0] < for_all

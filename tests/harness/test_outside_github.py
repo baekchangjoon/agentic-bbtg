@@ -173,6 +173,17 @@ def test_the_reviews_of_a_pull_request_are_asked_for_once(store, fakes):
     assert [path for path in paths if path.endswith("/reviews")] == ["/pulls/3/reviews", "/pulls/5/reviews"]
 
 
+def test_the_limit_stops_the_reading_of_reviews_as_the_comments_of_a_pull_are_added(open_store, fakes):
+    store = open_store(CASE, fakes, limits=Limits(items=1))
+    github_serve(fakes.outside, [github_body(number, "x", DRAFTED, pull=True) for number in (3, 5)],
+                 review_comments=[github_review_comment(id, number, "x", DRAFTED, LATER, review=review)
+                                  for id, number, review in ((1, 3, 4), (2, 5, 6))],
+                 reviews=[github_review(4, 3, "x", LATER), github_review(6, 5, "x", LATER)])
+    answer = store.list(STORE, f"since:{SINCE}", None)
+    assert answer["ok"] is False and "1개" in answer["error"]
+    assert "/pulls/5/reviews" not in [seen.path.removeprefix(GITHUB_REPO) for seen in fakes.outside.requests]
+
+
 def test_one_review_comment_costs_one_more_request(store, fakes):
     assert store.read(STORE, "pulls/12/review_comments/77")["ok"] is True
     assert [seen.path.removeprefix(GITHUB_REPO) for seen in fakes.outside.requests] == [

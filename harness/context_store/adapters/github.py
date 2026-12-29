@@ -101,17 +101,21 @@ class GithubAdapter(OutsideAdapter):
         rows = []
         if "pull_requests" in self._include:
             rows = list(self._review_comment_rows(budget, "/pulls/comments", changed, since, found))
-        for pull in [*pulls, *(_understood(_pull_of, row) for row in rows)]:
+        by_pull: dict[str, list[object]] = {pull: [] for pull in pulls}
+        for row in rows:
+            by_pull.setdefault(_understood(_pull_of, row), []).append(row)
+        for pull, own in by_pull.items():   # a pull's comments are added as soon as its reviews are read: the limit stops
             if pull not in reviews:
                 reviews[pull] = self._reviews(budget, pull, found)
-        for row in rows:
-            self._add_review_comment(row, reviews[_understood(_pull_of, row)], found)
+            for row in own:
+                self._add_review_comment(row, reviews[pull], found)
 
     def _review_comment_rows(self, budget: Budget, path: str, query: dict[str, str], since: datetime | None,
                              found: Found) -> Iterator[object]:
         """The rows of review comments. A comment is at the earliest written when it was drafted, so the ones drafted
         at or after `since` (all of them, without it) are certain to be items: when they alone pass the limit, nothing
-        more is asked for."""
+        more is asked for. One in a review that is still pending is no item and is counted all the same, so a refusal
+        can come slightly early."""
         certain: list[Post] = []
         for row in self._rows(budget, path, **query):
             post = _understood(partial(_review_comment, reviews={}), row)

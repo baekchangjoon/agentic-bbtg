@@ -334,10 +334,9 @@ BODY = "본문에 실려 온 긴 글 " * 50
 @pytest.mark.parametrize("read", FIVE)
 def test_req273_four_out_of_reach_and_the_fifth_is_read(all_stores, unused_port, read):
     failing = {name: failure for name, failure in zip([name for name in FIVE if name != read], FAILURES)}
-    failing_here = dict(failing)
 
     def prepare(name: str, fakes: Fakes) -> None:
-        failure = failing_here.get(name)
+        failure = failing.get(name)
         if failure == "unreachable":
             fakes.outside.url = f"http://127.0.0.1:{unused_port}"
         elif failure is not None:
@@ -368,6 +367,11 @@ def test_every_outside_kind_has_a_case():
 
     def version_of(case) -> str:
         given = case.entry(Fakes(SimpleNamespace(url="http://example.test"))).get("version")
-        return given or next(version for kind, version in outside if kind == case.kind)
+        if given:
+            return given
+        versions = sorted(version for kind, version in outside if kind == case.kind)
+        default = getattr(registry.adapters()[(case.kind, versions[0])], "default_version", None)
+        assert default or len(versions) == 1, "a kind with several versions names its default"
+        return default or versions[0]
 
     assert {(case.kind, version_of(case)) for case in CASES.values()} == outside
