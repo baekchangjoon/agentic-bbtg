@@ -176,12 +176,10 @@ class Fakes:
     """What stands behind one store."""
     outside: FakeOutside
     login: FakeOutside | None = None   # where a store gets its token, when that is another service
-    tab: object | None = None          # a browser's tab, for a store that is read without HTTP; it has a calls() as well
 
     def calls(self) -> int:
         """Everything that was asked of them together. "Nothing was sent" means that this is 0."""
-        return (len(self.outside.requests) + (len(self.login.requests) if self.login else 0)
-                + (self.tab.calls() if self.tab else 0))
+        return len(self.outside.requests) + (len(self.login.requests) if self.login else 0)
 
     def start_login(self) -> FakeOutside:
         """For the `fill` of a case that needs it; the fixture that made these fakes stops it."""
