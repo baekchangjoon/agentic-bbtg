@@ -636,7 +636,22 @@ def test_req179_the_settled_test_is_looked_at_in_the_commit(a_run, checks):
             f'class MeTest {{\n    @Test\n    void {rules.MARKED_METHOD}() {{\n        me().body("nickname", '
             'equalTo("익명"));\n    }\n}\n', encoding="utf-8")
 
-    for good in (rename, rename_the_method, rename_both, rewrite_elsewhere):
+    def rewrite_under(path, body):   # nothing of its name is left, class or method
+        def change(run):
+            run.test.unlink()
+            place = run.repo / path
+            place.parent.mkdir(parents=True, exist_ok=True)
+            place.write_text(f"class MeNicknameBlackBoxTest {{\n    @Test\n    void nickname_is_exposed() {{\n        {body}\n"
+                             "    }\n}\n", encoding="utf-8")
+        change.__name__ = f"rewrite_under {path}"
+        return change
+
+    rewritten = 'given().get("/api/v1/me").then().body("nickname", equalTo("익명"));'
+    in_place = rules.MARKED_FILE.replace(rules.MARKED_TEST, "MeNicknameBlackBoxTest")
+    in_tests_dir = in_place.replace("src/test/", "src/bbtg/")
+
+    for good in (rename, rename_the_method, rename_both, rewrite_elsewhere,
+                 rewrite_under(in_place, rewritten), rewrite_under(in_tests_dir, rewritten)):
         assert after(good) == (True, []), good.__name__
     assert after(lambda run: run.edit(run.test, '"nickname", equalTo', '"nickname",\n                        equalTo')) == (True, [])
     assert after(lambda run: run.edit(run.test, '.body("nickname"', '.body("displayName", nullValue())\n    .body("nickname"'))[0]
@@ -649,7 +664,11 @@ def test_req179_the_settled_test_is_looked_at_in_the_commit(a_run, checks):
                   lambda run: rename(run, keep_old=True)):
         passed, problems = after(wrong)
         assert not passed and any("at HEAD" in problem for problem in problems), problems
-    for gone in (lambda run: run.test.unlink(), move_into_another):
+    for gone in (lambda run: run.test.unlink(), move_into_another,
+                 rewrite_under(in_place, rewritten.replace("/api/v1/me", "/api/v1/users")),   # of another endpoint
+                 rewrite_under(in_place, rewritten.replace("/api/v1/me", "/api/v1/me/friends")),
+                 rewrite_under(in_place, rewritten.replace('equalTo("익명")', "notNullValue()")),
+                 rewrite_under(in_place.replace("src/test/", "src/main/"), rewritten)):
         passed, problems = after(gone)
         assert not passed and any("is not at HEAD" in problem for problem in problems), problems
     # HEAD still holds the marked test: the good change is only in the working folder
