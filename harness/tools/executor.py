@@ -359,6 +359,24 @@ class ToolExecutor:
         code, _ = self._git("rev-parse", "-q", "--verify", "HEAD")
         self._git("read-tree", "HEAD") if code == 0 else self._git("read-tree", "--empty")
 
+    def _keep_index(self) -> str | None:
+        """Copies the index as it is now, out of the working folder, and returns where to. None when it could not be
+        copied. With no index file nothing is there but a mark of that. The copy goes away with the container."""
+        kept = f"/run/.bbtg-index-{uuid.uuid4().hex[:8]}"
+        done = self.git_sandbox.exec(
+            f"set -e; cd /work; file=$({_GIT} rev-parse --git-path index)\n"
+            f'if [ -e "$file" ]; then cp -- "$file" {kept}; else : > {kept}.none; fi', 120)
+        return kept if done.exit_code == 0 else None
+
+    def _put_index_back(self, kept: str) -> bool:
+        """Gives the index the bytes _keep_index copied, or removes it when there was none."""
+        done = self.git_sandbox.exec(
+            f"set -e; cd /work; file=$({_GIT} rev-parse --git-path index)\n"
+            f'if [ -e {kept}.none ]; then rm -f -- "$file"; exit 0; fi\n'
+            f"""trap 'rm -f -- "$file.bbtg"' EXIT\n"""
+            f'cp -- {kept} "$file.bbtg"; mv -f -- "$file.bbtg" "$file"', 120)
+        return done.exit_code == 0
+
     # --- the check of the traces before a commit (design 4.4) ---------------------------------------------------
 
     def _git_result(self, *args: str) -> CommandResult:
@@ -435,8 +453,10 @@ class ToolExecutor:
             # A merge brings its files in, wherever they are. They do not make a folder a module.
             new_files.difference_update(self.git_sandbox.paths(_LIST_MERGED))
         except (NoStartRecord, ListingError) as failure:
+            more = ("This run can commit nothing more: asking again gives the same answer."
+                    if isinstance(failure, NoStartRecord) else "It may be asked again.")
             return {**nothing, "error": shown_text(f"could not tell whether the commit would add files outside "
-                                                  f"{tests_dir} (tests.dir): {failure}. Nothing was committed.")}
+                                                  f"{tests_dir} (tests.dir): {failure}. Nothing was committed. {more}")}
         found = misplaced(new_files, start, tests_dir)
         if not found:
             return None
@@ -574,6 +594,10 @@ class ToolExecutor:
         if not self.records.publish(self.ctx.workdir):
             return {"ok": False, "error": "could not place the run records under .bbtg/ "
                                           "(is .bbtg a symbolic link?)"}
+        kept = self._keep_index()
+        if kept is None:
+            return {"ok": True, "committed": False, "verified": verified,
+                    "error": "the index could not be copied before the commit was built. Nothing was committed."}
         code, output = self._stage_working_folder()
         if code != 0:
             return {"ok": True, "committed": False, "verified": verified,
@@ -581,10 +605,16 @@ class ToolExecutor:
         try:   # again: the verify command may have made files, and the first look may have been passed over
             refusal = self._location_refusal(staged=True)
         except BaseException:
-            self._unstage()
+            if not self._put_index_back(kept):
+                self._unstage()
             raise
         if refusal is not None:
-            self._unstage()
+            # Not to HEAD: that would lose which files were taken out with git rm --cached, and asked again, a
+            # dropped build output would be committed.
+            if not self._put_index_back(kept):
+                self._unstage()
+                refusal["error"] += (" The index could not be put back as it was: take out again (git rm --cached) "
+                                     "what is to be dropped from the repository.")
             return refusal
         # What a shell left under .bbtg/ is checked in the tree about to be committed; that tree is committed.
         try:

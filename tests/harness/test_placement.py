@@ -81,7 +81,8 @@ def _answer(value):
 def test_req303_start_round_trip(tmp_path):
     state = tmp_path / "not" / "there yet"
     odd = b"caf\xff.txt".decode("utf-8", "surrogateescape")
-    record_start(state, FakeSandbox(["문서/한글 이름.md", "a b.txt", odd, "line\nbreak", "old/", "a b.txt"]))
+    listed = ["문서/한글 이름.md", "a b.txt", odd, "line\nbreak", "old/", "a b.txt"]
+    assert record_start(state, FakeSandbox(listed)) is None
     assert read_start(state) == {"문서/한글 이름.md", "a b.txt", odd, "line\nbreak", "old"}
     assert [path.name for path in state.iterdir()] == [RECORD]
 
@@ -100,7 +101,7 @@ def test_req303_an_empty_repository_has_an_empty_start(tmp_path):
     (FakeSandbox([], looked=RuntimeError("could not start container")), "could not start container"),
 ])
 def test_req303_a_failed_listing_leaves_its_reason(tmp_path, sandbox, reason):
-    record_start(tmp_path, sandbox)
+    assert reason in record_start(tmp_path, sandbox)
     with pytest.raises(NoStartRecord, match=reason):
         read_start(tmp_path)
 
@@ -115,7 +116,7 @@ def test_req303_a_stop_passes_and_leaves_no_record(tmp_path, stop):
 def test_req303_a_record_that_cannot_be_written_raises_nothing(tmp_path):
     blocked = tmp_path / "file"
     blocked.write_text("")
-    record_start(blocked, FakeSandbox(["a"]))   # the state folder cannot be made
+    assert record_start(blocked, FakeSandbox(["a"]))   # the state folder cannot be made
     with pytest.raises(NoStartRecord):
         read_start(blocked)
 
@@ -123,7 +124,7 @@ def test_req303_a_record_that_cannot_be_written_raises_nothing(tmp_path):
 def test_req303_an_earlier_record_does_not_outlive_a_failed_write(tmp_path, monkeypatch):
     record_start(tmp_path, FakeSandbox(["before.txt"]))
     monkeypatch.setattr("harness.placement.os.replace", lambda *args: _answer(OSError("disk full")))
-    record_start(tmp_path, FakeSandbox(["after.txt"]))
+    assert "disk full" in record_start(tmp_path, FakeSandbox(["after.txt"]))
     with pytest.raises(NoStartRecord):
         read_start(tmp_path)
     assert list(tmp_path.iterdir()) == []

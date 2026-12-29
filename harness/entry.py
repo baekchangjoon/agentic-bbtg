@@ -30,7 +30,7 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
     check_goal(ctx.project_root)
     records = RecordStore(ctx.state_dir, ctx.run_id, policy.secret_values())
     started_at = now_iso()
-    final_text, error, usage, stop_reason = "", None, None, None
+    final_text, error, usage, stop_reason, start_record = "", None, None, None, None
     # Written now so that a commit made during the run carries the request as a trace.
     records.write_run({"request": ctx.request, "trigger": ctx.trigger, "runtime": ctx.runtime_name,
                        "started_at": started_at, "ended_at": None, "stop_reason": "in_progress",
@@ -39,7 +39,10 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
     try:
         # Before the first session, so that nothing an agent makes counts as there from the start. In the git
         # container: the working one must not be started first, without the policy's mounts.
-        record_start(ctx.state_dir, Sandbox(ctx.run_id, ctx.workdir, policy.image, kind="git"))
+        start_record = record_start(ctx.state_dir, Sandbox(ctx.run_id, ctx.workdir, policy.image, kind="git"))
+        if start_record is not None:   # told now, before the sessions are paid for; on one line
+            print("bbtg: 이 실행은 커밋할 수 없다. 시작할 때 있던 파일을 기록하지 못했다: "
+                  + " ".join(records.redact(start_record).split()), file=sys.stderr, flush=True)
         spec = SessionSpec(build_system_prompt(ctx, policy), ctx.workdir, MAIN_AGENT, ctx)
         message = build_first_message(ctx, policy, list_skills(ctx.project_root))
         result = runtime.start_session(spec).send(message)
@@ -55,7 +58,8 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
         with signals_held_back() as held:
             if stop_reason is None:   # cut short by something the clauses above do not take: still recorded
                 stop_reason, error = _stop_of(sys.exc_info()[1])
-            written = _close(ctx, records, exposure, started_at, stop_reason, final_text, error, usage, held.arrived)
+            written = _close(ctx, records, exposure, started_at, stop_reason, final_text, error, usage, start_record,
+                             held.arrived)
     return written
 
 
@@ -103,9 +107,11 @@ def _remove_context_state(ctx: RunContext) -> str | None:
 
 
 def _close(ctx: RunContext, records: RecordStore, exposure: dict, started_at: str, stop_reason: str,
-           final_text: str, error: str | None, usage: dict | None, signals_held_back: list[str]) -> dict:
+           final_text: str, error: str | None, usage: dict | None, start_record: str | None,
+           signals_held_back: list[str]) -> dict:
     """Removes what the run left and writes its final record. Never raises for a cleanup that fails: that goes into
-    the record. signals_held_back is the live list of signals held back meanwhile; each write takes it as it is."""
+    the record. start_record is why the starting files could not be recorded, or None. signals_held_back is the live
+    list of signals held back meanwhile; each write takes it as it is."""
     cleanup_error = None
     # Two cleanups, each tried whatever the other does; a failure is written into the record, not raised.
     try:
@@ -130,6 +136,7 @@ def _close(ctx: RunContext, records: RecordStore, exposure: dict, started_at: st
         "ended_at": now_iso(),
         "stop_reason": stop_reason,
         "skill_exposure": exposure,
+        "start_record": start_record,
         "usage": total_usage(records.read_all()),
         "final_text": final_text,
         "error": error,

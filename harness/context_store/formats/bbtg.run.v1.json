@@ -22,6 +22,7 @@
     "ended_at": {"type": ["string", "null"]},
     "stop_reason": {"type": "string"},
     "skill_exposure": {"type": "object"},
+    "start_record": {"type": ["string", "null"]},
     "usage": {"type": ["object", "null"]},
     "final_text": {"type": "string"},
     "error": {"type": ["string", "null"]},
