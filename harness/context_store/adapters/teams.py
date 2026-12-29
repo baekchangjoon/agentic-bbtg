@@ -20,19 +20,19 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterator
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from functools import partial
-from typing import ClassVar, NamedTuple, TypeVar
+from typing import ClassVar, NamedTuple
 from urllib.parse import urlsplit
 
 from harness.context_store.adapter import StoreConfig, StoreRuntime
 from harness.context_store.adapters._http import (Budget, Http, Limits, OutsideError, Reply, ResponseTooLarge,
                                                   Secret, segment)
-from harness.context_store.adapters._outside import (COMMON_PROPERTIES, Found, OutsideAdapter, Post, env_value,
-                                                     utc, utc_now)
+from harness.context_store.adapters._outside import (COMMON_PROPERTIES, DEFAULT_LOOK_BACK_DAYS, FORWARDED, Found,
+                                                     OutsideAdapter, Post, check_look_back, env_value, look_back,
+                                                     text_of, time_of, understood, utc, utc_now)
 from harness.context_store.adapters._text import QUOTED, html_to_text
 
-Made = TypeVar("Made")
 GRAPH = "https://graph.microsoft.com/v1.0"
 LOGIN = "https://login.microsoftonline.com"
 SCOPE = "https://graph.microsoft.com/.default"
@@ -45,17 +45,17 @@ ID_SHAPES = ("channels/19:abc@thread.tacv2/messages/1766800000000, "
              "channels/19:abc@thread.tacv2/messages/<스레드 첫 글의 번호>/replies/<번호>, "
              "chats/19:abc@thread.v2/messages/1766800000000")
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
-DEFAULT_LOOK_BACK_DAYS = 14
-MAX_LOOK_BACK_DAYS = 3650
 # Threads in a page of a channel, the next when a response was over its limit: each has up to 200 replies with it.
 CHANNEL_PAGES = ("20", "5", "1")
 LOOKS_AGAIN = 3
 CHAT_PAGE = {"$top": "50", "$orderby": "createdDateTime desc"}
 REPLY_PAGE = {"$top": "50"}
 RENEW_BEFORE_S = 60
-FORWARDED = "[전달한 글: 내용은 싣지 않음]"
 CARD = "[카드: 내용은 싣지 않음]"
 NOT_UNDERSTOOD = "서비스의 답을 알아볼 수 없다. 이 저장소가 아는 Microsoft Graph v1.0의 모양이 아니다."
+_understood = partial(understood, NOT_UNDERSTOOD)
+_text = partial(text_of, strict=True)
+_moment = partial(time_of, strict=True)
 TOKEN_NOT_UNDERSTOOD = "토큰 서버의 답을 알아볼 수 없다. 이 저장소가 아는 Microsoft Entra ID의 모양이 아니다."
 NO_TOKEN = "Teams를 읽을 접근 토큰을 받지 못했다"
 
@@ -126,7 +126,7 @@ class TeamsGraphAdapter(OutsideAdapter):
         super().__init__(config, runtime, limits=limits, clock=clock, now=now)
         self._http = Http(api_base, self._headers,
                           token_url=f"{login_base}/{segment(self._options['tenant_id'])}/oauth2/v2.0/token")
-        self._look_back = timedelta(days=self._options.get("thread_lookback_days", DEFAULT_LOOK_BACK_DAYS))
+        self._look_back = look_back(self._options)
         self._token: tuple[str, float] | None = None   # and when, by the clock, it is no longer used
         self._token_lock = threading.Lock()            # never held during a request
 
@@ -137,9 +137,7 @@ class TeamsGraphAdapter(OutsideAdapter):
             if not UUID.fullmatch(options[key]):
                 raise ValueError(f"{key}: must be a UUID")
         check_places(options)
-        days = options.get("thread_lookback_days", DEFAULT_LOOK_BACK_DAYS)
-        if type(days) is not int or not 0 <= days <= MAX_LOOK_BACK_DAYS:
-            raise ValueError(f"thread_lookback_days: must be a whole number of days, 0 to {MAX_LOOK_BACK_DAYS}")
+        check_look_back(options)
 
     # --- what OutsideAdapter asks for ---------------------------------------------------------------------------------
 
@@ -327,13 +325,6 @@ def _understood_token(data: object) -> tuple[str, int]:
     raise OutsideError(TOKEN_NOT_UNDERSTOOD)
 
 
-def _understood(make: Callable[..., Made], row: object) -> Made:
-    try:
-        return make(row)
-    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
-        raise OutsideError(NOT_UNDERSTOOD) from None
-
-
 def _rows(value: object) -> list[dict]:
     if not isinstance(value, list) or not all(isinstance(row, dict) for row in value):
         raise OutsideError(NOT_UNDERSTOOD)
@@ -349,13 +340,6 @@ def _next(data: dict, key: str) -> str | None:
     return link.replace(" ", "%20")
 
 
-def _text(row: dict, key: str) -> str | None:
-    value = row.get(key)
-    if value is not None and not isinstance(value, str):
-        raise TypeError
-    return value
-
-
 def _part(row: dict, key: str) -> dict:
     value = row.get(key)
     if value is not None and not isinstance(value, dict):
@@ -367,11 +351,6 @@ def _number(value: object) -> str:
     if not isinstance(value, str) or not NUMBER.fullmatch(value):
         raise ValueError("not the id of a message")
     return value
-
-
-def _moment(row: dict, key: str) -> datetime | None:
-    value = _text(row, key)
-    return None if value is None else utc(value)
 
 
 def _written(row: dict) -> datetime:

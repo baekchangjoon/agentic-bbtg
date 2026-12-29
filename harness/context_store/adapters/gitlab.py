@@ -10,14 +10,13 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
-from typing import ClassVar, TypeVar
+from typing import ClassVar
 
 from harness.context_store.adapter import StoreConfig, StoreRuntime
 from harness.context_store.adapters._http import Budget, Http, Limits, OutsideError, check_base_url, segment
 from harness.context_store.adapters._outside import (COMMON_PROPERTIES, Found, OutsideAdapter, Post, env_value, iso,
-                                                     utc, utc_now)
+                                                     text_of, time_of, understood, utc, utc_now)
 
-Made = TypeVar("Made")
 INCLUDE = {"merge_requests": "merge_requests", "issues": "issues"}   # first word of an id -> its word in the policy
 NOTEABLE = {"MergeRequest": "merge_requests", "Issue": "issues"}   # what a note says it is of -> first word of an id
 PROJECT = re.compile(r"[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*")
@@ -27,12 +26,14 @@ BOT_NAME = re.compile(r"(project|group)_[0-9]+_bot(_.*)?")   # what GitLab names
 NEXT_PAGE = re.compile(r"[0-9]{1,12}")
 BEFORE_GITLAB = datetime(2000, 1, 1, tzinfo=timezone.utc)
 NOT_UNDERSTOOD = "서비스의 답을 알아볼 수 없다. 이 저장소가 아는 GitLab REST API v4의 모양이 아니다."
+_understood = partial(understood, NOT_UNDERSTOOD)
 # GitLab moves the updated_at of a merge request or issue when a note is added at most once a minute (only when it is
 # more than a minute old). A note written after `since` can sit on a body whose updated_at is up to a minute older, and
 # that body would never be listed. Two minutes leave room for that; `Found` still filters by when a text was written.
 UPDATED_LOOKBACK = timedelta(minutes=2)
 NEWEST_FIRST = {"sort": "desc", "order_by": "created_at"}
-NOT_SEEN = (401, 403, 404, 410)   # what the list of the issues a merge request closes may answer without failing the read
+# What the list of the issues a merge request closes may answer without failing the read.
+NOT_SEEN = (401, 403, 404, 410)
 
 
 class GitlabAdapter(OutsideAdapter):
@@ -177,19 +178,12 @@ class GitlabAdapter(OutsideAdapter):
 
 # --- GitLab's JSON as posts -------------------------------------------------------------------------------------------
 
-def _understood(make: Callable[..., Made], row: object) -> Made:
-    try:
-        return make(row)
-    except (AttributeError, KeyError, TypeError, ValueError):
-        raise OutsideError(NOT_UNDERSTOOD) from None
-
-
 def _body(word: str, row: dict) -> Post:
     labels = row.get("labels")
     return Post(id=f"{word}/{_number(row['iid'])}", kind="merge_request" if word == "merge_requests" else "issue",
-                written_at=utc(row["created_at"]), title=_text(row, "title"), state=_text(row, "state"),
+                written_at=utc(row["created_at"]), title=text_of(row, "title"), state=text_of(row, "state"),
                 labels=tuple(label for label in labels if isinstance(label, str)) if isinstance(labels, list) else (),
-                url=_text(row, "web_url"), **_common(row, "description"))
+                url=text_of(row, "web_url"), **_common(row, "description"))
 
 
 def _note_of(body: Post, row: object) -> Post:
@@ -209,7 +203,7 @@ def _note(row: dict, address: str | None) -> Post | None:
     if kind not in NOTEABLE:
         return None
     parent = f"{NOTEABLE[kind]}/{_number(row['noteable_iid'])}"
-    written_at, updated_at, number = utc(row["created_at"]), _moment(row, "updated_at"), _number(row["id"])
+    written_at, updated_at, number = utc(row["created_at"]), time_of(row, "updated_at"), _number(row["id"])
     system = row.get("system", False)
     if type(system) is not bool:
         raise TypeError
@@ -225,7 +219,7 @@ def _note_url(address: str, note_id: str) -> str:
 
 
 def _web_url(row: dict) -> str | None:
-    return _text(row, "web_url")
+    return text_of(row, "web_url")
 
 
 def _closed(row: object, project_id: object) -> str | None:
@@ -239,20 +233,10 @@ def _closed(row: object, project_id: object) -> str | None:
 def _common(row: dict, text: str) -> dict:
     user = row.get("author")   # null when the account was deleted
     user = user if isinstance(user, dict) else {}
-    username = _text(user, "username")
-    return {"author": username, "author_name": _text(user, "name"),
+    username = text_of(user, "username")
+    return {"author": username, "author_name": text_of(user, "name"),
             "writer": "bot" if username is not None and BOT_NAME.fullmatch(username) else "person",
-            "text": _text(row, text) or "", "changed_at": _moment(row, "updated_at")}
-
-
-def _text(row: dict, key: str) -> str | None:
-    value = row.get(key)
-    return value if isinstance(value, str) else None
-
-
-def _moment(row: dict, key: str) -> datetime | None:
-    value = _text(row, key)
-    return None if value is None else utc(value)
+            "text": text_of(row, text) or "", "changed_at": time_of(row, "updated_at")}
 
 
 def _number(value: object) -> int:

@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import ClassVar
+from typing import ClassVar, TypeVar
 
 from harness.context_store.adapter import (Item, ItemSummary, NoSuchItem, StoreConfig, StoreDescription, StoreRuntime,
                                            WriteResult)
@@ -23,9 +23,14 @@ WORDS = ("질의는 빈칸으로 나눈 since:<시각>과 in:<id>이고, 둘 가
          "in:은 그 항목과 거기에 딸린 글이다(예: in:<목록이 준 id>).")
 GONE = (404, 410)   # of one item: not there, or not any more
 CLOCK_SLACK = timedelta(minutes=5)   # a since: later than now by up to this is taken for a clock that differs
+DEFAULT_LOOK_BACK_DAYS = 14   # of thread_lookback_days, for the services whose threads have to be looked through
+MAX_LOOK_BACK_DAYS = 3650
+FORWARDED = "[전달한 글: 내용은 싣지 않음]"
 UNKNOWN_EDITOR = "?"   # an `edited_by` that stands for an editor who is not known or not a person: never a listed name
 COMMON_PROPERTIES: dict = {"answer_authors": {"type": "array", "items": {"type": "string"}},
                            "item_urls": {"type": "boolean"}}
+
+Made = TypeVar("Made")
 
 
 @dataclass(frozen=True)
@@ -116,6 +121,40 @@ def env_value(options: dict, key: str) -> Secret | None:
     if not value.strip():   # the variable is not named: a token may have been written in place of its name
         raise OutsideError(f"정책의 {key}가 가리키는 환경 변수가 비어 있다. 요청을 보내지 않았다.")
     return Secret(value)
+
+
+def understood(problem: str, make: Callable[..., Made], row: object) -> Made:
+    """What `make` makes of a row of the service's answer. A row of another shape is the OutsideError `problem`, which
+    does not quote it. An adapter gives its own `problem` once: `_understood = partial(understood, NOT_UNDERSTOOD)`."""
+    try:
+        return make(row)
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        raise OutsideError(problem) from None
+
+
+def text_of(row: dict, key: str, *, strict: bool = False) -> str | None:
+    """The text under the key, None without one. What is there and is no text is None too, or, when `strict`, a
+    TypeError."""
+    value = row.get(key)
+    if strict and value is not None and not isinstance(value, str):
+        raise TypeError
+    return value if isinstance(value, str) else None
+
+
+def time_of(row: dict, key: str, *, strict: bool = False) -> datetime | None:
+    value = text_of(row, key, strict=strict)
+    return None if value is None else utc(value)
+
+
+def check_look_back(options: dict) -> None:
+    """The message names the option and the rule, never the value."""
+    days = options.get("thread_lookback_days", DEFAULT_LOOK_BACK_DAYS)
+    if type(days) is not int or not 0 <= days <= MAX_LOOK_BACK_DAYS:
+        raise ValueError(f"thread_lookback_days: must be a whole number of days, 0 to {MAX_LOOK_BACK_DAYS}")
+
+
+def look_back(options: dict) -> timedelta:
+    return timedelta(days=options.get("thread_lookback_days", DEFAULT_LOOK_BACK_DAYS))
 
 
 class Found:
