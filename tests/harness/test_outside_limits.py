@@ -218,3 +218,16 @@ def test_req177_nothing_is_asked_for_after_the_item_past_the_limit(open_store, f
     assert answer["ok"] is False and "2개" in answer["error"]
     assert at_refusal == [len(fakes.outside.requests)]
     assert at_refusal[0] < for_all
+
+
+def test_a_connection_the_system_gives_up_on_earlier_is_not_told_as_our_limit(monkeypatch):
+    def refused_by_the_system(address, timeout, source_address=None):
+        raise TimeoutError   # the system's own limit of a connection, long before the 20 seconds
+
+    monkeypatch.setattr(socket, "create_connection", refused_by_the_system)
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, **_: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))])
+    with pytest.raises(OutsideError) as failure:
+        Http("http://localhost:1", lambda budget: {}).get(Budget(Limits()), "/x")
+    assert "제한 시간" not in str(failure.value)
+    assert "닿지 못했다" in str(failure.value)

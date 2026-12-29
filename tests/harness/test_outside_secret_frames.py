@@ -21,6 +21,7 @@ ENCODED = (base64.b64encode(f"{USER}:{TOKEN}".encode()).decode(),
            *(base64.b64encode(each.encode()).decode() for each in SECRETS))
 
 CHILD = textwrap.dedent('''
+    import os
     import socket
     import socketserver
     import threading
@@ -33,10 +34,13 @@ CHILD = textwrap.dedent('''
     from harness.context_store.adapters.jira import JiraCloudAdapter
     from harness.context_store.adapters.slack import SlackAdapter
     from harness.context_store.adapters.teams import TeamsGraphAdapter
+    from harness.context_store.adapter import StoreBusy
+    from harness.context_store.adapters._http import OutsideError
     from tests.harness.outside_support import (SLACK_CHANNEL, SLACK_MAIN, TEAMS_CHANNEL, TEAMS_CLIENT, TEAMS_MAIN,
-                                               TEAMS_TENANT)
+                                               TEAMS_TEAM, TEAMS_TENANT)
 
     TOKEN, USER, CLIENT_SECRET, ACCESS_TOKEN = {secrets!r}
+    BAD_ANSWER = b'{{"token_type": "Bearer", "access_token": "' + ACCESS_TOKEN.encode() + b'", "expires_in": "soon"}}'
     TOKEN_ANSWER = b'{{"token_type": "Bearer", "access_token": "' + ACCESS_TOKEN.encode() + b'", "expires_in": 3600}}'
 
 
@@ -51,19 +55,21 @@ CHILD = textwrap.dedent('''
             mode = self.server.mode
             if mode == "malformed":
                 self.wfile.write(b"this is not http\\r\\n\\r\\n")
-            elif mode == "api_401" and line.split()[1].endswith(b"/token"):
+            elif mode in ("api_401", "bad_token") and line.split()[1].endswith(b"/token"):
+                answer = TOKEN_ANSWER if mode == "api_401" else BAD_ANSWER   # the second is not understood
                 self.wfile.write(b"HTTP/1.1 200 OK\\r\\nContent-Type: application/json\\r\\nContent-Length: "
-                                 + str(len(TOKEN_ANSWER)).encode() + b"\\r\\nConnection: close\\r\\n\\r\\n" + TOKEN_ANSWER)
+                                 + str(len(answer)).encode() + b"\\r\\nConnection: close\\r\\n\\r\\n" + answer)
             else:
                 self.wfile.write(b"HTTP/1.1 401 Unauthorized\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n")
 
 
-    @pytest.fixture(params=["401", "api_401", "malformed", "closed"])
+    @pytest.fixture(params=["401", "api_401", "bad_token", "malformed", "closed"])
     def address(request):
         if request.param == "closed":
-            with socket.socket() as sock:
+            with socket.socket() as sock:   # closed before the test runs: nothing listens, and the answer is a refusal
                 sock.bind(("127.0.0.1", 0))
-                yield f"http://127.0.0.1:{{sock.getsockname()[1]}}"
+                port = sock.getsockname()[1]
+            yield f"http://127.0.0.1:{{port}}"
             return
         server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
         server.mode = request.param
@@ -84,6 +90,20 @@ CHILD = textwrap.dedent('''
         monkeypatch.setenv("T_CLIENT_SECRET", CLIENT_SECRET)
 
 
+    def fails(call):
+        """The call must fail with the error of the adapters (not with a mistake of this test); which is written down."""
+        try:
+            call()
+        except (OutsideError, StoreBusy):
+            with open(os.environ["T_MARKS"], "a") as marks:
+                marks.write("outside\\n")
+            raise
+        except BaseException as other:
+            with open(os.environ["T_MARKS"], "a") as marks:
+                marks.write(f"other {{type(other).__name__}}\\n")
+            raise
+
+
     def adapter(kind, tmp_path, options, **more):
         config = StoreConfig(name="s", kind=kind, version=None, access="read_only", service=None, options=options)
         return {{"github": GithubAdapter, "gitlab": GitlabAdapter, "jira": JiraCloudAdapter, "slack": SlackAdapter,
@@ -91,27 +111,31 @@ CHILD = textwrap.dedent('''
 
 
     def test_github_read_fails(address, tmp_path):
-        adapter("github", tmp_path, {{"repo": "o/r", "base_url": address, "token_env": "T_TOKEN"}}).read("issues/1")
+        fails(lambda: adapter("github", tmp_path, {{"repo": "o/r", "base_url": address,
+                                                    "token_env": "T_TOKEN"}}).read("issues/1"))
 
 
     def test_gitlab_read_fails(address, tmp_path):
-        adapter("gitlab", tmp_path, {{"base_url": address, "project": "g/p", "token_env": "T_TOKEN"}}).read("issues/1")
+        fails(lambda: adapter("gitlab", tmp_path, {{"base_url": address, "project": "g/p",
+                                                    "token_env": "T_TOKEN"}}).read("issues/1"))
 
 
     def test_jira_read_fails(address, tmp_path):
-        adapter("jira", tmp_path, {{"base_url": address, "project": "ORD", "user_env": "T_USER",
-                                   "token_env": "T_TOKEN"}}).read("issues/ORD-12")
+        fails(lambda: adapter("jira", tmp_path, {{"base_url": address, "project": "ORD", "user_env": "T_USER",
+                                                  "token_env": "T_TOKEN"}}).read("issues/ORD-12"))
 
 
     def test_slack_read_fails(address, tmp_path):
-        adapter("slack", tmp_path, {{"channels": [SLACK_CHANNEL], "token_env": "T_TOKEN"}},
-                api_base=address).read(f"channels/{{SLACK_CHANNEL}}/messages/{{SLACK_MAIN}}")
+        fails(lambda: adapter("slack", tmp_path, {{"channels": [SLACK_CHANNEL], "token_env": "T_TOKEN"}},
+                              api_base=address).read(f"channels/{{SLACK_CHANNEL}}/messages/{{SLACK_MAIN}}"))
 
 
     def test_teams_read_fails(address, tmp_path):
-        adapter("teams", tmp_path, {{"version": "graph-v1.0", "tenant_id": TEAMS_TENANT, "client_id": TEAMS_CLIENT,
-                                    "channels": [TEAMS_CHANNEL], "token_env": "T_CLIENT_SECRET"}},
-                api_base=address, login_base=address).read(f"channels/{{TEAMS_CHANNEL}}/messages/{{TEAMS_MAIN}}")
+        fails(lambda: adapter("teams", tmp_path, {{"version": "graph-v1.0", "tenant_id": TEAMS_TENANT,
+                                                   "client_id": TEAMS_CLIENT, "team_id": TEAMS_TEAM,
+                                                   "channels": [TEAMS_CHANNEL], "token_env": "T_CLIENT_SECRET"}},
+                              api_base=address, login_base=address
+                              ).read(f"channels/{{TEAMS_CHANNEL}}/messages/{{TEAMS_MAIN}}"))
 ''').format(secrets=SECRETS)
 
 
@@ -122,8 +146,9 @@ def test_the_adapters_print_no_secret_when_a_request_fails(tmp_path, options):
         [sys.executable, "-m", "pytest", str(tmp_path / "test_failing.py"), "-p", "no:cacheprovider", "--rootdir",
          str(tmp_path), "-q", "--color=no", *options],
         cwd=REPO_ROOT, capture_output=True, text=True, timeout=300,
-        env={**os.environ, "PYTHONPATH": str(REPO_ROOT)})
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT), "T_MARKS": str(tmp_path / "marks")})
     output = run.stdout + run.stderr
-    assert "20 failed" in output, "every one of the 20 requests must fail for this check to mean anything"
+    assert (tmp_path / "marks").read_text().split("\n")[:-1] == ["outside"] * 25, "every failure is OutsideError/StoreBusy"
+    assert "25 failed" in output, "every one of the 25 requests must fail for this check to mean anything"
     found = [each for each in (*SECRETS, *ENCODED) if each in output]
     assert found == [], f"{len(found)} secret(s) in the output of pytest, first {found[0][:6]!r}..." if found else ""
