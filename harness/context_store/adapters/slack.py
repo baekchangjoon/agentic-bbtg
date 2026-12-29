@@ -12,7 +12,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from typing import ClassVar, TypeVar
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from harness.context_store.adapter import StoreBusy, StoreConfig, StoreRuntime
 from harness.context_store.adapters._http import Budget, Http, Limits, OutsideError
@@ -68,7 +68,9 @@ class SlackAdapter(OutsideAdapter):
                                   "지워진 글은 보이지 않는다(거기에 달린 답글은 읽는다). "
                                   "무료 워크스페이스는 오래된 글을 숨기므로, 먼 과거의 빈 목록은 글이 없다는 증거가 아니다. "
                                   "전달한 글이나 인용한 글은 내용을 싣지 않고 전달한 글이 있다는 표시만 남기며, "
-                                  "원래 글의 채널이 정책에 켜져 있으면 그 글의 id를 refers_to로 가리킨다.")
+                                  "원래 글의 채널이 정책에 켜져 있으면 그 글의 id를 refers_to로 가리킨다. "
+                                  "원래 글이 답글인데 Slack이 스레드를 알려 주지 않으면 그 id는 채널의 글로 적히고, "
+                                  "읽으면 \"항목이 없다\"가 나올 수 있다.")
     env_options: ClassVar[tuple[str, ...]] = ("token_env",)
     config_schema: ClassVar[dict] = {
         "type": "object", "additionalProperties": False, "required": ["channels", "token_env"],
@@ -324,7 +326,8 @@ def _forwarded(row: dict, channels: list[str]) -> list[str]:
     for each in attachments if isinstance(attachments, list) else ():
         if not _is_forwarded(each):
             continue
-        channel, ts, thread = each.get("channel_id"), each.get("ts"), each.get("thread_ts")
+        channel, ts = each.get("channel_id"), each.get("ts")
+        thread = each.get("thread_ts") or _thread_of_link(each.get("from_url"), channel)
         link = ""
         if channel in channels and isinstance(ts, str) and TS.fullmatch(ts):
             base = f"channels/{channel}/messages"
@@ -332,6 +335,19 @@ def _forwarded(row: dict, channels: list[str]) -> list[str]:
                 and thread != ts else f"{base}/{ts}"
         found.append(link)
     return found
+
+
+def _thread_of_link(address: object, channel: object) -> str | None:
+    """The thread a forwarded reply belongs to, from `?thread_ts=<ts>&cid=<C>` of the link to it, when each of the two
+    is there once, the ts is a ts and the channel is the one of the attachment."""
+    if not isinstance(address, str):
+        return None
+    try:
+        query = parse_qs(urlsplit(address).query)
+    except ValueError:
+        return None
+    thread, cid = query.get("thread_ts", []), query.get("cid", [])
+    return thread[0] if len(thread) == 1 and len(cid) == 1 and cid[0] == channel and TS.fullmatch(thread[0]) else None
 
 
 def _text_of_parts(row: dict) -> str:

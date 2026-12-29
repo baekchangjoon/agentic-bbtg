@@ -342,9 +342,33 @@ def test_req177_older_texts_and_repeats_do_not_count(open_store, fakes):
 def test_comments_that_are_gone_drop_the_ticket_and_not_the_listing(open_store, fakes):
     store = open_store(CASE, fakes)
     fakes.outside.on("GET", f"{JIRA_API}/issue/ORD-12/comment", (404, {}, {}))
+    fakes.outside.on("GET", f"{JIRA_API}/issue/ORD-12", (404, {}, {}))   # the ticket is gone as well
     found = kinds(store.list(STORE, f"since:{SINCE}", None))
     assert "issues/ORD-15" in found and not [each for each in found if "ORD-12" in each]
-    assert "/issue/ORD-12" not in paths(fakes)
+    assert paths(fakes).count("/issue/ORD-12") == 1 and paths(fakes).count("/project/ORD") == 2
+
+
+def test_comments_that_answer_404_for_a_ticket_that_is_there_are_an_error(open_store, fakes):
+    store = open_store(CASE, fakes)
+    fakes.outside.on("GET", f"{JIRA_API}/issue/ORD-12/comment", (404, {}, {}))
+    answer = store.list(STORE, f"since:{SINCE}", None)
+    assert answer["ok"] is False and "items" not in answer
+    assert paths(fakes).count("/issue/ORD-12") == 1 and paths(fakes).count("/project/ORD") == 1
+
+
+def test_a_token_lost_while_the_tickets_are_dropped_is_not_an_empty_listing(open_store, fakes):
+    store = open_store(CASE, fakes)
+    answers = iter([(200, {}, {"key": "ORD"})])   # the check before the search; later ones see the project gone
+
+    def project(seen):
+        return next(answers, (404, {}, {"errorMessages": ["odd-value"]}))
+
+    fakes.outside.on("GET", f"{JIRA_API}/project/ORD", project)
+    for key in ("ORD-12", "ORD-15", "ORD-16"):
+        fakes.outside.on("GET", f"{JIRA_API}/issue/{key}/comment", (404, {}, {}))
+        fakes.outside.on("GET", f"{JIRA_API}/issue/{key}", (404, {}, {}))
+    answer = store.list(STORE, f"since:{SINCE}", None)
+    assert answer["ok"] is False and "토큰" in answer["error"] and "odd-value" not in answer["error"]
 
 
 def test_a_ticket_that_is_not_there_is_told_apart_from_a_token_that_is_wrong(open_store, fakes):
@@ -540,6 +564,17 @@ def test_req173_a_comment_edited_by_nobody_known_or_by_an_app_is_never_listed(op
     assert store.read(STORE, "issues/ORD-12/comments/1")["author_listed"] is expected
     [item] = [each for each in store.list(STORE, "in:issues/ORD-12", None)["items"] if each["id"].endswith("/1")]
     assert item["author_listed"] is expected
+
+
+@pytest.mark.parametrize("update_author, expected", [(jira_person("acc-bot", "app"), False),
+                                                      (jira_person("acc-guest", "app"), True)],
+                         ids=["another app", "the author, an app"])
+def test_req173_an_app_that_is_not_the_author_is_an_unknown_editor_whatever_the_times_are(open_store, fakes,
+                                                                                      update_author, expected):
+    store = open_store(CASE, fakes, answer_authors=["acc-guest", "acc-bot"])
+    comment = jira_comment(1, "acc-guest", LATER, updateAuthor=update_author)
+    jira_serve(fakes.outside, [jira_ticket("ORD-12", "x", LATER)], {"ORD-12": [comment]})
+    assert store.read(STORE, "issues/ORD-12/comments/1")["author_listed"] is expected
 
 
 def test_req173_a_comment_that_was_not_edited_has_no_editor_to_know(open_store, fakes):

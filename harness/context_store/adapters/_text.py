@@ -30,10 +30,23 @@ HTML_VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
 # How older clients of Teams put a message they answer into the body. From memory: the documentation does not show it.
 OLD_QUOTE = re.compile(r"https?://schema\.skype\.com/reply/?", re.IGNORECASE)
 QUOTED = "[인용한 글: 내용은 싣지 않음]"
-# What may hold a ";" that ends no declaration. Without its end it goes on to the end of the style.
-STYLE_INSIDES = re.compile(r"""/\*.*?(?:\*/|\Z)|"[^"]*(?:"|\Z)|'[^']*(?:'|\Z)|\([^)]*(?:\)|\Z)""", re.DOTALL)
+# What may hold a ";" that ends no declaration: a comment, a string (a backslash escapes the character after it), or
+# what is inside brackets, where a string may hold a ")". Each alternative takes a character once and ends at the end of
+# the text if it is not closed, so the match is linear. Without its end it goes on to the end of the style.
+_STRING = r"""\"(?:[^"\\]|\\.|\\\Z)*(?:"|\Z)|'(?:[^'\\]|\\.|\\\Z)*(?:'|\Z)"""
+STYLE_INSIDES = re.compile(rf"/\*.*?(?:\*/|\Z)|{_STRING}|\((?:{_STRING}|[^)\"'])*(?:\)|\Z)", re.DOTALL)
 STYLE_NAMES = {"display": "display", "visibility": "visibility", "text-decoration": "line",
                "text-decoration-line": "line"}
+# A browser drops a declaration whose value it does not know, and the one before it stands. Only for what hides.
+GLOBAL_VALUES = {"inherit", "initial", "unset", "revert", "revert-layer"}
+STYLE_VALUES = {
+    "display": GLOBAL_VALUES | {
+        "none", "contents", "block", "inline", "run-in", "flow", "flow-root", "flex", "grid", "table", "ruby", "math",
+        "list-item", "inline-block", "inline-flex", "inline-grid", "inline-table", "table-row", "table-cell",
+        "table-caption", "table-column", "table-column-group", "table-footer-group", "table-header-group",
+        "table-row-group", "ruby-base", "ruby-text", "ruby-base-container", "ruby-text-container", "-webkit-box",
+        "-webkit-inline-box", "-ms-flexbox", "-ms-inline-flexbox", "-ms-grid", "-ms-inline-grid"},
+    "visibility": GLOBAL_VALUES | {"visible", "hidden", "collapse"}}
 LONG_REFERENCE = re.compile(r"&#(?:([0-9]{8,})|[xX]([0-9a-fA-F]{8,}));?")
 MAX_INDENTS = 10   # quotes and lists deeper than this are not set in further: a prefix is on every line
 
@@ -459,7 +472,9 @@ class _HtmlText(HTMLParser):
 
 
 def _style(text: str) -> dict[str, str]:
-    """The declarations that hide or strike a text: the last of each, but an important one before the others."""
+    """The declarations that hide or strike a text: the last of each, but an important one before the others. One a
+    browser would drop (an empty value, or for display and visibility a value that is no keyword) is not one.
+    Accepted: a child that sets visibility:visible inside a visibility:hidden parent is not shown either."""
     found: dict[str, str] = {}
     fixed = set()
     for declaration in STYLE_INSIDES.sub(" ", text).lower().split(";"):
@@ -468,7 +483,10 @@ def _style(text: str) -> dict[str, str]:
         value, mark, important = value.partition("!")
         if name is None or mark and important.strip() != "important" or name in fixed and not mark:
             continue
-        found[name] = value.strip()
+        value = value.strip()
+        if not value or name in STYLE_VALUES and not set(value.split()) <= STYLE_VALUES[name]:
+            continue
+        found[name] = value
         if mark:
             fixed.add(name)
     return found

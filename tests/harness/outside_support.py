@@ -579,9 +579,8 @@ def slack_serve(service: FakeOutside, history: dict[str, list[dict]] | None = No
                 threads: dict[tuple[str, str], list[dict]] | None = None, users: dict[str, dict] | None = None,
                 workspace: str = SLACK_HOST) -> None:
     """What Slack answers, in the shape of its Web API: always 200, `ok` says whether it worked, the channel's list
-    newest first and a thread's oldest first with the first message of the thread at the head of every page (it
-    can come so), two
-    messages to a page, the next page by a cursor. `threads` has the first message of a thread first."""
+    newest first and a thread's oldest first with the first message of the thread at the head of every page (it can
+    come so), two messages to a page, the next page by a cursor. `threads` has the first message of a thread first."""
     history, threads, users = history or {}, threads or {}, users or {}
 
     def guarded(method: str, make: Callable[[Seen], dict]) -> None:

@@ -166,8 +166,8 @@ class HeadTooLong(HTTPException):
 
 class _Head:
     """The lines before the body, charged to the budget as they come, and refused at the first that is no header:
-    http.client would hand the rest to the parser for mail, whose parts within parts take it minutes. Interim answers (1xx) are passed over. Has what
-    HTTPResponse.begin uses of a file: readline and close."""
+    http.client would hand the rest to the parser for mail, whose parts within parts take it minutes. Interim answers
+    (1xx) are passed over. Has what HTTPResponse.begin uses of a file: readline and close."""
 
     def __init__(self, lines, budget: Budget) -> None:
         self._lines = lines
