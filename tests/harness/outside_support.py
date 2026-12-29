@@ -9,7 +9,7 @@ import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler
@@ -267,6 +267,37 @@ def open_run(make_ctx, project_root, monkeypatch):
 def open_store(open_run):
     """As open_run, but the ContextService of that run."""
     return lambda case, fakes, **more: open_run(case, fakes, **more).context
+
+
+@pytest.fixture
+def all_stores(make_ctx, project_root, monkeypatch):
+    """all_stores(prepare=None) -> the ToolExecutor of a run whose one policy has the five kinds, each store named
+    after its kind and with fakes of its own. `prepare(name, fakes)` is called before the entry is written, to make a
+    store fail. The executor has the fakes as `.fakes` (by name). The fakes are stopped when the test ends."""
+    from tests.harness.conftest import write_policy   # conftest imports this module
+
+    with ExitStack() as stack:
+        def factory(prepare: Callable[[str, Fakes], None] | None = None) -> ToolExecutor:
+            behind = {case.kind: (case, stack.enter_context(_fakes())) for case in CASES.values()}
+            entries = []
+            for name, (case, fakes) in behind.items():
+                for key, value in case.env.items():
+                    monkeypatch.setenv(key, value)
+                case.fill(fakes)
+                if prepare is not None:
+                    prepare(name, fakes)
+                entries.append({"name": name, "kind": case.kind, "access": "read_only", **case.entry(fakes)})
+            write_policy(project_root, context={"stores": entries})
+            executor = build_executor(make_ctx(), AgentRef("main", None, 0), FakeRuntime([]))
+            for config in executor.policy.context.stores:
+                if config.name in behind:
+                    case, fakes = behind[config.name]
+                    executor.context._adapters[config.name] = case.build(
+                        config, executor.context._runtime, fakes, Limits(), time.monotonic)
+            executor.fakes = {name: fakes for name, (_, fakes) in behind.items()}
+            return executor
+
+        yield factory
 
 
 # --- GitHub -----------------------------------------------------------------------------------------------------------
