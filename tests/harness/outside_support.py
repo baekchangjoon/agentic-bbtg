@@ -65,10 +65,11 @@ Answer = tuple[int, dict, object] | Drip   # status, headers, and a body: bytes 
 class _Server(ThreadingTCPServer):
     allow_reuse_address = True
 
-    def __init__(self, fake: "FakeOutside") -> None:
+    def __init__(self, fake: "FakeOutside", host: str) -> None:
         self.fake = fake
         self.workers: list[threading.Thread] = []
-        super().__init__(("127.0.0.1", 0), _Handler)
+        self.address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
+        super().__init__((host, 0), _Handler)
 
     def process_request(self, request, client_address) -> None:
         worker = threading.Thread(target=self.process_request_thread, args=(request, client_address),
@@ -121,7 +122,8 @@ class FakeOutside:
     """`with FakeOutside() as service:`. A path nobody registered is answered 404. With `always` set, that is the answer
     to everything. Leaving the block stops the threads and closes the port, also after a failure."""
 
-    def __init__(self) -> None:
+    def __init__(self, host: str = "127.0.0.1") -> None:
+        self.host = host
         self.requests: list[Seen] = []
         self.replies: dict[tuple[str, str], Answer | Callable[[Seen], Answer]] = {}
         self.always: Answer | None = None
@@ -132,8 +134,9 @@ class FakeOutside:
         self.replies[(method, path)] = reply
 
     def __enter__(self) -> "FakeOutside":
-        self._server = _Server(self)
-        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        self._server = _Server(self, self.host)
+        shown = f"[{self.host}]" if ":" in self.host else self.host
+        self.url = f"http://{shown}:{self._server.server_address[1]}"
         self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.02},
                                         name=f"{THREAD_PREFIX}server")
         self._thread.start()
