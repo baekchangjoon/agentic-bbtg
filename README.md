@@ -22,7 +22,7 @@ Java 서비스와 배치 애플리케이션의 블랙박스 테스트를 에이�
 |---|---|---|
 | Docker | 에이전트의 명령을 격리된 컨테이너에서 실행한다 | 29.8 |
 | [uv](https://docs.astral.sh/uv/) | Python 3.12와 의존성을 관리한다 | 0.11 |
-| claude CLI 또는 kiro-cli | 에이전트 런타임(에이전트를 돌리는 명령줄 프로그램)이다. 둘 중 쓸 것 하나만 있으면 된다. 로그인돼 있어야 한다(kiro-cli는 `kiro-cli login`) | claude 2.1, kiro-cli 2.37.1 |
+| claude CLI 또는 [kiro-cli](https://kiro.dev/cli/) | 에이전트 런타임(에이전트를 돌리는 명령줄 프로그램)이다. 둘 중 쓸 것 하나만 있으면 된다. 로그인돼 있어야 한다(kiro-cli는 `kiro-cli login`) | claude 2.1, kiro-cli 2.37.1 |
 | git | 대상 저장소의 사본을 다룬다 | |
 | `gh` CLI | 알림을 PR 댓글로 보낼 때만 필요하다. 로그인돼 있어야 한다 | |
 
@@ -126,8 +126,15 @@ uv run --project <이 저장소> bbtg-eval rules
 
 ```bash
 git clone <대상 저장소 주소> /path/to/copy
+
+# claude CLI로 돌린다
 uv run bbtg run --workdir /path/to/copy --request "이 저장소의 변경을 봐 달라."
+
+# kiro-cli로 돌린다
+uv run bbtg run --workdir /path/to/copy --runtime kiro --request "이 저장소의 변경을 봐 달라."
 ```
+
+두 `bbtg run` 가운데 설치하고 로그인해 둔 프로그램의 것 하나만 실행한다. 이 문서의 다른 예시는 claude CLI를 쓰므로, kiro-cli로 돌리려면 거기에도 `--runtime kiro`를 더한다.
 
 실행이 끝나면 실행 식별자, 종료 사유, 사용량이 한 줄로 나오고, 이어서 에이전트의 최종 응답이 나온다. 최종 응답에는 하기로 한 일과 이유, 실제로 한 일, 하지 않은 일이 적혀 있다.
 
@@ -139,7 +146,7 @@ git -C /path/to/copy log --stat -3
 
 기본 알림 통로는 PR 댓글이다. `--pr`과 `--repo`를 주지 않으면 알림은 전송되지 않고, 에이전트는 전송 실패를 결과로 받는다. PR 없이 알림을 받으려면 정책의 `notify.channel`을 `jsonl_file`로 바꾼다.
 
-기본 런타임은 claude CLI다. kiro-cli를 쓰려면 `--runtime kiro`를 더한다([kiro-cli로 실행하기](#kiro-cli로-실행하기)).
+기본 런타임은 claude CLI다. kiro-cli로 돌릴 때 다른 점은 [kiro-cli로 실행하기](#kiro-cli로-실행하기)에 적었다.
 
 실제 런타임을 부르므로 실행마다 비용이 든다. claude CLI의 비용은 달러로, kiro-cli의 비용은 크레딧으로 기록된다. 상한을 걸려면 [정책 파일](#정책-파일)의 `limits`를 쓴다.
 
@@ -148,7 +155,7 @@ git -C /path/to/copy log --stat -3
 | 종료 코드 | 뜻 |
 |---|---|
 | 0 | 실행이 끝까지 갔고 남긴 것이 없다. 크레딧 상한을 넘은 것을 실행이 끝난 뒤에 알았을 때도 0이고, 그 사실은 표준 오류의 `bbtg:` 줄에 나온다 |
-| 1 | 그 밖의 모든 실행. 상한에 걸렸거나, 중단됐거나, 끝까지 갔지만 컨테이너나 호스트의 임시 폴더를 다 지우지 못했거나, 정리하는 중에 멈추라는 신호가 왔다. 상한과 중단은 첫 줄의 종료 사유(`stop_reason`)로 알 수 있고, 남긴 것과 정리 중의 신호는 표준 오류의 `bbtg:` 줄에 나온다 |
+| 1 | 그 밖의 모든 실행. 상한에 걸렸거나, 중단됐거나, 오류로 끝났거나, 끝까지 갔지만 에이전트가 띄운 프로세스를 다 끝내지 못했거나, 컨테이너나 호스트의 임시 폴더를 다 지우지 못했거나, 정리하는 중에 멈추라는 신호가 왔다. 상한, 중단, 오류는 첫 줄의 종료 사유(`stop_reason`)로 알 수 있다. 오류의 이유는 최종 응답에 나오고, 최종 응답이 비어 있으면 표준 오류의 `bbtg:` 줄에 나온다. 남긴 것과 정리 중의 신호는 표준 오류의 `bbtg:` 줄에 나온다 |
 | 2 | 세션을 띄우기 전에 거절됐다(틀린 `--workdir`, 틀린 정책, 런타임과 단위가 다른 비용 상한, 형식에 어긋난 스킬) |
 
 실행을 멈추려면 Ctrl-C를 누르거나 `bbtg run` 프로세스에 SIGTERM이나 SIGHUP을 보낸다. `nohup`으로 띄워 SIGHUP을 무시하게 했으면 SIGHUP으로는 멈추지 않는다. 실행은 중단으로 기록되고, 에이전트가 띄운 프로세스와 실행의 컨테이너가 정리된다. SIGKILL로 죽이면 정리하지 못한다.
@@ -179,13 +186,13 @@ uv run bbtg run --workdir /path/to/copy --request-file request.txt \
 uv run bbtg run --workdir /path/to/copy --runtime kiro --request "이 저장소의 변경을 봐 달라."
 ```
 
-도구, 정책, 기록은 claude CLI로 돌릴 때와 같다. 위임된 세션도 kiro-cli로 뜨고 같은 모델을 쓴다. 비용 상한은 `limits.max_credits`로 건다([비용 상한](#비용-상한)).
+도구, 정책, 기록은 claude CLI로 돌릴 때와 같다. 위임된 세션도 kiro-cli로 뜨고 같은 모델을 쓴다. 다만 정책의 `agent.skill_exposure`가 `native_skill`이면 kiro-cli에서는 `delegate`로 돈다. 비용 상한은 `limits.max_credits`로 건다([비용 상한](#비용-상한)).
 
 세션은 사용자의 kiro 설정에서 떨어져 돈다.
 
-- 실행마다 임시 폴더를 만들고 세션마다 그 안의 새 폴더를 kiro의 설정 폴더와 작업 폴더로 준다. 실행이 끝나면 지운다. `~/.kiro`는 쓰지 않는다. 대상 저장소의 `.kiro/`와 `AGENTS.md`도 kiro의 설정으로 읽히지 않는다.
+- 실행마다 임시 폴더를 만들고 세션마다 그 안의 새 폴더를 kiro의 설정 폴더와 작업 폴더로 준다. 실행이 끝나면 지운다. `~/.kiro`에는 아무것도 쓰지 않는다. 대상 저장소의 `.kiro/`와 `AGENTS.md`도 kiro의 설정으로 읽히지 않는다.
 - 그 임시 설정에서 내용 공유(서비스 개선용으로 내용을 AWS에 보내는 것)와 사용 정보 전송을 끈다. 사용자가 켜 두었어도 끈다. 내용 공유가 켜진 채로 세션이 시작되면 요청을 보내지 않고 오류로 끝낸다.
-- 떨어지지 않는 것이 둘 있다. 로그인한 계정에 걸린 조직의 정책은 그대로 적용된다. 그리고 kiro의 엔진이 모델에게 주는 글에 홈 폴더의 경로를 덧붙인다. 경로에는 보통 사용자 계정의 이름이 들어 있다.
+- 떨어지지 않는 것이 둘 있다. 로그인한 계정에 걸린 조직의 정책은 그대로 적용된다. 그리고 kiro-cli가 모델에게 주는 글에 홈 폴더의 경로를 덧붙인다. 경로에는 보통 사용자 계정의 이름이 들어 있다.
 
 알려진 한계는 다음과 같다.
 
@@ -207,6 +214,8 @@ uv run bbtg run --workdir /path/to/copy --runtime kiro --request "이 저장소�
 | `--model` | 세션이 쓸 모델의 이름. 주면 정책의 `agent.model`보다 이것이 이긴다. 주지 않으면 `agent.model`(기본 `auto`)을 쓴다 |
 | `--runtime` | 런타임 이름. `claude`(기본) 또는 `kiro` |
 | `--project-root` | `agent/`, `skills/`, `policy/`가 있는 폴더. 기본은 이 저장소 |
+
+Linux에서는 요청 본문이 128KB(한글로 약 4만 자)보다 작아야 한다. 요청 본문은 다른 실행 정보와 함께 환경 변수 하나에 담겨 도구를 실행하는 프로세스로 넘어가는데, Linux는 환경 변수 하나를 128KB까지만 받기 때문이다. claude CLI와 kiro-cli 모두 그렇다. macOS에서는 환경 변수와 명령의 인자를 모두 합쳐 1MB까지다.
 
 ## 정책 파일
 
@@ -346,7 +355,7 @@ claude CLI는 비용을 달러로, kiro-cli는 크레딧으로 알려 준다. �
 | `usage.credits_incomplete` | `true`면 크레딧을 알 수 없는 세션이 있어 실제로 쓴 크레딧이 합계보다 많을 수 있다. 그런 세션이 없으면 이 필드도 없다 |
 | `cost_limit_after_end` | 크레딧 상한을 넘었거나 크레딧을 알 수 없다는 것을 실행이 끝난 뒤에 알았을 때만 있다. 값은 `limit:max_credits` 또는 `limit:credits_unknown`이다 |
 
-세션마다 쓴 비용은 판단 기록의 `session_end` 줄에 있는 `usage`에 있다. 크레딧을 알 수 없는 세션의 `credits`는 `null`이다.
+세션마다 쓴 비용은 판단 기록의 `session_end` 줄에 있는 `usage`에 있다. 크레딧을 알 수 없는 세션의 `credits`는 `null`이다. 중단된 세션은 `usage` 전체가 `null`이다.
 
 다음 실행의 에이전트는 이 흔적과 저장소의 테스트, git 이력을 보고 전에 다룬 과제인지 판단한다.
 
