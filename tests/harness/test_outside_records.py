@@ -5,7 +5,7 @@ import hashlib
 import json
 
 from harness.context_store.service import _digest, record_view
-from tests.harness.outside_support import STORE, each_case
+from tests.harness.outside_support import NOW, STORE, each_case
 
 URL = "https://example.invalid/o/r/issues/7"
 WRITTEN = "2026-12-01T00:00:00Z"
@@ -103,9 +103,11 @@ def test_the_hash_of_a_valid_text_is_what_it_was():
 def test_req175_nothing_of_the_text_stays_in_the_record(open_run, fakes, case):
     executor = open_run(case, fakes)
     listing = executor.call("context_list", {"store": STORE, "query": f"in:{case.main_id}"})
+    assert listing["listed_at"] == NOW
     items = [executor.call("context_read", {"store": STORE, "id": found["id"]}) for found in listing["items"]]
     assert len(items) > 1 and all(item["ok"] for item in items)
     rows = [row for row in executor.records.read_all() if row["kind"] == "tool_call"]
+    assert rows[0]["result"]["listed_at"] == NOW
     kept = json.dumps(rows, ensure_ascii=False)
     for item in items:
         attributes = item["attributes"]

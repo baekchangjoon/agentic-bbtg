@@ -144,7 +144,7 @@
 
 `manifest`에 반드시 있어야 하는 것은 `format`, `format_version`, `service`, `targets`, `protection`이다. `protection`(그 안의 `covered`, `gaps`, `stopped_because`), `expectation_changes`, `suspected_defects`는 이 이름으로 적는다. 사람과 다음 실행이 같은 자리에서 찾는다. `measured`는 잰 값이 있을 때만 적는다. `suspected_defects`의 `basis`는 `contract`, `code`, `previous_behavior`, `convention` 가운데 하나다. 포맷에 이름이 없는 키는 `extra` 아래에만 둘 수 있다. 포맷의 키를 사람이 보려면 `harness/context_store/formats/bbtg.manifest.v1.json`을 본다.
 
-결함 의심의 보고나 논의가 있는 자리를 알게 되면 그 항목의 `tracker_ref`(`store`, `id`)에 적는다. 다음 실행이 바로 읽는다. 어디까지 읽었는지는 같은 항목의 `answers_seen`(`written_at`, `revision`)에 적는다. 켜진 맥락 저장소를 모두 끝까지 읽었을 때만 앞으로 옮기고, 하나라도 다 읽지 못했으면 그대로 둔다. 옮기더라도 이번 실행에서 첫 목록을 부르기 시작한 때보다 뒤로 옮기지 않는다. 검색이 늦게 따라오는 서비스(Jira)가 있으면 몇 분 더 앞에 둔다. 같은 글을 다시 보는 것은 해가 없다. 맥락 저장소에서 읽은 답으로 기대를 바꿨으면 `expectation_changes`의 `basis`에 저장소의 이름, 항목의 `id`, 글쓴이, 쓴 시각을 적는다.
+결함 의심의 보고나 논의가 있는 자리를 알게 되면 그 항목의 `tracker_ref`(`store`, `id`)에 적는다. 다음 실행이 바로 읽는다. 어디까지 읽었는지는 같은 항목의 `answers_seen`(`written_at`, `revision`)에 적는다. 켜진 맥락 저장소를 모두 끝까지 읽었을 때만 앞으로 옮기고, 하나라도 다 읽지 못했으면 그대로 둔다. 옮기더라도 이번 실행에서 첫 목록을 부르기 시작한 때(`context_list`가 주는 `listed_at`)보다 뒤로 옮기지 않는다. 검색이 늦게 따라오는 서비스(Jira)가 있으면 몇 분 더 앞에 둔다. 같은 글을 다시 보는 것은 해가 없다. 맥락 저장소에서 읽은 답으로 기대를 바꿨으면 `expectation_changes`의 `basis`에 저장소의 이름, 항목의 `id`, 글쓴이, 쓴 시각을 적는다.
 
 ## 끝맺음
 

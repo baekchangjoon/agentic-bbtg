@@ -5,6 +5,7 @@ layer's work, as are the order of a listing and its pages.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar, Protocol
@@ -57,6 +58,15 @@ class ItemSummary:
 class ItemPage:
     items: list[ItemSummary]
     next_cursor: str | None
+
+
+class Listing(list):
+    """The ItemSummary's of an outside store, and when their collecting began (UTC). What was written after that may be
+    missing."""
+
+    def __init__(self, items: Iterable[ItemSummary], listed_at: str) -> None:
+        super().__init__(items)
+        self.listed_at = listed_at
 
 
 @dataclass(frozen=True)

@@ -90,6 +90,8 @@ def test_req174_a_store_that_is_not_outside_has_the_envelope_it_had(read_one, se
     assert not {"author_listed", "attributes", "author_is_name"} & set(got)
     listed = service_for(outside=False, items=[{"id": "a", "author_listed": True}]).list("ext", None, None)["items"]
     assert set(listed[0]) == {"id", "kind", "title", "author", "written_at"}
+    assert set(service_for(outside=False, items=[{"id": "a"}]).list("ext", None, None)) == {
+        "ok", "store", "items", "next_cursor"}
 
 
 def test_req273_a_busy_service_becomes_an_answer_with_retry_after(service_for):

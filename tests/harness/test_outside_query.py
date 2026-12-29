@@ -210,6 +210,30 @@ def test_req177_the_next_page_comes_from_what_was_kept(service_with, clock):
     assert len(toy.calls) == 2
 
 
+def test_req171_a_listing_says_when_its_collecting_began(service_with, clock):
+    wall = [NINE + timedelta(microseconds=7)]
+
+    class Slow(Toy):
+        def _called(self, *call):
+            super()._called(*call)
+            wall[0] += timedelta(seconds=40)   # what is written meanwhile may be missing from the listing
+
+    toy = Slow([post(f"channels/C1/messages/{number}") for number in range(150)], clock=clock, now=lambda: wall[0])
+    service = service_with(toy)
+    query = "since:2026-12-26T09:00:00Z"
+    first = service.list("ext", query, None)
+    assert first["listed_at"] == "2026-12-26T09:00:00Z"
+    assert service.list("ext", query, first["next_cursor"])["listed_at"] == first["listed_at"]
+    assert service.list("ext", query, None)["listed_at"] == first["listed_at"] and len(toy.calls) == 1
+    clock.now += 121   # it is not kept any longer
+    assert service.list("ext", query, first["next_cursor"])["listed_at"] == "2026-12-26T09:00:40Z"
+
+
+def test_req171_an_empty_listing_says_when_as_well(service_with):
+    answer = service_with(Toy()).list("ext", f"in:{FIRST}", None)
+    assert (answer["items"], answer["listed_at"]) == ([], NOW)
+
+
 def test_req177_another_query_does_not_get_the_kept_listing(clock):
     toy = Toy([post()], clock=clock)
     toy.list("since:2026-12-26T09:00:00Z")

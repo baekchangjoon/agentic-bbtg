@@ -467,6 +467,7 @@ class ContextService:
             config = self._config(store)
             adapter = self._adapter(config)
             outside = bool(getattr(adapter, "outside", False))
+            listed_at = None
             list_page = getattr(adapter, "list_page", None)
             if callable(list_page):
                 page = list_page(query, cursor)
@@ -476,13 +477,15 @@ class ContextService:
                                      f"{LIST_PAGE}")
             else:
                 after = _decode_cursor(cursor) if cursor else None
-                ordered = sorted(adapter.list(query), key=lambda found: _order_key(found.written_at, found.id))
+                found_items = adapter.list(query)
+                listed_at = getattr(found_items, "listed_at", None) if outside else None
+                ordered = sorted(found_items, key=lambda found: _order_key(found.written_at, found.id))
                 if after is not None:
                     ordered = [found for found in ordered if _order_key(found.written_at, found.id) > after]
                 items = ordered[:LIST_PAGE]
                 next_cursor = _encode_cursor(items[-1]) if len(ordered) > LIST_PAGE else None
             return {"ok": True, "store": config.name, "items": [_summary_dict(found, outside) for found in items],
-                    "next_cursor": next_cursor}
+                    "next_cursor": next_cursor, **({} if listed_at is None else {"listed_at": listed_at})}
         except Exception as failure:
             return self._failure(failure, config)
 
