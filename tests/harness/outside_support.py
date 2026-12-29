@@ -11,10 +11,10 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler
 from socketserver import ThreadingTCPServer
-from urllib.parse import parse_qsl, urlencode
+from urllib.parse import parse_qsl, quote, urlencode
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -27,6 +27,7 @@ from harness.context_store.adapters.github import GithubAdapter
 from harness.context_store.adapters.gitlab import GitlabAdapter
 from harness.context_store.adapters.jira import JiraCloudAdapter
 from harness.context_store.adapters.slack import SlackAdapter
+from harness.context_store.adapters.teams import TeamsGraphAdapter
 from harness.runtime.fake import FakeRuntime
 from harness.tools.executor import ToolExecutor, build_executor
 
@@ -178,11 +179,22 @@ class Fakes:
         return (len(self.outside.requests) + (len(self.login.requests) if self.login else 0)
                 + (self.tab.calls() if self.tab else 0))
 
+    def start_login(self) -> FakeOutside:
+        """For the `fill` of a case that needs it; the fixture that made these fakes stops it."""
+        if self.login is None:
+            self.login = FakeOutside().__enter__()
+        return self.login
+
 
 @contextmanager
 def _fakes() -> Iterator[Fakes]:
     with FakeOutside() as service:
-        yield Fakes(service)
+        found = Fakes(service)
+        try:
+            yield found
+        finally:
+            if found.login is not None:
+                found.login.__exit__()
 
 
 @pytest.fixture
@@ -636,6 +648,116 @@ def _fill_slack(fakes: Fakes) -> None:
         threads={(SLACK_CHANNEL, SLACK_MAIN): [main, *replies]}, users=SLACK_USERS)
 
 
+# --- Teams (Graph) ----------------------------------------------------------------------------------------------------
+
+TEAMS_TENANT = "11111111-1111-4111-8111-111111111111"
+TEAMS_CLIENT = "22222222-2222-4222-8222-222222222222"
+TEAMS_TEAM = "33333333-3333-4333-8333-333333333333"
+TEAMS_CHANNEL = "19:fakechannel0001@thread.tacv2"
+TEAMS_CHAT = "19:fakechat0001@thread.v2"
+TEAMS_SECRET = "fake-teams-secret-0001"
+TEAMS_ACCESS = "fake-teams-access-0001"
+TEAMS_TOKEN_PATH = f"/{TEAMS_TENANT}/oauth2/v2.0/token"
+TEAMS_LISTED = "aaaaaaaa-0000-4000-8000-00000000000a"
+TEAMS_GUEST = "bbbbbbbb-0000-4000-8000-00000000000b"
+TEAMS_PLACES = {"channels": f"/teams/{TEAMS_TEAM}/channels", "chats": "/chats"}
+
+
+def teams_mid(moment: str) -> str:
+    """The id of a message is the time it was written, in milliseconds."""
+    return str((utc(moment) - utc("1970-01-01T00:00:00Z")) // timedelta(milliseconds=1))
+
+
+def teams_message(moment: str, user: str | None = TEAMS_GUEST, **more) -> dict:
+    """A message of a chat, or the first one of a thread without replies. `more` replaces any of its fields."""
+    sender = user and {"application": None, "device": None,
+                       "user": {"id": user, "displayName": f"이름 {user}", "userIdentityType": "aadUser"}}
+    number = teams_mid(moment)
+    return {"id": number, "replyToId": None, "messageType": "message", "createdDateTime": moment,
+            "lastModifiedDateTime": moment, "lastEditedDateTime": None, "deletedDateTime": None, "subject": None,
+            "from": sender, "body": {"contentType": "html", "content": f"<p>글 {number}</p>"}, "attachments": [],
+            "webUrl": f"https://teams.microsoft.com/l/message/x/{number}", **more}
+
+
+def teams_thread(first: dict, *replies: dict) -> dict:
+    return {**first, "replies": [{**row, "replyToId": first["id"]} for row in replies]}
+
+
+def _teams_changed(row: dict) -> datetime:
+    return max(utc(each["lastModifiedDateTime"] or each["createdDateTime"]) for each in (row, *row.get("replies", ())))
+
+
+def teams_serve(fakes: Fakes, channels: dict[str, list[dict]] | None = None,
+                chats: dict[str, list[dict]] | None = None, expires_in: int = 3599) -> None:
+    """What Graph and the token server answer. As documented, a channel is sorted by the last change of a whole thread,
+    a chat by the time a message was written. Everything comes two at a time, the replies of a thread as well, and the
+    next page at the address that is given."""
+    def signed(make: Callable[[Seen], object]) -> Callable[[Seen], Answer]:
+        def reply(seen: Seen) -> Answer:
+            if seen.headers.get("authorization") != f"Bearer {TEAMS_ACCESS}":
+                return 401, {}, {"error": {"code": "InvalidAuthenticationToken"}}
+            return 200, {}, make(seen)
+        return reply
+
+    def paged(path: str, rows: list[dict], key: str = "@odata.nextLink", value: str = "value", start: int = 0) -> dict:
+        query = urlencode({"$skiptoken": start + 2})
+        more = {key: f"{fakes.outside.url}{path}?{query}"} if len(rows) > start + 2 else {}
+        return {value: rows[start:start + 2], **more}
+
+    def shown(path: str, row: dict) -> dict:
+        """The row with its replies as $expand gives them."""
+        return {**row, **paged(f"{path}/{row['id']}/replies", row.get("replies", []), "replies@odata.nextLink",
+                               "replies")}
+
+    def give(base: str, place: str, rest: str, make: Callable[[Seen], object]) -> None:
+        for written in (quote(place, safe=""), place):   # as it is sent, and as Graph writes it in a next address
+            fakes.outside.on("GET", f"{base}/{written}/messages{rest}", signed(make))
+
+    def plain(row: dict) -> dict:
+        return {key: value for key, value in row.items() if key != "replies"}
+
+    def start_of(seen: Seen) -> int:
+        return int(seen.query.get("$skiptoken", 0))
+
+    for kind, places in (("channels", channels or {}), ("chats", chats or {})):
+        base = TEAMS_PLACES[kind]
+        for place, rows in places.items():
+            path = f"{base}/{place}/messages"
+            order = _teams_changed if kind == "channels" else lambda row: utc(row["createdDateTime"])
+            rows = sorted(rows, key=order, reverse=True)
+            if kind == "channels":
+                rows = [shown(path, row) for row in rows]
+            give(base, place, "", lambda seen, path=path, rows=rows: paged(path, rows, start=start_of(seen)))
+            for row in places[place]:
+                replies = row.get("replies", [])
+                give(base, place, f"/{row['id']}", lambda seen, row=row: plain(row))
+                if kind == "channels":
+                    under = f"{path}/{row['id']}/replies"
+                    give(base, place, f"/{row['id']}/replies", lambda seen, under=under, replies=replies: paged(
+                        under, replies, start=start_of(seen)))
+                for reply in replies:
+                    give(base, place, f"/{row['id']}/replies/{reply['id']}", lambda seen, reply=reply: reply)
+    fakes.start_login().on("POST", TEAMS_TOKEN_PATH, (200, {}, {
+        "token_type": "Bearer", "expires_in": expires_in, "access_token": TEAMS_ACCESS}))
+
+
+TEAMS_MAIN = teams_mid("2026-12-24T09:00:00Z")
+
+
+def _fill_teams(fakes: Fakes) -> None:
+    teams_serve(
+        fakes,
+        channels={TEAMS_CHANNEL: [
+            teams_thread(teams_message("2026-12-24T09:00:00Z", TEAMS_LISTED),
+                         teams_message("2026-12-25T09:00:00Z", TEAMS_LISTED, lastEditedDateTime="2026-12-26T10:00:00Z",
+                                       lastModifiedDateTime="2026-12-26T10:00:00Z"),
+                         teams_message(SINCE), teams_message("2026-12-26T12:00:00Z")),
+            teams_message("2026-12-26T11:00:00Z"), teams_message("2026-12-26T13:00:00Z"),
+            teams_message("2026-12-26T15:00:00Z"), teams_message("2026-12-01T09:00:00Z")]},
+        chats={TEAMS_CHAT: [teams_message("2026-12-26T14:00:00Z", TEAMS_LISTED),
+                            teams_message("2026-12-20T14:00:00Z")]})
+
+
 CASES: dict[str, Case] = {
     "github": Case(
         kind="github",
@@ -697,6 +819,28 @@ CASES: dict[str, Case] = {
                      f"channels/C0OTHER999/messages/{SLACK_MAIN}", f"channels/c0123abcd/messages/{SLACK_MAIN}",
                      f"channels/{SLACK_CHANNEL}/messages/{SLACK_MAIN.replace('.', '')}",
                      f"channels/{SLACK_CHANNEL}/messages/{SLACK_MAIN}x")),
+    "teams-graph": Case(
+        kind="teams",
+        entry=lambda fakes: {"version": "graph-v1.0", "tenant_id": TEAMS_TENANT, "client_id": TEAMS_CLIENT,
+                             "team_id": TEAMS_TEAM, "channels": [TEAMS_CHANNEL], "chats": [TEAMS_CHAT],
+                             "token_env": "FAKE_TEAMS_SECRET"},
+        env={"FAKE_TEAMS_SECRET": TEAMS_SECRET},
+        fill=_fill_teams,
+        build=lambda config, runtime, fakes, limits, clock: TeamsGraphAdapter(
+            config, runtime, api_base=fakes.outside.url, login_base=fakes.start_login().url, limits=limits, clock=clock),
+        required=("tenant_id", "client_id", "token_env"),
+        main_id=f"channels/{TEAMS_CHANNEL}/messages/{TEAMS_MAIN}", listed_author=TEAMS_LISTED,
+        at_since_id=f"channels/{TEAMS_CHANNEL}/messages/{TEAMS_MAIN}/replies/{teams_mid(SINCE)}",
+        old_edited_id=f"channels/{TEAMS_CHANNEL}/messages/{TEAMS_MAIN}/replies/{teams_mid('2026-12-25T09:00:00Z')}",
+        second_page_id=f"channels/{TEAMS_CHANNEL}/messages/{teams_mid('2026-12-26T11:00:00Z')}",
+        outside_ids=("channels", f"channels/{TEAMS_CHANNEL}", f"channels/{TEAMS_CHANNEL}/messages",
+                     f"channels/{TEAMS_CHANNEL}/messages/x", f"channels/{TEAMS_CHANNEL}/messages/１２",
+                     f"channels/{TEAMS_CHANNEL}/messages/1/replies", f"channels/{TEAMS_CHANNEL}/messages/1/replies/x",
+                     f"channels/{TEAMS_CHANNEL}/messages/1/replies/2/3", f"channels/{TEAMS_CHAT}/messages/1",
+                     f"channels/{TEAMS_CHANNEL.upper()}/messages/1", "channels/19:other@thread.tacv2/messages/1",
+                     f"chats/{TEAMS_CHANNEL}/messages/1", f"chats/{TEAMS_CHAT}/messages/1/replies/2",
+                     "chats/19:other@thread.v2/messages/1", "chats/19:a_b@unq.gbl.spaces/messages/1",
+                     f"teams/{TEAMS_TEAM}/channels/{TEAMS_CHANNEL}/messages/1", "messages/1")),
 }
 
 

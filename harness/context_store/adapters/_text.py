@@ -1,12 +1,13 @@
 """Texts of the formats that outside services keep their words in, as plain text: the document format of
-Jira (ADF) here.
+Jira (ADF) and the HTML of Teams.
 
-What comes in is the service's JSON, so nothing in it is trusted: what is not of the shape that is expected is ignored,
-and what is nested deeper than MAX_DEPTH is cut (where it is cut, `[…]` stands)."""
+What comes in is the service's, so nothing in it is trusted: what is not of the shape that is expected is ignored. ADF
+that is nested deeper than MAX_DEPTH is cut (where it is cut, `[…]` stands); HTML is read tag by tag, without a tree."""
 from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 
 MAX_DEPTH = 50
 CUT = "[…]"
@@ -17,6 +18,14 @@ ITEMS = {"listItem", "taskItem", "blockTaskItem", "decisionItem"}
 TASKS = {"taskItem", "blockTaskItem"}
 CELLS = {"tableCell", "tableHeader"}
 EXPANDS = {"expand", "nestedExpand"}
+
+HTML_BLOCKS = {"address", "article", "aside", "caption", "dd", "div", "dl", "dt", "figcaption", "figure", "footer",
+               "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "main", "nav", "p", "section"}
+HTML_CODE = {"pre", "codeblock"}
+HTML_STRUCK = {"s", "strike", "del"}
+HTML_EMOJI = {"emoji", "customemoji"}
+HTML_UNSEEN = {"script", "style"}
+MAX_INDENTS = 10   # quotes and lists deeper than this are not set in further: a prefix is on every line
 
 
 def adf_to_text(node: object) -> str:
@@ -166,3 +175,248 @@ def _table(node: dict, depth: int) -> str:
                                 for cell in cells if isinstance(cell, dict) and cell.get("type") in CELLS)
                      if isinstance(cells, list) else "")
     return "".join(line + "\n" for line in lines)
+
+
+def html_to_text(html: str) -> str:
+    """The words of an HTML text, one block to a line. A link is `text (address)`, a mention `@name`, a list item
+    `- text` or `1. text`, a table row `a | b`, struck text `~~text~~`; the lines of a quote begin with `> `, and code
+    keeps its line breaks. At most one empty line in a row, none at the ends."""
+    reader = _HtmlText()
+    reader.feed(html)
+    reader.close()
+    return reader.text()
+
+
+class _List:
+    def __init__(self, number: int | None) -> None:
+        self.number = number   # of the next item; None in a list without numbers
+        self.width = 0         # of the marker of the item that is open
+
+
+class _HtmlText(HTMLParser):
+    """Writes lines as the tags come. There is no tree, so tags that are not closed, or closed in another order, cost
+    nothing and lose no words. What stands before a line (quotes, indents, the marker of an item) is made when the line
+    ends, so every change of it comes after `_block`."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._lines: list[str] = []
+        self._line: list[str] = []
+        self._space = False        # a blank that is written only when more words follow on the line
+        self._after_blank = False
+        self._unseen = False
+        self._code = 0
+        self._quotes = 0
+        self._lists: list[_List] = []
+        self._marker = ""
+        self._cells: list[int] = []   # of the open row of each open table
+        self._in_cell = False         # a row is one line, whatever its cells hold
+        self._mention = False
+        self._address = ""            # of the open link
+        self._link_words: list[str] = []
+        self._struck = 0
+        self._strike_open = False
+        self._strikes: dict[str, list[bool]] = {}   # for each tag that struck something: whether the open ones do
+
+    def text(self) -> str:
+        self._end_link()
+        self._end_line()
+        return "\n".join(self._lines).strip("\n")
+
+    # --- what the parser finds ----------------------------------------------------------------------------------------
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        given = {name: value or "" for name, value in attrs}
+        struck = tag in HTML_STRUCK or "line-through" in given.get("style", "").lower()
+        if struck or self._strikes.get(tag):
+            self._strikes.setdefault(tag, []).append(struck)
+            self._struck += struck
+        if tag in HTML_UNSEEN:
+            self._unseen = True
+        elif tag == "br":
+            self._break()
+        elif tag == "a":
+            self._end_link()
+            self._address, self._link_words = " ".join(given.get("href", "").split()), []
+        elif tag == "at":
+            self._mention = True
+        elif tag == "img":
+            alt = " ".join(given.get("alt", "").split())
+            self._write(f"[그림: {alt}]" if alt else "[그림]")
+        elif tag in HTML_EMOJI:
+            self._write(given.get("alt", ""))
+        elif tag == "blockquote":
+            self._block()
+            if self._in_cell:
+                self._mark(">")
+            else:
+                self._quotes += 1
+        elif tag in ("ul", "ol"):
+            self._block()
+            first = _number(given.get("start"))
+            self._lists.append(_List(None if tag == "ul" else 1 if first is None else first))
+        elif tag == "li":
+            self._item(_number(given.get("value")))
+        elif tag == "table":
+            self._block()
+            self._cells.append(0)
+        elif tag == "tr":
+            self._row()
+        elif tag in ("td", "th"):
+            self._cell()
+        elif tag in HTML_CODE:
+            self._block()
+            self._code += 1
+        elif tag in HTML_BLOCKS:
+            self._block()
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._strikes.get(tag):
+            self._struck -= self._strikes[tag].pop()
+            if not self._struck:
+                self._end_strike()
+        if tag in HTML_UNSEEN:
+            self._unseen = False
+        elif tag == "a":
+            self._end_link()
+        elif tag == "at":
+            self._mention = False
+        elif tag == "blockquote":
+            self._block()
+            if self._quotes and not self._in_cell:
+                self._quotes -= 1
+        elif tag in ("ul", "ol", "li"):
+            self._block()
+            self._marker = ""
+            if tag != "li" and self._lists:
+                self._lists.pop()
+        elif tag == "table":
+            if self._cells:
+                self._cells.pop()
+            self._in_cell = self._in_cell and bool(self._cells)
+            self._block()
+        elif tag == "tr":
+            self._row()
+        elif tag in HTML_CODE:
+            self._block()
+            self._code = max(0, self._code - 1)
+        elif tag in HTML_BLOCKS:
+            self._block()
+
+    def handle_data(self, data: str) -> None:
+        if self._unseen:
+            return
+        if self._code:
+            for index, line in enumerate(data.replace("\r\n", "\n").split("\n")):
+                if index:
+                    self._break()
+                self._write(line)
+            return
+        words = re.sub(r"[ \t\r\n\f]+", " ", data)   # not a no-break space, which is written to be seen
+        self._space = self._space or words.startswith(" ")
+        self._write(words.strip(" "))
+        self._space = self._space or words.endswith(" ")
+
+    # --- lines --------------------------------------------------------------------------------------------------------
+
+    def _write(self, words: str) -> None:
+        if not words:
+            return
+        words = words.replace("\xa0", " ")
+        if self._mention:
+            words = "@" + words.lstrip("@")
+            self._mention = False
+        if self._space and self._line and self._line[-1] != " | ":
+            self._line.append(" ")
+        self._space = False
+        if self._struck and not self._strike_open and words.strip():
+            self._line.append("~~")
+            self._strike_open = True
+        self._line.append(words)
+        if self._address:
+            self._link_words.append(words)
+
+    def _mark(self, marker: str) -> None:
+        """A marker inside a cell, where no line begins."""
+        self._write(marker)
+        self._space = True
+
+    def _block(self) -> None:
+        if self._in_cell:
+            self._space = True
+        elif self._line:
+            self._end_line()
+
+    def _break(self) -> None:
+        if self._in_cell:
+            self._space = True
+        else:
+            self._end_line()
+
+    def _end_line(self) -> None:
+        """Ends the line; one without words is an empty line, and only the first of those in a row stays."""
+        self._end_strike()
+        words = "".join(self._line).rstrip()
+        self._line, self._space = [], False
+        before = "> " * min(self._quotes, MAX_INDENTS)
+        if words:
+            depth = min(MAX_INDENTS, len(self._lists) - bool(self._lists and self._marker))
+            before += " " * sum(each.width for each in self._lists[:depth]) + self._marker
+            self._marker = ""
+        if words or not self._after_blank:
+            self._lines.append((before + words).rstrip())
+        self._after_blank = not words
+
+    def _end_strike(self) -> None:
+        if self._strike_open:
+            self._line.append("~~")
+            self._strike_open = False
+
+    def _end_link(self) -> None:
+        address, self._address = self._address, ""
+        words = " ".join("".join(self._link_words).split())
+        if not address or words == address:
+            return
+        if words and self._line:
+            self._line.append(f" ({address})")
+        else:
+            self._write(f"({address})" if words else address)
+
+    # --- lists and tables ---------------------------------------------------------------------------------------------
+
+    def _item(self, number: int | None) -> None:
+        self._block()
+        marker = "- "
+        if self._lists and self._lists[-1].number is not None:
+            number = self._lists[-1].number if number is None else number
+            self._lists[-1].number = number + 1
+            marker = f"{number}. "
+        if self._in_cell:
+            self._mark(marker.rstrip())
+            return
+        self._marker = marker
+        if self._lists:
+            self._lists[-1].width = len(marker)
+
+    def _row(self) -> None:
+        if len(self._cells) <= 1:   # a table inside a cell stays on the line of that cell
+            self._in_cell = False
+        self._block()
+        if self._cells:
+            self._cells[-1] = 0
+
+    def _cell(self) -> None:
+        if not self._cells:
+            self._block()
+            return
+        self._block()
+        if self._cells[-1]:
+            self._space = False
+            self._end_strike()
+            self._line.append(" | ")
+        self._cells[-1] += 1
+        self._in_cell = True
+
+
+def _number(text: str | None) -> int | None:
+    return int(text) if text and re.fullmatch(r"[0-9]{1,9}", text) else None
