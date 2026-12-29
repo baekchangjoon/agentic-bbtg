@@ -31,7 +31,7 @@ ORDER_SOURCE = """
     import org.junit.jupiter.api.Tag;
     import org.junit.jupiter.api.Test;
 
-    @Tag("event-api")
+    @Tag("rest-api")
     class OrderIT {
         @Test
         void places() {}
@@ -382,7 +382,7 @@ def test_req131_marked_failures_are_reported_apart(tmp_path):
     # The event of a context whose tagged tests are all marked: executed 0.
     events = met.data["events"]
     assert events["event-process"] == {"declared": 1, "executed": 0}
-    assert events["event-api"]["executed"] == 1
+    assert events["rest-api"]["executed"] == 1
 
 
 def test_req131_a_collision_of_a_marked_class_name_is_unmet_in_itself(tmp_path):

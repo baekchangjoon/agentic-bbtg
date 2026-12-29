@@ -840,3 +840,22 @@ def test_req230_the_form_of_the_test_definition_is_for_files_written_or_changed_
         text = (REPO_ROOT / path).read_text(encoding="utf-8")
         line = next(line for line in text.splitlines() if "이미 있는 테스트를 이유 없이 다시 만들지 않는다" in line)
         assert "형식(종류 태그, 케이스별 커버리지 등)에 맞지 않는다는 것만으로는" in line, path
+
+
+def test_req234_every_test_is_compared_with_the_database_whatever_drives_it():
+    from tests.harness.conftest import REPO_ROOT
+
+    definition = (REPO_ROOT / "agent/context/test-definition.md").read_text(encoding="utf-8")
+    write_tests, write_event_tests, evaluate = (
+        (REPO_ROOT / f"skills/{name}/SKILL.md").read_text(encoding="utf-8")
+        for name in ("write-tests", "write-event-tests", "evaluate-tests"))
+    for text in (definition, write_tests, write_event_tests, evaluate):
+        assert "`rest-api`" in text and "event-api" not in text
+        assert "DB를 바꾸지 않는다는 것은 이유가 되지 않는다" in text
+        assert "그대로" in text
+        assert "한 번만 만들어 함께 쓴다" in text or text is evaluate
+    for text in (definition, write_tests):
+        assert "자기가 넣은 행과 자기 식별 값의 행만 견준다" in text
+    # Work after or outside the response keeps the definition of the event-based tests.
+    assert "응답 뒤나 응답 밖에서 하는 일" in definition
+    assert "`measured_empty`" in write_event_tests and "`measured_empty`" in evaluate

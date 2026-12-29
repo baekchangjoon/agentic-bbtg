@@ -987,7 +987,7 @@ class OrderIT {{
     "source, flagged",
     [
         (event_test(method_tags='@Tag("slow")'), True),
-        (event_test(method_tags='@Tag("event-api")'), False),
+        (event_test(method_tags='@Tag("rest-api")'), False),
         (event_test(class_tags='@Tag("event-message")'), False),
     ],
     ids=["no-event-tag", "method-tag", "class-tag"],
@@ -1007,11 +1007,11 @@ def test_req053_event_declared(tmp_path, source, flagged):
 
 
 FOREIGN_TAG_CASES = {
-    "imported-foreign-tag": ("import com.evil.Tag;", '@Tag("event-api")', 13, True),
-    "qualified-foreign-tag": ("", '@com.evil.Tag("event-api")', 13, True),
-    "concatenated-value": ("import org.junit.jupiter.api.Tag;", '@Tag("event-api" + "")', 13, True),
+    "imported-foreign-tag": ("import com.evil.Tag;", '@Tag("rest-api")', 13, True),
+    "qualified-foreign-tag": ("", '@com.evil.Tag("rest-api")', 13, True),
+    "concatenated-value": ("import org.junit.jupiter.api.Tag;", '@Tag("rest-api" + "")', 13, True),
     "junit-tag-on-a-qualified-parameterized-test": (
-        "import org.junit.jupiter.api.Tag;", '@Tag("event-api")', 13, False),
+        "import org.junit.jupiter.api.Tag;", '@Tag("rest-api")', 13, False),
 }
 
 
@@ -1038,12 +1038,12 @@ class OrderIT {{
     lines = [finding["line"] for finding in rule_findings(result, "event-declared")]
     assert lines == ([line] if flagged else []), result.stdout
     assert result.data["events"]["event-time"]["declared"] == 1
-    assert result.data["events"]["event-api"]["declared"] == (0 if flagged else 1)
+    assert result.data["events"]["rest-api"]["declared"] == (0 if flagged else 1)
 
 
 def test_tag_class_in_the_same_folder_is_not_junits_tag(tmp_path):
     java(tmp_path, "src/test/java/com/example/Tag.java", "package com.example;\n\npublic @interface Tag { String value(); }\n")
-    java(tmp_path, TEST_FILE, event_test(method_tags='@Tag("event-api")').replace(
+    java(tmp_path, TEST_FILE, event_test(method_tags='@Tag("rest-api")').replace(
         "import org.junit.jupiter.api.Tag;\nimport org.junit.jupiter.api.Test;", "import org.junit.jupiter.api.*;"))
     result = run_files(tmp_path, structure_only(tmp_path, "event_declared"), TEST_FILE)
     assert result.code == 1, result.stdout
@@ -1072,7 +1072,7 @@ def test_static_nested_class_without_nested_does_not_inherit_tags(tmp_path):
 
         import org.junit.jupiter.api.*;
 
-        @Tag("event-api")
+        @Tag("rest-api")
         class OrderIT {
             @Nested
             class WhenPaid {
@@ -1099,7 +1099,7 @@ import org.junit.jupiter.api.*;
 
 @Tags({@Tag("event-time")})
 class OrderIT {
-    static final String API = "event-api";
+    static final String API = "rest-api";
 
     @Nested
     class WhenPaid {
@@ -1134,7 +1134,7 @@ class OrderIT {
     java.sql.Connection connection;
 
     @Test
-    @Tag("event-api")
+    @Tag("rest-api")
     void places() throws Exception {
         var rows = connection.createStatement().executeQuery("select status from orders");
         rows.next();
@@ -1167,28 +1167,27 @@ def test_req055_helpers_exempt_from_test_only_rules(tmp_path, coverage_off, help
         assert result.data["findings"] == []
 
 
-# REST Assured API tests: the kind tag `rest-api`, and the fixture rules for the files that hold such tests.
+# One kind tag for every test that drives the target through its API, and rules that do not ask for the kind.
 
-def test_req220_rest_api_is_a_kind_tag(tmp_path):
-    java(tmp_path, TEST_FILE, event_test(class_tags='@Tag("rest-api")'))
-    tagged = run_files(tmp_path, structure_only(tmp_path, "event_declared"), TEST_FILE)
-    assert tagged.code == 0, tagged.stdout
-    assert rule_findings(tagged, "event-declared") == []
-
-    java(tmp_path, TEST_FILE, event_test())
-    untagged = run_files(tmp_path, structure_only(tmp_path, "event_declared"), TEST_FILE)
-    [finding] = rule_findings(untagged, "event-declared")
-    assert '@Tag("rest-api")' in finding["message"] and '@Tag("event-api")' in finding["message"]
+KINDS = {"rest-api", "event-time", "event-process", "event-message"}
 
 
-def test_req220_rest_api_is_not_counted_as_an_event(tmp_path):
-    from evaluator.java_source import parse_java
-    from evaluator.structure import event_declared
+@pytest.mark.parametrize("kind", sorted(KINDS))
+def test_req231_there_are_four_kind_tags(tmp_path, kind):
+    java(tmp_path, TEST_FILE, event_test(class_tags=f'@Tag("{kind}")'))
+    result = run_files(tmp_path, structure_only(tmp_path, "event_declared"), TEST_FILE)
+    assert result.code == 0, result.stdout
+    assert set(result.data["events"]) == KINDS
+    assert {name for name, counts in result.data["events"].items() if counts["declared"]} == {kind}
 
-    path = java(tmp_path, TEST_FILE, event_test(class_tags='@Tag("rest-api")', method_tags='@Tag("event-api")'))
-    parsed = parse_java(path, tmp_path)
-    assert [events for _declaration, _method, events in event_declared.test_methods(parsed)] == [{"event-api"}]
-    assert event_declared.has_rest(parsed) and not event_declared.rest_only(parsed)
+
+@pytest.mark.parametrize("tags", ["", '@Tag("event-api")'], ids=["untagged", "the-former-api-event-tag"])
+def test_req231_a_test_without_one_of_them_is_reported(tmp_path, tags):
+    java(tmp_path, TEST_FILE, event_test(class_tags=tags))
+    result = run_files(tmp_path, structure_only(tmp_path, "event_declared"), TEST_FILE)
+    assert result.code == 1, result.stdout
+    [finding] = rule_findings(result, "event-declared")
+    assert all(f'@Tag("{kind}")' in finding["message"] for kind in KINDS)
 
 
 def rest_test(body: str, *, tag: str = '@Tag("rest-api")', members: str = "", extends: str = "") -> str:
@@ -1214,39 +1213,12 @@ class OrderIT {extends}{{
 """
 
 
-@pytest.mark.parametrize(
-    "tag, flagged",
-    [('@Tag("rest-api")', False), ('@Tag("event-api")', True), ("", True)],
-    ids=["rest-only-file", "event-file", "untagged-file"],
-)
-def test_req221_db_compare_is_not_applied_to_files_of_rest_tests_only(tmp_path, tag, flagged):
-    java(tmp_path, DB_TEST_FILE, rest_test("assertEquals(200, 200);", tag=tag))
-    result = run_files(tmp_path, structure_only(tmp_path, "db_compare"), DB_TEST_FILE)
-    assert [finding["file"] for finding in rule_findings(result, "db-compare")] == ([DB_TEST_FILE] if flagged else [])
-
-
-def test_req221_db_compare_is_applied_to_a_file_that_mixes_rest_and_event_tests(tmp_path):
-    source = rest_test("assertEquals(200, 200);", tag="", members="""@Test
-    @Tag("event-message")
-    void consumes() {}""").replace("    @Test\n    void places()", '    @Test\n    @Tag("rest-api")\n    void places()')
-    java(tmp_path, DB_TEST_FILE, source)
+@pytest.mark.parametrize("tag", [*(f'@Tag("{kind}")' for kind in sorted(KINDS)), ""])
+@pytest.mark.parametrize("request_line", ['get("/orders/1");', 'post("/orders");'])
+def test_req232_db_compare_is_applied_to_every_test_file(tmp_path, tag, request_line):
+    java(tmp_path, DB_TEST_FILE, rest_test(f"{request_line}\n        assertEquals(200, 200);", tag=tag))
     result = run_files(tmp_path, structure_only(tmp_path, "db_compare"), DB_TEST_FILE)
     assert [finding["file"] for finding in rule_findings(result, "db-compare")] == [DB_TEST_FILE]
-
-
-def test_req221_db_compare_is_applied_to_a_file_that_mixes_rest_and_untagged_tests(tmp_path):
-    source = rest_test("assertEquals(200, 200);", tag="", members="@Test\n    void untagged() {}").replace(
-        "    @Test\n    void places()", '    @Test\n    @Tag("rest-api")\n    void places()')
-    java(tmp_path, DB_TEST_FILE, source)
-    result = run_files(tmp_path, structure_only(tmp_path, "db_compare"), DB_TEST_FILE)
-    assert [finding["file"] for finding in rule_findings(result, "db-compare")] == [DB_TEST_FILE]
-
-
-def test_req220_rest_api_is_not_a_key_of_the_declared_events(tmp_path):
-    java(tmp_path, TEST_FILE, event_test(class_tags='@Tag("rest-api")'))
-    result = run_files(tmp_path, structure_only(tmp_path, "event_declared"), TEST_FILE)
-    assert "rest-api" not in json.dumps(result.data.get("events", {}))
-    assert set(result.data.get("events", {})) <= {"event-time", "event-api", "event-process", "event-message"}
 
 
 INSERT = 'connection.createStatement().executeUpdate("insert into orders values (1)");'
@@ -1264,48 +1236,48 @@ RESET_AFTER = """@AfterEach
 @pytest.mark.parametrize(
     "rule, source, flagged",
     [
-        ("rest_db_fixture", rest_test(INSERT), True),
-        ("rest_db_fixture", rest_test(INSERT, members=DELETE_AFTER), False),
-        ("rest_db_fixture", rest_test(INSERT + '\n        connection.createStatement().executeUpdate("delete from orders");'),
+        ("db_fixture", rest_test(INSERT), True),
+        ("db_fixture", rest_test(INSERT, members=DELETE_AFTER), False),
+        ("db_fixture", rest_test(INSERT + '\n        connection.createStatement().executeUpdate("delete from orders");'),
          True),
-        ("rest_db_fixture", rest_test(INSERT, members=DELETE_AFTER.replace('"DELETE FROM orders"', '"select 1"')), True),
-        ("rest_db_fixture", rest_test("assertEquals(200, 200);"), False),
-        ("rest_db_fixture", rest_test(INSERT, members=DELETE_AFTER.replace("@AfterEach", "@org.junit.jupiter.api.BeforeEach")
+        ("db_fixture", rest_test(INSERT, members=DELETE_AFTER.replace('"DELETE FROM orders"', '"select 1"')), True),
+        ("db_fixture", rest_test("assertEquals(200, 200);"), False),
+        ("db_fixture", rest_test(INSERT, members=DELETE_AFTER.replace("@AfterEach", "@org.junit.jupiter.api.BeforeEach")
                                       + "\n    @AfterEach\n    void close() throws Exception { connection.close(); }"), True),
-        ("rest_db_fixture", rest_test('connection.createStatement().executeUpdate("UPDATE public.orders SET status = 1");'), True),
-        ("rest_db_fixture", rest_test('connection.createStatement().executeUpdate("""\n            INSERT INTO orders VALUES (1)""");'),
+        ("db_fixture", rest_test('connection.createStatement().executeUpdate("UPDATE public.orders SET status = 1");'), True),
+        ("db_fixture", rest_test('connection.createStatement().executeUpdate("""\n            INSERT INTO orders VALUES (1)""");'),
          True),
-        ("rest_db_fixture", rest_test(INSERT, members=DELETE_AFTER.replace(
+        ("db_fixture", rest_test(INSERT, members=DELETE_AFTER.replace(
             'connection.createStatement().executeUpdate("DELETE FROM orders");', "wipe();")
-            + '\n    void wipe() throws Exception { connection.createStatement().executeUpdate("truncate table orders"); }'), False),
-        ("rest_db_fixture", rest_test("try { " + INSERT + " } finally { wipe(); }", members=
+            + '\n    void wipe() throws Exception { connection.createStatement().executeUpdate("delete from orders where id = 1"); }'), False),
+        ("db_fixture", rest_test("try { " + INSERT + " } finally { wipe(); }", members=
             'void wipe() throws Exception { connection.createStatement().executeUpdate("delete from orders"); }'), False),
-        ("rest_db_fixture", rest_test(INSERT + '\n        cleanups.add(() -> sql("delete from orders"));', members=
+        ("db_fixture", rest_test(INSERT + '\n        cleanups.add(() -> sql("delete from orders"));', members=
             "@AfterEach\n    void clean() { cleanups.forEach(Runnable::run); }"), False),
-        ("rest_db_fixture", rest_test(INSERT + '\n        cleanups.add(() -> sql("delete from orders"));'), True),
-        ("rest_db_fixture", rest_test("db(INSERT);", members='static final String INSERT = "insert into orders values (1)";\n'
+        ("db_fixture", rest_test(INSERT + '\n        cleanups.add(() -> sql("delete from orders"));'), True),
+        ("db_fixture", rest_test("db(INSERT);", members='static final String INSERT = "insert into orders values (1)";\n'
             '    static final String WIPE = "delete from orders";\n    @AfterEach\n    void clean() { db(WIPE); }'), False),
-        ("rest_db_fixture", rest_test('sql("update orders o set status = 2");', members=
+        ("db_fixture", rest_test('sql("update orders o set status = 2");', members=
             '@AfterEach\n    void restore() { sql("update orders o set status = 1"); }'), False),
-        ("rest_db_fixture", rest_test('sql("update orders o set status = 2");'), True),
-        ("rest_db_fixture", rest_test("try { " + INSERT + ' } finally { log("}"); sql("delete from orders"); }'), False),
-        ("rest_db_fixture", rest_test(INSERT, tag='@Tag("event-api")'), False),
-        ("rest_db_fixture", rest_test("// " + INSERT), False),
-        ("rest_stub_fixture", rest_test(STUB), True),
-        ("rest_stub_fixture", rest_test(STUB, members=RESET_AFTER), False),
-        ("rest_stub_fixture", rest_test("try { " + STUB + " } finally { wireMock.removeStub(stub); }"), False),
-        ("rest_stub_fixture", rest_test(STUB, tag='@Tag("event-api")'), False),
-        ("rest_stub_fixture", rest_test("registry.register(listener);"), False),
-        ("rest_stub_fixture", rest_test(STUB, members="@AfterEach\n    void clean() { app.stop(); timer.stop(); }"), True),
-        ("rest_stub_fixture", rest_test(STUB, members="@AfterEach\n    void clean() { wireMockServer.stop(); }"), False),
-        ("rest_stub_fixture", rest_test(STUB, members="@org.junit.jupiter.api.extension.RegisterExtension\n"
+        ("db_fixture", rest_test('sql("update orders o set status = 2");'), True),
+        ("db_fixture", rest_test("try { " + INSERT + ' } finally { log("}"); sql("delete from orders"); }'), False),
+        ("db_fixture", rest_test(INSERT, tag='@Tag("event-message")'), True),
+        ("db_fixture", rest_test("// " + INSERT), False),
+        ("stub_fixture", rest_test(STUB), True),
+        ("stub_fixture", rest_test(STUB, members=RESET_AFTER), False),
+        ("stub_fixture", rest_test("try { " + STUB + " } finally { wireMock.removeStub(stub); }"), False),
+        ("stub_fixture", rest_test(STUB, tag='@Tag("event-message")'), True),
+        ("stub_fixture", rest_test("registry.register(listener);"), False),
+        ("stub_fixture", rest_test(STUB, members="@AfterEach\n    void clean() { app.stop(); timer.stop(); }"), True),
+        ("stub_fixture", rest_test(STUB, members="@AfterEach\n    void clean() { wireMockServer.stop(); }"), False),
+        ("stub_fixture", rest_test(STUB, members="@org.junit.jupiter.api.extension.RegisterExtension\n"
             "    static com.github.tomakehurst.wiremock.junit5.WireMockExtension wireMock;"), False),
-        ("rest_stub_fixture", rest_test('given().body(mapping).post("/__admin/mappings");'), True),
-        ("rest_stub_fixture", rest_test('given().body(mapping).post("/__admin/mappings");', members=
+        ("stub_fixture", rest_test('given().body(mapping).post("/__admin/mappings");'), True),
+        ("stub_fixture", rest_test('given().body(mapping).post("/__admin/mappings");', members=
             '@AfterEach\n    void clean() { given().delete("/__admin/mappings/" + id); }'), False),
-        ("rest_stub_fixture", rest_test('given().body(mapping).post("/__admin/mappings");', members=
+        ("stub_fixture", rest_test('given().body(mapping).post("/__admin/mappings");', members=
             '@AfterEach\n    void clean() { given().post("/__admin/mappings/reset"); }'), False),
-        ("rest_stub_fixture", rest_test("new com.github.tomakehurst.wiremock.client.WireMock(8089).register(mapping);"), True),
+        ("stub_fixture", rest_test("new com.github.tomakehurst.wiremock.client.WireMock(8089).register(mapping);"), True),
     ],
     ids=["db-write-no-cleanup", "db-write-delete-after-each", "db-delete-inside-the-test-only",
          "db-teardown-without-delete", "db-no-write", "db-delete-before-each-only", "db-qualified-update",
@@ -1318,7 +1290,7 @@ RESET_AFTER = """@AfterEach
          "stub-wiremock-extension", "admin-api-no-cleanup", "admin-api-delete", "admin-api-reset",
          "wiremock-register-no-cleanup"],
 )
-def test_req222_req223_rest_fixture_rules(tmp_path, rule, source, flagged):
+def test_req222_req223_req233_fixture_rules(tmp_path, rule, source, flagged):
     java(tmp_path, TEST_FILE, source)
     result = run_files(tmp_path, structure_only(tmp_path, rule), TEST_FILE)
     findings = rule_findings(result, rule.replace("_", "-"))
@@ -1332,24 +1304,35 @@ def test_req222_req223_rest_fixture_rules(tmp_path, rule, source, flagged):
         assert findings == []
 
 
-def test_req224_rest_fixture_rules_read_the_lifecycle_methods_of_a_superclass(tmp_path):
+@pytest.mark.parametrize("sql", ["DROP DATABASE IF EXISTS t1 WITH (FORCE)", "drop schema t1 cascade", "drop table orders",
+                                 "truncate table orders"])
+def test_req233_a_test_deletes_its_rows_and_does_not_throw_the_database_away(tmp_path, sql):
+    """The database is made once and shared by the tests that run together."""
+    java(tmp_path, TEST_FILE, rest_test(INSERT, members=DELETE_AFTER.replace("DELETE FROM orders", sql)))
+    result = run_files(tmp_path, structure_only(tmp_path, "db_fixture"), TEST_FILE)
+    assert result.code == 1, result.stdout
+    [finding] = rule_findings(result, "db-fixture")
+    assert "한 번 만들어" in finding["message"] and "DROP" in finding["message"] and "TRUNCATE" in finding["message"]
+
+
+def test_req224_fixture_rules_read_the_lifecycle_methods_of_a_superclass(tmp_path):
     base = helper_class("BaseIT", """@org.junit.jupiter.api.AfterEach
     void clean() throws Exception {
         connection.createStatement().executeUpdate("delete from orders");
         wireMock.resetAll();
     }""")
     java(tmp_path, TEST_FILE, rest_test(INSERT + "\n        " + STUB, extends="extends BaseIT "))
-    alone = run_files(tmp_path, structure_only(tmp_path, "rest_db_fixture", "rest_stub_fixture"), TEST_FILE)
-    assert {finding["rule"] for finding in alone.data["findings"]} == {"rest-db-fixture", "rest-stub-fixture"}
+    alone = run_files(tmp_path, structure_only(tmp_path, "db_fixture", "stub_fixture"), TEST_FILE)
+    assert {finding["rule"] for finding in alone.data["findings"]} == {"db-fixture", "stub-fixture"}
 
     java(tmp_path, BASE_FILE, base)
     for files in ([TEST_FILE, BASE_FILE], [TEST_FILE]):  # a superclass that was not chosen is read from the folder
-        with_base = run_files(tmp_path, structure_only(tmp_path, "rest_db_fixture", "rest_stub_fixture"), *files)
+        with_base = run_files(tmp_path, structure_only(tmp_path, "db_fixture", "stub_fixture"), *files)
         assert with_base.code == 0, with_base.stdout
         assert with_base.data["findings"] == []
 
 
-def test_req224_rest_fixture_rules_read_an_imported_superclass_that_was_not_chosen(tmp_path):
+def test_req224_fixture_rules_read_an_imported_superclass_that_was_not_chosen(tmp_path):
     base_file = "src/test/java/com/example/support/BaseIT.java"
     java(tmp_path, base_file, helper_class("BaseIT", """@org.junit.jupiter.api.AfterEach
     void clean() throws Exception {
@@ -1358,5 +1341,5 @@ def test_req224_rest_fixture_rules_read_an_imported_superclass_that_was_not_chos
     source = rest_test(INSERT, extends="extends BaseIT ").replace(
         "import org.junit.jupiter.api.Tag;", "import org.junit.jupiter.api.Tag;\nimport com.example.support.BaseIT;")
     java(tmp_path, TEST_FILE, source)
-    result = run_files(tmp_path, structure_only(tmp_path, "rest_db_fixture"), TEST_FILE)
+    result = run_files(tmp_path, structure_only(tmp_path, "db_fixture"), TEST_FILE)
     assert result.code == 0, result.stdout

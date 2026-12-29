@@ -107,11 +107,11 @@ uv run --project <이 저장소> bbtg-eval rules
 | `out-of-process` | 테스트가 대상의 클래스를 직접 쓰지 않는다 |
 | `no-in-process-boot` | 테스트 안에서 대상을 띄우지 않는다 |
 | `no-fixed-wait` | 정해진 시간만큼 멈춰 기다리지 않는다 |
-| `db-compare` | DB를 직접 조회해 기대값과 견준다. `rest-api` 테스트만 든 파일에는 걸지 않는다 |
+| `db-compare` | DB를 직접 조회해 기대값과 견준다. DB를 바꾸지 않는 동작이면 자기가 넣은 데이터가 그대로인지를 본다(테이블 전체의 행 수는 견주지 않는다). DB를 바꾸지 않는다는 것은 예외의 이유가 아니다. 대상에 DB가 없거나 그 동작이 DB를 쓰지 않으면 이유를 붙인 예외 주석으로 뺀다 |
 | `parallel-on` | JUnit의 병렬 실행을 켠다 |
-| `event-declared` | 테스트마다 종류를 `@Tag`로 적는다. REST Assured API 테스트는 `rest-api`, 이벤트 기반 동작 테스트는 이벤트의 종류(`event-time`, `event-api`, `event-process`, `event-message`) |
-| `rest-db-fixture` | `rest-api` 테스트가 든 파일이 DB에 쓰면, 테스트 뒤에 지우는 후처리가 있다 |
-| `rest-stub-fixture` | `rest-api` 테스트가 든 파일이 WireMock stub을 등록하면, 테스트 뒤에 지우는 후처리가 있다 |
+| `event-declared` | 테스트마다 종류를 `@Tag`로 적는다. 대상을 무엇으로 자극하는지에 따라 `rest-api`(API 호출), `event-time`(시간), `event-process`(프로세스 실행), `event-message`(메시지 수신) 가운데 하나다 |
+| `db-fixture` | 테스트 파일이 DB에 쓰면, 자기 행을 테스트 뒤에 지우는 후처리가 있다. DB는 한 번 만들어 함께 쓰므로 `DROP`과 `TRUNCATE`는 후처리로 보지 않는다 |
+| `stub-fixture` | 테스트 파일이 WireMock stub을 등록하면, 테스트 뒤에 지우는 후처리가 있다 |
 | `suspected-defect-reason` | 결함으로 의심되는 동작 때문에 실패하는 테스트는 따로 둔 클래스에 `@Tag("suspected-defect")`와 이유 주석으로 표시한다 |
 | `coverage-per-test` | 실행된 테스트 케이스마다 실행 기록이 든 커버리지 파일이 있다. `rest-api`만 닿는 테스트의 기록 없는 파일은 pjacoco의 사이드카(`.json`)가 "요청이 테스트에 연결됐고, 계측된 코드가 돌지 않았고, 잃은 기록이 없다"고 말하면 통과다 |
 | `no-unexplained-skip` | 테스트를 끌 때 이유를 적는다(경고) |

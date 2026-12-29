@@ -1,4 +1,4 @@
-"""`event-declared`: every test method reaches a kind tag (an event tag or `rest-api`) through `@Tag`."""
+"""`event-declared`: every test method reaches a kind tag (what drives the target in the test) through `@Tag`."""
 from __future__ import annotations
 
 from collections.abc import Iterator
@@ -13,9 +13,8 @@ if TYPE_CHECKING:
     from evaluator.config import RuleConfig
 
 RULE = "event-declared"
-EVENT_TAGS = ("event-time", "event-api", "event-process", "event-message")
 REST_TAG = "rest-api"
-KIND_TAGS = (*EVENT_TAGS, REST_TAG)
+KIND_TAGS = (REST_TAG, "event-time", "event-process", "event-message")
 TAG_CHOICES = ", ".join(f'@Tag("{tag}")' for tag in KIND_TAGS)
 
 
@@ -27,26 +26,10 @@ def check(selection: Selection, cwd: Path, config: RuleConfig, command: str | No
                 findings.append(Finding(
                     RULE, "block", java.path, method.line,
                     f"테스트 메서드 {method.name}에 테스트 종류의 태그가 없다. 메서드나 감싼 클래스에 "
-                    f"{TAG_CHOICES} 가운데 하나를 문자열로 단다. REST Assured API 테스트는 "
-                    f'@Tag("{REST_TAG}"), 이벤트 기반 동작 테스트는 이벤트 종류의 태그다.',
+                    f"{TAG_CHOICES} 가운데 하나를 문자열로 단다. 대상을 무엇으로 자극하는지를 나타낸다"
+                    "(API 호출, 시간, 프로세스 실행, 메시지).",
                     anchor=(method.first_line, method.line)))
     return findings
-
-
-def test_methods(java: JavaFile) -> Iterator[tuple[TypeDecl, Method, set[str]]]:
-    for declaration, method, kinds in kinds_of_tests(java):
-        yield declaration, method, kinds.intersection(EVENT_TAGS)
-
-
-def rest_only(java: JavaFile) -> bool:
-    """The file has test methods and each of them reaches `rest-api` and no event tag."""
-    kinds = [found for _declaration, _method, found in kinds_of_tests(java)]
-    return bool(kinds) and all(found == {REST_TAG} for found in kinds)
-
-
-def has_rest(java: JavaFile) -> bool:
-    """Some test method of the file reaches `rest-api`."""
-    return any(REST_TAG in found for _declaration, _method, found in kinds_of_tests(java))
 
 
 def kinds_of_tests(java: JavaFile) -> Iterator[tuple[TypeDecl, Method, set[str]]]:
@@ -78,16 +61,16 @@ def class_kind_tags(java: JavaFile) -> dict[int, set[str]]:
 
 
 def declared_events(selection: Selection | None) -> dict[str, int]:
-    """For each event tag, how many test methods reach it."""
-    counts = dict.fromkeys(EVENT_TAGS, 0)
+    """For each kind tag, how many test methods reach it."""
+    counts = dict.fromkeys(KIND_TAGS, 0)
     for java in selection.tests if selection else []:
-        for _declaration, _method, events in test_methods(java):
+        for _declaration, _method, events in kinds_of_tests(java):
             for event in events:
                 counts[event] += 1
     return counts
 
 
 def events_by_test(selection: Selection) -> dict[str, set[str]]:
-    """The event tags each test method reaches, by test name `<binary name>#<method>`."""
+    """The kind tags each test method reaches, by test name `<binary name>#<method>`."""
     return {f"{declaration.binary_name}#{method.name}": events
-            for java in selection.tests for declaration, method, events in test_methods(java)}
+            for java in selection.tests for declaration, method, events in kinds_of_tests(java)}

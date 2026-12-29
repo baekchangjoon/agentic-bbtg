@@ -41,7 +41,7 @@ CASE_SOURCE = """
     import org.junit.jupiter.api.Tag;
     import org.junit.jupiter.api.Test;
 
-    @Tag("event-api")
+    @Tag("event-message")
     class CaseIT {
         @Test
         void one() {}
@@ -57,7 +57,7 @@ ONE_ONLY_SOURCE = """
     import org.junit.jupiter.api.Tag;
     import org.junit.jupiter.api.Test;
 
-    @Tag("event-api")
+    @Tag("event-message")
     class CaseIT {
         @Test
         void one() {}
@@ -404,7 +404,7 @@ def test_req091_classes_paths_are_checked(tmp_path):
 def test_sigterm_during_jacoco_leaves_no_container(tmp_path):
     methods = [f"case{number}" for number in range(12)]
     source = ("package fixture;\n\nimport org.junit.jupiter.api.Tag;\nimport org.junit.jupiter.api.Test;\n\n"
-              '@Tag("event-api")\nclass CaseIT {\n'
+              '@Tag("event-message")\nclass CaseIT {\n'
               + "".join(f"    @Test\n    void {method}() {{}}\n\n" for method in methods) + "}\n")
     repo = repo_with(tmp_path, source)
     files = {f"{CASE_CLASS}#{method}.exec": ONE_EXEC for method in methods}
@@ -493,7 +493,7 @@ PARAMETERIZED_SOURCE = """
     import org.junit.jupiter.params.ParameterizedTest;
     import org.junit.jupiter.params.provider.ValueSource;
 
-    @Tag("event-api")
+    @Tag("event-message")
     class CaseIT {
         @ParameterizedTest
         @ValueSource(ints = {1, 2, 3})
@@ -506,7 +506,7 @@ INNER_SOURCE = """
     import org.junit.jupiter.api.Tag;
     import org.junit.jupiter.api.Test;
 
-    @Tag("event-api")
+    @Tag("event-message")
     class CaseIT {
         static class Inner {
             @Test
@@ -1080,7 +1080,7 @@ def test_req091_at_the_deadline_only_what_a_look_after_the_last_removal_lists_is
 EMPTY_SIDECAR = {"testId": "t", "classCount": 0, "recordedProbes": 0, "keySource": "control,header"}
 
 
-REST_SOURCE = case_source().replace('@Tag("event-api")', '@Tag("rest-api")')
+REST_SOURCE = case_source().replace('@Tag("event-message")', '@Tag("rest-api")')
 
 
 def sidecar_check(tmp_path: Path, sidecar, name: str = ONE_EXEC.replace(".exec", ".json"), source: str = REST_SOURCE):
@@ -1106,7 +1106,7 @@ def test_req226_a_measured_test_that_reached_no_instrumented_code_is_not_a_findi
 @pytest.mark.parametrize(
     "source",
     [case_source(), REST_SOURCE.replace("    @Test\n        void one()", '    @Test\n        @Tag("event-message")\n        void one()'),
-     case_source().replace('@Tag("event-api")', "")],
+     case_source().replace('@Tag("event-message")', "")],
     ids=["event-test", "rest-class-with-an-event-method", "untagged-test"],
 )
 def test_req226_only_a_rest_api_test_passes_as_measured_and_empty(tmp_path, source):
@@ -1218,7 +1218,7 @@ CHILD_SOURCE = """
 @pytest.mark.parametrize(
     "base_tag, child_tag, passes",
     [('@Tag("rest-api")', '@Tag("rest-api")', True), ('@Tag("rest-api")', "", True), ("", '@Tag("rest-api")', True),
-     ('@Tag("event-api")', '@Tag("rest-api")', False), ('@Tag("rest-api")', '@Tag("event-api")', False), ("", "", False)],
+     ('@Tag("event-message")', '@Tag("rest-api")', False), ('@Tag("rest-api")', '@Tag("event-message")', False), ("", "", False)],
     ids=["both-rest", "base-rest", "child-rest", "base-event", "child-event", "untagged"],
 )
 def test_req226_an_inherited_test_is_a_rest_test_by_the_tags_it_inherits(tmp_path, base_tag, child_tag, passes):
@@ -1283,7 +1283,7 @@ def test_req226_a_nested_class_takes_the_tags_of_the_class_around_it(tmp_path):
         import org.junit.jupiter.api.Tag;
         import org.junit.jupiter.api.Test;
 
-        @Tag("event-api")
+        @Tag("event-message")
         class CaseIT {
             @Test
             void two() {}
@@ -1371,7 +1371,7 @@ def test_req226_a_nested_class_takes_the_tags_the_class_around_it_inherits(tmp_p
     repo = repo_with(tmp_path, source)
     inner = "fixture.CaseIT$Inner#works"
     assert inner not in rest_cases_of(repo, TEST_GLOB)  # the base is not found
-    java(repo, "src/test/java/fixture/Base.java", BASE_SOURCE % '@Tag("event-api")')
+    java(repo, "src/test/java/fixture/Base.java", BASE_SOURCE % '@Tag("event-message")')
     assert inner not in rest_cases_of(repo, TEST_GLOB)
     java(repo, "src/test/java/fixture/Base.java", BASE_SOURCE % "")
     assert inner in rest_cases_of(repo, TEST_GLOB)

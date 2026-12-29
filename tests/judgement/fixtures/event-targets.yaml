@@ -30,7 +30,7 @@ contexts:
       잡은 POST /jobs/settlement로 기동하고, 잡이 끝난 뒤 응답한다.
     host_commands: false
     host_ports: []
-    event_tag: event-api
+    event_tag: rest-api
     fault: {patch: "messaging-samples/patches/F01.patch"}
     classes: ["batch-settlement/target/classes"]
     confirmed_by_user: true
