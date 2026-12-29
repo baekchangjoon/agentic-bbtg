@@ -26,7 +26,8 @@ from typing import ClassVar, NamedTuple, TypeVar
 from urllib.parse import urlsplit
 
 from harness.context_store.adapter import StoreConfig, StoreRuntime
-from harness.context_store.adapters._http import Budget, Http, Limits, OutsideError, Reply, segment
+from harness.context_store.adapters._http import (Budget, Http, Limits, OutsideError, Reply, ResponseTooLarge,
+                                                  segment)
 from harness.context_store.adapters._outside import COMMON_PROPERTIES, Found, OutsideAdapter, Post, env_value, utc
 from harness.context_store.adapters._text import QUOTED, html_to_text
 
@@ -45,8 +46,9 @@ ID_SHAPES = ("channels/19:abc@thread.tacv2/messages/1766800000000, "
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 DEFAULT_LOOK_BACK_DAYS = 14
 MAX_LOOK_BACK_DAYS = 3650
-# With up to 200 replies to each, 50 threads could pass the limit of one response, and no query could be made narrower.
-CHANNEL_PAGE = {"$top": "20", "$expand": "replies"}
+# Threads in a page of a channel, the next when a response was over its limit: each has up to 200 replies with it.
+CHANNEL_PAGES = ("20", "5", "1")
+LOOKS_AGAIN = 3
 CHAT_PAGE = {"$top": "50", "$orderby": "createdDateTime desc"}
 REPLY_PAGE = {"$top": "50"}
 RENEW_BEFORE_S = 60
@@ -105,6 +107,7 @@ class TeamsGraphAdapter(OutsideAdapter):
                                   "since:는 채널의 스레드를 최근 것부터 since보다 thread_lookback_days(정책의 설정, 기본 "
                                   f"{DEFAULT_LOOK_BACK_DAYS}일)만큼 앞선 것까지 훑는다. 그보다 오래된 스레드에 새로 달린 답글은 목록에 "
                                   "없을 수 있고 in:<스레드 첫 글의 id>로만 확실히 찾을 수 있다. "
+                                  "채널을 읽는 동안 답글이 계속 달리면 마지막 몇 순간의 답글은 빠질 수 있다. "
                                   "지워진 글은 보이지 않는다(거기에 달린 답글은 since:로 읽는다). "
                                   "전달한 글과 인용한 글, 카드는 내용을 싣지 않고 있었다는 표시만 남기며, 원래 글이 정책에 켜진 곳의 "
                                   "것이면 그 글의 id를 refers_to로 가리킨다.")
@@ -143,7 +146,13 @@ class TeamsGraphAdapter(OutsideAdapter):
 
     def collect_since(self, budget: Budget, since: datetime, found: Found) -> None:
         for channel in self._options.get("channels", ()):
-            self._collect_channel(budget, channel, since, found)
+            for top in CHANNEL_PAGES:   # from the start each time, as a next address keeps the size of its page
+                try:
+                    self._collect_channel(budget, channel, top, since, found)
+                    break
+                except ResponseTooLarge:
+                    if top == CHANNEL_PAGES[-1]:
+                        raise
         for chat in self._options.get("chats", ()):
             path = self._path(TeamsRef("chats", chat, "", None))
             for rows in self._pages(budget, partial(self._http.get, budget, path, CHAT_PAGE)):
@@ -165,21 +174,43 @@ class TeamsGraphAdapter(OutsideAdapter):
 
     # --- listings -----------------------------------------------------------------------------------------------------
 
-    def _collect_channel(self, budget: Budget, channel: str, since: datetime, found: Found) -> None:
+    def _collect_channel(self, budget: Budget, channel: str, top: str, since: datetime, found: Found) -> None:
         floor = EPOCH if since - EPOCH < self._look_back else since - self._look_back
-        path = self._path(TeamsRef("channels", channel, "", None))
-        for rows in self._pages(budget, partial(self._http.get, budget, path, CHANNEL_PAGE)):
-            latest, began = [], []
-            for row in rows:
-                self._add(row, "channels", channel, found)
-                changed = _understood(_latest, row)
-                for reply in self._expanded(budget, channel, row):
-                    self._add_reply(reply, channel, found)
-                    changed = max(changed, _understood(_latest, reply))
-                latest.append(changed)
-                began.append(_understood(_written, row))
-            if rows and max(latest) < since and max(began) < floor and latest[0] >= latest[-1]:
+        ask = partial(self._http.get, budget, self._path(TeamsRef("channels", channel, "", None)),
+                      {"$top": top, "$expand": "replies"})
+        newest, pages = since, 0
+        for rows in self._pages(budget, ask):
+            latest = self._add_threads(budget, channel, rows, found)
+            pages += 1
+            if pages == 1:
+                newest = max([since, *latest])
+            if (rows and max(latest) < since and latest[0] >= latest[-1]
+                    and max(_understood(_written, row) for row in rows) < floor):
+                break
+        if pages == 1:   # no page was left that a thread could have moved away from
+            return
+        # A thread that got a reply meanwhile went to the front, perhaps from a page that was not read yet.
+        for _ in range(LOOKS_AGAIN):
+            before = newest
+            for rows in self._pages(budget, ask):
+                latest = self._add_threads(budget, channel, rows, found)
+                newest = max([newest, *latest])
+                if any(moment <= before for moment in latest):
+                    break
+            if newest == before:
                 return
+
+    def _add_threads(self, budget: Budget, channel: str, rows: list[dict], found: Found) -> list[datetime]:
+        """Adds the threads with all their replies. Returns the last time anything happened in each."""
+        latest = []
+        for row in rows:
+            self._add(row, "channels", channel, found)
+            changed = _understood(_latest, row)
+            for reply in self._expanded(budget, channel, row):
+                self._add_reply(reply, channel, found)
+                changed = max(changed, _understood(_latest, reply))
+            latest.append(changed)
+        return latest
 
     def _expanded(self, budget: Budget, channel: str, row: dict) -> Iterator[dict]:
         """All the replies of a thread in the list of a channel: those that came with it and the pages after them."""

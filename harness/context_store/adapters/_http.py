@@ -52,6 +52,10 @@ class OutsideError(Exception):
         self.status = status
 
 
+class ResponseTooLarge(OutsideError):
+    """One response over its limit. A smaller page may still fit."""
+
+
 class Budget:
     """What one tool call may still spend."""
 
@@ -417,7 +421,7 @@ def _read(response, budget: Budget) -> bytes:
     while piece := response.read1(min(CHUNK, limit + 1 - len(data))):
         data += piece
         if len(data) > limit:
-            raise OutsideError(f"응답 하나가 {limit}바이트를 넘었다. 범위를 좁혀야 한다.")
+            raise ResponseTooLarge(f"응답 하나가 {limit}바이트를 넘었다. 범위를 좁혀야 한다.")
         budget.received(len(piece))
     if response.length:   # the bytes of Content-Length that did not come; read1 does not say so
         raise IncompleteRead(b"")
