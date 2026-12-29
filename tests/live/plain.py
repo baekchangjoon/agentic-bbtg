@@ -78,12 +78,12 @@ def _jira_headers() -> dict:
     return {"Authorization": basic, "Accept": "application/json"}
 
 
-def _without_addresses(data):
+def without_addresses(data):
     """The e-mail address of a person is of no use to a test, and a test must not hold it (it could be printed)."""
     if isinstance(data, dict):
-        return {key: _without_addresses(value) for key, value in data.items() if key != "emailAddress"}
+        return {key: without_addresses(value) for key, value in data.items() if key != "emailAddress"}
     if isinstance(data, list):
-        return [_without_addresses(each) for each in data]
+        return [without_addresses(each) for each in data]
     return data
 
 
@@ -92,7 +92,7 @@ def jira_get(base_url: str, path: str, **query: str) -> dict:
     read here and go nowhere but into the header, and no `emailAddress` of the answer is given back."""
     __tracebackhide__ = True
     url = base_url.rstrip("/") + path + (f"?{urlencode(query)}" if query else "")
-    return _without_addresses(_get(url, _jira_headers())[0])
+    return without_addresses(_get(url, _jira_headers())[0])
 
 
 def github_get_all(path: str, pages: int = 100, **query: str) -> list | dict:
