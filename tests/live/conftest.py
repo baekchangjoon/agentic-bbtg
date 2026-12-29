@@ -26,11 +26,9 @@ def pytest_collection_modifyitems(config, items):
 def _secrets() -> list[str]:
     values = [value for name, value in os.environ.items() if re.fullmatch(r"BBTG_.*TOKEN.*", name) and value]
     hidden = values + [base64.b64encode(value.encode()).decode() for value in values]
-    user, token = os.environ.get("BBTG_JIRA_USER", ""), os.environ.get("BBTG_JIRA_TOKEN", "")
-    if user:   # the account of Jira is no token, and with the token it makes the Basic header
-        hidden.append(user)
-        if token:
-            hidden.append(base64.b64encode(f"{user}:{token}".encode()).decode())
+    user = os.environ.get("BBTG_JIRA_USER", "")
+    if user:   # the account of Jira is no token; with any token value it makes a Basic header
+        hidden += [user] + [base64.b64encode(f"{user}:{value}".encode()).decode() for value in values]
     return hidden
 
 
@@ -42,8 +40,8 @@ def _hidden(text: str, secrets: list[str]) -> str:
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
-    """Whatever got into a report: the values of the BBTG_*TOKEN* variables and the Jira account are replaced in the failure text and in the
-    captured output."""
+    """Whatever got into a report: the values of the BBTG_*TOKEN* variables and the Jira account are replaced in the
+    failure text and in the captured output."""
     outcome = yield
     report = outcome.get_result()
     secrets = _secrets()

@@ -74,15 +74,25 @@ def gitlab_get_all(base_url: str, path: str, **query: str) -> list | dict:
 def _jira_headers() -> dict:
     __tracebackhide__ = True
     account = Secret(f"{os.environ['BBTG_JIRA_USER']}:{os.environ['BBTG_JIRA_TOKEN']}")
-    return {"Authorization": Secret("Basic " + base64.b64encode(account.encode()).decode()), "Accept": "application/json"}
+    basic = Secret("Basic " + base64.b64encode(account.encode()).decode())
+    return {"Authorization": basic, "Accept": "application/json"}
+
+
+def _without_addresses(data):
+    """The e-mail address of a person is of no use to a test, and a test must not hold it (it could be printed)."""
+    if isinstance(data, dict):
+        return {key: _without_addresses(value) for key, value in data.items() if key != "emailAddress"}
+    if isinstance(data, list):
+        return [_without_addresses(each) for each in data]
+    return data
 
 
 def jira_get(base_url: str, path: str, **query: str) -> dict:
     """One GET of the REST API of a Jira Cloud site, asked of the given address only. The account and the token are
-    read here and go nowhere but into the header."""
+    read here and go nowhere but into the header, and no `emailAddress` of the answer is given back."""
     __tracebackhide__ = True
     url = base_url.rstrip("/") + path + (f"?{urlencode(query)}" if query else "")
-    return _get(url, _jira_headers())[0]
+    return _without_addresses(_get(url, _jira_headers())[0])
 
 
 def github_get_all(path: str, pages: int = 100, **query: str) -> list | dict:

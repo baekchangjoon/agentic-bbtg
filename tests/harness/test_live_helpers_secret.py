@@ -11,6 +11,7 @@ from tests.live import plain
 
 DUMMY = "dummy-live-token-0f3a9c1e"
 DUMMY_USER = "dummy.live.user@example.invalid"
+DUMMY_OTHER = "dummy-other-token-77c2e0aa"
 DUMMY_BASIC = base64.b64encode(f"{DUMMY_USER}:{DUMMY}".encode()).decode()
 FAILING = textwrap.dedent("""
     from tests.live import plain
@@ -79,9 +80,8 @@ def test_a_live_file_named_on_the_command_line_is_not_collected_without_bbtg_liv
     """collect_ignore_glob does not apply to a path that is named: the hook in tests/live/conftest.py does."""
     environment = {key: value for key, value in os.environ.items() if key != "BBTG_LIVE"}
     run = subprocess.run(
-        [sys.executable, "-m", "pytest", "tests/live/test_live_github.py", "tests/live/test_live_gitlab.py", "tests/live/test_live_jira.py",
-         "--co",
-         "-q", "-p", "no:cacheprovider"],
+        [sys.executable, "-m", "pytest", "tests/live/test_live_github.py", "tests/live/test_live_gitlab.py",
+         "tests/live/test_live_jira.py", "--co", "-q", "-p", "no:cacheprovider"],
         cwd=REPO_ROOT, capture_output=True, text=True, timeout=120, env=environment)
     assert run.returncode == 5   # nothing collected
     assert "test_req27" not in run.stdout
@@ -141,4 +141,41 @@ def test_the_report_of_a_live_test_hides_the_jira_account_and_the_base64_of_acco
     assert "1 failed" in output
     for secret in (DUMMY, DUMMY_USER, DUMMY_BASIC):
         assert secret not in output
+    assert "<secret>" in output
+
+
+def test_the_jira_email_addresses_of_an_answer_do_not_reach_the_caller(outside, monkeypatch):
+    monkeypatch.setenv("BBTG_JIRA_USER", DUMMY_USER)
+    monkeypatch.setenv("BBTG_JIRA_TOKEN", DUMMY)
+    outside.on("GET", "/rest/api/3/x", (200, {}, {
+        "author": {"accountId": "a1", "emailAddress": "someone@example.invalid"},
+        "comments": [{"id": "1", "updateAuthor": {"accountId": "a2", "emailAddress": "other@example.invalid"}}],
+        "emailAddress": "top@example.invalid"}))
+    answer = plain.jira_get(outside.url, "/rest/api/3/x")
+    assert "emailAddress" not in str(answer)
+    assert answer["author"] == {"accountId": "a1"}
+    assert answer["comments"][0]["updateAuthor"] == {"accountId": "a2"}
+
+
+def test_the_report_hides_the_basic_header_of_every_token_variable(tmp_path):
+    """The wrong token of a test is a token variable too: with the account it makes a Basic header of its own."""
+    (tmp_path / "conftest.py").write_text("from tests.live.conftest import pytest_runtest_makereport  # noqa: F401\n")
+    (tmp_path / "test_leaks.py").write_text(textwrap.dedent("""
+        import base64
+        import os
+
+
+        def test_plain_locals_are_shown():
+            other = base64.b64encode(f"{os.environ['BBTG_JIRA_USER']}:{os.environ['BBTG_JIRA_WRONG_TOKEN']}".encode())
+            assert other == b"no", other.decode()
+    """))
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", str(tmp_path / "test_leaks.py"), "--showlocals", "-p", "no:cacheprovider",
+         "--rootdir", str(tmp_path), "-q", "--color=no"],
+        cwd=REPO_ROOT, capture_output=True, text=True, timeout=120,
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT), "BBTG_JIRA_USER": DUMMY_USER, "BBTG_JIRA_TOKEN": DUMMY,
+             "BBTG_JIRA_WRONG_TOKEN": DUMMY_OTHER})
+    output = run.stdout + run.stderr
+    assert "1 failed" in output
+    assert base64.b64encode(f"{DUMMY_USER}:{DUMMY_OTHER}".encode()).decode() not in output
     assert "<secret>" in output

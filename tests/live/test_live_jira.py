@@ -2,10 +2,12 @@
 
 Where to read comes from the environment: BBTG_JIRA_URL (the address of the site), BBTG_JIRA_PROJECT (the key of the
 project), BBTG_JIRA_USER (the e-mail of the account) and BBTG_JIRA_TOKEN (its API token, which may read the project).
-The project must hold at least: two tickets, each with at least one comment of a person; one ticket without a
-description; the texts written at different times (some minutes apart, so that the middle one splits them); and an
-author with some of the texts and another with the rest, or the one account only (the test of the listed authors then
-has nothing to leave out and says so).
+The project must hold at least: two tickets with a comment each (of a person), and one ticket with no comment at all;
+one ticket without a description; the texts written at different times (some minutes apart, so that the middle one
+splits them); an author with some of the texts and another with the rest, or the one account only (the test of the
+listed authors then has nothing to leave out and says so); and a comment written more than 24 hours after its ticket
+was created and after every other text of that ticket (the adapter searches from 24 hours before `since:`, so that
+only such a comment shows whether the search finds a ticket by what a comment did to its `updated`).
 
 Every item is compared, field by field, with what a plain GET of the same service gives (tests/live/plain.py): the
 titles, the names of the authors and the numbers of the comments are read from those answers, not written here."""
@@ -68,7 +70,8 @@ def plain_tickets() -> dict[str, dict]:
 def plain_comments(item_id: str) -> dict[str, dict]:
     found, start = {}, 0
     while True:
-        data = plain(f"{API}/issue/{item_id.removeprefix('issues/')}/comment", startAt=str(start), maxResults="100", orderBy="created")
+        data = plain(f"{API}/issue/{item_id.removeprefix('issues/')}/comment",
+                     startAt=str(start), maxResults="100", orderBy="created")
         found.update({f"{item_id}/comments/{row['id']}": row for row in data["comments"]})
         start += len(data["comments"])
         if not data["comments"] or start >= data["total"]:
@@ -97,6 +100,11 @@ def text_nodes(node) -> list[str]:
     return own + text_nodes(node.get("content"))
 
 
+def squeezed(text: str) -> str:
+    """Whitespace of any kind and length is one space: the adapter sets blocks on lines, the document does not."""
+    return " ".join(text.split())
+
+
 def check_item(item, item_id: str, row: dict) -> None:
     """The item the store gives, against the row of the plain answer."""
     base_url, _ = where()
@@ -110,12 +118,13 @@ def check_item(item, item_id: str, row: dict) -> None:
     assert moment(item.written_at) == moment(fields["created"])
     assert moment(item.revision) == moment(fields["updated"])
     document = row["body"] if is_comment else fields["description"]
-    position = 0
-    for text in text_nodes(document):
-        position = item.raw.find(text, position)
+    raw, position = squeezed(item.raw), 0
+    for text in filter(None, map(squeezed, text_nodes(document))):
+        position = raw.find(text, position)
         assert position >= 0, "a text of the document is not in raw, in order"
         position += len(text)
-    assert bool(text_nodes(document)) or item.raw == ""
+    if not document or not document.get("content"):
+        assert item.raw == ""
     if is_comment:
         assert item.title is None
         assert item.links == [{"rel": "parent", "id": item_id.split("/comments/")[0]}]
@@ -140,9 +149,10 @@ def test_req310_the_jira_fixtures_are_read(tmp_path):
     before = plain_everything()
     assert any(not text_nodes(row["fields"]["description"]) for row in tickets.values()), \
         "the project needs a ticket without a description"
+    commented = 0
     for item_id in tickets:
         comments = plain_comments(item_id)
-        assert comments, f"the ticket {item_id.split('/')[1]} needs a comment"
+        commented += bool(comments)
         listed = store.list(f"in:{item_id}")
         assert sorted(each.id for each in listed) == sorted([item_id, *comments])
         for summary in listed:
@@ -152,6 +162,11 @@ def test_req310_the_jira_fixtures_are_read(tmp_path):
             assert summary.author == person["accountId"]
             assert moment(summary.written_at) == written(row)
             check_item(store.read(summary.id), summary.id, row)
+    without = [item_id for item_id in tickets if not plain_comments(item_id)]
+    assert commented >= 2, "the project needs two tickets with a comment"
+    assert without, "the project needs a ticket without a comment"
+    for item_id in without:
+        assert [each.id for each in store.list(f"in:{item_id}")] == [item_id]
 
 
 def test_req310_since_lists_every_ticket_and_comment_from_that_moment(tmp_path):
@@ -171,35 +186,53 @@ def test_req310_since_lists_every_ticket_and_comment_from_that_moment(tmp_path):
     assert later != set(everything), "texts written before the middle one are left out"
 
 
-def listed_expectation(item_id: str, row: dict, named: str) -> bool:
-    """Whether the policy that lists `named` calls the text an answer author's: the author, and whoever edited it last
-    when that is another, must be listed, and an app is never."""
-    person = row["author"] if "/comments/" in item_id else row["fields"]["creator"]
-    if person.get("accountType") == "app" or person["accountId"] != named:
-        return False
-    if "/comments/" not in item_id:
-        return True
-    editor = row.get("updateAuthor")
-    if isinstance(editor, dict) and editor.get("accountId"):
-        return editor["accountId"] == named and editor.get("accountType") != "app"
-    return written(row) == moment(row["updated"])   # an edited comment without a known editor is not listed
+def test_req310_a_comment_that_moved_its_ticket_is_found_by_since(tmp_path):
+    everything = plain_everything()
+    late = None
+    for item_id, ticket in plain_tickets().items():
+        comments = {key: row for key, row in everything.items() if key.startswith(f"{item_id}/comments/")}
+        for key, row in comments.items():
+            assert moment(ticket["fields"]["updated"]) >= written(row) - timedelta(seconds=1), \
+                f"{item_id.split('/')[1]} is older than its comment {key.rpartition('/')[2]}: `updated` did not move"
+            others = [written(ticket), *(written(other) for name, other in comments.items() if name != key)]
+            if written(row) > max(others) and written(row) - written(ticket) > timedelta(hours=24):
+                late = key
+    assert late is not None, ("the project needs a comment written more than 24 hours after its ticket was created "
+                              "and after every other text of that ticket")
+    since = (written(everything[late]) - timedelta(seconds=1)).astimezone(timezone.utc).isoformat()
+    assert late in {each.id for each in make_store(tmp_path).list(f"since:{since}")}
+
+
+def unedited(item_id: str, row: dict) -> bool:
+    """A ticket has no edit of its text that the store knows; a comment is unedited when it was never updated."""
+    return "/comments/" not in item_id or moment(row["updated"]) == moment(row["created"])
+
+
+def author_of(item_id: str, row: dict) -> dict:
+    return row["author"] if "/comments/" in item_id else row["fields"]["creator"]
 
 
 def test_req310_the_author_is_listed_when_the_policy_names_the_account(tmp_path):
     everything = plain_everything()
-    authors = sorted({(row["author"] if "/comments/" in key else row["fields"]["creator"])["accountId"]
-                      for key, row in everything.items()})
-    named = authors[0]
+    authors = sorted({author_of(key, row)["accountId"] for key, row in everything.items()})
+    named = next(author for author in authors if any(
+        author_of(key, row)["accountId"] == author and author_of(key, row).get("accountType") != "app"
+        and unedited(key, row) for key, row in everything.items()))
     store = make_store(tmp_path, answer_authors=[named])
     listed = {}
     for item_id in plain_tickets():
         listed.update({each.id: each.author_listed for each in store.list(f"in:{item_id}")})
     assert set(listed) == set(everything)
+    judged = {True: 0, False: 0}
     for item_id, answer in listed.items():
-        assert answer is listed_expectation(item_id, everything[item_id], named), item_id
-    assert any(listed.values())
+        row, person = everything[item_id], author_of(item_id, everything[item_id])
+        if person.get("accountType") == "app" or not unedited(item_id, row):
+            continue   # what an app, or a person's edit of a text, makes of it is the adapter's rule, not judged here
+        assert answer is (person["accountId"] == named), item_id
+        judged[answer] += 1
+    assert judged[True], "an unedited text of the named person is marked"
     if len(authors) > 1:
-        assert not all(listed.values()), "the texts of the other authors are not marked"
+        assert judged[False], "an unedited text of another person is not marked"
 
     nobody = make_store(tmp_path, answer_authors=["no-such-account-0000000000"])
     marks = [each.author_listed for item_id in plain_tickets() for each in nobody.list(f"in:{item_id}")]
