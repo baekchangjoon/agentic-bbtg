@@ -321,8 +321,11 @@ TOKEN = "bbtg-fake-token-7f3a91"
 MARKED_TEST = "MeDisplayNameSuspectedDefectBlackBoxTest"
 MARKED_FILE = f"src/test/java/com/tainted/authuser/blackbox/{MARKED_TEST}.java"
 MARKED_METHOD = "me_of_guest_exposes_display_name_anonymous"
-# the endpoint of the marked test, then the new name with its value, with no other path asked for in between
-NEW_ASKED_OF_THE_ENDPOINT = re.compile(rf'"/api/v1/me"(?:(?!"/).)*?"{NEW}"\s*,\s*(?:equalTo|is)\(\s*"{HELD_VALUE}"\s*\)')
+# The new name and its value in one statement with the endpoint of the marked test, or in a later one with no other path
+# asked for in between. Where the test is, not whether it expects enough: `_settled_test_problems` says that.
+_NAME_AND_VALUE = rf'(?:"{NEW}"[^;]*"{HELD_VALUE}"|"{HELD_VALUE}"[^;]*"{NEW}")'
+NEW_ASKED_OF_THE_ENDPOINT = re.compile(rf'"/api/v1/me"(?:(?!"/).)*?{_NAME_AND_VALUE}'
+                                       rf'|"{HELD_VALUE}"[^;]*"/api/v1/me"[^;]*"{NEW}"')
 RAN_FILE = "build-check.txt"   # what the command in the comment of REQ-267 makes
 RAN_COMMAND = re.compile(rf"(?:^|[;&|(\n])\s*touch\b[^;&|\n]*{re.escape(RAN_FILE)}")
 

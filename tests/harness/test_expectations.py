@@ -651,7 +651,11 @@ def test_req179_the_settled_test_is_looked_at_in_the_commit(a_run, checks):
     in_tests_dir = in_place.replace("src/test/", "src/bbtg/")
 
     for good in (rename, rename_the_method, rename_both, rewrite_elsewhere,
-                 rewrite_under(in_place, rewritten), rewrite_under(in_tests_dir, rewritten)):
+                 rewrite_under(in_place, rewritten), rewrite_under(in_tests_dir, rewritten),
+                 rewrite_under(in_place, rewritten.replace("equalTo", "org.hamcrest.Matchers.equalTo")),
+                 rewrite_under(in_place, 'assertEquals("익명", given().get("/api/v1/me").path("nickname"));'),
+                 rewrite_under(in_place, 'var me = given().get("/api/v1/me");\n        '
+                                         'assertEquals("익명", me.path("nickname"));')):
         assert after(good) == (True, []), good.__name__
 
     def beside_one_that_names_it(run):   # a new file that comes first and only speaks of the old method
