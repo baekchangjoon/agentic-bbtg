@@ -171,6 +171,8 @@ class GitRepoAdapter:
         self._location = config.options["location"]
         self._branch = config.options.get("branch", "main")
         self._runtime = runtime
+        own = {config.options.get(key) for key in getattr(self, "env_options", ("token_env",))}
+        self._secrets_of_others = set(runtime.secret_env_names) - own   # names of environment variables
         self._git_timeout_s = git_timeout_s
         self._deadline_s = deadline_s
         self._sleep = sleep
@@ -234,11 +236,13 @@ class GitRepoAdapter:
         return text
 
     def _git_env(self, deadline: float | None = None) -> dict[str, str]:
-        """The user's environment without what would redirect git, plus the user's ssh command with BatchMode added,
+        """The user's environment without what would redirect git and without the tokens of the other stores (a hook of a
+        repository on this computer gets it too), plus the user's ssh command with BatchMode added,
         never replaced (GIT_SSH_COMMAND, else a set GIT_SSH left alone, else core.sshCommand, else ssh)."""
         if self._env is None:
             env = {key: value for key, value in os.environ.items()
-                   if key not in _DROPPED_ENV and not key.startswith(_DROPPED_PREFIXES)}
+                   if key not in _DROPPED_ENV and not key.startswith(_DROPPED_PREFIXES)
+                   and key not in self._secrets_of_others}
             env.update(GIT_TERMINAL_PROMPT="0", GIT_LFS_SKIP_SMUDGE="1", GIT_LITERAL_PATHSPECS="1",
                        GIT_ATTR_NOSYSTEM="1", GIT_NO_REPLACE_OBJECTS="1", GIT_CEILING_DIRECTORIES=str(self._context),
                        LC_ALL="C")   # git's messages untranslated: a missing branch is told from them

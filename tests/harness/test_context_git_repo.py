@@ -368,6 +368,49 @@ def _always_reject(bare: Path, marks: Path) -> None:
     hook.chmod(0o755)
 
 
+def _hook_that_tells_what_it_got(bare: Path, told: Path) -> None:
+    hook = bare / "hooks" / "pre-receive"
+    hook.write_text(f'#!/bin/sh\necho "${{BBTG_T_TOKEN-gone}} ${{BBTG_T_USER-gone}} ${{BBTG_T_OFF-gone}} '
+                    f'${{BBTG_T_PLAIN-gone}}" > \'{told}\'\n')
+    hook.chmod(0o755)
+
+
+def test_req274_a_hook_does_not_get_the_secrets_of_the_other_stores(shared, project_root, tmp_path, monkeypatch):
+    for name in ("TOKEN", "USER", "OFF", "PLAIN"):
+        monkeypatch.setenv(f"BBTG_T_{name}", f"dummy-{name.lower()}")
+    told = tmp_path / "told"
+    _hook_that_tells_what_it_got(shared.bare, told)
+    ctx = shared().ctx
+    context = _context(str(shared.bare))
+    context["stores"] += [
+        {"name": "tickets", "kind": "jira", "access": "read_only", "base_url": "https://jira.example.test",
+         "project": "ORD", "user_env": "BBTG_T_USER", "token_env": "BBTG_T_TOKEN"},
+        {"name": "code", "kind": "github", "access": "read_only", "repo": "octo/shop", "enabled": False,
+         "token_env": "BBTG_T_OFF"}]
+    write_policy(project_root, context=context)
+    policy = load_policy(project_root / "policy/policy.yaml", ctx)
+    service = ContextService(ctx, WRITER, policy, RecordStore(ctx.state_dir, ctx.run_id, policy.secret_values()),
+                             Notes())
+
+    assert service.write("shared", "note", "notes/x.json", valid_note(), None)["written"] is True
+    assert told.read_text().split() == ["gone", "gone", "gone", "dummy-plain"]
+    assert os.environ["BBTG_T_TOKEN"] == "dummy-token"
+
+
+def test_req274_git_keeps_the_token_of_its_own_store(shared, tmp_path, monkeypatch):
+    for name in ("TOKEN", "USER"):
+        monkeypatch.setenv(f"BBTG_T_{name}", f"dummy-{name.lower()}")
+    told = tmp_path / "told"
+    _hook_that_tells_what_it_got(shared.bare, told)
+    config = StoreConfig("shared", "git_repo", None, "read_write",
+                         {"location": str(shared.bare), "branch": "main", "token_env": "BBTG_T_TOKEN"}, SERVICE)
+    runtime = StoreRuntime(workdir=tmp_path, state_dir=tmp_path / "own-state", run_id="r",
+                           secret_env_names=("BBTG_T_TOKEN", "BBTG_T_USER"))
+    runtime.state_dir.mkdir()
+    assert GitRepoAdapter(config, runtime).write("notes/x.json", json.dumps(valid_note()), None).written
+    assert told.read_text().split() == ["dummy-token", "gone", "gone", "gone"]
+
+
 class _Pushes:
     """A hook point called right before each push of the adapter under test: it lets another run's adapter write
     `other_item` first, `times` times, so this push loses a real race."""

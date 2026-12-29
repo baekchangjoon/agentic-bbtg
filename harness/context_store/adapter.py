@@ -107,6 +107,9 @@ class StoreRuntime:
     workdir: Path
     state_dir: Path
     run_id: str
+    # The environment variables that hold the tokens and accounts of all the stores of the policy: an adapter that
+    # starts a program keeps them out of its environment, but for those of its own store.
+    secret_env_names: tuple[str, ...] = ()
 
 
 class StoreAdapter(Protocol):
