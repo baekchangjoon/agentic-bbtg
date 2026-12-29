@@ -145,9 +145,9 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "context_list",
         "저장소 하나의 항목 목록을 본다. 항목마다 id, kind, title, author, written_at이 오고 본문은 없다. "
-        "최근에 바뀐 것이 먼저다. 한 번에 100개까지 오고, 더 있으면 next_cursor가 온다. 그 값을 cursor로 주면 다음 쪽이 온다. "
+        "`written_at`이 최근인 것이 먼저다. 한 번에 100개까지 오고, 더 있으면 next_cursor가 온다. 그 값을 cursor로 주면 다음 쪽이 온다. "
         "query의 뜻은 저장소마다 다르며 context_stores가 알려 준다. "
-        "바깥 서비스의 저장소면 항목마다 `author_listed`가 온다. 글쓴이가 정책의 개발팀 목록에 있으면 true, 없으면 false다. 목록에 없는 사람이 고친 글과 서비스가 스스로 적은 글도 false다. "
+        "바깥 서비스의 저장소면 항목마다 `author_listed`가 온다. 글쓴이가 정책의 개발팀 목록에 있으면 true, 없으면 false다. 서비스가 스스로 적은 글도 false다. 고친 사람을 알려 주는 서비스(Slack의 글, Jira의 댓글)에서는 목록에 없는 사람이 고친 글도 false다. 다른 서비스에서는 true여도 권한이 있는 다른 사람이 고쳤을 수 있다. "
         "그 밖에 목록이 없거나 견줄 수 없으면 `null`이다. `author_is_name`이 true면 author는 바꿀 수 있는 표시 이름이다. "
         "글의 다른 사실(`attributes`)은 context_read에 온다. "
         "실패했을 때 `retry_after_s`가 있으면 그만큼 뒤에 다시 부를 수 있다. "
@@ -159,7 +159,7 @@ TOOL_SPECS: list[ToolSpec] = [
         "저장소의 항목 하나를 읽는다. 어느 저장소든 같은 모양으로 온다: store, id, kind, title, author, written_at, "
         "format, source(어댑터와 그 항목의 판 revision), links(다른 항목과의 관계), trust, truncated, "
         "그리고 약속된 포맷의 글이면 data, 아니면 text. 본문은 20만 자까지 오고, 잘렸으면 truncated가 true다. "
-        "바깥 서비스의 저장소면 항목마다 `author_listed`가 온다. 글쓴이가 정책의 개발팀 목록에 있으면 true, 없으면 false다. 목록에 없는 사람이 고친 글과 서비스가 스스로 적은 글도 false다. "
+        "바깥 서비스의 저장소면 항목마다 `author_listed`가 온다. 글쓴이가 정책의 개발팀 목록에 있으면 true, 없으면 false다. 서비스가 스스로 적은 글도 false다. 고친 사람을 알려 주는 서비스(Slack의 글, Jira의 댓글)에서는 목록에 없는 사람이 고친 글도 false다. 다른 서비스에서는 true여도 권한이 있는 다른 사람이 고쳤을 수 있다. "
         "그 밖에 목록이 없거나 견줄 수 없으면 `null`이다. `author_is_name`이 true면 author는 바꿀 수 있는 표시 이름이다. "
         "글의 다른 사실은 `attributes`(고친 때 edited_at, 웹 주소 url, author_name, state, labels, attachments. "
         "edited_at의 `null`은 모른다는 뜻이다)에 온다. "
