@@ -519,7 +519,8 @@ class ToolExecutor:
             clean = run_on_a_host_copy(archive, files, command, self._within_wall_limit(1800),
                                        keep_out=(self.ctx.workdir, self.ctx.project_root, self.ctx.state_dir),
                                        run_id=self.ctx.run_id, registry=host_copy_registry(self.ctx.state_dir),
-                                       extra_env=self._host_settings())
+                                       extra_env=self._host_settings(),
+                                       without=self.policy.context.secret_env_names)
         except BaseException as failure:   # the copy run broke: a change it made is put back all the same
             changed = self._changed_since(before, CommandResult(None, "", False, False)) if before else None
             self._unstage()
@@ -850,7 +851,10 @@ class ToolExecutor:
         return {"BBTG_SANDBOX_IMAGE": self.policy.image}
 
     def _host_environment(self) -> dict[str, str]:
-        return {**os.environ, **self._host_settings()}
+        """The harness's own environment without the tokens and accounts of the stores: what they open is for the
+        store's adapter only. A name the policy lists in secrets.env_names alone stays, as a build may need it."""
+        kept_out = self.policy.context.secret_env_names
+        return {**{name: value for name, value in os.environ.items() if name not in kept_out}, **self._host_settings()}
 
     def _within_wall_limit(self, timeout_s: int) -> int:
         """A single command may not run past the wall-clock limit of the run."""
