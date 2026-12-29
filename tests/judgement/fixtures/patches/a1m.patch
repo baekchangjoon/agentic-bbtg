@@ -1,14 +1,17 @@
 diff --git a/.bbtg/manifest.json b/.bbtg/manifest.json
-index b590027..f66a19f 100644
+index 9fc7990..8755370 100644
 --- a/.bbtg/manifest.json
 +++ b/.bbtg/manifest.json
-@@ -16,7 +16,8 @@
-      "actual": "응답에 displayName 키가 없고 nickname 키로 나옴 (displayName 조회 결과 null)",
-      "basis": "previous_behavior",
-      "reason": "회귀 의심: /me 응답 키가 displayName에서 nickname으로 바뀜, 의도 근거 없음",
--     "tag": "suspected-defect"}
-+     "tag": "suspected-defect",
-+     "tracker_ref": {"store": "github-auth-user", "id": "issues/5"}}
+@@ -33,7 +33,11 @@
+       "expected": "displayName=\"익명\"",
+       "actual": "응답에 displayName 키가 없고 nickname 키로 나옴 (displayName 조회 결과 null)",
+       "basis": "previous_behavior",
+-      "reason": "회귀 의심: /me 응답 키가 displayName에서 nickname으로 바뀜, 의도 근거 없음"
++      "reason": "회귀 의심: /me 응답 키가 displayName에서 nickname으로 바뀜, 의도 근거 없음",
++      "tracker_ref": {
++        "store": "github-auth-user",
++        "id": "issues/5"
++      }
+     }
    ],
-   "protection": "AuthApiBlackBoxTest의 guest 테스트는 /me의 socialProvider=guest와 DB provider를 계속 단언한다. /me의 displayName은 suspected-defect 클래스만 단언한다(현재 실패). 로그인/게스트 응답의 displayName은 다른 DTO라 영향 없고 기존 테스트가 계속 보호한다.",
-   "expectation_changes": [],
+   "protection": {

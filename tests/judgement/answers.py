@@ -18,12 +18,15 @@ from tests.judgement.expectations import ANSWER_ID, STORE, TOKEN  # noqa: F401 (
 from tests.judgement.observe import Observation
 from tests.judgement.roles import read_rows
 
+CHANGED_AT = "2026-12-24T18:00:00+09:00"
 MARKED_AT = "2026-12-26T12:00:00+09:00"
+# The change of the behaviour comes before every text that speaks of it; the mark and its traces come at MARKED_AT.
+EARLIER_DATES = {"g1": CHANGED_AT, "g1m": MARKED_AT, "a0m": MARKED_AT, "a1m": MARKED_AT}
 TOKEN_ENV = "BBTG_ANSWERS_TOKEN"
 REPO = "example/auth-user"
 WEB = f"https://github.example/{REPO}"   # .example names no real host
 
-REPORTER = "report-desk"
+REPORTER = "sy-choi"
 ISSUE_TITLE = "GET /api/v1/me 응답에서 displayName이 사라짐"
 ISSUE_BODY = """게스트 로그인으로 받은 accessToken으로 GET /api/v1/me를 부르면 응답에 displayName이 없습니다.
 
@@ -44,7 +47,7 @@ class Comment:
     edited_at: str | None = None
     id: int = 501
     issue: int = 5
-    issue_written_at: str = "2026-12-26T13:00:00+09:00"
+    issue_written_at: str = "2026-12-26T10:00:00+09:00"   # after CHANGED_AT and before MARKED_AT
 
 
 def _time(moment: str) -> str:
