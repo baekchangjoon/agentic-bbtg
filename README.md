@@ -417,13 +417,14 @@ uv run bbtg run --workdir /path/to/copy --request "이 저장소의 변경을 �
 - 토큰의 계정이 볼 수 있는 것은 에이전트에게 간다. GitLab의 내부 노트와 비공개 이슈, Jira의 제한된 코멘트가 그렇다. 그런 글을 넘기기 싫으면 그 권한이 없는 계정의 토큰을 쓴다.
 - 저장소의 `version`을 바꿔 같은 종류를 다른 방법으로 읽게 되면, 글쓴이의 표기와 글의 id가 달라질 수 있다. `answer_authors`와, 흔적에 적어 둔 `tracker_ref`(결함 의심을 다룬 글의 자리)가 새 값과 맞는지 다시 본다.
 
-**실제 서비스에서 확인한 것.** 2026-12-29에 GitLab CE 16.11.10과 github.com을 실제로 읽어, 어댑터가 낸 항목을 같은 서비스의 응답과 하나씩 견줬다. Jira Cloud, Slack, Teams(Graph API)는 공개된 문서를 따라 만들었고 실제 서비스에서 확인하지 않았다. 응답의 모양이 문서와 다르면 어댑터는 오류를 내고 목록을 주지 않는다. Jira는 먼저 새 코멘트가 티켓의 갱신 시각(`updated`)을 옮기는지 본다. 코멘트를 달았는데 `since:` 목록에 그 티켓이 나오지 않으면 그 가정이 틀린 것이다.
+**실제 서비스에서 확인한 것.** 2026-12-29에 GitLab CE 16.11.10과 github.com을 실제로 읽어, 어댑터가 낸 항목을 같은 서비스의 응답과 하나씩 견줬다. Jira Cloud, Slack, Teams(Graph API)는 공개된 문서를 따라 만들었고 실제 서비스에서 확인하지 않았다. 알아볼 수 없는 응답이면 오류를 내고 목록을 주지 않는다. 모양은 맞는데 뜻이 문서와 다른 경우는 알아채지 못한다. Jira는 먼저 새 코멘트가 티켓의 갱신 시각(`updated`)을 옮기는지 본다. 코멘트를 달았는데 `since:` 목록에 그 티켓이 나오지 않으면 그 가정이 틀린 것이다.
 
-실제 서비스를 읽는 테스트는 `tests/live/`에 있고, `BBTG_LIVE=1`을 줘야만 돈다. 없으면 모은 것이 없다. GitHub 쪽은 토큰 없이 돌며 시간당 요청 한도 60번의 일부를 쓴다. GitLab 쪽은 시험용 서버를 읽으므로 그 서버의 토큰이 있어야 한다.
+실제 서비스를 읽는 테스트는 `tests/live/`에 있고, `BBTG_LIVE=1`을 줘야만 돈다. 없으면 모은 것이 없다. GitHub 쪽은 토큰 없이 돌며 시간당 요청 한도 60번의 일부를 쓴다. GitLab 쪽은 주소(`BBTG_GITLAB_URL`)와 프로젝트(`BBTG_GITLAB_PROJECT`), `read_api` 토큰을 환경 변수로 받는다. 프로젝트에는 이슈 1·2번과 MR 1·2번이 있고, 이슈 1번과 MR 1번에 사람의 댓글과 GitLab이 적은 글(예: 커밋에서 언급됨)이 있으며, MR 1번이 이슈 1번을 닫는(`Closes #1`) 것이어야 한다. 읽기만 하므로 그 프로젝트는 바뀌지 않는다.
 
 ```bash
 BBTG_LIVE=1 uv run pytest tests/live/test_live_github.py -q
 read -rs BBTG_GITLAB_TOKEN; export BBTG_GITLAB_TOKEN
+export BBTG_GITLAB_URL=https://gitlab.example.com BBTG_GITLAB_PROJECT=team/order-service-fixtures
 BBTG_LIVE=1 uv run pytest tests/live/test_live_gitlab.py -q
 ```
 

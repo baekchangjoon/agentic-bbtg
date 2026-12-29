@@ -11,7 +11,7 @@ import re
 import urllib.error
 import urllib.request
 from datetime import datetime
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from harness.context_store.adapters._http import Secret
 
@@ -41,9 +41,9 @@ def _get(url: str, headers: dict) -> tuple:
         with _opener().open(request, timeout=20) as answer:
             return json.loads(answer.read()), answer.headers
     except urllib.error.HTTPError as failure:
-        raise AssertionError(f"GET {url.split('?')[0]} was answered with status {failure.code}") from None
+        raise AssertionError(f"GET {urlsplit(url).path} was answered with status {failure.code}") from None
     except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as failure:
-        raise AssertionError(f"GET {url.split('?')[0]} failed: {type(failure).__name__}") from None
+        raise AssertionError(f"GET {urlsplit(url).path} failed: {type(failure).__name__}") from None
 
 
 def _gitlab_headers() -> dict:
