@@ -153,9 +153,10 @@ def _baseline_cache(repo: str = "tainted-spring-auth-user", commit: str = "c269e
 
 def prepare(dest: Path, base: str, patch: str | None = None, repo: str = "tainted-spring-auth-user",
             commit: str = "c269e2a", earlier: tuple[str, ...] = (), fixture: Path | None = None,
-            target: str | None = None) -> tuple[str | None, str]:
+            target: str | None = None, earlier_date: str | None = None) -> tuple[str | None, str]:
     """Makes a fresh working folder. Returns (commit before the change under review, HEAD). `earlier` names patches
     committed one by one before the change under review: what the repository went through before this run.
+    `earlier_date` (ISO 8601) is when they were written and committed; without it, now.
     base="target" takes the baseline of the target described under the name `target`, base="fixture" a copy of the
     folder `fixture` as a repository of one commit."""
     if dest.exists():
@@ -192,18 +193,20 @@ def prepare(dest: Path, base: str, patch: str | None = None, repo: str = "tainte
         return subprocess.run([*SAFE_GIT, "-C", str(dest), "rev-parse", "HEAD"], check=True,
                               capture_output=True, text=True).stdout.strip()
 
-    def commit_all(message: str) -> None:
+    def commit_all(message: str, date: str | None = None) -> None:
+        dates = {"GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date} if date else {}
         subprocess.run([*SAFE_GIT, "-C", str(dest), "add", "-A"], check=True)
-        subprocess.run([*SAFE_GIT, *IDENTITY, "-C", str(dest), "commit", "-q", "-m", message], check=True)
+        subprocess.run([*SAFE_GIT, *IDENTITY, "-C", str(dest), "commit", "-q", "-m", message], check=True,
+                       env={**os.environ, **dates})
 
-    def commit_patch(name: str, message: str) -> None:
+    def commit_patch(name: str, message: str, date: str | None = None) -> None:
         subprocess.run([*SAFE_GIT, "-C", str(dest), "apply", str(FIXTURES / "patches" / f"{name}.patch")], check=True)
-        commit_all(message)
+        commit_all(message, date)
 
     if source is None:
         commit_all("initial commit")
     for name in earlier:
-        commit_patch(name, f"earlier change ({name})")
+        commit_patch(name, f"earlier change ({name})", earlier_date)
     before = None
     if patch:
         before = head()
