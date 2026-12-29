@@ -354,7 +354,7 @@ context:
 
 ### 개발팀의 답을 읽는 저장소
 
-결함으로 의심해 표시한 테스트는 개발팀의 답으로 정리된다. 고쳤다는 답이면 표시를 지우고, 지금의 동작이 맞다는 답이면 기대를 바꾼다. 그 답이 적히는 서비스(GitHub, GitLab, Jira, Slack, Teams)를 읽기만 하는 저장소가 있고, 어떤 글이 답인지와 언제 읽을지는 에이전트가 정한다.
+결함으로 의심해 표시한 테스트는 개발팀의 답으로 정리된다. 고쳤다는 답이면 그 테스트가 실제로 통과할 때 표시를 지우고, 지금의 동작이 맞다는 답이면 기대를 바꾸고 표시를 지운다. 그 답이 적히는 서비스(GitHub, GitLab, Jira, Slack, Teams)를 읽기만 하는 저장소가 있고, 어떤 글이 답인지와 언제 읽을지는 에이전트가 정한다.
 
 가장 짧은 예는 GitLab 저장소 하나다. `policy/policy.yaml`에 적는다.
 
@@ -383,7 +383,9 @@ export BBTG_GITLAB_TOKEN
 uv run bbtg run --workdir /path/to/copy --request "이 저장소의 변경을 봐 달라."
 ```
 
-`policy/policy.yaml`의 끝에 다섯 종류의 예가 주석으로 들어 있다. 쓸 항목만 주석을 풀고 값을 고친다. `context:`와 `stores:`는 파일에 한 번만 있어야 한다. 이미 있으면 `- name:`으로 시작하는 항목만 그 `stores:` 아래로 옮긴다. `context:`가 둘이면 오류 없이 뒤의 것만 쓰인다. 모르는 키, 틀린 값, 이름이 겹치는 항목은 `bbtg run`이 모델을 부르기 전에 거절한다. 토큰은 이때 확인하지 않는다. 환경 변수가 비었거나 토큰이 틀리면 에이전트가 그 저장소를 읽을 때 오류를 받는다. 읽었는지는 실행 뒤 `.bbtg/decisions/`의 기록에서 `context_list`와 `context_read` 호출로 본다.
+`policy/policy.yaml`의 끝에 다섯 종류의 예가 주석으로 들어 있다. 쓸 항목만 주석을 풀고 값을 고친다. `context:`와 `stores:`는 파일에 한 번만 있어야 한다. 이미 있으면 `- name:`으로 시작하는 항목만 그 `stores:` 아래로 옮긴다. `context:`가 둘이면 오류 없이 뒤의 것만 쓰인다. 모르는 키, 틀린 값, 이름이 겹치는 항목은 `bbtg run`이 모델을 부르기 전에 거절한다.
+
+토큰은 이때 확인하지 않는다. 환경 변수가 비었거나 토큰이 틀리면 에이전트가 그 저장소를 읽을 때 오류를 받는다. 읽었는지는 실행 뒤 `.bbtg/decisions/`의 기록에서 `context_list`와 `context_read` 호출로 본다.
 
 모든 항목에는 `name`(영문 소문자로 시작하고 소문자, 숫자, `_`, `-`만 쓴다), `kind`, `access: read_only`를 적는다. 표의 "반드시 적는 키"는 여기에 더하는 것이다. `version`은 적지 않아도 된다(종류마다 지금은 하나뿐이고, 정책 파일의 예에 적혀 있다. Teams는 `graph-v1.0`). `base_url`은 `https://`로 시작해야 한다.
 
@@ -395,7 +397,7 @@ uv run bbtg run --workdir /path/to/copy --request "이 저장소의 변경을 �
 | `slack` | 채널의 메시지와 스레드의 답글 | `channels`(채널 id), `token_env` | 봇 토큰(`xoxb-`)에 `channels:history`, 비공개 채널은 `groups:history`. `users:read`는 글쓴이의 이름을 보이는 데만 쓰고, 없어도 글은 읽힌다. 앱을 읽을 채널마다 초대한다(`/invite @<앱 이름>`) |
 | `teams` | 채널의 메시지와 답글, 그룹 채팅의 메시지(Microsoft Graph API) | `tenant_id`, `client_id`, `token_env`(앱의 비밀 값), `team_id`(`channels`를 읽을 때). `channels`와 `chats` 가운데 하나는 있어야 한다 | 앱 권한(application permissions)으로 채널은 `ChannelMessage.Read.All`, 그룹 채팅은 `Chat.Read.All`. 둘 다 관리자 동의가 필요하다. 더 좁은 권한 `ChannelMessage.Read.Group`, `ChatMessage.Read.Chat`이 있으나 여기서는 써 보지 않았다 |
 
-Slack 앱은 자기 워크스페이스용으로 만든 것(사내용 앱)이어야 한다. 밖에 배포한 앱은 Marketplace에 올리지 않았다면 2025-05-29부터 메시지를 분당 한 번쯤만 읽게 한다.
+Slack 앱은 자기 워크스페이스용으로 만든 것(사내용 앱)이어야 한다. 밖에 배포하는 앱 가운데 Marketplace에 없고 2025-05-29부터 만들었거나 새로 설치한 것은 Slack이 메시지를 분당 한 번쯤만 읽게 한다.
 
 모든 종류에 공통인 키는 다음과 같다.
 
