@@ -34,7 +34,9 @@ QUOTED = "[인용한 글: 내용은 싣지 않음]"
 # what is inside brackets, where a string may hold a ")". Each alternative takes a character once and ends at the end of
 # the text if it is not closed, so the match is linear. Without its end it goes on to the end of the style.
 _STRING = r"""\"(?:[^"\\]|\\.|\\\Z)*(?:"|\Z)|'(?:[^'\\]|\\.|\\\Z)*(?:'|\Z)"""
-STYLE_INSIDES = re.compile(rf"/\*.*?(?:\*/|\Z)|{_STRING}|\((?:{_STRING}|[^)\"'])*(?:\)|\Z)", re.DOTALL)
+# An unquoted url( ) goes to its ")": an apostrophe in it (url(it's.png)) opens no string.
+STYLE_INSIDES = re.compile(rf"/\*.*?(?:\*/|\Z)|{_STRING}|(?i:url)\((?!\s*[\"'])[^)]*(?:\)|\Z)"
+                           rf"|\((?:{_STRING}|[^)\"'])*(?:\)|\Z)", re.DOTALL)
 STYLE_NAMES = {"display": "display", "visibility": "visibility", "text-decoration": "line",
                "text-decoration-line": "line"}
 # A browser drops a declaration whose value it does not know, and the one before it stands. Only for what hides.
@@ -45,7 +47,7 @@ STYLE_VALUES = {
         "list-item", "inline-block", "inline-flex", "inline-grid", "inline-table", "table-row", "table-cell",
         "table-caption", "table-column", "table-column-group", "table-footer-group", "table-header-group",
         "table-row-group", "ruby-base", "ruby-text", "ruby-base-container", "ruby-text-container", "-webkit-box",
-        "-webkit-inline-box", "-ms-flexbox", "-ms-inline-flexbox", "-ms-grid", "-ms-inline-grid"},
+        "-webkit-inline-box", "-webkit-flex", "-webkit-inline-flex", "-ms-flexbox", "-ms-inline-flexbox", "-ms-grid", "-ms-inline-grid"},
     "visibility": GLOBAL_VALUES | {"visible", "hidden", "collapse"}}
 LONG_REFERENCE = re.compile(r"&#(?:([0-9]{8,})|[xX]([0-9a-fA-F]{8,}));?")
 MAX_INDENTS = 10   # quotes and lists deeper than this are not set in further: a prefix is on every line

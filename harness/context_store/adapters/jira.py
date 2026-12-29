@@ -106,9 +106,12 @@ class JiraCloudAdapter(OutsideAdapter):
                 continue
             # The search can lag behind a move, and then the comments are those of what the ticket is now. Asked for
             # after the comments, so that what was read is known to belong to the key; not at all without anything new.
-            if any(post.written_at >= since for post in posts) and self._is_still(budget, key):
-                for post in posts:
-                    found.add(post)
+            if any(post.written_at >= since for post in posts):
+                if self._is_still(budget, key):
+                    for post in posts:
+                        found.add(post)
+                else:   # whatever made it say no: a move, or a token lost on the way (404 as well)
+                    dropped = True
         if dropped:   # a token lost on the way answers 404 everywhere, and must not end as a listing without them
             self._check_project(budget)
 

@@ -735,6 +735,8 @@ def test_only_a_style_that_hides_or_strikes_a_text_does(style, text):
     ("background:url(&quot;)&quot;);display:none", "ac"), ("background:url(')');display:none", "ac"),
     ("content:&quot;a\\&quot;;display:none;b&quot;", "abc"), ("content:'a\\';display:none;b'", "abc"),
     ("content:&quot;a\\\\&quot;;display:none", "ac"),
+    ("background:url(it's.png);display:none", "ac"), ("background:URL( it's.png );display:none", "ac"),
+    ("display:none;display:-webkit-flex", "abc"), ("display:none;display:-webkit-inline-flex", "abc"),
     ("display:none;display:x", "ac"), ("display:none;display:", "ac"), ("display:none;display:block", "abc"),
     ("display:none;display:x !important", "ac"), ("display:none;display:block !important", "abc"),
     ("display:none !important;display:block", "ac"), ("display:none;display:inherit", "abc"),

@@ -356,6 +356,16 @@ def test_comments_that_answer_404_for_a_ticket_that_is_there_are_an_error(open_s
     assert paths(fakes).count("/issue/ORD-12") == 1 and paths(fakes).count("/project/ORD") == 1
 
 
+def test_a_token_lost_after_the_comments_of_the_last_ticket_is_not_an_empty_listing(open_store, fakes):
+    store = open_store(CASE, fakes)
+    answers = iter([(200, {}, {"key": "ORD"})])   # the check before the search; the next one sees the project gone
+    fakes.outside.on("GET", f"{JIRA_API}/project/ORD", lambda seen: next(answers, (404, {}, {"errorMessages": ["x"]})))
+    for key in ("ORD-12", "ORD-15", "ORD-16"):   # the comments are read, and the ticket is "gone" when asked for after
+        fakes.outside.on("GET", f"{JIRA_API}/issue/{key}", (404, {}, {}))
+    answer = store.list(STORE, f"since:{SINCE}", None)
+    assert answer["ok"] is False and "토큰" in answer["error"]
+
+
 def test_a_token_lost_while_the_tickets_are_dropped_is_not_an_empty_listing(open_store, fakes):
     store = open_store(CASE, fakes)
     answers = iter([(200, {}, {"key": "ORD"})])   # the check before the search; later ones see the project gone
