@@ -7,12 +7,13 @@ import yaml
 from harness import entry
 from harness.context import MAIN_AGENT
 from harness.entry import run
-from harness.placement import RECORD_NAME, NoStartRecord, read_start
+from harness.placement import RECORD_NAME, NoStartRecord, read_start, record_start
 from harness.sandbox import ListingError, Sandbox
 from harness.tools.executor import build_executor
 from harness.tools.specs import SPEC_BY_NAME
 from tests.harness.conftest import REPO_ROOT, add_skill, docker_ps, git, record_start_of, write_policy, write_test
 from tests.harness.test_commit import DECISION, head, spy_on_containers, staged
+from tests.harness.test_placement import HostBox
 from tests.judgement import runner
 from tests.judgement.observe import Observation
 
@@ -57,7 +58,7 @@ RULES = f"""{PLACE}
 - 그 폴더 안에 테스트만 빌드하고 돌리는 빌드 파일을 둔다. 코드는 `java/`, 리소스는 `resources/`에 둔다. 빌드 도구는 대상과 같은 것을 쓴다. 대상에 Maven과 Gradle이 둘 다 있거나 둘 다 없을 때만 고른다. Gradle이면 `settings.gradle`(또는 `settings.gradle.kts`)도 그 폴더에 둔다. 빌드 산출물은 무시 규칙에 들게 한다.
 - 대상의 빌드 파일은 고치지 않는다. 테스트의 빌드를 대상의 빌드에 모듈로 등록하지도 않는다.
 - 여러 모듈을 함께 띄우는 테스트와, 자기 빌드 파일이 없는 모듈의 테스트는 저장소 루트의 `tests.dir`에 둔다.
-- 이미 다른 위치에 있는 테스트는 옮기지 않고 그 자리에서 고친다. 그 파일에 테스트 메서드를 더해도 된다. 그런 테스트를 결함 의심으로 표시할 때는 새 파일을 만들지 않고 같은 파일 안에 둘째 최상위 클래스를 둔다. 그 이름은 그 빌드가 테스트로 찾는 모양(`*Test`, `*IT` 등)에 맞춘다.
+- 이미 다른 위치에 있는 테스트는 옮기지 않고 그 자리에서 고친다. 그 파일에 테스트 메서드를 더해도 된다. 그 테스트에 딸린 데이터가 새로 필요하면 테스트 파일 안에 적거나, `tests.dir`에 둔 파일을 경로로 읽는다. 둘 다 안 되면 이유를 알린다. 그런 테스트를 결함 의심으로 표시할 때는 새 파일을 만들지 않고 같은 파일 안에 둘째 최상위 클래스를 둔다. 그 이름은 그 빌드가 테스트로 찾는 모양(`*Test`, `*IT` 등)에 맞춘다.
 - 대상의 빌드로 도는 기존 테스트를 고칠 때도 대상의 빌드 파일은 고치지 않는다. 표시한 테스트를 나눠 돌리는 것과 병렬 설정은 테스트를 돌리는 명령의 인자로 한다. Maven의 `-D`는 돌리는 명령에 바로 적는다. Gradle 명령줄의 `-D`는 테스트의 JVM에 닿지 않는다. 그렇게 해서 지킬 수 없는 것은 이유와 함께 알린다. 이미 실패하던 테스트에 표시를 다는 것은 대상의 빌드를 새로 깨는 것이 아니다. 전에 만든 테스트 전용 빌드 파일은 대상의 빌드 파일이 아니므로 고쳐도 된다.
 - `tests.dir`이 대상의 빌드가 제품 소스로 삼는 폴더 안이면 새 테스트 파일을 쓰지 않는다. 이유를 알리고, 쓸 수 있는 다른 값을 `tests.dir: <값>` 꼴로 적는다. 맡은 세션은 맡긴 쪽에 돌려주고, 메인은 최종 응답에 적는다. 이미 있는 테스트를 돌리고 고치는 일은 그대로 한다.
 - 대상 빌드의 검사(코드 형식, 라이선스 머리말 등)가 그 폴더까지 훑으면 그 검사의 규칙에 맞게 쓴다. 맞출 수 없으면 바로 위와 같이 한다.
@@ -92,7 +93,8 @@ REFUSED = ("새 파일의 위치 때문에 커밋이 거절되면, 테스트와 
     ("agent/main.md", (REFUSED.format("적는 일을 맡긴"),)),
     ("agent/context/main-judge-and-work.md", (REFUSED.format("적은"),)),
     ("README.md", ("dir: src/bbtg", "`tests.dir` 밖에 새 파일이 있으면 커밋을 거절한다",
-                   '--files "src/bbtg/java/**/*.java"')),
+                   '--files "src/bbtg/java/**/*.java"',
+                   "dir: blackbox-tests", "무시되던 파일은 빼고", "`tests.dir: SRC/bbtg`", "`start_record`")),
 ])
 def test_req305_each_text_says_its_part(path, texts):
     content = (REPO_ROOT / path).read_text(encoding="utf-8")
@@ -159,18 +161,22 @@ def test_the_runner_reads_a_context_item_with_adapter_folders_named(monkeypatch,
 
 def test_a_policy_that_is_no_yaml_gives_the_reserve_back_before_any_session(monkeypatch, tmp_path):
     """Not only a ValueError of load_policy: whatever it raises, no session has started."""
-    def unreadable(path, ctx):
-        raise yaml.YAMLError("not YAML")
+    def malformed(folder, overrides):
+        path = folder / "policy.yaml"
+        path.write_text("execution: [unclosed\n")
+        return path
 
     started, cancelled = [], []
     monkeypatch.setattr(runner, "prepare", lambda dest, *args, **more: dest.mkdir(parents=True) or ("a", "b"))
-    monkeypatch.setattr(runner, "load_policy", unreadable)
+    monkeypatch.setattr(runner, "_policy_file", malformed)
     monkeypatch.setattr(runner, "stale_view", lambda *args: started.append("container"))
     monkeypatch.setattr(runner, "run_or_stop", lambda *args: started.append("session"))
     monkeypatch.setattr(runner.budget, "cancel", lambda work, entry, why: cancelled.append((entry, why)))
     with pytest.raises(yaml.YAMLError):
         runner._run_once(tmp_path / "run", "n", 1, "baseline", "request", None, None, "entry")
-    assert started == [] and cancelled == [("entry", "not YAML")]
+    assert started == []
+    [(cancelled_entry, why)] = cancelled
+    assert cancelled_entry == "entry" and "[unclosed" in why
 
 
 def test_req303_the_start_is_recorded_once_before_the_first_session(make_ctx, fake_runtime, monkeypatch):
@@ -180,6 +186,24 @@ def test_req303_the_start_is_recorded_once_before_the_first_session(make_ctx, fa
                         lambda state_dir, sandbox: seen.append((state_dir, sandbox.kind, sandbox.run_id)))
     run(ctx, fake_runtime([lambda tools, message: seen.append("session") or "done"]))
     assert seen == [(ctx.state_dir, "git", ctx.run_id), "session"]
+
+
+def test_req303_a_run_that_cannot_commit_says_so_before_the_first_session(make_ctx, project_root, fake_runtime,
+                                                                          monkeypatch, capsys):
+    monkeypatch.setenv("FAKE_TOKEN", "s3cr3t-value")
+    write_policy(project_root, secrets={"env_names": ["FAKE_TOKEN"]})
+    monkeypatch.setattr(entry, "record_start", lambda state_dir, sandbox: "ListingError: boom\ns3cr3t-value")
+    told = []
+    record = run(make_ctx(), fake_runtime([lambda tools, message: told.append(capsys.readouterr().err) or "done"]))
+    assert record["stop_reason"] == "completed" and record["start_record"] == "ListingError: boom\n***"
+    [line] = told[0].splitlines()
+    assert line.startswith("bbtg: ") and "커밋할 수 없다" in line and line.endswith("ListingError: boom ***")
+    assert capsys.readouterr().err == ""
+
+
+def test_req303_a_recorded_start_says_nothing(make_ctx, fake_runtime, capsys):
+    record = run(make_ctx(), fake_runtime([lambda tools, message: "done"]))
+    assert record["start_record"] is None and capsys.readouterr().err == ""
 
 
 def test_req304_a_stop_while_recording_ends_the_run_as_interrupted(make_ctx, fake_runtime, monkeypatch):
@@ -482,7 +506,7 @@ def test_req302_untracked_repository_that_was_there(started, workdir):
 
 
 @pytest.mark.docker
-def test_req302_submodule(started, workdir):
+def test_req302_submodule(started, workdir, monkeypatch):
     make_repository(workdir / "libs/sub")
     commit_all(workdir)
     assert "160000" in git(workdir, "ls-tree", "-r", "HEAD")
@@ -491,7 +515,9 @@ def test_req302_submodule(started, workdir):
     assert_committed(ask(executor), "src/bbtg/A.java")
     put(workdir, "run.sh")
     before = head(workdir)
+    ran = spy_on_containers(monkeypatch)
     assert_misplaced(ask(executor), workdir, before, "run.sh")
+    assert ("work", CHECK) in ran   # the first look passes over such a folder: the look at the index refused
 
 
 @pytest.mark.docker
@@ -559,6 +585,22 @@ def test_req303_name_that_is_not_utf8_can_be_told(started, workdir, monkeypatch)
     out["error"].encode("utf-8")
 
 
+def test_req303_the_refusal_says_whether_asking_again_helps(started, monkeypatch):
+    executor = started()
+    never, again = "This run can commit nothing more", "It may be asked again"
+    out = executor._location_refusal(staged=True)
+    assert out["committed"] is False and never in out["error"] and again not in out["error"], out
+
+    def failing(command, timeout_s=300):
+        raise ListingError("boom")
+
+    executor.ctx.state_dir.mkdir(parents=True, exist_ok=True)
+    (executor.ctx.state_dir / RECORD_NAME).write_text('{"files": []}')
+    monkeypatch.setattr(executor.git_sandbox, "paths", failing)
+    out = executor._location_refusal(staged=True)
+    assert out["committed"] is False and again in out["error"] and never not in out["error"], out
+
+
 @pytest.mark.docker
 @pytest.mark.parametrize("failure", [ListingError("boom"), RuntimeError("boom")])
 @pytest.mark.parametrize("when", ["before", "after"])
@@ -609,7 +651,7 @@ def test_req303_run_starts_without_a_record(make_ctx, workdir, fake_runtime, mon
     assert run(make_ctx(), fake_runtime([main]))["stop_reason"] == "completed"
     [out] = answers
     assert_nothing_committed(out, workdir, before)
-    assert "boom" in out["error"]
+    assert "the files the run started with could not be listed: ListingError: boom" in out["error"]
 
 
 @pytest.mark.docker
@@ -654,6 +696,84 @@ def test_req304_dropped_output_stays_dropped_after_a_refusal(started, workdir):
     (workdir / "run.sh").rename(workdir / "src/bbtg/run.sh")
     assert_committed(ask(executor), "src/bbtg/run.sh")
     assert "build/app.jar" not in git(workdir, "ls-files").split() and (workdir / "build/app.jar").exists()
+
+
+class HostRunBox(HostBox):
+    """Also the harness's own files under /run, which the host may not have, go to the test's folder."""
+
+    def _here(self, command: str) -> str:
+        return super()._here(command).replace("/run/.bbtg", f"{self.workdir.parent}/run.bbtg")
+
+
+@pytest.fixture(params=["host", pytest.param("container", marks=pytest.mark.docker)])
+def started_anywhere(started, request):
+    """`started`, with the containers' commands run by the host's git and shell, or in the containers."""
+    def factory():
+        executor = started()
+        if request.param == "host":
+            ctx = executor.ctx
+            executor.sandbox = executor.git_sandbox = HostRunBox(ctx.run_id, ctx.workdir, "none", kind="git")
+            assert record_start(ctx.state_dir, executor.git_sandbox) is None
+        return executor
+    return factory
+
+
+MAKES_A_FILE = "echo x > /work/made.txt"
+
+
+def test_req304_dropped_output_stays_dropped_after_the_second_look(started_anywhere, workdir):
+    put(workdir, "build/app.jar")
+    commit_all(workdir)
+    executor = started_anywhere()
+    done = executor.call("run_command", {
+        "command": "cd /work && git rm -r -q --cached build && echo build/ > .gitignore"})
+    assert done["exit_code"] == 0, done
+    before, index = head(workdir), (workdir / ".git/index").read_bytes()
+    out = ask(executor, MAKES_A_FILE)
+    assert out["committed"] is False and out["misplaced"] == ["made.txt"] and head(workdir) == before, out
+    assert (workdir / ".git/index").read_bytes() == index
+    (workdir / "src/bbtg").mkdir(parents=True)
+    (workdir / "made.txt").rename(workdir / "src/bbtg/made.txt")
+    assert_committed(ask(executor), "src/bbtg/made.txt")
+    assert "build/app.jar" not in git(workdir, "ls-files").split() and (workdir / "build/app.jar").exists()
+
+
+@pytest.mark.parametrize("born", [True, False])
+def test_req304_an_index_that_was_not_there_is_not_left(started_anywhere, workdir, born):
+    if not born:
+        shutil.rmtree(workdir / ".git")
+        git(workdir, "init", "-q")
+    executor = started_anywhere()
+    (workdir / ".git/index").unlink(missing_ok=True)
+    assert ask(executor, MAKES_A_FILE)["misplaced"] == ["made.txt"]
+    assert not (workdir / ".git/index").exists()
+
+
+def test_req304_a_second_look_that_breaks_puts_the_index_back(started_anywhere, workdir, monkeypatch):
+    executor = started_anywhere()
+    git(workdir, "rm", "-q", "--cached", "README.md")
+    index, real = (workdir / ".git/index").read_bytes(), executor._location_refusal
+
+    def breaking(staged):
+        if staged:
+            assert (workdir / ".git/index").read_bytes() != index
+            raise RuntimeError("boom")
+        return real(staged=staged)
+
+    monkeypatch.setattr(executor, "_location_refusal", breaking)
+    out = ask(executor)
+    assert out.get("committed") is not True and "boom" in out["error"], out
+    assert (workdir / ".git/index").read_bytes() == index
+    assert [path.name for path in (workdir / ".git").iterdir() if "bbtg" in path.name] == []
+
+
+def test_req304_an_index_that_cannot_be_put_back_is_told(started_anywhere, workdir, monkeypatch):
+    executor = started_anywhere()
+    git(workdir, "rm", "-q", "--cached", "README.md")
+    monkeypatch.setattr(executor, "_put_index_back", lambda kept: False)
+    out = ask(executor, MAKES_A_FILE)
+    assert_misplaced(out, workdir, head(workdir), "made.txt")
+    assert "git rm --cached" in out["error"]
 
 
 @pytest.mark.docker

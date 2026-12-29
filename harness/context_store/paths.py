@@ -9,7 +9,8 @@ _IGNORABLE = dict.fromkeys(map(ord, "\u200c\u200d\u200e\u200f\u202a\u202b\u202c\
                                     "\u206a\u206b\u206c\u206d\u206e\u206f\ufeff"))
 
 
-def _fold(node: str) -> str:
+def fold(node: str) -> str:
+    """One name of a path as a host's file system may read it: case, ignorable characters, trailing dots and spaces."""
     return node.translate(_IGNORABLE).rstrip(" .").casefold()
 
 
@@ -27,7 +28,7 @@ def check_item_id(item_id: str) -> list[str]:
     for node in nodes:
         if not node:
             raise ValueError("the id has an empty node")
-        if node in (".", "..") or _fold(node) in ("", ".", ".."):
+        if node in (".", "..") or fold(node) in ("", ".", ".."):
             raise ValueError(f"the id has the node {node!r}")
         if safe_fs.names_git_folder(node):
             raise ValueError("the id goes through a .git folder")
@@ -44,7 +45,7 @@ def names_traces_folder(path: str) -> bool:
     text = str(path)
     for reading in (text.replace("\\", "/"), text):
         nodes = [node for node in reading.split("/") if node not in ("", ".")]
-        if ".." in nodes or (nodes and _fold(nodes[0]) == TRACES_FOLDER):
+        if ".." in nodes or (nodes and fold(nodes[0]) == TRACES_FOLDER):
             return True
     return False
 

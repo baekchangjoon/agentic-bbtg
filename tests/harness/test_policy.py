@@ -173,7 +173,10 @@ REFUSED = [[], "", False, "src/bbtg", {"directory": "x"}, {"dir": None}, {"dir":
            *({"dir": value} for value in (
                "/abs", "a\\b", "a\nb", ".", "./a", "a/./b", "..", "a/../b", "a//b", "qa/blackbox//",
                ".git", "a/.GIT", ".git.", "GIT~1", ".g\u200cit", ".bbtg", "a/.BBTG", ".bbtg-eval",
-               "src", "SRC", "src/main", "src/main/x", "qa/src/main", "SRC/Main"))]
+               "src", "SRC", "src/main", "src/main/x", "qa/src/main", "SRC/Main",
+               # names a file system may take for one of those above
+               ".bbtg.", ".b\u200cbtg", "a/.bbtg-eval ", "src.", "s\u200drc", "src/main.", "qa/src /main",
+               "a/.\u200c/b", "a/.. /b", "a/.../b", "a/ /b", "a/\u200c"))]
 
 
 @pytest.mark.parametrize("tests", REFUSED)

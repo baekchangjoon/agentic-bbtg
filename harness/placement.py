@@ -43,12 +43,12 @@ class NoStartRecord(RuntimeError):
     """The files the run started with are not known. The message says why."""
 
 
-def record_start(state_dir: Path, sandbox: Sandbox) -> None:
+def record_start(state_dir: Path, sandbox: Sandbox) -> str | None:
     """Records the files that are there now: in the last commit, in the index, or untracked and not ignored.
 
     sandbox is a container the harness runs git in. Neither the index nor the working folder is changed, and no
-    submodule is entered. Raises nothing: what went wrong is recorded as the reason. A stop (KeyboardInterrupt,
-    Terminated) passes through and leaves no record.
+    submodule is entered. Raises nothing: what went wrong is recorded as the reason and returned; None when the files
+    were recorded. A stop (KeyboardInterrupt, Terminated) passes through and leaves no record.
     """
     state_dir = Path(state_dir)
     try:
@@ -56,10 +56,13 @@ def record_start(state_dir: Path, sandbox: Sandbox) -> None:
         (state_dir / RECORD_NAME).unlink(missing_ok=True)   # an earlier record does not stand in for a failed one
         _write(state_dir, {"files": _files_there(sandbox)})
     except Exception as failure:
+        reason = f"{type(failure).__name__}: {failure}"
         try:
-            _write(state_dir, {"error": f"{type(failure).__name__}: {failure}"})
+            _write(state_dir, {"error": reason})
         except Exception:
             pass   # with no record at all, read_start refuses as well
+        return reason
+    return None
 
 
 def _files_there(sandbox: Sandbox) -> list[str]:

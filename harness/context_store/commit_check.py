@@ -33,7 +33,7 @@ from typing import Callable, Iterable
 
 from harness.context_store import formats
 from harness.context_store.limits import READ_LIMIT
-from harness.context_store.paths import TRACES_FOLDER, _fold, check_item_id
+from harness.context_store.paths import TRACES_FOLDER, check_item_id, fold
 
 FILE_READ_LIMIT = (READ_LIMIT + 1) * 4   # bytes of one file that are read; more is "too large to check"
 TOTAL_READ_LIMIT = 64 * 1024 * 1024      # bytes of all the changed files that are read in one check
@@ -94,7 +94,7 @@ def names_traces(node: str) -> bool:
     paths.names_traces_folder folds, and with a backslash read as a separator too. Only the first node counts."""
     for reading in (node.replace("\\", "/"), node):
         nodes = [part for part in reading.split("/") if part not in ("", ".")]
-        if nodes and _fold(nodes[0]) == TRACES_FOLDER:
+        if nodes and fold(nodes[0]) == TRACES_FOLDER:
             return True
     return False
 

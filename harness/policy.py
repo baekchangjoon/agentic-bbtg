@@ -13,6 +13,7 @@ import yaml
 from jsonschema import Draft202012Validator
 
 from harness.context_store.adapter import StoreConfig
+from harness.context_store.paths import fold
 
 ACTION_MODES = ("execute", "notify_only")
 EVALUATION_SCOPES = ("full", "format")
@@ -616,9 +617,9 @@ def read_tests_dir(tests: object) -> str:
         raise refused("cannot hold a backslash or a control character")
     folder = value.removesuffix("/")
     parts = folder.split("/")
-    if any(part in ("", ".", "..") for part in parts):
+    names = [fold(part) for part in parts]   # as the host may read them (macOS folds case, for one)
+    if any(name in ("", ".", "..") for name in (*parts, *names)):
         raise refused("cannot hold an empty, '.' or '..' part")
-    names = [part.casefold() for part in parts]   # the host may fold case (macOS)
     if safe_fs.names_git_folder(folder) or ".bbtg" in names or ".bbtg-eval" in names:
         raise refused("cannot lie in a folder of git or of the harness")
     if names == ["src"] or ("src", "main") in zip(names, names[1:]):
