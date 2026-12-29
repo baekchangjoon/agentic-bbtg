@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -579,6 +580,15 @@ def test_req281_a_malformed_time_is_refused_by_name(name, value, tmp_path, workd
     assert run.exit_code == 2 and run.pids() == [] and run.record is None
     assert run.stderr.startswith("bbtg: ") and len(run.stderr.splitlines()) == 1
     assert name in run.stderr and value in run.stderr
+
+
+def test_req281_the_limits_that_apply_when_none_is_given():
+    """In a process of its own, for they are read when the module is."""
+    env = {name: value for name, value in os.environ.items() if not name.startswith("BBTG_KIRO_")}
+    told = subprocess.run([sys.executable, "-c", "from harness.runtime import kiro_cli as kiro; "
+                                                 "print(kiro.START_LIMIT_S, kiro.MODEL_WAIT_S)"],
+                          cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=True).stdout
+    assert [float(one) for one in told.split()] == [90, 15]
 
 
 def test_req281_a_shorter_run_limit_wins(tmp_path, workdir, project_root):
