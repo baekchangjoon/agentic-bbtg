@@ -14,6 +14,7 @@ titles, the names of the authors and the numbers of the comments are read from t
 from __future__ import annotations
 
 import os
+import dataclasses
 from datetime import timedelta, timezone
 from pathlib import Path
 
@@ -22,7 +23,7 @@ import pytest
 from harness.context_store.adapter import StoreConfig, StoreRuntime
 from harness.context_store.adapters._http import OutsideError
 from harness.context_store.adapters.jira import JiraCloudAdapter
-from tests.live.plain import jira_get, moment
+from tests.live.plain import jira_get, moment, without_addresses
 
 API = "/rest/api/3"
 FIELDS = "summary,description,creator,created,updated,status,labels,attachment"
@@ -48,7 +49,16 @@ def make_store(tmp_path: Path, token_env: str = "BBTG_JIRA_TOKEN", **options) ->
     config = StoreConfig(name="live-jira", kind="jira", version="cloud-3", access="read_only", service=None,
                          options={"base_url": base_url, "project": project, "user_env": "BBTG_JIRA_USER",
                                   "token_env": token_env, **options})
-    return JiraCloudAdapter(config, StoreRuntime(workdir=tmp_path, state_dir=tmp_path, run_id="live"))
+    store = JiraCloudAdapter(config, StoreRuntime(workdir=tmp_path, state_dir=tmp_path, run_id="live"))
+    get = store._http.get
+
+    def get_without_addresses(*args, **more):
+        """pytest prints the row that the adapter could not understand: no address of a person may be in it."""
+        reply = get(*args, **more)
+        return dataclasses.replace(reply, data=without_addresses(reply.data))
+
+    store._http.get = get_without_addresses
+    return store
 
 
 def plain(path: str, **query: str) -> dict:

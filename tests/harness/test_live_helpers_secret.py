@@ -179,3 +179,34 @@ def test_the_report_hides_the_basic_header_of_every_token_variable(tmp_path):
     assert "1 failed" in output
     assert base64.b64encode(f"{DUMMY_USER}:{DUMMY_OTHER}".encode()).decode() not in output
     assert "<secret>" in output
+
+
+UNREADABLE = textwrap.dedent("""
+    import os
+
+    from tests.harness.outside_support import FakeOutside
+    from tests.live.test_live_jira import make_store
+
+
+    def test_a_row_the_adapter_cannot_understand(tmp_path):
+        with FakeOutside() as service:
+            service.on("GET", "/rest/api/3/project/ORD", (200, {}, {"key": "ORD"}))
+            service.on("GET", "/rest/api/3/issue/ORD-1",
+                       (200, {}, {"key": 5, "who": {"emailAddress": "@".join(["dummy.person", "example.invalid"])}}))
+            os.environ.update(BBTG_JIRA_URL=service.url, BBTG_JIRA_PROJECT="ORD", BBTG_JIRA_USER="account-user",
+                              BBTG_JIRA_TOKEN="dummy-token")
+            make_store(tmp_path).read("issues/ORD-1")
+""")
+
+
+def test_an_email_address_of_the_adapters_own_answer_is_not_in_a_report(tmp_path):
+    """The adapter's answers are not made by plain.py; pytest prints the row that `understood` could not read."""
+    (tmp_path / "test_unreadable.py").write_text(UNREADABLE)
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", str(tmp_path / "test_unreadable.py"), "--showlocals", "--full-trace", "-p",
+         "no:cacheprovider", "--rootdir", str(tmp_path)],
+        cwd=REPO_ROOT, capture_output=True, text=True, timeout=120, env={**os.environ, "PYTHONPATH": str(REPO_ROOT)})
+    output = run.stdout + run.stderr
+    assert "1 failed" in output
+    assert "OutsideError" in output, "the failure must be the one of a row that is not understood"
+    assert "dummy.person@example.invalid" not in output   # the source in the report writes it in two parts
