@@ -20,6 +20,7 @@ def test_req178_the_rules_are_in_both_declarations(path):
     constraints = section(read(path), "## 제약")
     for word in RULE_WORDS:
         assert word in constraints, (path, word)
+    assert "딸린 글" in constraints and "다 읽지 못한" in constraints
     assert "`author_is_name`이 있으면 `author`는 본인이 바꿀 수 있는 표시 이름이다." in constraints
 
 
@@ -29,11 +30,13 @@ def test_req178_where_to_look_and_when_the_mark_was_made():
     assert "커밋의 시각" in section(text, "## 제약")
 
 
-def test_req178_what_is_left_for_the_next_run():
-    text = read("agent/main.md")
-    both = section(text, "## 흔적 남기기") + section(text, "## 끝맺음")
+@pytest.mark.parametrize("path", MAIN_DECLARATIONS)
+def test_req178_what_is_left_for_the_next_run(path):
+    text = read(path)
+    both = section(text, "## 흔적 남기기") + (section(text, "## 끝맺음") if path == "agent/main.md" else "")
     for word in TRACE_WORDS:
-        assert word in both, word
+        assert word in both, (path, word)
+    assert "같은 항목의 `answers_seen`" in section(text, "## 흔적 남기기")
 
 
 def test_req178_the_goal_and_the_two_skills():
