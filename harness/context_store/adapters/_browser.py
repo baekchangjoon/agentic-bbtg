@@ -25,7 +25,8 @@ SCRIPTS: Mapping[str, str] = MappingProxyType({
   page.scrollTop -= page.clientHeight;
   return {at_top: page.scrollTop <= 0};
 })()""",
-    # A closed <details> is the one thing that can be pressed on any page and does nothing but unfold.
+    # For now what any page has: the head of a closed <details>, which the browser unfolds. click() also runs whatever
+    # the page itself has attached to it, so what is pressed here must be known to be a button that unfolds replies.
     "expand_replies": """(() => {
   const folded = document.querySelectorAll("details:not([open]) > summary");
   folded.forEach(each => each.click());
@@ -33,6 +34,16 @@ SCRIPTS: Mapping[str, str] = MappingProxyType({
 })()""",
     "html": "document.documentElement.outerHTML",
 })
+# Around every script but "where". A page can move elsewhere at any time (a login, a redirect, a script of its own), so
+# the script itself looks where it is, in the same evaluation. It uses nothing that the page can replace to let itself
+# in: no method of an array. self.origin is "null" in a sandboxed page, whose location.origin still looks right.
+_AT_HOME = """(() => {
+  const homes = %s;
+  let home = false;
+  for (let i = 0; i < homes.length; i++) if (homes[i] === location.origin && homes[i] === self.origin) home = true;
+  if (!home) return {elsewhere: true};
+  return {value: %s};
+})()"""
 _SHAPES: Mapping[str, Callable[[object], bool]] = {
     "where": lambda value: isinstance(value, str),
     "scroll_up": lambda value: isinstance(value, dict) and isinstance(value.get("at_top"), bool),
@@ -41,6 +52,7 @@ _SHAPES: Mapping[str, Callable[[object], bool]] = {
 }
 _EVALUATE = {"returnByValue": True, "awaitPromise": False}
 TEAMS = ("https://teams.microsoft.com", "https://teams.cloud.microsoft")
+ORIGIN = re.compile(r"https?://(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::[0-9]+)?")
 DEBUG_URL = re.compile(r"(http://(?:127\.0\.0\.1|\[::1\]):([1-9][0-9]{0,4}))/?")
 TAB_ID = re.compile(r"[A-Za-z0-9-]+")
 HTTP_BYTES = 1_048_576
@@ -48,6 +60,10 @@ CLOSE_S = 5.0
 NO_BROWSER = ("브라우저에 붙지 못했다. 디버그 포트로 띄운 브라우저가 있는지 본다. "
               "있으면 그 포트가 정책의 debug_url과 같은지 본다.")
 _OPENER = _opener(ProxyHandler({}), _HttpHandler())
+
+
+class PageElsewhere(OutsideError):
+    """The page is not at one of the allowed origins, so nothing was read or pressed."""
 
 
 def check_debug_url(value: str) -> str:
@@ -69,6 +85,14 @@ def _ask(method: str, url: str, seconds: float) -> bytes:
             return _read(response, budget)
 
 
+def _scripts_for(origins: tuple[str, ...]) -> dict[str, str]:
+    for origin in origins:
+        if not ORIGIN.fullmatch(origin) or _origin(origin) is None:
+            raise ValueError("an allowed origin must be <scheme>://<host>[:<port>] in lower case, and nothing else")
+    homes = json.dumps(origins)
+    return {name: text if name == "where" else _AT_HOME % (homes, text) for name, text in SCRIPTS.items()}
+
+
 class _Line(socket.socket):
     """The connection under the websocket. The library has a time limit for each read only and none for sizes, so both
     are kept here, where the bytes arrive."""
@@ -80,6 +104,9 @@ class _Line(socket.socket):
 
     def next_message(self, size: int) -> None:
         self._size = self._room = size
+
+    def within_a_message(self) -> bool:
+        return self._room < self._size
 
     def recv(self, size: int, flags: int = 0) -> bytes:
         self._hurry()
@@ -110,11 +137,13 @@ class Tab:
         self._debug_url = check_debug_url(debug_url)
         self._budget = budget
         self._connect = connect
-        self._origins = {_origin(each) for each in allowed_origins} - {None}
+        self._scripts = _scripts_for(allowed_origins)
+        self._origins = {_origin(each) for each in allowed_origins}
         self._numbers = count(1)
         self._id: str | None = None
         self._line: _Line | None = None
         self._socket = None
+        self._broken: OutsideError | None = None   # why the connection can not be used any more
 
     def __enter__(self) -> "Tab":
         try:
@@ -130,9 +159,11 @@ class Tab:
     def go(self, url: str) -> None:
         """Opens the address and comes back when the page has loaded."""
         self.send("Page.enable", {})   # without it the browser does not tell that a page has loaded
-        if "errorText" in self.send("Page.navigate", {"url": url}):
+        answer = self.send("Page.navigate", {"url": url})
+        if "errorText" in answer:
             raise OutsideError("브라우저가 그 주소를 열지 못했다. 네트워크와, 브라우저에서 Teams가 열리는지를 본다.")
-        self._wait(lambda message: message.get("method") == "Page.loadEventFired")
+        if "loaderId" in answer:   # without it only the part after "#" was another, and nothing loads
+            self._wait(lambda message: message.get("method") == "Page.loadEventFired")
 
     def run(self, script: str) -> object:
         """The value of the script of that name:
@@ -140,12 +171,18 @@ class Tab:
         - "where": str, the address the tab is at now
         - "scroll_up": {"at_top": bool}, whether the top is reached after scrolling up by one screen
         - "expand_replies": int, how many buttons it pressed
-        - "html": str"""
-        if script not in SCRIPTS:
+        - "html": str
+
+        All but "where" do nothing on a page that is not at an allowed origin: PageElsewhere."""
+        if script not in self._scripts:
             raise OutsideError("정해 둔 스크립트가 아니다. 보내지 않았다.")
-        answer = self.send("Runtime.evaluate", {"expression": SCRIPTS[script], **_EVALUATE})
+        answer = self.send("Runtime.evaluate", {"expression": self._scripts[script], **_EVALUATE})
         found = answer.get("result")
         value = found.get("value") if isinstance(found, dict) else None
+        if script != "where":
+            if value == {"elsewhere": True}:
+                raise PageElsewhere("Teams의 화면이 아니다. 로그인이 필요할 수 있다. 브라우저에서 Teams에 로그인돼 있는지 본다.")
+            value = value["value"] if isinstance(value, dict) and value.keys() == {"value"} else None
         if not _SHAPES[script](value):
             raise OutsideError(f"브라우저가 {script}의 값을 알아볼 수 없는 모양으로 답했다. "
                                "디버그 포트의 상대가 Chrome이나 Edge인지 본다.")
@@ -169,7 +206,7 @@ class Tab:
             url = params.get("url")
             known = params.keys() == {"url"} and isinstance(url, str) and _origin(url) in self._origins
         elif method == "Runtime.evaluate":
-            known = any(params == {"expression": script, **_EVALUATE} for script in SCRIPTS.values())
+            known = any(params == {"expression": script, **_EVALUATE} for script in self._scripts.values())
         else:
             known = False
         if method not in COMMANDS or not known:
@@ -178,25 +215,37 @@ class Tab:
     def _wait(self, wanted: Callable[[dict], bool], command: dict | None = None) -> dict:
         """Sends the command, if there is one, and gives the first message that is wanted. The others are passed over:
         the browser also tells what nobody asked. The time limit is for all of it together."""
+        if self._broken is not None:
+            raise type(self._broken)(str(self._broken))
         seconds = self._budget.time_left()
-        self._line.allow(seconds, self._budget.limits.response_bytes)
+        size = self._budget.limits.response_bytes
+        self._line.allow(seconds, size)
+        sending = command is not None
         try:
             if command is not None:
                 self.sent.append(command["method"])
                 self._socket.send(json.dumps(command))
+                sending = False
             while True:
-                self._line.next_message(self._budget.limits.response_bytes)
+                self._line.next_message(size)
                 message = json.loads(self._socket.recv())
                 if not isinstance(message, dict):
                     raise ValueError("not a message of the protocol")
                 if wanted(message):
                     return message
         except (TimeoutError, websocket.WebSocketTimeoutException):
-            problem = f"브라우저가 제한 시간 {seconds:g}초 안에 답을 다 하지 않았다. 브라우저가 멈추지 않았는지 본다."
+            problem = OutsideError(f"브라우저가 제한 시간 {seconds:g}초 안에 답을 다 하지 않았다. 브라우저가 멈추지 않았는지, "
+                                   "그 화면에 열린 대화 상자가 없는지 본다.")
+            broken = sending or self._line.within_a_message()   # else the late answer is passed over
+        except ResponseTooLarge as failure:
+            problem, broken = ResponseTooLarge(str(failure)), True
         except (OSError, websocket.WebSocketException, ValueError, RecursionError):
-            problem = "브라우저와의 연결이 끊겼거나 답을 알아볼 수 없다. 브라우저나 그 탭이 닫히지 않았는지 본다."
+            problem = OutsideError("브라우저와의 연결이 끊겼거나 답을 알아볼 수 없다. 브라우저나 그 탭이 닫히지 않았는지 본다.")
+            broken = True
+        if broken:
+            self._broken = problem
         # Raised out here so that the library's own error, which may quote what was read, is not its context.
-        raise OutsideError(problem)
+        raise problem
 
     def _open(self) -> None:
         seconds = self._budget.time_left()

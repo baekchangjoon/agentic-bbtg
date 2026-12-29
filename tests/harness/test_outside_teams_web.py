@@ -8,7 +8,8 @@ import time
 
 import pytest
 
-from harness.context_store.adapters._browser import COMMANDS, SCRIPTS, Tab, check_debug_url
+from harness.context_store.adapters import _browser
+from harness.context_store.adapters._browser import COMMANDS, SCRIPTS, PageElsewhere, Tab, check_debug_url
 from harness.context_store.adapters._http import Budget, Limits, OutsideError
 from tests.harness.outside_support import Drip, FakeClock, FakeOutside
 
@@ -136,6 +137,7 @@ FIXED = {"returnByValue": True, "awaitPromise": False}
     ("Runtime.evaluate", {"expression": "document.cookie"}),
     ("Runtime.evaluate", {"expression": "document.cookie", **FIXED}),
     ("Runtime.evaluate", {"expression": SCRIPTS["where"] + " ", **FIXED}),
+    ("Runtime.evaluate", {"expression": SCRIPTS["html"], **FIXED}),   # without the look at where the page is
     ("Runtime.evaluate", {"expression": SCRIPTS["where"]}),
     ("Runtime.evaluate", {"expression": SCRIPTS["where"], **FIXED, "userGesture": True}),
     ("Runtime.evaluate", {"expression": SCRIPTS["where"], **FIXED, "awaitPromise": True}),
@@ -181,6 +183,45 @@ def test_a_page_of_a_test_is_reached_when_its_origin_is_given(browser, fake):
         for elsewhere in ("http://127.0.0.1:8124/channel", PAGE):
             with pytest.raises(OutsideError):
                 tab.go(elsewhere)
+
+
+@pytest.mark.parametrize("name", ["scroll_up", "expand_replies", "html"])
+def test_req170_a_script_looks_where_it_is_before_anything_else(browser, fake, name):
+    fake.evaluates_to({"value": None})
+    with open_tab(browser, fake, allowed_origins=("http://127.0.0.1:8123", "https://a.example")) as tab:
+        with pytest.raises(OutsideError):
+            tab.run(name)
+    text = fake.commands[0]["params"]["expression"]
+    before, _, after = text.partition("return {elsewhere: true};")
+    assert '["http://127.0.0.1:8123", "https://a.example"]' in before
+    assert "=== location.origin" in before and "=== self.origin" in before   # the second is "null" when sandboxed
+    assert SCRIPTS[name] not in before and SCRIPTS[name] in after
+
+
+@pytest.mark.parametrize("name", ["scroll_up", "expand_replies", "html"])
+def test_req170_a_page_that_is_elsewhere_gives_nothing(browser, fake, name):
+    fake.evaluates_to({"elsewhere": True})
+    with open_tab(browser, fake) as tab:
+        with pytest.raises(PageElsewhere, match="Teams의 화면이 아니다. 로그인이 필요할 수 있다"):
+            tab.run(name)
+
+
+def test_req170_scripts_of_another_tab_are_refused(browser, fake):
+    fake.evaluates_to({"value": "x"})
+    with open_tab(browser, fake, allowed_origins=("https://a.example",)) as tab:
+        tab.run("html")
+    with open_tab(browser, fake) as other:
+        with pytest.raises(OutsideError, match="보내지 않았다"):
+            other.send("Runtime.evaluate", fake.commands[0]["params"])
+
+
+@pytest.mark.parametrize("origin", [
+    "null", "", "https://", "https://a.example/", "https://a.example/x", 'https://a.example"]', "https://a.example\n",
+    "https://a.example\\", "https://u@a.example", "ftp://a.example", "file://", "https://ａ.example",
+    "https://a.example:x", "https://a.example:99999", "https://A.example", "*"])
+def test_req170_an_allowed_origin_that_is_none_is_refused(origin):
+    with pytest.raises(ValueError):
+        Tab("http://127.0.0.1:9222", Budget(Limits()), allowed_origins=(origin,))
 
 
 # --- opening and closing ----------------------------------------------------------------------------------------------
@@ -253,6 +294,17 @@ def test_a_tab_that_cannot_be_closed_does_not_hide_the_first_error(browser, fake
     with pytest.raises(RuntimeError, match="first"):
         with open_tab(browser, fake):
             raise RuntimeError("first")
+
+
+def test_a_close_that_never_finishes_ends_in_its_own_time(browser, fake, monkeypatch):
+    monkeypatch.setattr(_browser, "CLOSE_S", 0.3)
+    browser.on("GET", f"/json/close/{TAB_ID}",
+               Drip(b"HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n", b"x" * 5000, 0.02))
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="first"):
+        with open_tab(browser, fake):
+            raise RuntimeError("first")
+    assert 0.2 < time.monotonic() - started < 2
 
 
 def test_opening_and_closing_spend_none_of_the_requests(browser, fake):
@@ -333,6 +385,33 @@ def test_a_message_is_bounded_while_it_arrives(browser, frames):
             tab.send("Page.enable", {})
 
 
+@pytest.mark.parametrize("at_once, slowly, first", [
+    (frame(b"x" * 3000), PING * 1000, "2000바이트"),
+    (frame(b"\x03\xe8", opcode=8), b"", "끊겼거나"),
+    (frame(b"x" * 1000)[:500], b"", "끊겼거나"),
+    (frame(b"x" * 1000)[:500], b"x" * 400, "0.4초")], ids=["too large", "closed", "ends in a frame", "late in a frame"])
+def test_a_broken_connection_is_not_used_again(browser, at_once, slowly, first):
+    speaks(browser, at_once, slowly)
+    with Tab(browser.url, Budget(Limits(response_bytes=2000, request_s=0.4))) as tab:
+        with pytest.raises(OutsideError, match=first) as failure:
+            tab.send("Page.enable", {})
+        started = time.monotonic()
+        with pytest.raises(type(failure.value), match=first):
+            tab.run("where")
+        assert time.monotonic() - started < 0.2
+        assert tab.sent == ["Page.enable"]
+
+
+def test_a_late_answer_does_not_end_the_use_of_the_tab(browser, fake):
+    fake.answers["Runtime.evaluate"] = lambda id: []
+    with open_tab(browser, fake) as tab:
+        with pytest.raises(OutsideError, match="초 안에"):
+            tab.run("where")
+        fake.coming.append({"id": 1, "result": {"result": {"value": "late"}}})
+        fake.evaluates_to(PAGE)
+        assert tab.run("where") == PAGE
+
+
 def test_the_bound_is_for_each_message(browser):
     event = frame({"method": "Page.frameNavigated", "params": {"x": "y" * 1000}})
     speaks(browser, event * 5 + frame({"id": 1, "result": {"found": "글"}}))
@@ -381,8 +460,14 @@ def test_go_comes_back_after_the_page_has_loaded(browser, fake):
 def test_a_load_from_before_does_not_count(browser, fake):
     fake.answers["Page.navigate"] = lambda id: [LOADED, {"id": id, "result": {"loaderId": "L"}}]
     with open_tab(browser, fake) as tab:
-        with pytest.raises(OutsideError, match="초 안에"):
+        with pytest.raises(OutsideError, match="초 안에.*대화 상자"):
             tab.go(PAGE)
+
+
+def test_an_address_of_the_same_page_loads_nothing(browser, fake):
+    fake.answers["Page.navigate"] = {"frameId": "F"}   # no loaderId: only the part after "#" is another
+    with open_tab(browser, fake) as tab:
+        tab.go(PAGE + "#x")
 
 
 def test_an_address_that_does_not_open(browser, fake):
@@ -411,19 +496,29 @@ def test_a_failed_answer_is_told_without_its_words(browser, fake, answer):
 @pytest.mark.parametrize("name, value", [("where", PAGE), ("html", f"<html>{SECRET}</html>"),
                                          ("scroll_up", {"at_top": False}), ("expand_replies", 3)])
 def test_what_the_scripts_give(browser, fake, name, value):
-    fake.evaluates_to(value)
+    fake.evaluates_to(value if name == "where" else {"value": value})
     with open_tab(browser, fake) as tab:
         assert tab.run(name) == value
         assert tab.sent == ["Runtime.evaluate"]   # the name, not what was read
-    assert fake.commands[0]["params"] == {"expression": SCRIPTS[name], **FIXED}
+    params = fake.commands[0]["params"]
+    assert SCRIPTS[name] in params.pop("expression") and params == FIXED
 
 
 @pytest.mark.parametrize("name, value", [("where", None), ("html", {"x": SECRET}), ("scroll_up", {}), ("scroll_up", True),
                                          ("scroll_up", {"at_top": 1}), ("expand_replies", "3"),
                                          ("expand_replies", True)])
 def test_a_value_of_another_shape_is_refused(browser, fake, name, value):
-    fake.evaluates_to(value)
+    fake.evaluates_to(value if name == "where" else {"value": value})
     with open_tab(browser, fake) as tab:
         with pytest.raises(OutsideError) as failure:
             tab.run(name)
+    assert SECRET not in str(failure.value)
+
+
+@pytest.mark.parametrize("value", [None, SECRET, [], {}, {"value": SECRET, "elsewhere": True}, {"elsewhere": 0}])
+def test_a_script_that_does_not_say_where_it_was_is_refused(browser, fake, value):
+    fake.evaluates_to(value)
+    with open_tab(browser, fake) as tab:
+        with pytest.raises(OutsideError) as failure:
+            tab.run("html")
     assert SECRET not in str(failure.value)
