@@ -11,7 +11,7 @@ from tests.harness.test_context_declarations import MAIN_DECLARATIONS, read, sec
 
 RULE_WORDS = ("저장소에서 읽은", "표시한 때", "`author_listed`", "목록에 있는", "직접 가린다", "어느 표시한 테스트",
               "둘뿐", "고쳤다", "고치겠다", "따르지 않", "읽지 못했다")
-TRACE_WORDS = ("`tracker_ref`", "`answers_seen`", "모두 끝까지 읽었을 때만", "글쓴이", "쓴 시각")
+TRACE_WORDS = ("`tracker_ref`", "`answers_seen`", "모두 끝까지 읽었을 때만", "부르기 시작한 때", "글쓴이", "쓴 시각")
 NOT_THE_AUTHORS_WORDS = ("`attributes`의 `author_kind`(봇이나 서비스가 쓴 글)나 `edited_by`(다른 사람이 고친 글)가 있으면 "
                          "그 글을 `author`의 말로 보지 않는다.")
 TOOL_WORDS = ("`author_listed`", "`null`", "`attributes`", "`retry_after_s`")
@@ -79,7 +79,7 @@ def test_req178_the_system_prompt_of_both_roles_holds_the_rules(role, path, proj
 
 README_WORDS = ("enabled: false", "Pull requests: Read", "Issues: Read", "read_api", "channels:history",
                 "groups:history", "users:read", "ChannelMessage.Read.All", "Chat.Read.All", "graph-v1.0", "16.11.10",
-                "사내용 앱", "answer_authors", "tracker_ref", "BBTG_LIVE=1", "실제 서비스에서 확인하지 않았다")
+                "사내용 앱", "누구나 댓글을 달 수 있는 공개 저장소에서 목록 없이", "answer_authors", "tracker_ref", "BBTG_LIVE=1", "실제 서비스에서 확인하지 않았다")
 EXAMPLE_MARK = "# 바깥 저장소의 예:"
 EXAMPLE_ENVIRONMENT = {"BBTG_GITHUB_TOKEN": "dummy-github-token", "BBTG_GITLAB_TOKEN": "dummy-gitlab-token",
                        "BBTG_JIRA_USER": "dummy-user@example.test", "BBTG_JIRA_TOKEN": "dummy-jira-token",
