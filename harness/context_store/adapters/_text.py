@@ -25,6 +25,12 @@ HTML_CODE = {"pre", "codeblock"}
 HTML_STRUCK = {"s", "strike", "del"}
 HTML_EMOJI = {"emoji", "customemoji"}
 HTML_UNSEEN = {"script", "style"}
+HTML_VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track",
+             "wbr"}   # nothing is inside them, and no end tag comes
+# How older clients of Teams put a message they answer into the body. From memory: the documentation does not show it.
+OLD_QUOTE = re.compile(r"https?://schema\.skype\.com/reply/?", re.IGNORECASE)
+QUOTED = "[인용한 글: 내용은 싣지 않음]"
+LONG_REFERENCE = re.compile(r"&#(?:([0-9]{8,})|[xX]([0-9a-fA-F]{8,}));?")
 MAX_INDENTS = 10   # quotes and lists deeper than this are not set in further: a prefix is on every line
 
 
@@ -180,9 +186,10 @@ def _table(node: dict, depth: int) -> str:
 def html_to_text(html: str) -> str:
     """The words of an HTML text, one block to a line. A link is `text (address)`, a mention `@name`, a list item
     `- text` or `1. text`, a table row `a | b`, struck text `~~text~~`; the lines of a quote begin with `> `, and code
-    keeps its line breaks. At most one empty line in a row, none at the ends."""
+    keeps its line breaks. What a reader of the page does not see is left out, and a message quoted the old way is only
+    marked. At most one empty line in a row, none at the ends."""
     reader = _HtmlText()
-    reader.feed(html)
+    reader.feed(LONG_REFERENCE.sub(_short_reference, html))
     reader.close()
     return reader.text()
 
@@ -216,7 +223,9 @@ class _HtmlText(HTMLParser):
         self._link_words: list[str] = []
         self._struck = 0
         self._strike_open = False
-        self._strikes: dict[str, list[bool]] = {}   # for each tag that struck something: whether the open ones do
+        self._hidden = 0
+        # For each tag that struck or hid something: whether each open one does the one and the other.
+        self._effects: dict[str, list[tuple[bool, bool]]] = {}
 
     def text(self) -> str:
         self._end_link()
@@ -227,17 +236,28 @@ class _HtmlText(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         given = {name: value or "" for name, value in attrs}
-        struck = tag in HTML_STRUCK or "line-through" in given.get("style", "").lower()
-        if struck or self._strikes.get(tag):
-            self._strikes.setdefault(tag, []).append(struck)
-            self._struck += struck
+        style = "".join(given.get("style", "").lower().split())
+        hidden = "hidden" in given or "display:none" in style or "visibility:hidden" in style
+        if tag == "p":   # it ends one that was not closed
+            while self._effects.get(tag):
+                self._end_effect(tag)
+        if tag == "blockquote" and OLD_QUOTE.fullmatch(given.get("itemtype", "").strip()) and not hidden:
+            if not self._hidden:
+                self._block()
+                self._write(QUOTED)
+                self._block()
+            hidden = True
+        if tag not in HTML_VOID:
+            self._begin_effect(tag, tag in HTML_STRUCK or "line-through" in style, hidden)
         if tag in HTML_UNSEEN:
             self._unseen = True
+        elif hidden or self._hidden:
+            return
         elif tag == "br":
             self._break()
         elif tag == "a":
             self._end_link()
-            self._address, self._link_words = " ".join(given.get("href", "").split()), []
+            self._address = " ".join(given.get("href", "").split())
         elif tag == "at":
             self._mention = True
         elif tag == "img":
@@ -271,12 +291,12 @@ class _HtmlText(HTMLParser):
             self._block()
 
     def handle_endtag(self, tag: str) -> None:
-        if self._strikes.get(tag):
-            self._struck -= self._strikes[tag].pop()
-            if not self._struck:
-                self._end_strike()
+        was_hidden = self._hidden > 0
+        self._end_effect(tag)
         if tag in HTML_UNSEEN:
             self._unseen = False
+        elif was_hidden:   # as its start tag was, which did nothing
+            return
         elif tag == "a":
             self._end_link()
         elif tag == "at":
@@ -304,7 +324,7 @@ class _HtmlText(HTMLParser):
             self._block()
 
     def handle_data(self, data: str) -> None:
-        if self._unseen:
+        if self._unseen or self._hidden:
             return
         if self._code:
             for index, line in enumerate(data.replace("\r\n", "\n").split("\n")):
@@ -316,6 +336,20 @@ class _HtmlText(HTMLParser):
         self._space = self._space or words.startswith(" ")
         self._write(words.strip(" "))
         self._space = self._space or words.endswith(" ")
+
+    def _begin_effect(self, tag: str, struck: bool, hidden: bool) -> None:
+        if struck or hidden or self._effects.get(tag):
+            self._effects.setdefault(tag, []).append((struck, hidden))
+            self._struck += struck
+            self._hidden += hidden
+
+    def _end_effect(self, tag: str) -> None:
+        if self._effects.get(tag):
+            struck, hidden = self._effects[tag].pop()
+            self._struck -= struck
+            self._hidden -= hidden
+            if not self._struck:
+                self._end_strike()
 
     # --- lines --------------------------------------------------------------------------------------------------------
 
@@ -373,9 +407,11 @@ class _HtmlText(HTMLParser):
             self._strike_open = False
 
     def _end_link(self) -> None:
+        if not self._address:
+            return
         address, self._address = self._address, ""
-        words = " ".join("".join(self._link_words).split())
-        if not address or words == address:
+        words, self._link_words = " ".join("".join(self._link_words).split()), []
+        if words == address:
             return
         if words and self._line:
             self._line.append(f" ({address})")
@@ -416,6 +452,15 @@ class _HtmlText(HTMLParser):
             self._line.append(" | ")
         self._cells[-1] += 1
         self._in_cell = True
+
+
+def _short_reference(match: re.Match) -> str:
+    """A character's number of any length as the parser can read it: Python refuses to convert thousands of digits."""
+    digits, hexadecimal = match[1], match[2]
+    short = (digits or hexadecimal).lstrip("0")
+    if len(short) > 7:   # there is no such character
+        return "\ufffd"
+    return f"&#{'' if digits else 'x'}{short or 0};"
 
 
 def _number(text: str | None) -> int | None:
