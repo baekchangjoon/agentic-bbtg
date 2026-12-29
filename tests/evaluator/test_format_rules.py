@@ -560,6 +560,18 @@ def test_req051_db_compare(tmp_path, files, flagged):
         assert findings == []
 
 
+@pytest.mark.parametrize("query, flagged", [("select status from orders", False), ("delete from orders", True)],
+                         ids=["queries", "does-not-query"])
+def test_req232_db_compare_reads_a_superclass_that_was_not_chosen(tmp_path, query, flagged):
+    """`--base` chooses changed files only; the query is often in an unchanged base class."""
+    java(tmp_path, BASE_FILE, helper_class("BaseIT", f"""String paidStatus() throws Exception {{
+        return connection.createStatement().execute("{query}").toString();
+    }}"""))
+    java(tmp_path, DB_TEST_FILE, db_test('assertEquals("PAID", paidStatus());', extends="extends BaseIT "))
+    result = run_files(tmp_path, structure_only(tmp_path, "db_compare"), DB_TEST_FILE)
+    assert bool(rule_findings(result, "db-compare")) == flagged, result.stdout
+
+
 def test_db_compare_does_not_count_commented_out_queries(tmp_path):
     body = ('// var rows = connection.createStatement().executeQuery("select status from orders");\n'
             '        /* String query = "select status from orders"; */\n'

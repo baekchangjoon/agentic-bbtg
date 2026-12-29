@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 from evaluator.findings import Finding
 from evaluator.java_source import JavaFile, Method, TypeDecl
 from evaluator.selection import Selection
-from evaluator.structure.common import file_finding, read_superclass
+from evaluator.structure.common import file_finding, superclass_files
 from evaluator.structure.db_compare import MAX_DEPTH, reached_text
 
 if TYPE_CHECKING:
@@ -56,8 +56,6 @@ STUB_CLEAN = re.compile(
     r"|__admin/(?:mappings/)?reset")
 AFTER_ANNOTATIONS = frozenset({"AfterEach", "AfterAll"})
 AFTER_CALLBACKS = frozenset({"afterEach", "afterAll"})
-MAX_SUPERCLASS_FILES = 8
-"""Superclass files read from the working folder for one test file when they are not among the evaluated files."""
 MAX_AFTER_CODE_CHARS = 4 * 1024 * 1024
 TOKEN = re.compile(r'"""(?:[^\\]|\\.)*?"""|"(?:[^"\\\n]|\\.)*+"|\'(?:[^\'\\\n]|\\.)*+\'|\bfinally\b|[{}]', re.DOTALL)
 """A literal (skipped whole), `finally`, or a brace: one pass over the code finds the `finally` blocks."""
@@ -90,35 +88,12 @@ def _sets_stub(reached: str) -> bool:
 def _check(selection: Selection, cwd: Path, rule: str, sets, cleans: re.Pattern, message: str) -> list[Finding]:
     findings = []
     for java in selection.tests:
-        parents = _superclass_files(java, selection, cwd)
+        parents = superclass_files(java, selection, cwd)
         reached = "\n".join([reached_text(java, selection.tests, selection.helpers),
                              *(parent.code for parent in parents)])
         if sets(reached) and not cleans.search(_after_test_code(java, parents, selection, reached)):
             findings.append(file_finding(rule, java, message))
     return findings
-
-
-def _superclass_files(java: JavaFile, selection: Selection, cwd: Path) -> list[JavaFile]:
-    """The files that declare a superclass of the file's classes: a lifecycle method of a superclass runs
-    for the test although the test never calls it. A superclass that is not among the evaluated files
-    (`--base` chooses changed files only) is read from the working folder, where its import or the
-    package of the file that extends it says it is."""
-    others = [other for other in [*selection.tests, *selection.helpers] if other is not java]
-    evaluated = {declaration.name: other for other in others for declaration in other.types}
-    found: dict[str, JavaFile] = {}
-    pending = [java]
-    while pending and len(found) < MAX_SUPERCLASS_FILES:
-        child = pending.pop()
-        declared = {declaration.name for declaration in child.types}
-        for name in {declaration.superclass for declaration in child.types} - {None}:
-            simple = name.split("<")[0].split(".")[-1].strip()
-            if simple in declared:
-                continue
-            parent = evaluated.get(simple) or read_superclass(child, name, cwd)
-            if parent is not None and parent.path not in found and parent.path != java.path:
-                found[parent.path] = parent
-                pending.append(parent)
-    return list(found.values())
 
 
 def _after_test_code(java: JavaFile, parents: list[JavaFile], selection: Selection, reached: str) -> str:
