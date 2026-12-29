@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.harness.outside_support import (THREAD_PREFIX, fakes, open_run, open_store,  # noqa: F401 (fixtures)
-                                           outside, second_fakes, unused_port)
+from tests.harness.outside_support import (THREAD_PREFIX, all_stores, fakes, open_run,  # noqa: F401 (fixtures)
+                                           open_store, outside, second_fakes, unused_port)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 

@@ -4,6 +4,7 @@ the real kinds, which are asked at the end."""
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -15,7 +16,7 @@ from harness.policy import load_policy
 from harness.records import RecordStore
 from tests.harness.conftest import REPO_ROOT, write_policy
 from tests.harness.context_support import fake_adapter_module
-from tests.harness.outside_support import SINCE, STORE, each_case
+from tests.harness.outside_support import CASES, SINCE, STORE, Fakes, each_case
 
 OUTSIDE_KINDS = {"github", "gitlab", "jira", "slack", "teams"}
 FAKE_TOKEN = "fake-token-value-0001"
@@ -301,3 +302,72 @@ def test_req160_a_store_that_is_off_is_never_called(open_store, fakes, case):
     for answer in (store.list(STORE, f"since:{SINCE}", None), store.read(STORE, case.main_id)):
         assert answer["ok"] is False and f"there is no store '{STORE}'" in answer["error"]
     assert fakes.calls() == 0
+
+
+FIVE = ["github", "gitlab", "jira", "slack", "teams"]
+
+
+def test_req161_five_stores_side_by_side(all_stores):
+    run = all_stores()
+    shown = {found["name"]: found for found in run.context.stores()["stores"] if found["name"] != "traces"}
+    assert list(shown) == FIVE
+    for name, found in shown.items():
+        assert (found["kind"], found["read_only"]) == (name, True) and "error" not in found
+        assert found["item_kinds"] and "since:" in found["query_help"] and "in:" in found["query_help"]
+    for name in ("slack", "teams"):
+        assert "thread_lookback_days" in shown[name]["query_help"]
+    assert "분" in shown["jira"]["query_help"]
+    assert shown["teams"]["kind"] == "teams" and run.policy.context.store("teams").version == "graph-v1.0"
+    summary = run.policy.summary()
+    assert all(f"{name} ({name}, 읽기 전용)" in summary for name in FIVE)
+    secrets = [value for case in CASES.values() for value in case.env.values()]
+    addresses = [run.fakes[name].outside.url for name in FIVE]
+    assert not [text for text in (*secrets, *addresses, "octo/shop", "group/name", "ORD", "C0123ABCD") if text in summary]
+    assert sum(fakes.calls() for fakes in run.fakes.values()) == 0   # showing them asks nobody
+
+
+MAINS = {case.kind: case.main_id for case in CASES.values()}
+FAILURES = [401, 403, 404, "unreachable", 429]
+BODY = "본문에 실려 온 긴 글 " * 50
+
+
+@pytest.mark.parametrize("read", FIVE)
+def test_req273_four_out_of_reach_and_the_fifth_is_read(all_stores, unused_port, read):
+    failing = {name: failure for name, failure in zip([name for name in FIVE if name != read], FAILURES)}
+    failing_here = dict(failing)
+
+    def prepare(name: str, fakes: Fakes) -> None:
+        failure = failing_here.get(name)
+        if failure == "unreachable":
+            fakes.outside.url = f"http://127.0.0.1:{unused_port}"
+        elif failure is not None:
+            fakes.outside.always = (failure, {"Retry-After": "30"} if failure == 429 else {}, {"message": BODY})
+
+    run = all_stores(prepare)
+    asked = {name: [] for name in FIVE}
+    for name in FIVE:
+        for answer in (run.context.list(name, f"since:{SINCE}", None),
+                       run.context.read(name, MAINS[name])):
+            asked[name].append(answer)
+    for name, answers in asked.items():
+        for answer in answers:
+            if name == read:
+                assert answer["ok"] is True, answer
+            else:
+                assert answer["ok"] is False and answer["error"] and BODY[:10] not in str(answer)
+                assert answer.get("retry_after_s") == (30 if failing[name] == 429 else None)
+    for name, failure in failing.items():   # nobody waits and asks again: one request for an answer
+        reads = 1 if failure != 404 else {case.kind: case.reads_of_a_missing_item for case in CASES.values()}[name]
+        expected = 0 if failure == "unreachable" else 1 + reads
+        assert len(run.fakes[name].outside.requests) == expected
+
+
+def test_every_outside_kind_has_a_case():
+    outside = {key for key, adapter in registry.adapters().items() if getattr(adapter, "outside", False)}
+    assert {kind for kind, _ in outside} == OUTSIDE_KINDS
+
+    def version_of(case) -> str:
+        given = case.entry(Fakes(SimpleNamespace(url="http://example.test"))).get("version")
+        return given or next(version for kind, version in outside if kind == case.kind)
+
+    assert {(case.kind, version_of(case)) for case in CASES.values()} == outside
