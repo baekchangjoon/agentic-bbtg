@@ -6,6 +6,7 @@ import sys
 import textwrap
 
 from tests.harness.conftest import REPO_ROOT
+from tests.live import plain
 
 DUMMY = "dummy-live-token-0f3a9c1e"
 FAILING = textwrap.dedent("""
@@ -75,3 +76,9 @@ def test_the_report_of_a_live_test_hides_the_values_of_the_token_variables(tmp_p
     assert "1 failed" in output
     assert DUMMY not in output
     assert "<secret>" in output
+
+
+def test_the_address_of_the_instance_may_end_with_a_slash(outside, monkeypatch):
+    monkeypatch.setenv("BBTG_GITLAB_TOKEN", DUMMY)
+    outside.on("GET", "/gitlab/api/v4/projects/1", (200, {}, {"id": 1}))
+    assert plain.gitlab_get_all(outside.url + "/gitlab/", "/projects/1") == {"id": 1}

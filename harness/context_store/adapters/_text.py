@@ -255,7 +255,9 @@ class _HtmlText(HTMLParser):
     # --- what the parser finds ----------------------------------------------------------------------------------------
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        given = {name: value or "" for name, value in attrs}
+        given: dict[str, str] = {}
+        for name, value in attrs:   # of one that is there twice the first counts, as in a browser
+            given.setdefault(name, value or "")
         style = _style(given.get("style", ""))
         hidden = "hidden" in given or style.get("display") == "none" or style.get("visibility") == "hidden"
         if tag == "p":   # it ends one that was not closed

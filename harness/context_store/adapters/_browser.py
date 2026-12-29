@@ -17,6 +17,7 @@ import websocket
 from harness.context_store.adapters._http import (Budget, Limits, OutsideError, ResponseTooLarge, _Cutoff, _HttpHandler,
                                                   _opener, _origin, _read)
 
+NAVIGATED, LOADED = "Page.frameNavigated", "Page.loadEventFired"
 COMMANDS = frozenset({"Page.enable", "Page.navigate", "Runtime.evaluate"})
 SCRIPTS: Mapping[str, str] = MappingProxyType({
     "where": "location.href",
@@ -82,7 +83,10 @@ def _ask(method: str, url: str, seconds: float) -> bytes:
         with _OPENER.open(request, timeout=seconds) as response:
             if response.status != 200:
                 raise ValueError("not the answer of a browser")
-            return _read(response, budget)
+            answer = _read(response, budget)
+    if cutoff.passed:   # an answer that does not say its length looks whole when it is cut off
+        raise TimeoutError
+    return answer
 
 
 def _scripts_for(origins: tuple[str, ...]) -> dict[str, str]:
@@ -91,6 +95,22 @@ def _scripts_for(origins: tuple[str, ...]) -> dict[str, str]:
             raise ValueError("an allowed origin must be <scheme>://<host>[:<port>] in lower case, and nothing else")
     homes = json.dumps(origins)
     return {name: text if name == "where" else _AT_HOME % (homes, text) for name, text in SCRIPTS.items()}
+
+
+def _has_loaded(events: list[dict], loader: object) -> bool:
+    """Whether the page of that loader is loaded already. The event of a load does not name its page: it is the one
+    the tab last went to."""
+    current = None
+    for event in events:
+        if event["method"] == LOADED:
+            if current is not None and current == loader:
+                return True
+            continue
+        params = event.get("params")
+        frame = params.get("frame") if isinstance(params, dict) else None
+        if isinstance(frame, dict) and "parentId" not in frame:   # not a frame inside the page
+            current = frame.get("loaderId")
+    return False
 
 
 class _Line(socket.socket):
@@ -159,11 +179,13 @@ class Tab:
     def go(self, url: str) -> None:
         """Opens the address and comes back when the page has loaded."""
         self.send("Page.enable", {})   # without it the browser does not tell that a page has loaded
-        answer = self.send("Page.navigate", {"url": url})
+        before: list[dict] = []
+        answer = self.send("Page.navigate", {"url": url}, before)
         if "errorText" in answer:
             raise OutsideError("브라우저가 그 주소를 열지 못했다. 네트워크와, 브라우저에서 Teams가 열리는지를 본다.")
-        if "loaderId" in answer:   # without it only the part after "#" was another, and nothing loads
-            self._wait(lambda message: message.get("method") == "Page.loadEventFired")
+        # Without a loaderId only the part after "#" was another, and nothing loads.
+        if "loaderId" in answer and not _has_loaded(before, answer["loaderId"]):
+            self._wait(lambda message: message.get("method") == LOADED)
 
     def run(self, script: str) -> object:
         """The value of the script of that name:
@@ -188,11 +210,17 @@ class Tab:
                                "디버그 포트의 상대가 Chrome이나 Edge인지 본다.")
         return value
 
-    def send(self, method: str, params: dict) -> dict:
+    def send(self, method: str, params: dict, before: list[dict] | None = None) -> dict:
+        """`before` gets what the browser told of pages before it answered."""
         self._check(method, params)
         number = next(self._numbers)
-        answer = self._wait(lambda message: message.get("id") == number,
-                            {"id": number, "method": method, "params": params})
+
+        def is_answer(message: dict) -> bool:
+            if before is not None and message.get("method") in (NAVIGATED, LOADED):
+                before.append(message)
+            return message.get("id") == number
+
+        answer = self._wait(is_answer, {"id": number, "method": method, "params": params})
         result = answer.get("result")
         if "error" in answer or not isinstance(result, dict) or "exceptionDetails" in result:
             raise OutsideError(f"브라우저가 시킨 일({method})을 하지 못했다고 답했다. "

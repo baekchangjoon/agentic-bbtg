@@ -398,6 +398,7 @@ class Http:
     def _send(self, budget: Budget, method: str, url: str, body: bytes | None, headers: Mapping[str, str],
               for_token: bool = False) -> Reply:
         seconds = budget.next_request()
+        refused = None
         with _Cutoff(seconds) as cutoff:
             try:
                 request = Request(url, data=body, headers=headers, method=method)
@@ -409,6 +410,8 @@ class Http:
                     if for_token and data is not None:   # holds the access token
                         data = SecretBytes(data)
                 problem = None
+            except OutsideError as failure:   # a limit; its frames hold what was read so far, perhaps a token
+                refused = failure.with_traceback(None)
             except IncompleteRead:
                 problem = "서비스의 답이 중간에 끊겼다."
             except (OSError, HTTPException) as failure:
@@ -419,6 +422,8 @@ class Http:
             except ValueError:   # of http.client, and it quotes the header
                 problem = "요청을 만들지 못했다. 토큰이나 주소에 줄바꿈처럼 쓸 수 없는 글자가 있는지 보아야 한다."
         # Raised out here so that the library's own error, which may quote an address or a header, is not its context.
+        if refused is not None:
+            raise refused
         if cutoff.passed:
             raise OutsideError(f"요청 하나의 제한 시간 {seconds:g}초 안에 답을 다 받지 못했다.")
         if problem is not None:
