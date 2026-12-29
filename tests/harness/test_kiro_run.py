@@ -327,6 +327,11 @@ def test_req280_nothing_is_sent_when_the_session_is_not_as_expected(change, word
     assert word in text and ("took longer" in text) == ("drop_tool" in script)
 
 
+@pytest.mark.parametrize("told", [None, "", 7])
+def test_a_session_without_an_id_is_sent_nothing(told, bbtg):
+    assert "sessionId" in failed_before_the_request(bbtg({"main": {"session_id": told}}))
+
+
 def test_req280_a_model_that_is_listed_only_later_is_accepted(bbtg):
     """The real engine first lists auto alone, and all the models a moment later."""
     run = completed(bbtg({"main": {"late_models": 1.5}}, "--model", "glm-5"))

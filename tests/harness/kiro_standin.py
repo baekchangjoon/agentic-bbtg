@@ -38,10 +38,12 @@ DEFAULTS = {
     "credits": [0.1],           # one entry of the report per number; None: no report
     "unit": "credit",           # of the report
     "file_credits": None,       # what the session file is told instead, also when the engine dies; None: the same
+    "silent_reports": False,    # what the step "report" tells goes into the session file only
     "late_credits": None,       # seconds between the answer to the request and the report; None: the report comes first
     "stop_reason": "end_turn",
     "prompt_error": None,       # answer session/prompt with an error of this text
     "silent": None,             # the method that is never answered
+    "session_id": "its own",    # in the answer to session/new; None: there is none
     "auth_error": False,        # answer session/new as the real engine does when nobody is logged in
     "mode": None,               # the session's mode; None: the one asked for, when there is an agent file for it
     "servers": ["bbtg"],        # the MCP servers told of; another one than bbtg never gets past "connecting"
@@ -371,7 +373,7 @@ class Engine:
         self._notify("_kiro/tools/didChange", {"tags": []})
         self._send({"id": number, "result": {
             "_meta": {"id": self.session_id, "agentMode": mode, "modelId": chosen["modelId"]},
-            "sessionId": self.session_id,
+            **self._told_session_id(),
             "modes": {"availableModes": [{"id": "vibe", "name": "Default"}], "currentModeId": mode},
             "configOptions": self._options(chosen["modelId"], [name for name in models if name == "auto"])}})
         self.tools = ToolServer(self.server, self.folder, probe=True)
@@ -395,6 +397,10 @@ class Engine:
         if late is not None:
             time.sleep(late)
             self._update("config_option_update", configOptions=self._options(chosen["modelId"], models))
+
+    def _told_session_id(self) -> dict:
+        told = self.script["session_id"]
+        return {} if told is None else {"sessionId": self.session_id if told == "its own" else told}
 
     def _status(self, status: str, **fields) -> None:
         self._notify("_kiro/mcp/status", {"servers": [
@@ -440,10 +446,11 @@ class Engine:
         if self.script["credits"] is not None:
             self._info("turn_completion", **self._summary(self.script["credits"], status))
 
-    def _summary(self, credits: list[float], status: str) -> dict:
+    def _summary(self, credits: list[float], status: str, execution: str = "turn") -> dict:
         unit = self.script["unit"]
         return {"promptTurnSummaries": [{"unit": unit, "unitPlural": f"{unit}s", "usage": used, "usedTools": []}
-                                        for used in credits], "elapsedTime": 1, "status": status}
+                                        for used in credits], "elapsedTime": 1, "status": status,
+                "executionId": execution, "turnId": "turn"}
 
     def _keep_credits(self, status: str) -> None:
         credits = self.script["credits"] if self.script["file_credits"] is None else self.script["file_credits"]
@@ -456,6 +463,13 @@ class Engine:
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "a", encoding="utf-8") as out:
             out.write(json.dumps({"id": "uuid", "payload": payload}, ensure_ascii=False) + "\n")
+
+    def _step_report(self, execution: str, credits: list[float]) -> None:
+        """What another execution within the turn cost."""
+        summary = self._summary(credits, "success", execution)
+        self._keep({"type": "usage_summary", **summary})
+        if not self.script["silent_reports"]:
+            self._info("turn_completion", **summary)
 
     def _step_say(self, text: str) -> None:
         """In two pieces, as a message comes in many."""

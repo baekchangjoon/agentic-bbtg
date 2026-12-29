@@ -2,6 +2,7 @@
 import json
 import os
 import signal
+import sys
 
 import pytest
 
@@ -85,6 +86,19 @@ def test_req290_unknown_credits_are_null(change, bbtg):
     assert credits_of(run) == [(0, None)] and run.record["usage"]["credits_incomplete"] is True
 
 
+@pytest.mark.parametrize("reports, credits", [
+    ([("compaction", [0.25])], 0.75), ([("compaction", [0.1]), ("compaction", [0.25])], 0.75),
+    ([("compaction", ["?"])], None)], ids=["added", "replaced", "one unknown"])
+@pytest.mark.parametrize("told", [True, False], ids=["messages", "file"])
+def test_req287_the_reports_of_several_executions_in_a_turn_are_added(told, reports, credits, bbtg):
+    main = {"steps": [*(["report", *report] for report in reports), ["say", "끝"]], "credits": [0.5]}
+    if not told:
+        main.update(credits=None, file_credits=[0.5], silent_reports=True)
+    run = completed(bbtg({"main": main}))
+    assert credits_of(run) == [(0, credits)]
+    assert run.record["usage"].get("credits_incomplete") is (True if credits is None else None)
+
+
 def test_req290_unknown_credits_stop_a_limited_run(bbtg, project_root):
     write_policy(project_root, limits={"max_credits": 1})
     run = bbtg({"main": DELEGATE_AND_LIST, "sub": {"credits": None}})
@@ -131,12 +145,12 @@ def test_req290_an_interrupted_main_session_is_unknown(bbtg):
 
 # --- the session file ------------------------------------------------------------------------------------------------
 
-def summary(used, unit="credit") -> bytes:
+def summary(used, unit="credit", execution="uuid-2") -> bytes:
     """As the real engine writes it."""
     return json.dumps({"id": "uuid-2-usage", "timestamp": "2026-12-28T04:14:36.722Z", "payload": {
         "type": "usage_summary", "promptTurnSummaries": [
             {"unit": unit, "unitPlural": f"{unit}s", "usage": used, "usedTools": ["tool_load", "tool_call"]}],
-        "elapsedTime": 3827, "status": "aborted", "executionId": "uuid-2", "turnId": "uuid-2"}}).encode() + b"\n"
+        "elapsedTime": 3827, "status": "aborted", "executionId": execution, "turnId": "uuid-2"}}).encode() + b"\n"
 
 
 USER = b'{"id": "uuid-1", "payload": {"type": "user", "content": "usage_summary"}}\n'
@@ -149,9 +163,14 @@ USER = b'{"id": "uuid-1", "payload": {"type": "user", "content": "usage_summary"
     (summary(float("inf")), None), (summary(10 ** 400), None),
     (b'\xff\xfe\n[1]\n3\nnull\n{"payload": [1]}\n{"payload": {"type": ["usage_summary"]}}\n'
      b'{"payload": {"type": "usage_summary", "promptTurnSummaries": {"usage": 1}}}\n', None),
-    (b"[" * 200_000 + b"\n" + summary(0.4), 0.4)],
+    (b"[" * 200_000 + b"\n" + summary(0.4), 0.4),
+    (summary(0.25) + summary(0.5, execution="uuid-3") + summary(0.5), 1.0),
+    (summary(0.25) + summary("?", execution="uuid-3"), None), (summary("?") + summary(0.25), 0.25),
+    (summary(0.25, execution=None) + summary(0.5, execution=None) + summary(0.25), 0.75),
+    (summary(sys.float_info.max) + summary(sys.float_info.max, execution="uuid-3"), None)],
     ids=["whole", "the last", "zero", "cut after it", "cut in it", "none", "empty", "token", "text", "negative", "nan",
-         "infinite", "huge", "other shapes", "deep"])
+         "infinite", "huge", "other shapes", "deep", "two executions", "one unknown", "unknown replaced", "without an id",
+         "too large a sum"])
 def test_req290_what_is_read_from_a_session_file(content, credits, tmp_path):
     path = tmp_path / "sessions/0123456789abcdef/sess_1/messages.jsonl"
     path.parent.mkdir(parents=True)

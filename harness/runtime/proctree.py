@@ -86,13 +86,15 @@ class Descendants:
     def alive(self) -> list[Process]:
         """The listed processes still running; all of them when the process table cannot be read."""
         running = self._running()
-        if running is None:
-            return [process for process in self._known.values() if process.pid != os.getpid()]
-        return running
+        return self.others() if running is None else running
 
     def listed(self) -> list[Process]:
         """Everything found so far, whether it still runs or not."""
         return list(self._known.values())
+
+    def others(self) -> list[Process]:
+        """Everything found so far but the calling process. Does not look at the process table."""
+        return [process for process in self._known.values() if process.pid != os.getpid()]
 
     def _running(self) -> list[Process] | None:
         """Like alive, but None when the process table cannot be read: then nothing may be signalled by PID."""
@@ -274,7 +276,7 @@ def _wait(process: subprocess.Popen, found: Descendants, seconds: float, signal_
                 process.send_signal(signal_number)   # safe without the table: our own unreaped child
                 direct = True
         reaped = process.returncode is not None
-        left = found.alive() if running is None else running
+        left = found.others() if running is None else running   # not read again: a `ps` that hangs takes long
         ended = running is not None and not left and reaped
         if ended or time.monotonic() >= deadline:
             break
@@ -295,8 +297,17 @@ def _send(pid: int, signal_number: int) -> None:
 
 
 def note_survivors(state_dir: Path, left: list[Process]) -> None:
-    """Appends `<pid> <command>` of what could not be ended to the run's list."""
-    _note_left(state_dir, [f"{one.pid or '?'} {' '.join(one.command.split())[:MAX_COMMAND_CHARS]}" for one in left])
+    """Appends `<pid> <program>` of what could not be ended to the run's list. Never the arguments: `ps` writes some
+    characters in another way, so that a secret among them would not be found and masked."""
+    _note_left(state_dir, [f"{one.pid or '?'} {_program(one)[:MAX_COMMAND_CHARS]}".rstrip() for one in left])
+
+
+def _program(process: Process) -> str:
+    """Its name without the folder: the first word of its command line, so of a path with a space only a part. What
+    has no start time is not from the process table but one of the remarks made here."""
+    if not process.started:
+        return process.command
+    return Path((process.command.split() or [""])[0]).name
 
 
 def note_folder(state_dir: Path, folder: Path) -> None:

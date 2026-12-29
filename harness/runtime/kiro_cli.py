@@ -14,9 +14,9 @@ import shutil
 import sys
 import tempfile
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
 
 from evaluator.procgroup import Terminated
 from harness.limits import remaining_wall_seconds
@@ -191,6 +191,7 @@ class _Engine:
         self.text = _FinalText()
         self.sent = False       # the request: until then nothing is paid for
         self.reported = False   # what the turn cost
+        self.reports: dict[str | None, float | None] = {}   # see _add_report
         self.spent: float | None = None
 
     # --- the start ---------------------------------------------------------------------------------------------------
@@ -217,7 +218,9 @@ class _Engine:
         session = self._ask("session/new", {
             "cwd": str(scratch), "mcpServers": [],
             "_meta": {"kiro": {"modeId": AGENT_NAME, "modelId": self.runtime.model}}})
-        self.session_id = str(session.get("sessionId"))
+        self.session_id = _text(session.get("sessionId")) or ""
+        if not self.session_id:
+            raise _CutShort("error", "the request was not sent, for kiro-cli answered session/new without a sessionId")
         self.mode = _text(_dict(session.get("modes")).get("currentModeId"))
         self._take_options(session.get("configOptions"))
         self.model_deadline = time.monotonic() + (0 if self.runtime.model == "auto" else MODEL_WAIT_S)
@@ -399,7 +402,8 @@ class _Engine:
             told = _dict(_dict(update.get("_meta")).get("kiro"))
             if told.get("kind") == "turn_completion":
                 self.reported = True
-                self.spent = _credits(told.get("promptTurnSummaries"))
+                _add_report(self.reports, told)
+                self.spent = _total(self.reports.values())
 
     # --- errors ------------------------------------------------------------------------------------------------------
 
@@ -436,8 +440,7 @@ class _Engine:
                     self.noted.record(stopped)
                 if self.sent and self.spent is None:
                     self.spent = credits_from_session_file(self.home)
-                # masked before it is cut, for the record tells it too
-                note_survivors(state_dir, [replace(one, command=self.records.redact(one.command)) for one in left])
+                note_survivors(state_dir, left)
         finally:
             if self.own_folder is not None:
                 shutil.rmtree(self.own_folder, ignore_errors=True)
@@ -507,9 +510,9 @@ def _result(method: str, answer: dict) -> dict:
 
 
 def credits_from_session_file(home: Path) -> float | None:
-    """What the engine wrote into its home folder about the cost of the session, which has one turn: the last
-    summary. None when there is none to be read; a line that was cut or is of another shape is passed over."""
-    found = None
+    """What the engine wrote into its home folder about the cost of the session, which has one turn. None when there
+    is nothing to be read; a line that was cut or is of another shape is passed over."""
+    reports: dict[str | None, float | None] = {}
     try:
         for path in home.glob("sessions/*/sess_*/messages.jsonl"):
             with open(path, "rb") as lines:
@@ -519,16 +522,27 @@ def credits_from_session_file(home: Path) -> float | None:
                     except (ValueError, RecursionError):
                         continue
                     if payload.get("type") == "usage_summary":
-                        found = _credits(payload.get("promptTurnSummaries"))
-    except OSError:
-        pass
-    return found
+                        _add_report(reports, payload)
+    except OSError:   # what was not read may have cost something too
+        return None
+    return _total(reports.values())
+
+
+def _add_report(reports: dict[str | None, float | None], report: dict) -> None:
+    """Keeps what a report tells by its executionId: a turn may have several executions, and one of them may be
+    reported again. Reports without an id count as one execution."""
+    reports[_text(report.get("executionId"))] = _credits(report.get("promptTurnSummaries"))
 
 
 def _credits(entries) -> float | None:
-    """The sum of the entries in credits. None when there is none or one of them is no amount, for then the cost is
-    not known: a sum of the others would be too small."""
-    used = [entry.get("usage") for entry in _dicts(entries) if entry.get("unit") == "credit"]
+    """The sum of the entries in credits; None when it is not known."""
+    return _total(entry.get("usage") for entry in _dicts(entries) if entry.get("unit") == "credit")
+
+
+def _total(amounts: Iterable) -> float | None:
+    """None when there is none or one of them is no amount, for then the cost is not known: a sum of the others would
+    be too small."""
+    used = list(amounts)
     if not used or not all(isinstance(one, (int, float)) and not isinstance(one, bool)
                            and 0 <= one <= sys.float_info.max for one in used):   # nor nan, nor what no float can hold
         return None
