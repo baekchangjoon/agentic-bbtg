@@ -118,7 +118,7 @@ contexts:
       org.springframework.batch.core.launch.support.CommandLineJobRunner launch/football.xml footballJob run.id=1`로
       잡을 한 번 실행한다. 프로세스는 약 2초 뒤 스스로 끝난다. 테스트는 그 뒤 target/dependency의 hsqldb jar로 같은
       URL을 열어 PLAYERS, GAMES, PLAYER_SUMMARY를 읽는다. 실행할 때마다 업무 테이블을 지우고 다시 만들므로,
-      DB 폴더 하나를 함께 쓰고 데이터를 넣을 때부터 확인이 끝날 때까지 한 번에 테스트 하나만 돌린다.
+      DB 폴더 하나를 함께 쓰고 데이터를 넣을 때부터 확인하고 지울 때까지 한 번에 테스트 하나만 돌린다.
     host_commands: false
     host_ports: []
     event_tag: event-process
