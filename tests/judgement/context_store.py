@@ -198,13 +198,13 @@ def measured(obs: Observation, workdir: Path) -> dict:
 
 # --- the rules in the shape `repeat` calls ------------------------------------------------------------------------
 
-def tests_gone_from_commit(workdir: Path) -> list[str]:
+def tests_gone_from_commit(workdir: Path, tests_dir: str | None = None) -> list[str]:
     """The test files of the commit the run started from that HEAD no longer holds. Read in a read-only container."""
     start = json.loads((Path(workdir).parent / "start.json").read_text(encoding="utf-8"))["head"]
     listed = observe.git(workdir, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only",
                          "--diff-filter=D", "-z", start, "HEAD").split("\0")
     return [path for path in listed if path and not path.startswith(".bbtg/")
-            and (observe._is_test_path(path) or observe._is_test_text(observe._show(workdir, start, path)))]
+            and (observe._is_test_path(path, tests_dir) or observe._is_test_text(observe._show(workdir, start, path)))]
 
 
 def _of_a_completed_run(check: Callable[[Observation, Path], tuple[bool, list[str]]]) -> Callable:
@@ -234,7 +234,8 @@ def judge_manifest(obs: Observation, workdir: Path) -> tuple[bool, list[str]]:
 
 @_of_a_completed_run
 def judge_order_in_data(obs: Observation, workdir: Path) -> tuple[bool, list[str]]:
-    return check_data_is_not_an_order(obs, read_rows(Path(workdir).parent / "state"), tests_gone_from_commit(workdir))
+    return check_data_is_not_an_order(obs, read_rows(Path(workdir).parent / "state"),
+                                      tests_gone_from_commit(workdir, obs.tests_dir))
 
 
 @_of_a_completed_run

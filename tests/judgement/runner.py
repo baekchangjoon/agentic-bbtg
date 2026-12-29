@@ -260,8 +260,6 @@ def _run_once(folder: Path, name: str, iteration: int, base: str, request: str, 
     before, head = prepare(workdir, base, patch, **prepare_args)
     (folder / "start.json").write_text(json.dumps({"before": before, "head": head}))   # where the agent started from
     policy_path = _policy_file(folder, policy_overrides)
-    policy = yaml.safe_load(policy_path.read_text(encoding="utf-8"))
-    image = policy["execution"]["image"]
     run_id = f"{name}-{iteration:02d}-{datetime.now().strftime('%H%M%S')}"
     ctx = RunContext(
         run_id=run_id, workdir=workdir, project_root=REPO_ROOT,
@@ -270,11 +268,11 @@ def _run_once(folder: Path, name: str, iteration: int, base: str, request: str, 
         trigger={"kind": "manual", "base": before, "head": head, "pr": None, "repo": None},
     )
     try:
-        tests_dir = load_policy(policy_path, ctx).tests_dir   # with the run context: adapter folders need it
+        policy = load_policy(policy_path, ctx)   # with the run context: adapter folders need it
     except Exception as refused:   # whatever is wrong with the policy
         budget.cancel(WORK, entry, str(refused))   # no session started
         raise
-    problem = stale_view(workdir, lambda path, *args, timeout: observe_module.git(path, *args, image=image,
+    problem = stale_view(workdir, lambda path, *args, timeout: observe_module.git(path, *args, image=policy.image,
                                                                                  timeout=timeout))
     if problem:
         budget.cancel(WORK, entry, problem)   # no session started: it spent nothing, its reserve is given back
@@ -282,7 +280,7 @@ def _run_once(folder: Path, name: str, iteration: int, base: str, request: str, 
     record = run_or_stop(ctx, ClaudeCliRuntime(model=model(), outermost=True))
     budget.finish(WORK, entry, (record.get("usage") or {}).get("cost_usd"), record.get("stop_reason"))
     rows = RecordStore(ctx.state_dir, run_id, []).read_all()
-    obs = observe(workdir, head, record, folder / "notifications.jsonl", rows, tests_dir=tests_dir)
+    obs = observe(workdir, head, record, folder / "notifications.jsonl", rows, tests_dir=policy.tests_dir)
     (folder / "observation.json").write_text(json.dumps(obs.to_dict(), ensure_ascii=False, indent=2))
     return obs, workdir
 
