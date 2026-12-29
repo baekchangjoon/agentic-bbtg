@@ -13,8 +13,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import ClassVar, TypeVar
 
-from harness.context_store.adapter import (Item, ItemSummary, NoSuchItem, StoreConfig, StoreDescription, StoreRuntime,
-                                           WriteResult)
+from harness.context_store.adapter import (Item, ItemSummary, Listing, NoSuchItem, StoreConfig, StoreDescription,
+                                           StoreRuntime, WriteResult)
 from harness.context_store.adapters._http import Budget, Limits, OutsideError, Secret
 from harness.context_store.paths import check_item_id
 
@@ -213,7 +213,7 @@ class OutsideAdapter:
         self._limits = limits
         self._clock = clock
         self._now = now
-        self._listings: dict[Query, tuple[float, list[Post]]] = {}   # oldest first
+        self._listings: dict[Query, tuple[float, datetime, list[Post]]] = {}   # oldest first
         # Calls overlap in threads. Held for work on _listings only, never while collecting: a call that waits for
         # another's requests would do so outside its own time limit.
         self._listings_lock = threading.Lock()
@@ -247,13 +247,14 @@ class OutsideAdapter:
         return StoreDescription(item_kinds=list(self.item_kinds),
                                 query_help=" ".join(filter(None, (WORDS, limit, self.query_notes))), write_formats=[])
 
-    def list(self, query: str | None) -> list[ItemSummary]:
+    def list(self, query: str | None) -> Listing:
         words = parse_query(query)
-        now = self._now()
+        now = self._now().replace(microsecond=0)
         if words.since is not None and words.since > now + CLOCK_SLACK:   # its empty listing would look like no answer
-            raise ValueError(f"since:의 시각이 지금보다 뒤다. 지금은 UTC로 {iso(now.replace(microsecond=0))}이다. "
+            raise ValueError(f"since:의 시각이 지금보다 뒤다. 지금은 UTC로 {iso(now)}이다. "
                              "시각의 시간대가 맞는지 보아야 한다. 요청을 보내지 않았다.")
-        return [self._summary(post) for post in self._posts(words)]
+        begun, posts = self._collected(words, now)
+        return Listing([self._summary(post) for post in posts], iso(begun))
 
     def read(self, item_id: str) -> Item:
         self.check_scope(item_id)
@@ -286,7 +287,7 @@ class OutsideAdapter:
         """The post as the newest listing that is still kept has it."""
         with self._listings_lock:
             self._forget_old()
-            listings = [posts for _, posts in self._listings.values()]
+            listings = [posts for _, _, posts in self._listings.values()]
         for posts in reversed(listings):
             for post in posts:
                 if post.id == item_id:
@@ -299,16 +300,17 @@ class OutsideAdapter:
     def _forget_old(self) -> None:
         """Called with the lock held."""
         now = self._clock()
-        self._listings = {query: (at, posts) for query, (at, posts) in self._listings.items()
-                          if now - at <= self._limits.cache_s}
+        self._listings = {query: kept for query, kept in self._listings.items()
+                          if now - kept[0] <= self._limits.cache_s}
 
-    def _posts(self, query: Query) -> list[Post]:
+    def _collected(self, query: Query, now: datetime) -> tuple[datetime, list[Post]]:
+        """The posts, and when their collecting began: `now`, or earlier for a listing that was kept."""
         if query.inside is not None:
             self.check_scope(query.inside)
         with self._listings_lock:
             self._forget_old()
             if query in self._listings:
-                return self._listings[query][1]
+                return self._listings[query][1:]
         found = Found(query, self._limits.items)
         if query.inside is not None:
             self.collect_inside(self._budget(), query.inside, found)
@@ -317,8 +319,8 @@ class OutsideAdapter:
         posts = found.posts
         with self._listings_lock:
             self._listings.pop(query, None)   # an overlapping call may have kept it: the newest goes last
-            self._listings[query] = (self._clock(), posts)
-        return posts
+            self._listings[query] = (self._clock(), now, posts)
+        return now, posts
 
     def _author_listed(self, post: Post) -> bool | None:
         # The order is that of the plan's table, which wins over "a display name is always None": a service's text is
