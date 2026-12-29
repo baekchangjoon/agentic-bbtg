@@ -622,6 +622,55 @@ def test_req292_a_reaped_process_is_not_reported_when_the_table_turns_unreadable
     assert [one.pid for one in left] == [child, proctree.UNREADABLE.pid]
 
 
+@pytest.mark.parametrize("command, told", [
+    ("/usr/local/bin/prog --token=v4lue", "7 prog"), ("prog", "7 prog"), ("", "7")])
+def test_req292_of_a_survivor_only_the_program_is_noted(command, told, tmp_path):
+    note_survivors(tmp_path, [Process(7, "start", command)])
+    assert read_survivors(tmp_path) == [told]
+
+
+class Failing(FakeTable):
+    """Fails at the looks with these numbers, the first being 1."""
+
+    def __init__(self, rows, fails):
+        super().__init__(rows)
+        self.fails, self.looks = fails, 0
+
+    def __call__(self):
+        self.looks += 1
+        if self.fails(self.looks):
+            raise OSError("no ps")
+        return super().__call__()
+
+
+def test_req292_a_table_that_fails_is_read_once_a_pass(monkeypatch):
+    """A `ps` that hangs takes its whole time limit each time."""
+    monkeypatch.setattr(proctree, "KILL_WAIT_S", 0.0)
+    table = Failing({}, lambda look: True)
+    found = Descendants(NO_PID, table)
+    left, _ = stop(Unreapable(), found, grace_s=0.0)
+    assert table.looks == 4   # one when it is made, one when end begins, one in each of the two waits
+    assert proctree.UNREADABLE in left
+
+
+@pytest.mark.parametrize("fails", [lambda look: look == 3, lambda look: look % 2], ids=["once", "every other time"])
+def test_req292_a_table_that_answers_again_is_used(fails, tree, finished, monkeypatch):
+    """look 3 is the first of the first wait."""
+    monkeypatch.setattr(proctree, "KILL_WAIT_S", 1.0)
+    child = tree.start(LEAF)
+    started = process_table()[child.pid][1]
+
+    class Real(Failing):
+        def __call__(self):
+            super().__call__()
+            return {finished.pid: row(os.getpid()), child.pid: row(finished.pid, started)} if child.poll() is None else {}
+
+    table = Real({}, lambda look: look > 1 and fails(look))
+    found = Descendants(finished.pid, table)
+    left, _ = stop(finished, found, grace_s=1.0)
+    assert child.returncode == -signal.SIGTERM and proctree.UNREADABLE not in left
+
+
 def test_survivors_accumulate_and_a_missing_file_reads_as_empty(tmp_path):
     state_dir = tmp_path / "state"
     assert read_survivors(state_dir) == []
@@ -630,5 +679,5 @@ def test_survivors_accumulate_and_a_missing_file_reads_as_empty(tmp_path):
     note_survivors(state_dir, [Process(11, "start", "first\ncommand")])
     note_survivors(state_dir, [Process(12, "start", "x" * 500), Process(13, "start", "third")])
     note_survivors(state_dir, [proctree.UNREADABLE])
-    assert read_survivors(state_dir) == ["11 first command", "12 " + "x" * 100, "13 third",
+    assert read_survivors(state_dir) == ["11 first", "12 " + "x" * 100, "13 third",
                                          "? (process table unreadable)"]

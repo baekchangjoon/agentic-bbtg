@@ -14,7 +14,7 @@ import pytest
 from harness import cli
 from harness.runtime import kiro_cli, proctree
 from harness.runtime.kiro_cli import KiroCliRuntime
-from harness.runtime.proctree import Descendants, process_table
+from harness.runtime.proctree import Descendants, Process, process_table
 from tests.harness.conftest import write_policy
 from tests.harness.kiro_standin import install, kill_recorded, recorded_pids, run_bbtg, signals_at_default, still_running
 from tests.harness.test_kiro_adapter import make_spec, stand  # noqa: F401 (stand: a fixture)
@@ -207,7 +207,7 @@ def test_req293_another_kiro_cli_is_left_alone(bbtg, tmp_path):
 
 def test_req292_what_is_left_is_told(stand, workdir, project_root, monkeypatch, capsys):
     """A child that nothing ends, by way of a made-up process table; its number is above any real PID."""
-    secret, stuck = "v4lue-of-a-secret", 10_000_001   # the secret lies where the command is cut
+    secret, stuck = "v4lue-of-a-secret", 10_000_001
     write_policy(project_root, secrets={"env_names": ["BBTG_TEST_SECRET"]})
     monkeypatch.setenv("BBTG_TEST_SECRET", secret)
     run = stand.play({})
@@ -227,7 +227,37 @@ def test_req292_what_is_left_is_told(stand, workdir, project_root, monkeypatch, 
     (path,) = project_root.glob(".run-state/*/runs/*.json")
     record = json.loads(path.read_text(encoding="utf-8"))
     assert len(made) == 1 and code == 1 and record["stop_reason"] == "completed"
-    assert f"{stuck} stuck {'x' * 85} ***" in record["cleanup_error"] and told == [f"bbtg: {record['cleanup_error']}"]
+    assert record["cleanup_error"].endswith(f": {stuck} stuck") and told == [f"bbtg: {record['cleanup_error']}"]
     kept = [one for one in (project_root / ".run-state").rglob("*") if one.is_file()]
     assert not any(secret[:6] in one.read_text(encoding="utf-8") for one in kept)
     assert run.left_folders() == []
+
+
+@pytest.mark.parametrize("secret", ["v4lue\nof-a-secret", "비밀번호-한글"], ids=["newline", "korean"])
+def test_req292_no_argument_of_what_is_left_is_told(secret, stand, workdir, project_root, monkeypatch, capsys):
+    """`ps` writes such characters in another way, so that the value would not be found and masked."""
+    write_policy(project_root, secrets={"env_names": ["BBTG_TEST_SECRET"]})
+    monkeypatch.setenv("BBTG_TEST_SECRET", secret)
+    stand.play({})
+    child = subprocess.Popen(["/bin/sh", "-c", "read line", f"--token={secret}"], stdin=subprocess.PIPE)
+    try:
+        ended = kiro_cli.end
+
+        def with_one_left(process, found, **options):
+            _, started, _, command, _ = process_table()[child.pid]
+            assert "--token=" in command and secret not in command
+            left, stopped = ended(process, found, **options)
+            return [*left, Process(child.pid, started, command)], stopped
+
+        monkeypatch.setattr(kiro_cli, "end", with_one_left)
+        code = cli.main(["run", "--workdir", str(workdir), "--request", "요청", "--project-root", str(project_root),
+                         "--runtime", "kiro"])
+    finally:
+        child.kill()
+        child.wait()
+        child.stdin.close()
+    said = capsys.readouterr()
+    told = [said.out, said.err, *(path.read_text(encoding="utf-8")
+                                  for path in (project_root / ".run-state").rglob("*") if path.is_file())]
+    assert code == 1 and f": {child.pid} sh" in said.err
+    assert not any(word in text for word in ("--token", "of-a-secret", "read line") for text in told)
