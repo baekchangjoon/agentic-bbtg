@@ -85,7 +85,6 @@ class GithubAdapter(OutsideAdapter):
     def collect_since(self, budget: Budget, since: datetime, found: Found) -> None:
         # GitHub documents its `since` as "updated after": a second earlier, so that the moment itself is in.
         changed = {"since": iso(max(since, BEFORE_GITHUB).replace(microsecond=0) - timedelta(seconds=1))}
-        reviews: dict[str, Reviews] = {}   # by the id of the pull request
         pulls = []
         # The oldest change first: what changes while the pages are read comes (again) at the end.
         for post in self._posts_at(budget, "/issues", _body, state="all", sort="updated", direction="asc", **changed):
@@ -104,11 +103,12 @@ class GithubAdapter(OutsideAdapter):
         by_pull: dict[str, list[object]] = {pull: [] for pull in pulls}
         for row in rows:
             by_pull.setdefault(_understood(_pull_of, row), []).append(row)
-        for pull, own in by_pull.items():   # a pull's comments are added as soon as its reviews are read: the limit stops
-            if pull not in reviews:
-                reviews[pull] = self._reviews(budget, pull, found)
+        # A pull's comments are added as soon as its reviews are read,
+        # so the limit stops the reading of further reviews.
+        for pull, own in by_pull.items():
+            reviews = self._reviews(budget, pull, found)
             for row in own:
-                self._add_review_comment(row, reviews[pull], found)
+                self._add_review_comment(row, reviews, found)
 
     def _review_comment_rows(self, budget: Budget, path: str, query: dict[str, str], since: datetime | None,
                              found: Found) -> Iterator[object]:

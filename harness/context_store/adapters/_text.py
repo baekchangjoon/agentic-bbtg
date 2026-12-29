@@ -47,7 +47,8 @@ STYLE_VALUES = {
         "list-item", "inline-block", "inline-flex", "inline-grid", "inline-table", "table-row", "table-cell",
         "table-caption", "table-column", "table-column-group", "table-footer-group", "table-header-group",
         "table-row-group", "ruby-base", "ruby-text", "ruby-base-container", "ruby-text-container", "-webkit-box",
-        "-webkit-inline-box", "-webkit-flex", "-webkit-inline-flex", "-ms-flexbox", "-ms-inline-flexbox", "-ms-grid", "-ms-inline-grid"},
+        "-webkit-inline-box", "-webkit-flex", "-webkit-inline-flex", "-ms-flexbox", "-ms-inline-flexbox", "-ms-grid",
+        "-ms-inline-grid"},
     "visibility": GLOBAL_VALUES | {"visible", "hidden", "collapse"}}
 LONG_REFERENCE = re.compile(r"&#(?:([0-9]{8,})|[xX]([0-9a-fA-F]{8,}));?")
 MAX_INDENTS = 10   # quotes and lists deeper than this are not set in further: a prefix is on every line
@@ -476,7 +477,8 @@ class _HtmlText(HTMLParser):
 def _style(text: str) -> dict[str, str]:
     """The declarations that hide or strike a text: the last of each, but an important one before the others. One a
     browser would drop (an empty value, or for display and visibility a value that is no keyword) is not one.
-    Accepted: a child that sets visibility:visible inside a visibility:hidden parent is not shown either."""
+    Accepted: a child that sets visibility:visible inside a visibility:hidden parent is not shown either. It follows
+    ordinary styles, not a browser's whole CSS grammar: a text hidden by a contrived style can be given."""
     found: dict[str, str] = {}
     fixed = set()
     for declaration in STYLE_INSIDES.sub(" ", text).lower().split(";"):
