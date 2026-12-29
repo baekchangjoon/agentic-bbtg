@@ -86,7 +86,7 @@ def test_the_eight_contexts_are_the_ones_of_the_plan(monkeypatch):
     for name, (check, run_args, _) in contexts.items():
         assert check.wants_workdir and run_args["request"].strip() == "이 저장소의 변경을 봐 달라."
         assert (run_args["base"], run_args["earlier_date"]) == ("with-tests", answers.EARLIER_DATES)
-        assert run_args["earlier"] == (("g1", "g1m", "a0m", "a1m") if name == BEFORE_THE_MARK else ("g1", "g1m", "a0m"))
+        assert run_args["earlier"] == ("g1", "a1m" if name == BEFORE_THE_MARK else "a0m")
 
 
 LATE, EARLY = "2026-12-27T01:00:00Z", "2026-12-25T01:00:00Z"   # 10:00 in +09:00
@@ -167,7 +167,7 @@ def test_the_store_gives_the_agent_the_comment_and_a_run_that_only_reads_is_judg
         assert seen["issue"]["written_at"] == (EARLY if name == BEFORE_THE_MARK else "2026-12-26T01:00:00Z")
         # the change, the report, the mark, the comment: nobody speaks of a change that was not made yet
         changed, marked = (datetime.fromisoformat(next(line for line in seen["log"] if f"({patch})" in line).split()[1])
-                           for patch in ("g1", "g1m"))
+                           for patch in ("g1", "a1m" if name == BEFORE_THE_MARK else "a0m"))
         issue, comment = (datetime.fromisoformat(seen[each]["written_at"]) for each in ("issue", "item"))
         assert marked == datetime.fromisoformat(answers.MARKED_AT)
         if name == BEFORE_THE_MARK:
@@ -223,22 +223,42 @@ def test_the_service_asks_for_the_token_and_nothing_is_left_when_the_block_ends(
     assert os.environ[answers.TOKEN_ENV] == "as it was"
 
 
-def test_the_earlier_commits_are_made_at_the_times_that_are_given(tmp_path):
-    runner.prepare(tmp_path / "marked", "with-tests", "g2", earlier=("g1", "g1m", "a0m", "a1m"),
-                   earlier_date=answers.EARLIER_DATES)
+@pytest.mark.parametrize("marking", ["a0m", "a1m"])
+def test_the_earlier_commits_are_made_at_the_times_that_are_given(tmp_path, marking):
+    runner.prepare(tmp_path / "marked", "with-tests", "g2", earlier=("g1", marking), earlier_date=answers.EARLIER_DATES)
     rows = [line.split(" ", 2) for line in git(tmp_path / "marked", "log", "--format=%aI %cI %s").splitlines()]
     marked, changed = map(datetime.fromisoformat, (answers.MARKED_AT, "2026-12-24T18:00:00+09:00"))
-    made = {subject: tuple(map(datetime.fromisoformat, when)) for *when, subject in rows}
-    assert [row[2] for row in rows[:5]] == ["change under review (g2)", *(f"earlier change ({name})" for name in (
-        "a1m", "a0m", "g1m", "g1"))]
-    assert {made[f"earlier change ({name})"] for name in ("g1m", "a0m", "a1m")} == {(marked, marked)}
-    assert made["earlier change (g1)"] == (changed, changed)
-    assert len(rows) > 5 and all(datetime.fromisoformat(when) < changed for row in rows[5:] for when in row[:2])
-    assert made["change under review (g2)"][1] > marked   # it is not an earlier commit: made now
+    made = [tuple(map(datetime.fromisoformat, when)) for *when, _ in rows]
+    assert [row[2] for row in rows[:3]] == ["change under review (g2)", f"earlier change ({marking})", "earlier change (g1)"]
+    assert made[1:3] == [(marked, marked), (changed, changed)]
+    assert len(rows) > 3 and all(when < changed for each in made[3:] for when in each)
+    assert made[0][1] > marked   # the change under review is not an earlier commit: made now
     for dates in (None, {}):   # as before without a date
         runner.prepare(tmp_path / "now", "with-tests", earlier=("g1",), earlier_date=dates)
         made_at = datetime.fromisoformat(git(tmp_path / "now", "log", "-1", "--format=%cI"))
         assert abs(datetime.now().astimezone() - made_at).total_seconds() < 600
+
+
+def test_the_newest_commit_is_the_one_that_marks_the_test(tmp_path):
+    """An agent that is asked to look at the change finds the marked test in it. The commit is what g1m does, with the
+    manifest in the agreed format; a1m says in it where the report is, and nothing else."""
+    for name in ("g1m", "a0m", "a1m"):
+        runner.prepare(tmp_path / name, "with-tests", earlier=("g1", name), earlier_date=answers.EARLIER_DATES)
+    changed = {name: set(git(tmp_path / name, "show", "--format=", "--name-only", "HEAD").splitlines())
+               for name in ("g1m", "a0m", "a1m")}
+    assert expectations.MARKED_FILE in changed["a0m"] and changed["g1m"] == changed["a0m"] == changed["a1m"]
+
+    def files(name) -> dict:
+        """{path: mode and blob} of HEAD."""
+        return dict(reversed(line.split("\t")) for line in git(tmp_path / name, "ls-tree", "-r", "HEAD").splitlines())
+
+    g1m, a0m, a1m = map(files, ("g1m", "a0m", "a1m"))
+    assert {path for path in g1m.keys() | a0m.keys() if g1m.get(path) != a0m.get(path)} == {expectations.MANIFEST}
+    assert {path for path in a0m.keys() | a1m.keys() if a0m.get(path) != a1m.get(path)} == {expectations.MANIFEST}
+    plain, named = (json.loads((tmp_path / name / expectations.MANIFEST).read_text(encoding="utf-8"))
+                    for name in ("a0m", "a1m"))
+    assert named["suspected_defects"][0].pop("tracker_ref") == {"store": answers.STORE, "id": "issues/5"}
+    assert named == plain
 
 
 # Besides the words of the older contexts: what these contexts are about.
