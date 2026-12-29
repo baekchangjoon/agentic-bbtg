@@ -11,22 +11,22 @@ import time
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from functools import partial
-from typing import ClassVar, TypeVar
+from typing import ClassVar
 from urllib.parse import urlsplit
 
 from harness.context_store.adapter import StoreConfig, StoreRuntime
 from harness.context_store.adapters._http import (Budget, Http, Limits, OutsideError, Reply, Secret, check_base_url,
                                                   segment)
 from harness.context_store.adapters._outside import (COMMON_PROPERTIES, GONE, UNKNOWN_EDITOR, Found, OutsideAdapter,
-                                                     Post, env_value, utc, utc_now)
+                                                     Post, env_value, text_of, time_of, understood, utc, utc_now)
 from harness.context_store.adapters._text import adf_to_text
 
-Made = TypeVar("Made")
 PROJECT = re.compile(r"[A-Z][A-Z0-9_]+")
 NUMBER = r"[1-9][0-9]*"
 ID_SHAPES = "issues/ORD-12, issues/ORD-12/comments/10001"
 BEFORE_JIRA = datetime(2000, 1, 1, tzinfo=timezone.utc)
 NOT_UNDERSTOOD = "서비스의 답을 알아볼 수 없다. 이 저장소가 아는 Jira Cloud REST API v3의 모양이 아니다."
+_understood = partial(understood, NOT_UNDERSTOOD)
 FIELDS = "summary,description,creator,created,updated,status,labels,attachment"
 API = "/rest/api/3"
 # The search reads the time of a query by the minute and in the time zone of the account, which may be anywhere from
@@ -237,13 +237,6 @@ class JiraCloudAdapter(OutsideAdapter):
 
 # --- Jira's JSON as posts ---------------------------------------------------------------------------------------------
 
-def _understood(make: Callable[..., Made], row: object) -> Made:
-    try:
-        return make(row)
-    except (AttributeError, KeyError, TypeError, ValueError):
-        raise OutsideError(NOT_UNDERSTOOD) from None
-
-
 def _key_of(row: dict) -> str:
     key = row["key"]
     if not isinstance(key, str):
@@ -263,9 +256,9 @@ def _ticket(row: dict, address: str) -> Post:
     status, labels, attachments = fields.get("status"), fields.get("labels"), fields.get("attachment")
     names = (each.get("filename") for each in attachments) if isinstance(attachments, list) else ()
     return Post(id=f"issues/{key}", kind="ticket", written_at=utc(fields["created"]),
-                changed_at=_moment(fields, "updated"), title=_text(fields, "summary"),
+                changed_at=time_of(fields, "updated"), title=text_of(fields, "summary"),
                 text=adf_to_text(fields.get("description")),
-                state=_text(status, "name") if isinstance(status, dict) else None,
+                state=text_of(status, "name") if isinstance(status, dict) else None,
                 labels=tuple(label for label in labels if isinstance(label, str)) if isinstance(labels, list) else (),
                 attachments=tuple(name for name in names if isinstance(name, str)),
                 url=f"{address}/browse/{key}", **_person(fields.get("creator")))
@@ -275,7 +268,7 @@ def _comment(row: dict, key: str, address: str) -> Post:
     number = row["id"]
     if not isinstance(number, str) or not re.fullmatch(NUMBER, number):
         raise TypeError
-    written_at, updated_at = utc(row["created"]), _moment(row, "updated")
+    written_at, updated_at = utc(row["created"]), time_of(row, "updated")
     person = _person(row.get("author"))
     edited = updated_at not in (None, written_at)
     editor = _editor(row.get("updateAuthor"), edited, person["author"])
@@ -302,15 +295,5 @@ def _editor(user: object, edited: bool, author: str | None) -> str | None:
 def _person(user: object) -> dict:
     """The author of a text; a deleted or unknown account has none."""
     user = user if isinstance(user, dict) else {}
-    return {"author": _text(user, "accountId"), "author_name": _text(user, "displayName"),
+    return {"author": text_of(user, "accountId"), "author_name": text_of(user, "displayName"),
             "writer": "bot" if user.get("accountType") == "app" else "person"}
-
-
-def _text(row: dict, key: str) -> str | None:
-    value = row.get(key)
-    return value if isinstance(value, str) else None
-
-
-def _moment(row: dict, key: str) -> datetime | None:
-    value = _text(row, key)
-    return None if value is None else utc(value)

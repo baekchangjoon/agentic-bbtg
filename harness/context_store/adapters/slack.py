@@ -11,15 +11,15 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
-from typing import ClassVar, TypeVar
+from typing import ClassVar
 from urllib.parse import parse_qs, urlsplit
 
 from harness.context_store.adapter import StoreBusy, StoreConfig, StoreRuntime
 from harness.context_store.adapters._http import Budget, Http, Limits, OutsideError, Secret
-from harness.context_store.adapters._outside import (COMMON_PROPERTIES, UNKNOWN_EDITOR, Found, OutsideAdapter, Post,
-                                                     env_value, utc_now)
+from harness.context_store.adapters._outside import (COMMON_PROPERTIES, DEFAULT_LOOK_BACK_DAYS, FORWARDED,
+                                                     UNKNOWN_EDITOR, Found, OutsideAdapter, Post, check_look_back,
+                                                     env_value, look_back, text_of, understood, utc_now)
 
-Made = TypeVar("Made")
 API = "https://slack.com/api"
 CHANNEL = re.compile(r"[CG][A-Z0-9]+")
 TS = re.compile(r"[0-9]{10}\.[0-9]{6}")
@@ -28,11 +28,10 @@ ID_SHAPES = "channels/C0123ABCD/messages/1766800000.000100, channels/C0123ABCD/m
 WORKSPACE_HOST = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.slack\.com")
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 ONE_MICROSECOND = timedelta(microseconds=1)
-DEFAULT_LOOK_BACK_DAYS = 14
-MAX_LOOK_BACK_DAYS = 3650
 PERSON_SUBTYPES = {"file_share", "me_message", "thread_broadcast", "reply_broadcast"}
-FORWARDED = "[전달한 글: 내용은 싣지 않음]"
 NOT_UNDERSTOOD = "서비스의 답을 알아볼 수 없다. 이 저장소가 아는 Slack Web API의 모양이 아니다."
+_understood = partial(understood, NOT_UNDERSTOOD)
+_text = partial(text_of, strict=True)
 NOT_AUTHENTICATED = {"invalid_auth", "not_authed", "token_revoked", "token_expired", "account_inactive",
                      "missing_scope", "no_permission", "access_denied", "not_allowed_token_type",
                      "team_access_not_granted", "ekm_access_denied", "org_login_required"}
@@ -82,7 +81,7 @@ class SlackAdapter(OutsideAdapter):
         super().__init__(config, runtime, limits=limits, clock=clock, now=now)
         self._http = Http(api_base, self._headers)
         self._channels: list[str] = self._options["channels"]
-        self._look_back = timedelta(days=self._options.get("thread_lookback_days", DEFAULT_LOOK_BACK_DAYS))
+        self._look_back = look_back(self._options)
         self._workspace: str | None = None   # the address of the workspace, once Slack has told it
 
     @classmethod
@@ -95,9 +94,7 @@ class SlackAdapter(OutsideAdapter):
                              "digits")
         if len(set(channels)) < len(channels):
             raise ValueError("channels: each channel must be there once")
-        days = options.get("thread_lookback_days", DEFAULT_LOOK_BACK_DAYS)
-        if type(days) is not int or not 0 <= days <= MAX_LOOK_BACK_DAYS:
-            raise ValueError(f"thread_lookback_days: must be a whole number of days, 0 to {MAX_LOOK_BACK_DAYS}")
+        check_look_back(options)
 
     def _headers(self, budget: Budget) -> dict[str, str]:
         return {"Authorization": Secret(f"Bearer {env_value(self._options, 'token_env')}"),
@@ -246,20 +243,6 @@ def _failure(word: object, retry_after: str) -> Exception:
     if word in NO_SUCH_ITEM:
         return OutsideError("Slack이 그 글이나 스레드를 찾지 못했다고 답했다.", status=404)
     return OutsideError("Slack이 오류로 답했다.")
-
-
-def _understood(make: Callable[..., Made], row: object) -> Made:
-    try:
-        return make(row)
-    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
-        raise OutsideError(NOT_UNDERSTOOD) from None
-
-
-def _text(row: dict, key: str) -> str | None:
-    value = row.get(key)
-    if value is not None and not isinstance(value, str):
-        raise TypeError
-    return value
 
 
 def _thread(row: dict) -> tuple[bool, datetime | None]:

@@ -10,15 +10,14 @@ import time
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from functools import partial
-from typing import ClassVar, TypeVar
+from typing import ClassVar
 
 from harness.context_store.adapter import StoreConfig, StoreRuntime
 from harness.context_store.adapters._http import (Budget, Http, Limits, OutsideError, Secret, check_base_url, link_next,
                                                   segment)
 from harness.context_store.adapters._outside import (COMMON_PROPERTIES, GONE, Found, OutsideAdapter, Post, env_value,
-                                                     iso, utc, utc_now)
+                                                     iso, text_of, time_of, understood, utc, utc_now)
 
-Made = TypeVar("Made")
 BASE_URL = "https://api.github.com"
 INCLUDE = {"pulls": "pull_requests", "issues": "issues"}   # first word of an id -> its word in the policy
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -31,6 +30,7 @@ BEFORE_GITHUB = datetime(2000, 1, 1, tzinfo=timezone.utc)
 REVIEW_SETTLE = timedelta(seconds=2)
 Reviews = dict[int, Post | None]   # by the number of the review; None: not submitted yet
 NOT_UNDERSTOOD = "서비스의 답을 알아볼 수 없다. 이 저장소가 아는 GitHub REST API의 모양이 아니다."
+_understood = partial(understood, NOT_UNDERSTOOD)
 
 
 class GithubAdapter(OutsideAdapter):
@@ -211,13 +211,6 @@ class GithubAdapter(OutsideAdapter):
 
 # --- GitHub's JSON as posts -------------------------------------------------------------------------------------------
 
-def _understood(make: Callable[[dict], Made], row: object) -> Made:
-    try:
-        return make(row)
-    except (AttributeError, KeyError, TypeError, ValueError):
-        raise OutsideError(NOT_UNDERSTOOD) from None
-
-
 def _body(row: dict) -> Post:
     pull = row.get("pull_request")
     merged = isinstance(pull, dict) and pull.get("merged_at")
@@ -225,7 +218,7 @@ def _body(row: dict) -> Post:
     names = [label.get("name") for label in labels if isinstance(label, dict)] if isinstance(labels, list) else []
     return Post(id=f"{'issues' if pull is None else 'pulls'}/{_number(row['number'])}",
                 kind="issue" if pull is None else "pull_request", written_at=utc(row["created_at"]),
-                title=_text(row, "title"), state="merged" if merged else _text(row, "state"),
+                title=text_of(row, "title"), state="merged" if merged else text_of(row, "state"),
                 labels=tuple(name for name in names if isinstance(name, str)), **_common(row))
 
 
@@ -250,7 +243,7 @@ def _review_comment(row: dict, reviews: Reviews) -> Post | None:
 
 
 def _below(parent: str, word: str, written_at: datetime, row: dict, settle: timedelta = timedelta(0)) -> Post:
-    updated_at = _moment(row, "updated_at")
+    updated_at = time_of(row, "updated_at")
     return Post(id=f"{parent}/{word}/{_number(row['id'])}", kind="comment", parent=parent, written_at=written_at,
                 edited_at=updated_at if updated_at is not None and updated_at > written_at + settle else None,
                 **_common(row))
@@ -262,7 +255,7 @@ def _review(row: dict) -> Post | None:
         return None
     parent = _pull_of(row)
     return Post(id=f"{parent}/reviews/{_number(row['id'])}", kind="review", parent=parent,
-                written_at=utc(row["submitted_at"]), state=_text(row, "state"), **_common(row))
+                written_at=utc(row["submitted_at"]), state=text_of(row, "state"), **_common(row))
 
 
 def _common(row: dict) -> dict:
@@ -270,18 +263,9 @@ def _common(row: dict) -> dict:
     user = user if isinstance(user, dict) else {}
     # An app that acts for a person writes in the person's name. Reviews and their comments do not have the key.
     by_app = user.get("type") == "Bot" or row.get("performed_via_github_app") is not None
-    return {"author": _text(user, "login"), "writer": "bot" if by_app else "person",
-            "text": _text(row, "body") or "", "url": _text(row, "html_url"), "changed_at": _moment(row, "updated_at")}
-
-
-def _text(row: dict, key: str) -> str | None:
-    value = row.get(key)
-    return value if isinstance(value, str) else None
-
-
-def _moment(row: dict, key: str) -> datetime | None:
-    value = _text(row, key)
-    return None if value is None else utc(value)
+    return {"author": text_of(user, "login"), "writer": "bot" if by_app else "person",
+            "text": text_of(row, "body") or "", "url": text_of(row, "html_url"),
+            "changed_at": time_of(row, "updated_at")}
 
 
 def _number(value: object) -> int:
