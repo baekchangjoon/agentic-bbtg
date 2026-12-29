@@ -84,7 +84,7 @@ def check_item(item, item_id: str, row: dict) -> None:
 def test_req270_the_gitlab_fixtures_are_read(tmp_path):
     store = make_store(tmp_path)
     everything = plain_everything()
-    updated_before = {key: row["updated_at"] for key, row in plain_bodies().items()}
+    before = everything
     assert {"issues/1", "issues/2", "merge_requests/1", "merge_requests/2"} <= set(everything)
 
     for body_id, notes_count in (("issues/1", 4), ("merge_requests/1", 5)):
@@ -102,7 +102,7 @@ def test_req270_the_gitlab_fixtures_are_read(tmp_path):
     assert "system_note" in kinds
     assert "comment" in kinds
 
-    assert {key: row["updated_at"] for key, row in plain_bodies().items()} == updated_before
+    assert plain_everything() == before   # bodies and notes: nothing at the instance was changed by reading
 
 
 def test_req270_since_lists_every_body_and_note_from_that_moment(tmp_path):

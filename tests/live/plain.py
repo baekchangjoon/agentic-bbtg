@@ -4,6 +4,7 @@ The token never leaves this module: the header is built here and the callers get
 variable of a test, no assertion message and no traceback can show it."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -12,38 +13,42 @@ import urllib.request
 from datetime import datetime
 from urllib.parse import urlencode
 
+from harness.context_store.adapters._http import Secret
+
+
+
+def _opener() -> urllib.request.OpenerDirector:
+    """Follows no redirect: one would carry the token header to another host. build_opener would add the handler."""
+    opener = urllib.request.OpenerDirector()
+    for handler in (urllib.request.ProxyHandler(), urllib.request.HTTPHandler(), urllib.request.HTTPSHandler(),
+                    urllib.request.HTTPDefaultErrorHandler(), urllib.request.HTTPErrorProcessor()):
+        opener.add_handler(handler)
+    return opener
+
+
 NEXT_LINK = re.compile(r'<([^>]+)>\s*;\s*rel="next"')
 
 
-class Secret(dict):
-    """Headers that may hold a token: whatever prints them (a failure shows arguments and locals) gets no value."""
-
-    def __repr__(self) -> str:
-        return "<headers redacted>"
-
-    __str__ = __repr__
-
-
-def _request(url: str, headers: Secret) -> urllib.request.Request:
+def _request(url: str, headers: dict) -> urllib.request.Request:
     __tracebackhide__ = True
     return urllib.request.Request(url, headers={"User-Agent": "bbtg-live-test", **headers})
 
 
-def _get(url: str, headers: Secret) -> tuple:
+def _get(url: str, headers: dict) -> tuple:
     __tracebackhide__ = True
     request = _request(url, headers)
     try:
-        with urllib.request.urlopen(request, timeout=20) as answer:
+        with _opener().open(request, timeout=20) as answer:
             return json.loads(answer.read()), answer.headers
     except urllib.error.HTTPError as failure:
         raise AssertionError(f"GET {url.split('?')[0]} was answered with status {failure.code}") from None
-    except (urllib.error.URLError, OSError, ValueError) as failure:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as failure:
         raise AssertionError(f"GET {url.split('?')[0]} failed: {type(failure).__name__}") from None
 
 
-def _gitlab_headers() -> Secret:
+def _gitlab_headers() -> dict:
     __tracebackhide__ = True
-    return Secret({"PRIVATE-TOKEN": os.environ["BBTG_GITLAB_TOKEN"]})
+    return {"PRIVATE-TOKEN": Secret(os.environ["BBTG_GITLAB_TOKEN"])}
 
 
 def gitlab_token_is_set() -> bool:
@@ -72,8 +77,8 @@ def github_get_all(path: str, pages: int = 100, **query: str) -> list | dict:
     rows = []
     while url and pages > 0:
         pages -= 1
-        data, headers = _get(url, Secret({"Accept": "application/vnd.github+json",
-                                         "X-GitHub-Api-Version": "2022-11-28"}))
+        data, headers = _get(url, {"Accept": "application/vnd.github+json",
+                                         "X-GitHub-Api-Version": "2022-11-28"})
         if not isinstance(data, list):
             return data
         rows.extend(data)

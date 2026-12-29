@@ -20,6 +20,24 @@ from urllib.request import HTTPHandler, HTTPSHandler, OpenerDirector, ProxyHandl
 
 from harness.context_store.adapter import StoreBusy
 
+class Secret(str):
+    """A value that must not be printed: a token, an account, a derived header. A failing test shows the arguments and
+    locals of the frames, and with this class they show "<secret>". str(), format and concatenation give a plain str,
+    so a derived value is made as `Secret(f"Bearer {token}")`, with no plain value in a named local."""
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "<secret>"
+
+
+class SecretBytes(bytes):
+    """The same for a body that carries a secret (the request for a token, its answer)."""
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "<secret>"
+
+
 THIS_COMPUTER = ("127.0.0.1", "localhost", "::1")
 DEFAULT_PORTS = {"http": 80, "https": 443}
 CHUNK = 65_536
@@ -358,7 +376,7 @@ class Http:
         return self.request(budget, "GET", url)
 
     def post_token(self, budget: Budget, fields: Mapping[str, str]) -> Reply:
-        return self.request(budget, "POST", self._token_url or "", urlencode(fields).encode())
+        return self.request(budget, "POST", self._token_url or "", SecretBytes(urlencode(fields).encode()))
 
     def request(self, budget: Budget, method: str, url: str, body: bytes | None = None) -> Reply:
         for_token = method == "POST" and self._token_url is not None and url == self._token_url
@@ -370,9 +388,10 @@ class Http:
         if _climbs(url):
             raise OutsideError("요청할 주소의 경로에 . 또는 ..이 있다. 부르지 않았다.")
         headers = {"Content-Type": "application/x-www-form-urlencoded"} if for_token else self._headers(budget)
-        return self._send(budget, method, url, body, {"User-Agent": "bbtg", **headers})
+        return self._send(budget, method, url, body, {"User-Agent": "bbtg", **headers}, for_token)
 
-    def _send(self, budget: Budget, method: str, url: str, body: bytes | None, headers: Mapping[str, str]) -> Reply:
+    def _send(self, budget: Budget, method: str, url: str, body: bytes | None, headers: Mapping[str, str],
+              for_token: bool = False) -> Reply:
         seconds = budget.next_request()
         with _Cutoff(seconds) as cutoff:
             try:
@@ -382,6 +401,8 @@ class Http:
                     status = response.status
                     received = _headers_of(response)
                     data = _read(response, budget) if 200 <= status < 300 else None
+                    if for_token and data is not None:   # holds the access token
+                        data = SecretBytes(data)
                 problem = None
             except IncompleteRead:
                 problem = "서비스의 답이 중간에 끊겼다."
@@ -400,12 +421,18 @@ class Http:
         if data is None:
             raise _refusal(status, received)
         try:
-            found = json.loads(data)
+            found = json.loads(data, object_pairs_hook=_hide_tokens if for_token else None)
         except (ValueError, RecursionError):
             problem = f"서비스의 답이 JSON이 아니다(HTTP {status})."
         if problem is not None:
             raise OutsideError(problem)
         return Reply(status, received, found)
+
+
+def _hide_tokens(pairs: list[tuple[str, object]]) -> dict:
+    """The answer of a token request: its strings are secrets, they stay out of any frame that shows them."""
+    return {key: Secret(value) if isinstance(value, str) and key in ("access_token", "refresh_token") else value
+            for key, value in pairs}
 
 
 def _headers_of(response) -> dict[str, str]:

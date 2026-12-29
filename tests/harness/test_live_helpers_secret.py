@@ -39,4 +39,15 @@ def test_the_token_is_in_no_output_of_a_failing_helper(tmp_path):
     output = run.stdout + run.stderr
     assert "3 failed" in output, "the failing tests must fail for this check to mean anything"
     assert DUMMY not in output
-    assert "<headers redacted>" in output
+    assert "<secret>" in output
+
+
+def test_a_live_file_named_on_the_command_line_is_not_collected_without_bbtg_live():
+    """collect_ignore_glob does not apply to a path that is named: the hook in tests/live/conftest.py does."""
+    environment = {key: value for key, value in os.environ.items() if key != "BBTG_LIVE"}
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", "tests/live/test_live_github.py", "tests/live/test_live_gitlab.py", "--co",
+         "-q", "-p", "no:cacheprovider"],
+        cwd=REPO_ROOT, capture_output=True, text=True, timeout=120, env=environment)
+    assert "test_req27" not in run.stdout
+    assert "no tests collected" in run.stdout + run.stderr or "deselected" in run.stdout

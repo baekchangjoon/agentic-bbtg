@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 
 from harness.context_store.adapter import StoreConfig, StoreRuntime
 from harness.context_store.adapters._http import (Budget, Http, Limits, OutsideError, Reply, ResponseTooLarge,
-                                                  segment)
+                                                  Secret, segment)
 from harness.context_store.adapters._outside import COMMON_PROPERTIES, Found, OutsideAdapter, Post, env_value, utc
 from harness.context_store.adapters._text import QUOTED, html_to_text
 
@@ -287,7 +287,7 @@ class TeamsGraphAdapter(OutsideAdapter):
                            "Chat.Read.All(그룹 채팅) 권한이 없거나, 조직 관리자의 동의가 없을 수 있다.", status=403)
 
     def _headers(self, budget: Budget) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self._access_token(budget)}", "Accept": "application/json"}
+        return {"Authorization": Secret(f"Bearer {self._access_token(budget)}"), "Accept": "application/json"}
 
     def _access_token(self, budget: Budget) -> str:
         secret = env_value(self._options, "token_env")

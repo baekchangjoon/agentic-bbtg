@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from typing import ClassVar
 
 from harness.context_store.adapter import Item, ItemSummary, StoreConfig, StoreDescription, StoreRuntime, WriteResult
-from harness.context_store.adapters._http import Budget, Limits, OutsideError
+from harness.context_store.adapters._http import Budget, Limits, OutsideError, Secret
 from harness.context_store.paths import check_item_id
 
 WORDS = ("질의는 빈칸으로 나눈 since:<시각>과 in:<id>이고, 둘 가운데 하나는 반드시 있어야 한다. "
@@ -100,14 +100,14 @@ def parse_query(text: str | None) -> Query:
     return Query(since, found.get("in"))
 
 
-def env_value(options: dict, key: str) -> str | None:
+def env_value(options: dict, key: str) -> Secret | None:
     """The value of the environment variable that the option `key` names, read now. None without the option."""
     if key not in options:
         return None
     value = os.environ.get(options[key], "")
     if not value.strip():   # the variable is not named: a token may have been written in place of its name
         raise OutsideError(f"정책의 {key}가 가리키는 환경 변수가 비어 있다. 요청을 보내지 않았다.")
-    return value
+    return Secret(value)
 
 
 class Found:

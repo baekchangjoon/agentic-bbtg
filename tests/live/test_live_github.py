@@ -29,6 +29,10 @@ def store(tmp_path) -> GithubAdapter:
     return GithubAdapter(config, StoreRuntime(workdir=tmp_path, state_dir=tmp_path, run_id="live"))
 
 
+def login(row: dict) -> str | None:
+    return (row["user"] or {}).get("login")   # a deleted account is null: the author is then null as well
+
+
 def test_req271_a_public_pull_request_is_read(store, plain):
     submitted = {row["id"]: row for row in plain["reviews"] if row.get("submitted_at")}
     assert plain["comments"] and submitted and plain["review_comments"], "the sample has all three kinds"
@@ -38,12 +42,12 @@ def test_req271_a_public_pull_request_is_read(store, plain):
         return moment(row["created_at"]) if review is None else max(moment(row["created_at"]),
                                                                     moment(review["submitted_at"]))
 
-    expected = {PULL: ("pull_request", plain["body"]["user"]["login"], moment(plain["body"]["created_at"])),
-                **{f"{PULL}/comments/{row['id']}": ("comment", row["user"]["login"], moment(row["created_at"]))
+    expected = {PULL: ("pull_request", login(plain["body"]), moment(plain["body"]["created_at"])),
+                **{f"{PULL}/comments/{row['id']}": ("comment", login(row), moment(row["created_at"]))
                    for row in plain["comments"]},
-                **{f"{PULL}/reviews/{id}": ("review", row["user"]["login"], moment(row["submitted_at"]))
+                **{f"{PULL}/reviews/{id}": ("review", login(row), moment(row["submitted_at"]))
                    for id, row in submitted.items()},
-                **{f"{PULL}/review_comments/{row['id']}": ("comment", row["user"]["login"],
+                **{f"{PULL}/review_comments/{row['id']}": ("comment", login(row),
                                                            review_comment_written(row))
                    for row in plain["review_comments"]}}
     listed = {each.id: each for each in store.list(f"in:{PULL}")}
