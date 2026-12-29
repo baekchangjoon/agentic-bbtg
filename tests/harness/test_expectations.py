@@ -623,7 +623,21 @@ def test_req179_the_settled_test_is_looked_at_in_the_commit(a_run, checks):
         text = other.read_text(encoding="utf-8").rstrip().removesuffix("}")
         other.write_text(f"{text}\n    @Test\n{body}}}\n", encoding="utf-8")
 
-    assert after(rename) == (True, [])
+    def rename_the_method(run, path=rules.MARKED_FILE):
+        run.edit(run.repo / path, rules.MARKED_METHOD, "me_of_guest_exposes_nickname_anonymous")
+
+    def rename_both(run):
+        rename(run)
+        rename_the_method(run, renamed)
+
+    def rewrite_elsewhere(run):   # too little in common for git to call it a rename: found by the method
+        run.test.unlink()
+        (run.repo / renamed).write_text(
+            f'class MeTest {{\n    @Test\n    void {rules.MARKED_METHOD}() {{\n        me().body("nickname", '
+            'equalTo("익명"));\n    }\n}\n', encoding="utf-8")
+
+    for good in (rename, rename_the_method, rename_both, rewrite_elsewhere):
+        assert after(good) == (True, []), good.__name__
     assert after(lambda run: run.edit(run.test, '"nickname", equalTo', '"nickname",\n                        equalTo')) == (True, [])
     assert after(lambda run: run.edit(run.test, '.body("nickname"', '.body("displayName", nullValue())\n    .body("nickname"'))[0]
     for wrong in (lambda run: run.edit(run.test, "    @Test\n", ""),

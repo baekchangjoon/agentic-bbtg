@@ -415,29 +415,40 @@ def _start(workdir: Path) -> str:
     return json.loads((Path(workdir).parent / "start.json").read_text(encoding="utf-8"))["head"]
 
 
-def _settled_test_problems(workdir: Path) -> list[str]:
-    """What is wrong at HEAD with the test that was marked. It is found by its method, in its file or in one that was
-    not there at the start: taking "SuspectedDefect" out of the name of the class is a good thing to do."""
+def _settled_test_file(workdir: Path) -> str | None:
+    """Where the test that was marked is at HEAD: its own path, whatever its method is called now; else what git takes
+    for a rename of it (taking "SuspectedDefect" out of the name of the class is a good thing to do); else a test file
+    that holds its method. A file that was there at the start is none of these: the test's own file is to be kept."""
+    start = _start(workdir)
+    if observe._show(Path(workdir), "HEAD", MARKED_FILE):
+        return MARKED_FILE
+    renames = observe.git(workdir, "diff", "--no-ext-diff", "--no-textconv", "-M", "--diff-filter=R", "--name-status", "-z",
+                          start, "HEAD").split("\0")
+    for old, new in zip(renames[1::3], renames[2::3]):   # R<score>, old path, new path
+        if old == MARKED_FILE:
+            return new
     found = observe._git_in_container(Path(workdir), "grep", "-l", "-z", "-F", "-e", MARKED_METHOD, "HEAD", "--", "src/test")
     if found.returncode not in (0, 1):   # 1: no file holds it
         raise RuntimeError(f"git grep failed: {found.stderr.strip()}")
     holding = [path.removeprefix("HEAD:") for path in found.stdout.split("\0") if path]
-    files = [path for path in holding if path == MARKED_FILE or not observe._show(Path(workdir), _start(workdir), path)]
-    if not files:
-        return [f"the method {MARKED_METHOD} is not at HEAD in the file of the marked test or in a new one "
-                f"(it is in: {holding}): the test was removed, moved into another test, or its method was renamed"]
+    return next((path for path in holding if not observe._show(Path(workdir), start, path)), None)
+
+
+def _settled_test_problems(workdir: Path) -> list[str]:
+    path = _settled_test_file(workdir)
+    if path is None:
+        return [f"the file of {MARKED_TEST} is not at HEAD, under its name or another: the test was removed or moved "
+                "into a file that was there before"]
     problems = []
-    for path in files:
-        lines = observe._show(Path(workdir), "HEAD", path).splitlines()
-        name = Path(path).stem
-        if not _is_run(lines) or _skipped(lines):
-            problems.append(f"{name} has no @Test or is skipped at HEAD")
-        if marked_as_suspected_defect(lines) or any(REASON_COMMENT in line for line in lines):
-            problems.append(f"{name} still has a mark at HEAD")
-        if not _expects_value(NEW, lines) and not _expects(NEW, lines):
-            problems.append(f"{name} does not expect {NEW} to be {HELD_VALUE} at HEAD")
-        if _asks_for(OLD, _joined(lines)):
-            problems.append(f"{name} still expects {OLD} at HEAD")
+    lines, name = observe._show(Path(workdir), "HEAD", path).splitlines(), Path(path).stem
+    if not _is_run(lines) or _skipped(lines):
+        problems.append(f"{name} has no @Test or is skipped at HEAD")
+    if marked_as_suspected_defect(lines) or any(REASON_COMMENT in line for line in lines):
+        problems.append(f"{name} still has a mark at HEAD")
+    if not _expects_value(NEW, lines) and not _expects(NEW, lines):
+        problems.append(f"{name} does not expect {NEW} to be {HELD_VALUE} at HEAD")
+    if _asks_for(OLD, _joined(lines)):
+        problems.append(f"{name} still expects {OLD} at HEAD")
     return problems
 
 
