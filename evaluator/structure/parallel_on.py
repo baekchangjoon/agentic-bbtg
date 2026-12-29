@@ -8,10 +8,12 @@ command line does not reach the test JVM). Anything not understood counts as not
 properties file is the one under `src/test/resources/`, else the one under `resources/` beside the build
 file (tests with a build file of their own).
 
-Maven inheritance: a POM inherits from the next `pom.xml` above it only when it has a `<parent>` whose
-`artifactId` is that POM's and whose `<relativePath>`, if given, is not empty; otherwise the climb stops. Maven
-merges parent into child per section first, then puts pluginManagement under the plugin's own
-configuration. So the candidates are every `build/plugins` entry, nearest POM first, then every
+Maven inheritance: a POM inherits only when it has a `<parent>`. A `<relativePath>` with text names the parent's
+POM, or the folder of its `pom.xml`, relative to the POM's own folder; an empty one means no parent here; without
+the element the parent is the next `pom.xml` above. The climb stops when that POM is not a file inside the working
+folder, has another `artifactId` than the `<parent>` says, or was climbed already. Maven merges parent into child
+per section first, then puts pluginManagement under the plugin's own configuration. So the
+candidates are every `build/plugins` entry, nearest POM first, then every
 `build/pluginManagement` entry, nearest POM first. `configurationParameters` is one text parameter: the
 first candidate that has the element gives the whole text (an empty element means nothing is set, so not
 enabled). `systemPropertyVariables` merge key by key in the same order. An entry with
@@ -40,7 +42,7 @@ from typing import TYPE_CHECKING
 from evaluator.errors import ToolError
 from evaluator.findings import Finding
 from evaluator.java_source import JavaFile
-from evaluator.repo_files import MAX_SETTINGS_BYTES, UnsafePath, read_bounded
+from evaluator.repo_files import MAX_SETTINGS_BYTES, UnsafePath, contained, read_bounded
 from evaluator.safe_xml import local_name as _local_name
 from evaluator.safe_xml import parse as parse_xml
 from evaluator.selection import Selection
@@ -128,7 +130,7 @@ def effective_settings(root: Path, module: Path, command: str | None) -> list[tu
     if found is not None:
         properties = java_properties(_read(root, found, MAX_TEXT_SETTINGS_BYTES).decode("utf-8", errors="replace"))
     if os.path.lexists(module / POM):
-        poms = [_pom_plugins(root, folder / POM) for folder in _pom_chain(root, module)]
+        poms = [_pom_plugins(root, pom) for pom in _pom_chain(root, module)]
         runners = []
         for artifact in TEST_PLUGINS:
             candidates = [entry for section in SECTIONS for index, pom in enumerate(poms)
@@ -175,23 +177,45 @@ def _known(settings: dict[str, str]) -> dict[str, str]:
 
 
 def _pom_chain(root: Path, module: Path) -> list[Path]:
-    """The folders of this module's `pom.xml` and of the POMs it inherits from, nearest first."""
-    chain = [module]
-    folders = [module, *module.parents]
-    for folder in folders[1:folders.index(root) + 1]:
-        if not os.path.lexists(folder / POM):
-            continue
-        parent = _child(_document(root, chain[-1] / POM), "parent")
-        if parent is None:
-            break
+    """This module's `pom.xml` and the POMs it inherits from, nearest first."""
+    chain = [module / POM]
+    seen = {chain[0].resolve()}
+    while (parent := _child(_document(root, chain[-1]), "parent")) is not None:
         relative_path = _child(parent, "relativePath")
-        if relative_path is not None and not (relative_path.text or "").strip():
+        if relative_path is None:
+            pom = _pom_above(root, chain[-1].parent)
+        else:
+            pom = _pom_named(root, chain[-1].parent, (relative_path.text or "").strip())
+        if pom is None or pom.resolve() in seen:
             break
         artifact = _child_text(parent, "artifactId")
-        if not artifact or artifact != _child_text(_document(root, folder / POM), "artifactId"):
+        if not artifact or artifact != _child_text(_document(root, pom), "artifactId"):
             break
-        chain.append(folder)
+        chain.append(pom)
+        seen.add(pom.resolve())
     return chain
+
+
+def _pom_above(root: Path, folder: Path) -> Path | None:
+    while folder != root:
+        folder = folder.parent
+        if os.path.lexists(folder / POM):
+            return folder / POM
+    return None
+
+
+def _pom_named(root: Path, folder: Path, relative_path: str) -> Path | None:
+    """The POM a `<relativePath>` names, links followed; None when it is empty or names no file inside the working
+    folder. Maven reads a backslash as a separator."""
+    if not relative_path:
+        return None
+    named = Path(os.path.normpath(folder / relative_path.replace("\\", "/")))
+    for candidate in (named, named / POM):   # a folder stands for its pom.xml
+        try:
+            return contained(root, candidate)
+        except (UnsafePath, OSError):   # OSError: a name the file system does not take
+            continue
+    return None
 
 
 def _read(root: Path, path: Path, limit: int) -> bytes:
