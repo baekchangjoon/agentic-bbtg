@@ -28,7 +28,7 @@ from urllib.parse import urlsplit
 from harness.context_store.adapter import StoreConfig, StoreRuntime
 from harness.context_store.adapters._http import Budget, Http, Limits, OutsideError, Reply, segment
 from harness.context_store.adapters._outside import COMMON_PROPERTIES, Found, OutsideAdapter, Post, env_value, utc
-from harness.context_store.adapters._text import html_to_text
+from harness.context_store.adapters._text import QUOTED, html_to_text
 
 Made = TypeVar("Made")
 GRAPH = "https://graph.microsoft.com/v1.0"
@@ -51,7 +51,6 @@ CHAT_PAGE = {"$top": "50", "$orderby": "createdDateTime desc"}
 REPLY_PAGE = {"$top": "50"}
 RENEW_BEFORE_S = 60
 FORWARDED = "[전달한 글: 내용은 싣지 않음]"
-QUOTED = "[인용한 글: 내용은 싣지 않음]"
 CARD = "[카드: 내용은 싣지 않음]"
 NOT_UNDERSTOOD = "서비스의 답을 알아볼 수 없다. 이 저장소가 아는 Microsoft Graph v1.0의 모양이 아니다."
 TOKEN_NOT_UNDERSTOOD = "토큰 서버의 답을 알아볼 수 없다. 이 저장소가 아는 Microsoft Entra ID의 모양이 아니다."

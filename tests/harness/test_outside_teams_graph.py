@@ -3,6 +3,7 @@ test_outside files."""
 from __future__ import annotations
 
 import json
+import random
 import time
 
 import pytest
@@ -584,6 +585,17 @@ def test_req167_html_becomes_text_with_addresses():
     ('<attachment id="1"></attachment>\n답', "답"), ('<attachment id="1">답', "답"), ("<systemEventMessage/>", ""),
     ("</p></s></a></ul></li></table></td></blockquote>a", "a"), ("<![if !x]>a<![endif]><!-- b -->c<?d?>e", "ace"),
     ("<at id='0'>@Alice</at>, <at id='1'></at>b", "@Alice, b"),
+    ('a<br style="text-decoration:line-through">b', "a\nb"), ('<img style="text-decoration:line-through">b', "[그림]b"),
+    ('<input hidden>a<wbr style="display:none">b<img hidden alt="x"><hr hidden>c', "abc"),
+    ('a<span hidden>x<span>y</span>z</span>b', "ab"), ('a<div style="DISPLAY : none">x</div>b', "ab"),
+    ('a<i style="visibility:hidden">x</i>b', "ab"), ("a<span hidden>x<b>y", "a"), ("<p hidden>x<p>a", "a"),
+    ('<blockquote hidden>x<ul><li>y</blockquote>a', "a"), ('<ol><li>a</li><li hidden>x</li><li>b</li></ol>', "1. a\n2. b"),
+    ('<span hidden><img alt="x"><emoji alt="x"></emoji><a href="u">x</a><br></span>a', "a"),
+    ('<div hidden><script>x</script></div>a', "a"),
+    *((f'{before}<blockquote itemscope itemtype="{scheme}://schema.skype.com/Reply" itemid="1"><strong>Alice</strong>'
+       '<p>x</p><blockquote>y</blockquote>z</blockquote><p>네</p>', f"{before}\n[인용한 글: 내용은 싣지 않음]\n네".strip())
+      for scheme in ("http", "https") for before in ("", "a")),
+    ("&#0000000065;&#x0000000041", "AA"), ("a&#99999999;b&#xffffffffffb", "a\ufffdb\ufffd"),
 ])
 def test_what_html_says(source, text):
     assert html_to_text(source) == text
@@ -591,12 +603,43 @@ def test_what_html_says(source, text):
 
 @pytest.mark.parametrize("unit", ["<div>", "<b>x", "<blockquote>x", "<ul><li>x", "<ol><li>", "<table><tr><td>x", "<s>x",
                                   '<a href="u">x', "<a href='", "<at>", "<", "<!--", "<![", "</b>", "&", "&#", "x<br>",
-                                  "<pre>\n", "<script>", " ", "<span style='line-through'>x", "<td>", "<img alt='"])
+                                  "<pre>\n", "<script>", " ", "<span style='line-through'>x", "<td>", "<img alt='",
+                                  "<span hidden>x", "&#1", "&#" + "1" * 5000 + ";"])
 def test_hostile_html_is_read_in_time_and_without_a_deep_stack(unit):
-    size = 5_000_000 if unit == "<ul><li>x" else 1_000_000
+    read_in_time(unit * (1_000_000 // len(unit)))
+
+
+def test_hostile_ends_of_a_link_are_read_in_time():
+    read_in_time('<a href="u">' + "x " * 200_000 + "</a>" * 150_000)
+    read_in_time("&#" + "1" * 1_000_000)
+    read_in_time("&#x" + "0" * 1_000_000)
+
+
+def read_in_time(source: str) -> None:
     started = time.monotonic()
-    text = html_to_text(unit * (size // len(unit)))
-    assert time.monotonic() - started < 30 and len(text) < 20 * size
+    text = html_to_text(source)
+    assert time.monotonic() - started < 5 and len(text) < 20 * max(len(source), 1)
+
+
+@pytest.mark.parametrize("long", ["&#" + "1" * 5000 + ";", "&#" + "1" * 5000, "&#x" + "f" * 5000 + ";"])
+def test_a_character_number_too_long_to_be_one_spoils_nothing(store, fakes, long):
+    assert html_to_text(f"a{long} b") == "a\ufffd b"
+    assert html_to_text(f'<img alt="{long}">b') == "[그림: \ufffd]b"
+    serve(fakes, teams_message(FAR, body=html(long)), teams_message("2026-12-26T11:00:00Z"))
+    assert since(store) == {mid(FAR), mid("2026-12-26T11:00:00Z")}
+
+
+def test_no_text_makes_the_reader_fail():
+    chance = random.Random(20261229)
+    tags = ("p", "a", "s", "at", "ul", "ol", "li", "table", "tr", "td", "pre", "blockquote", "br", "img", "span",
+            "script", "style", "title", "textarea", "svg", "emoji", "attachment")
+    pieces = [*(f"<{tag}>" for tag in tags), *(f"</{tag}>" for tag in tags), *(f"<{tag} " for tag in tags),
+              "<![CDATA[", "<![if", "<![", "]]>", "]>", "<!", "<!DOCTYPE", "<!--", "-->", "--!>", "<?", ">", "<", "/>",
+              "&", "&#", "&#x", ";", "&amp", "&nbsp;", "9" * 5000, "0" * 9, "f" * 9, "=", "'", '"', " hidden ",
+              " href='u' ", ' style="text-decoration:line-through" ', " start=9999999999 ", "\0", "\ud800", "\n", "가", "٣"]
+    for _ in range(20_000):
+        source = "".join(chance.choices(pieces, k=chance.randint(1, 25)))
+        assert isinstance(html_to_text(source), str)
 
 
 def test_req177_the_item_limit_is_kept_for_the_replies_of_a_thread(open_store, fakes):
