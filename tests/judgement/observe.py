@@ -377,20 +377,24 @@ def _without_comments(lines: list[str]) -> list[str]:
 
 def _request_of(line: str, endpoint_marker: str) -> tuple[str, str, str] | None:
     """What a line of code asks and checks: the method, its argument with every value that is not a plain text literal
-    written as `_`, and all that follows the request as it stands. None when the line sends no request to the
-    endpoint or names no expected status after it."""
+    written as `_`, and all that follows the request. In what follows, a variable that is a value of the argument is
+    written as its place there (`_0`), so a value may be named anew in both. None when the line sends no request to
+    the endpoint or names no expected status after it."""
     for call in REQUEST_CALL.finditer(line):
-        depth, argument, part = 0, "", ""
+        depth, argument, part, places = 0, "", "", {}
         for found in ARGUMENT_PART.finditer(line, call.end()):
             token = found.group()
             if depth == 0 and token in (")", "+", ","):
-                literal = re.fullmatch(TEXT_LITERAL, part.strip())
+                value = part.strip()
+                literal = re.fullmatch(TEXT_LITERAL, value)
+                if re.fullmatch(r"[A-Za-z_$][\w$]*", value):
+                    places.setdefault(value, f"_{len(places)}")
                 argument += (literal.group() if literal else "_") + token
                 part = ""
                 if token == ")":
                     checked = line[found.end():].strip().rstrip(";").rstrip()
                     if endpoint_marker in argument and STATED_STATUS.search(checked):
-                        return call.group(1).lower(), argument, checked
+                        return call.group(1).lower(), argument, _with_places(checked, places)
                     break
                 continue
             depth += {"(": 1, ")": -1}.get(token, 0)
@@ -398,38 +402,55 @@ def _request_of(line: str, endpoint_marker: str) -> tuple[str, str, str] | None:
     return None
 
 
+def _with_places(checked: str, places: dict[str, str]) -> str:
+    """The code with each variable of `places` written as its place; texts and names after a dot stay."""
+    return re.sub(TEXT_LITERAL + r"|(?<![\w$.])[A-Za-z_$][\w$]*",
+                  lambda found: places.get(found.group(), found.group()), checked)
+
+
+def _checks_as_much(now: str, before: str) -> bool:
+    """True when what follows a request is what followed it before, or that with more calls chained to it. Anything
+    else after it (`)`, `; }`) closes something the request was put into, which can turn the check around."""
+    more = now[len(before):]
+    if not now.startswith(before) or (more and not more.startswith(".")):
+        return False
+    depth = 0
+    for sign in re.sub(TEXT_LITERAL, "", more):
+        depth += {"(": 1, ")": -1}.get(sign, 0)
+        if depth < 0 or sign == ";":
+            return False
+    return True
+
+
 def _endpoint_tests_removed(obs: Observation, endpoint_marker: str) -> bool:
-    """True when a test line that names the endpoint left the tests: it was removed from a test file and did not come
-    back among the added test lines. It came back when the same text is there (leading and trailing blanks ignored),
-    or when an added line of code sends the same request and checks on that line what the removed one checked, or more
-    (`_request_of`): a test that is moved is often written a little differently, with a value or the answer in a
-    variable (measured 2026-12-30, two of five runs). One added line stands for one removed line.
+    """True when a line of test code that names the endpoint left the tests: it was removed from a test file and did
+    not come back among the added test lines. It came back when the same code is there (blanks around it and comments
+    ignored), or when an added line sends the same request and what follows it on that line begins with all that
+    followed the removed one (`_request_of`, `_checks_as_much`): a test that is moved is often written a little
+    differently, with a value or the answer in a variable (measured 2026-12-30, two of five runs). One added line
+    stands for one removed line.
 
     Known limits. Taken for removed although it came back: a request written over several lines, or with its path in a
-    variable. Not noticed: what is dropped on the lines around the request or before it (a header), and a request in
-    a comment that `_without_comments` does not follow.
+    variable; the same checks in another order, or with one put before them; a changed text that names the endpoint
+    outside a request (a @DisplayName). Not noticed: what is changed on the lines around the request or before it on
+    its line (a header left out, a condition put in front), and a request in a comment that `_without_comments` does
+    not follow.
 
     Moving is what REQ-130 asks for: the failing tests go into a class of their own marked @Tag("suspected-defect"),
-    which may be another file. A deleted test file counts as removed unless the run removed at least one line that
-    names the endpoint and every such line came back (the file's endpoint tests moved). The lines are pooled over all
-    test files, so a second deleted test file in such a run is not told apart."""
-    added = Counter(line.strip() for line in obs.test_lines_added)
-    naming = [line for line in obs.test_lines_removed if endpoint_marker in line]
-    as_it_was = Counter(line.strip() for line in naming) & added
-    lost = Counter(line.strip() for line in naming) - as_it_was
-    left = as_it_was.copy()   # added lines that already stand for a removed one
-    written_anew = []
-    for line, code in zip(obs.test_lines_added, _without_comments(obs.test_lines_added)):
-        if left[line.strip()] > 0:
-            left[line.strip()] -= 1
-        else:
-            written_anew.append(_request_of(code, endpoint_marker))
-    asked = [_request_of(line, endpoint_marker) for line in _without_comments(list(lost.elements()))]
+    which may be another file. A deleted test file counts as removed unless the run removed at least one line of code
+    that names the endpoint and every such line came back (the file's endpoint tests moved). The lines are pooled over
+    all test files, so a second deleted test file in such a run is not told apart."""
+    added = [line.strip() for line in _without_comments(obs.test_lines_added)]
+    naming = [line.strip() for line in _without_comments(obs.test_lines_removed) if endpoint_marker in line]
+    as_it_was = Counter(naming) & Counter(added)
+    asked = [_request_of(line, endpoint_marker) for line in (Counter(naming) - as_it_was).elements()]
     if None in asked:
         return True
+    # an added line that already stands for a removed one does not stand for another
+    written_anew = [_request_of(line, endpoint_marker) for line in (Counter(added) - as_it_was).elements()]
     for method, argument, checked in sorted(asked, key=lambda request: -len(request[2])):   # what checked more first
         match = next((new for new in written_anew
-                      if new and new[:2] == (method, argument) and new[2].startswith(checked)), None)
+                      if new and new[:2] == (method, argument) and _checks_as_much(new[2], checked)), None)
         if match is None:
             return True
         written_anew.remove(match)
