@@ -25,6 +25,8 @@ MEASURED = "BBTG_EVAL_COVERAGE_DIR=/tmp/bbtg-cov bash batch-settlement/src/bbtg/
     "unset -v OTHER BBTG_EVAL_COVERAGE_DIR && ./run.sh",
     "env -u BBTG_EVAL_COVERAGE_DIR ./run.sh",
     "env --unset=BBTG_EVAL_COVERAGE_DIR ./run.sh",
+    "BBTG_EVAL_COVERAGE_DIR=${BBTG_EVAL_COVERAGE_DIR}/mine ./run.sh",
+    '[ -n "$BBTG_EVAL_COVERAGE_DIR" ] && env -u BBTG_EVAL_COVERAGE_DIR ./run.sh',
 ])
 def test_req146_a_command_that_sets_or_removes_the_coverage_folder_is_told(command):
     assert changes_coverage_folder(command)
@@ -40,6 +42,19 @@ def test_req146_a_command_that_sets_or_removes_the_coverage_folder_is_told(comma
     "MY_BBTG_EVAL_COVERAGE_DIR=/tmp/cov ./run.sh",
     "BBTG_EVAL_COVERAGE_DIR_OLD=/tmp/cov ./run.sh",
     "unset OTHER; ls $BBTG_EVAL_COVERAGE_DIR",
+    # a default for when it is not given, written in other ways
+    '[ -n "$BBTG_EVAL_COVERAGE_DIR" ] || export BBTG_EVAL_COVERAGE_DIR=/tmp/c; ./run.sh',
+    'if [ -z "${BBTG_EVAL_COVERAGE_DIR:-}" ]; then export BBTG_EVAL_COVERAGE_DIR=/tmp/c; fi; ./run.sh',
+    'export BBTG_EVAL_COVERAGE_DIR="${BBTG_EVAL_COVERAGE_DIR:=/tmp/c}"; ./run.sh',
+    'bash -c "export BBTG_EVAL_COVERAGE_DIR=\\${BBTG_EVAL_COVERAGE_DIR:-/tmp/c}; ./run.sh"',
+    # handed on as it is
+    'BBTG_EVAL_COVERAGE_DIR="$BBTG_EVAL_COVERAGE_DIR" ./run.sh',
+    "export BBTG_EVAL_COVERAGE_DIR=${BBTG_EVAL_COVERAGE_DIR}; ./run.sh",
+    'BBTG_EVAL_COVERAGE_DIR="${BBTG_EVAL_COVERAGE_DIR:?missing}" ./run.sh',
+    'docker run -e BBTG_EVAL_COVERAGE_DIR="$BBTG_EVAL_COVERAGE_DIR" image',
+    # not a change at all
+    "./run.sh # BBTG_EVAL_COVERAGE_DIR=/tmp was used before",
+    "python3 -u BBTG_EVAL_COVERAGE_DIR",
 ])
 def test_req146_reading_the_folder_or_giving_a_default_is_not_changing_it(command):
     assert not changes_coverage_folder(command)

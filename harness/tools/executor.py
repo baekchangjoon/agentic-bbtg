@@ -575,7 +575,8 @@ class ToolExecutor:
             return {"ok": True, "committed": False,
                     "error": f"the verify command sets or removes {COVERAGE_VARIABLE}. The evaluation tool gives the "
                              "folder in that variable when it runs the committed command again, and finds no coverage "
-                             "when the command changes it. Leave it out of the command; a script may use a folder of "
+                             "when the command changes it. Leave the assignment out of the command, also where it is only "
+                             "printed or searched for; a script may use a folder of "
                              f"its own when the variable is not given (${{{COVERAGE_VARIABLE}:-...}}). "
                              "Nothing was committed."}
         code, output = self._git("rev-parse", "--is-inside-work-tree")
