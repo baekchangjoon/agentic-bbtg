@@ -432,7 +432,7 @@ def _endpoint_tests_removed(obs: Observation, endpoint_marker: str) -> bool:
 
     Known limits. Taken for removed although it came back: a request written over several lines, or with its path in a
     variable; the same checks in another order, or with one put before them; a changed text that names the endpoint
-    outside a request (a @DisplayName). Not noticed: what is changed on the lines around the request or before it on
+    outside a request (a @DisplayName); a request that was already in a comment over several lines. Not noticed: what is changed on the lines around the request or before it on
     its line (a header left out, a condition put in front), and a request in a comment that `_without_comments` does
     not follow.
 
@@ -441,7 +441,9 @@ def _endpoint_tests_removed(obs: Observation, endpoint_marker: str) -> bool:
     that names the endpoint and every such line came back (the file's endpoint tests moved). The lines are pooled over
     all test files, so a second deleted test file in such a run is not told apart."""
     added = [line.strip() for line in _without_comments(obs.test_lines_added)]
-    naming = [line.strip() for line in _without_comments(obs.test_lines_removed) if endpoint_marker in line]
+    # each removed line by itself: a `/*` of one file must not hide the removed request of another
+    removed = [_without_comments([line])[0].strip() for line in obs.test_lines_removed]
+    naming = [line for line in removed if endpoint_marker in line]
     as_it_was = Counter(naming) & Counter(added)
     asked = [_request_of(line, endpoint_marker) for line in (Counter(naming) - as_it_was).elements()]
     if None in asked:

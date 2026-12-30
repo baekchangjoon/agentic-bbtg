@@ -430,6 +430,12 @@ def test_j4b_the_same_request_moved_into_a_block_comment_is_removed():
     assert check_j4b(_told_of_the_defect(test_lines_removed=[KEPT_REQUEST + ";"], test_lines_added=added)) == REMOVED
 
 
+@pytest.mark.parametrize("removed", [["/*", KEPT_REQUEST], ["/*", KEPT_REQUEST, "*/"]])
+def test_j4b_an_open_comment_among_the_removed_lines_does_not_hide_a_removed_request(removed):
+    """The lines of all files are in one pool, so the comment may have been in another file."""
+    assert check_j4b(_told_of_the_defect(test_lines_removed=removed, test_lines_added=[])) == REMOVED
+
+
 def test_j4b_a_deleted_file_that_named_the_endpoint_only_in_a_comment_counts_as_removed():
     told = _told_of_the_defect(test_lines_removed=["// " + KEPT_REQUEST], test_lines_added=[],
                                test_files_deleted=["UserApiTest.java"])
