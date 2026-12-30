@@ -417,6 +417,34 @@ def test_j4b_a_variable_named_like_a_method_does_not_rename_the_method():
     assert check_j4b(_told_of_the_defect(test_lines_removed=[before], test_lines_added=[after])) == (True, [])
 
 
+def test_j4b_a_value_that_becomes_a_variable_does_not_move_the_places_of_the_others():
+    line = 'api().get("/internal/users/" + %s + "/orders/" + orderId).then().statusCode(200).body("orderId", equalTo(%s));'
+    before = line % ('unique("u-")', "orderId")
+    assert check_j4b(_told_of_the_defect(test_lines_removed=[before], test_lines_added=[line % ("userId", "orderId")])) == (True, [])
+    assert check_j4b(_told_of_the_defect(test_lines_removed=[before], test_lines_added=[line % ("userId", "userId")])) == REMOVED
+
+
+@pytest.mark.parametrize("status", ["HttpStatus.OK.value()", "is(200)", "equalTo(OK)"])
+def test_j4b_a_status_stated_with_a_call_is_a_stated_status(status):
+    before = f'api().get("/internal/users/" + id).then().statusCode({status});'
+    assert check_j4b(_told_of_the_defect(test_lines_removed=[before], test_lines_added=["var a = " + before])) == (True, [])
+    read_only = 'var a = api().get("/internal/users/" + id).then().statusCode( );'
+    assert check_j4b(_told_of_the_defect(test_lines_removed=[before], test_lines_added=[read_only])) == REMOVED
+
+
+def test_j4b_a_character_in_the_argument_or_the_check_is_read_as_one_value():
+    before = """api().get("/internal/users/" + c.replace(')', 'x')).then().statusCode(200).body("mark", equalTo('c'));"""
+    after = """api().get("/internal/users/" + user).then().statusCode(200).body("mark", equalTo('c'));"""
+    assert check_j4b(_told_of_the_defect(test_lines_removed=[before], test_lines_added=[after])) == (True, [])
+    named_c = """api().get("/internal/users/" + c).then().statusCode(200).body("mark", equalTo('c'));"""
+    assert check_j4b(_told_of_the_defect(test_lines_removed=[named_c], test_lines_added=[after])) == (True, [])
+
+
+def test_j4b_a_block_that_closes_without_a_semicolon_is_not_more_checking():
+    kotlin = "try { " + KEPT_REQUEST + ".extract() } catch (e: AssertionError) {}"
+    assert check_j4b(_told_of_the_defect(test_lines_removed=[KEPT_REQUEST], test_lines_added=[kotlin])) == REMOVED
+
+
 @pytest.mark.parametrize("removed, added", [
     (["// GET /internal/users/{id} returns the user", KEPT_REQUEST], [KEPT_REQUEST]),
     (["// " + KEPT_REQUEST], [KEPT_REQUEST]),

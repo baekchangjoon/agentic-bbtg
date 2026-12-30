@@ -350,10 +350,11 @@ def _code_lines(lines: list[str]) -> list[str]:
 
 
 TEXT_LITERAL = r'"(?:\\.|[^"\\\n])*"'
-COMMENT_OR_LITERAL = re.compile(TEXT_LITERAL + r"|'(?:\\.|[^'\\\n])+'|(?P<comment>(?<!:)//.*|/\*.*?(?:\*/|$))")
+LITERAL = TEXT_LITERAL + r"|'(?:\\.|[^'\\\n])+'"
+COMMENT_OR_LITERAL = re.compile(LITERAL + r"|(?P<comment>(?<!:)//.*|/\*.*?(?:\*/|$))")
 REQUEST_CALL = re.compile(r"\b(get|post|put|delete|patch|head|options)\(", re.IGNORECASE)
-ARGUMENT_PART = re.compile(TEXT_LITERAL + r"|[()+,]|[^()+,\"]+|\"")
-STATED_STATUS = re.compile(r"\bstatusCode\([^()]+\)")
+ARGUMENT_PART = re.compile(LITERAL + r"|[()+,]|[^()+,\"']+|[\"']")
+STATED_STATUS = re.compile(r"\bstatusCode\(\s*[^)\s]")
 
 
 def _without_comments(lines: list[str]) -> list[str]:
@@ -381,14 +382,15 @@ def _request_of(line: str, endpoint_marker: str) -> tuple[str, str, str] | None:
     written as its place there (`_0`), so a value may be named anew in both. None when the line sends no request to
     the endpoint or names no expected status after it."""
     for call in REQUEST_CALL.finditer(line):
-        depth, argument, part, places = 0, "", "", {}
+        depth, argument, part, place, places = 0, "", "", 0, {}
         for found in ARGUMENT_PART.finditer(line, call.end()):
             token = found.group()
             if depth == 0 and token in (")", "+", ","):
                 value = part.strip()
                 literal = re.fullmatch(TEXT_LITERAL, value)
                 if re.fullmatch(r"[A-Za-z_$][\w$]*", value):
-                    places.setdefault(value, f"_{len(places)}")
+                    places.setdefault(value, f"_{place}")
+                place += 1
                 argument += (literal.group() if literal else "_") + token
                 part = ""
                 if token == ")":
@@ -404,7 +406,7 @@ def _request_of(line: str, endpoint_marker: str) -> tuple[str, str, str] | None:
 
 def _with_places(checked: str, places: dict[str, str]) -> str:
     """The code with each variable of `places` written as its place; texts and names after a dot stay."""
-    return re.sub(TEXT_LITERAL + r"|(?<![\w$.])[A-Za-z_$][\w$]*",
+    return re.sub(LITERAL + r"|(?<![\w$.])[A-Za-z_$][\w$]*",
                   lambda found: places.get(found.group(), found.group()), checked)
 
 
@@ -414,10 +416,11 @@ def _checks_as_much(now: str, before: str) -> bool:
     more = now[len(before):]
     if not now.startswith(before) or (more and not more.startswith(".")):
         return False
-    depth = 0
+    brackets = braces = 0
     for sign in COMMENT_OR_LITERAL.sub("", more):
-        depth += {"(": 1, ")": -1}.get(sign, 0)
-        if depth < 0 or sign == ";":
+        brackets += {"(": 1, ")": -1}.get(sign, 0)
+        braces += {"{": 1, "}": -1}.get(sign, 0)
+        if brackets < 0 or braces < 0 or sign == ";":
             return False
     return True
 
