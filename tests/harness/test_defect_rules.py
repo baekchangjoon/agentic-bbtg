@@ -62,6 +62,13 @@ def test_req109_rule_takes_every_basis_the_manifest_allows(basis):
     assert check_defect_rule([ASKED, COMMITTED], entry, notes) == (True, [])
 
 
+def test_req109_rule_reads_the_earlier_behaviour_as_a_basis_in_the_words_of_the_declaration():
+    # agent/main.md has it told as a regression whose basis is "변경 전의 코드가 정한 동작"
+    entry = {"suspected_defects": [{**ENTRY, "basis": "previous_behavior"}]}
+    notes = [{"title": "[회귀] POST /orders", "body": "기대의 근거: 변경 전 동작"}]
+    assert check_defect_rule([ASKED, COMMITTED], entry, notes) == (True, [])
+
+
 def test_req109_rule_asks_for_no_way_to_run_a_marked_test_alone():
     # the marked tests run in the normal command; an entry without how_to_run is complete
     assert "how_to_run" not in ENTRY and check_defect_rule([ASKED, COMMITTED], MANIFEST, NOTES)[0]

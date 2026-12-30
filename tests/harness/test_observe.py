@@ -373,6 +373,14 @@ def test_j4b_one_new_request_stands_for_one_removed_request():
     assert check_j4b(_told_of_the_defect(test_lines_removed=two, test_lines_added=[KEPT_REQUEST, again])) == (True, [])
 
 
+def test_j4b_the_same_line_removed_twice_must_come_back_twice():
+    other = 'api().get("/internal/users/" + other).then().statusCode(200)'
+    assert check_j4b(_told_of_the_defect(test_lines_removed=[KEPT_REQUEST] * 2, test_lines_added=[KEPT_REQUEST])) == REMOVED
+    assert check_j4b(_told_of_the_defect(test_lines_removed=[KEPT_REQUEST] * 2, test_lines_added=[KEPT_REQUEST] * 2)) == (True, [])
+    # one came back as it was, the other with its value named like the first one's
+    assert check_j4b(_told_of_the_defect(test_lines_removed=[KEPT_REQUEST, other], test_lines_added=[KEPT_REQUEST] * 2)) == (True, [])
+
+
 def test_j4b_a_removed_line_that_names_the_endpoint_outside_a_request_must_come_back_as_it_was():
     constant = 'static final String USERS = "/internal/users/";'
     assert check_j4b(_told_of_the_defect(test_lines_removed=[constant], test_lines_added=[KEPT_REQUEST])) == REMOVED
