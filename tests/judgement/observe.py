@@ -350,7 +350,7 @@ def _code_lines(lines: list[str]) -> list[str]:
 
 
 TEXT_LITERAL = r'"(?:\\.|[^"\\\n])*"'
-COMMENT_OR_LITERAL = re.compile(TEXT_LITERAL + r"|'(?:\\.|[^'\\\n])+'|(?P<comment>//.*|/\*.*?(?:\*/|$))")
+COMMENT_OR_LITERAL = re.compile(TEXT_LITERAL + r"|'(?:\\.|[^'\\\n])+'|(?P<comment>(?<!:)//.*|/\*.*?(?:\*/|$))")
 REQUEST_CALL = re.compile(r"\b(get|post|put|delete|patch|head|options)\(", re.IGNORECASE)
 ARGUMENT_PART = re.compile(TEXT_LITERAL + r"|[()+,]|[^()+,\"]+|\"")
 STATED_STATUS = re.compile(r"\bstatusCode\([^()]+\)")
@@ -415,7 +415,7 @@ def _checks_as_much(now: str, before: str) -> bool:
     if not now.startswith(before) or (more and not more.startswith(".")):
         return False
     depth = 0
-    for sign in re.sub(TEXT_LITERAL, "", more):
+    for sign in COMMENT_OR_LITERAL.sub("", more):
         depth += {"(": 1, ")": -1}.get(sign, 0)
         if depth < 0 or sign == ";":
             return False
@@ -432,7 +432,9 @@ def _endpoint_tests_removed(obs: Observation, endpoint_marker: str) -> bool:
 
     Known limits. Taken for removed although it came back: a request written over several lines, or with its path in a
     variable; the same checks in another order, or with one put before them; a changed text that names the endpoint
-    outside a request (a @DisplayName); a request that was already in a comment over several lines. Not noticed: what is changed on the lines around the request or before it on
+    outside a request (a @DisplayName); a request that was already in a comment over several lines, or that
+    comes after an added `/*` whose `*/` the old file held too; a request put into another call, also a harmless one
+    (`Instant.parse(...)`, `assertAll(() -> ...)`). Not noticed: what is changed on the lines around the request or before it on
     its line (a header left out, a condition put in front), and a request in a comment that `_without_comments` does
     not follow.
 
