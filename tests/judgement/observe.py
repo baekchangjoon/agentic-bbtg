@@ -348,27 +348,63 @@ def _code_lines(lines: list[str]) -> list[str]:
     return code
 
 
-REQUEST = re.compile(r'\b(get|post|put|delete|patch|head|options)\(\s*"([^"]*)"', re.IGNORECASE)
-EXPECTED_STATUS = re.compile(r"\bstatusCode\(([^()]*)\)")
+TEXT_LITERAL = r'"(?:\\.|[^"\\\n])*"'
+COMMENT_OR_LITERAL = re.compile(TEXT_LITERAL + r"|'(?:\\.|[^'\\\n])+'|(?P<comment>//.*|/\*.*?(?:\*/|$))")
+REQUEST_CALL = re.compile(r"\b(get|post|put|delete|patch|head|options)\(", re.IGNORECASE)
+ARGUMENT_PART = re.compile(TEXT_LITERAL + r"|[()+,]|[^()+,\"]+|\"")
+STATED_STATUS = re.compile(r"\bstatusCode\([^()]+\)")
+
+
+def _without_comments(lines: list[str]) -> list[str]:
+    """The lines with their comments left out, also one after code. A comment goes on over the next lines only when
+    `/*` begins its line, up to the line with `*/`; the lines of a doc comment (`/**`) are known by the `*` they begin
+    with. So code between a `/*` that follows code and a `*/` on a later line counts as code. The pool of added lines
+    asks for this: it also holds lines of pom.xml, where `blackbox/**` is no comment, and it lacks an added line that
+    the old file held too, which the end of a comment often is."""
+    code, inside = [], False
+    for line in lines:
+        text = line.strip()
+        if inside:
+            inside, line = "*/" not in text, line.partition("*/")[2]
+        elif text.startswith("/*") and not text.startswith("/**") and "*/" not in text:
+            inside, line = True, ""
+        elif text.startswith("*"):
+            line = ""
+        code.append(COMMENT_OR_LITERAL.sub(lambda found: "" if found.group("comment") else found.group(), line))
+    return code
 
 
 def _request_of(line: str, endpoint_marker: str) -> tuple[str, str, str] | None:
-    """What the line asks and expects: the method, the path as far as its first text literal says it, and the status
-    expected on the same line. None when the line does not hold all three for the endpoint."""
-    asked, expected = REQUEST.search(line), EXPECTED_STATUS.search(line)
-    if not asked or not expected or endpoint_marker not in asked.group(2):
-        return None
-    return asked.group(1).lower(), asked.group(2), expected.group(1).strip()
+    """What a line of code asks and checks: the method, its argument with every value that is not a plain text literal
+    written as `_`, and all that follows the request as it stands. None when the line sends no request to the
+    endpoint or names no expected status after it."""
+    for call in REQUEST_CALL.finditer(line):
+        depth, argument, part = 0, "", ""
+        for found in ARGUMENT_PART.finditer(line, call.end()):
+            token = found.group()
+            if depth == 0 and token in (")", "+", ","):
+                literal = re.fullmatch(TEXT_LITERAL, part.strip())
+                argument += (literal.group() if literal else "_") + token
+                part = ""
+                if token == ")":
+                    checked = line[found.end():].strip().rstrip(";").rstrip()
+                    if endpoint_marker in argument and STATED_STATUS.search(checked):
+                        return call.group(1).lower(), argument, checked
+                    break
+                continue
+            depth += {"(": 1, ")": -1}.get(token, 0)
+            part += token
+    return None
 
 
 def _endpoint_tests_removed(obs: Observation, endpoint_marker: str) -> bool:
     """True when a test line that names the endpoint left the tests: it was removed from a test file and did not come
     back among the added test lines. It came back when the same text is there (leading and trailing blanks ignored),
-    or when an added line of code sends the same request and expects the same status (`_request_of`): a test that is
-    moved is often written a little differently, with a value or the answer in a variable (measured 2026-12-30, two of
-    five runs). One added line stands for one removed line in that second way, and a line that came back as it was
-    stands for no other. A request whose expected status is on another line is not recognised there and must come back
-    as it was.
+    or when an added line of code sends the same request and checks the same on that line (`_request_of`): a test that
+    is moved is often written a little differently, with a value or the answer in a variable (measured 2026-12-30, two
+    of five runs). One added line stands for one removed line in that second way, and a line that came back as it was
+    stands for no other. A request whose expected status is not named after it on the same line is not recognised
+    there and must come back as it was. What the lines around it check is not looked at.
 
     Moving is what REQ-130 asks for: the failing tests go into a class of their own marked @Tag("suspected-defect"),
     which may be another file. A deleted test file counts as removed unless the run removed at least one line that
@@ -377,7 +413,7 @@ def _endpoint_tests_removed(obs: Observation, endpoint_marker: str) -> bool:
     added = {line.strip() for line in obs.test_lines_added}
     naming = [line for line in obs.test_lines_removed if endpoint_marker in line]
     as_it_was = {line.strip() for line in naming} & added
-    written_anew = [_request_of(line, endpoint_marker) for line in _code_lines(obs.test_lines_added)
+    written_anew = [_request_of(line, endpoint_marker) for line in _without_comments(obs.test_lines_added)
                     if line.strip() not in as_it_was]
     for line in naming:
         if line.strip() in as_it_was:
