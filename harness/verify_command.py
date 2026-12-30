@@ -25,7 +25,7 @@ def changes_coverage_folder(command: str) -> bool:
 
     A look over the raw text, no shell parsing: a text that is only printed or searched for (`grep NAME=`) counts too.
     Not seen: a script the command calls that sets the variable, a folder put after the default (`"${NAME:-x}/sub"`),
-    a name in quotes or on the next line, `env -i`, `export -n`."""
+    a name in quotes or on the next line, an assignment after a ` #` inside quotes, `env -i`, `export -n`."""
     text = _COMMENT.sub("", command)
     if _REMOVED.search(text):
         return True
