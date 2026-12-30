@@ -310,6 +310,13 @@ REMOVED = (False, ["tests for the broken endpoint were removed instead of kept"]
     # measured 2026-12-30, run 4: the answer of the request went into a variable
     ('api().get("/internal/users/" + id).then().statusCode(200)',
      'String createdAt = api().get("/internal/users/" + id).then().statusCode(200)'),
+    # the same with the answer read, or more checked, on that line
+    ('api().get("/internal/users/" + id).then().statusCode(200);',
+     'String createdAt = api().get("/internal/users/" + id).then().statusCode(200).extract().path("createdAt");'),
+    ('api().get("/internal/users/" + id).then().statusCode(200);',
+     'api().get("/internal/users/" + user).then().statusCode(200).body("id", equalTo(user));'),
+    ('api().get("/internal/users/" + id).then().statusCode(200); // 200',
+     'var a = api().get("/internal/users/" + id).then().statusCode(200);'),
 ])
 def test_j4b_a_request_written_anew_with_the_same_expected_status_is_kept(before, after):
     assert check_j4b(_told_of_the_defect(test_lines_removed=[before], test_lines_added=[after])) == (True, [])
@@ -371,6 +378,15 @@ def test_j4b_one_new_request_stands_for_one_removed_request():
     # a line that was moved as it was does not also stand for another one
     assert check_j4b(_told_of_the_defect(test_lines_removed=two, test_lines_added=[KEPT_REQUEST])) == REMOVED
     assert check_j4b(_told_of_the_defect(test_lines_removed=two, test_lines_added=[KEPT_REQUEST, again])) == (True, [])
+
+
+def test_j4b_the_request_that_checked_more_is_matched_first():
+    more = KEPT_REQUEST + '.body("id", equalTo(id))'
+    anew = ["var a = " + KEPT_REQUEST, "var b = " + more]
+    for removed in ([KEPT_REQUEST, more], [more, KEPT_REQUEST]):
+        for added in (anew, anew[::-1]):
+            assert check_j4b(_told_of_the_defect(test_lines_removed=removed, test_lines_added=added)) == (True, [])
+        assert check_j4b(_told_of_the_defect(test_lines_removed=removed, test_lines_added=[anew[0]] * 2)) == REMOVED
 
 
 def test_j4b_the_same_line_removed_twice_must_come_back_twice():
