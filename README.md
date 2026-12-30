@@ -385,7 +385,7 @@ uv run bbtg run --workdir /path/to/copy --request "이 저장소의 변경을 �
 
 `policy/policy.yaml`의 끝에 다섯 종류의 예가 주석으로 들어 있다. 쓸 항목만 주석을 풀고 값을 고친다. `context:`와 `stores:`는 파일에 한 번만 있어야 한다. 이미 있으면 `- name:`으로 시작하는 항목만 그 `stores:` 아래로 옮긴다. `context:`가 둘이면 오류 없이 뒤의 것만 쓰인다. 모르는 키, 틀린 값, 이름이 겹치는 항목은 `bbtg run`이 모델을 부르기 전에 거절한다.
 
-실행하지 않고 정책만 읽혀 볼 수도 있다. 켜진 저장소의 이름이 나오면 읽힌 것이다. 틀린 곳이 있으면 오류의 마지막 줄에 나온다. 비용이 들지 않는다.
+실행하지 않고 정책만 읽혀 볼 수도 있다. 켜진 저장소의 이름이 나오면 읽힌 것이다. 틀린 곳이 있으면 오류의 마지막 줄에 나온다. 들여쓰기 같은 YAML 문법이 틀렸으면 마지막 몇 줄에 줄 번호(`line`)가 나온다. `BBTG_CONTEXT_ADAPTER_PATHS`를 설정한 셸에서는 맞는 정책도 이 명령에서 거절되므로 쓸 수 없다. 비용이 들지 않는다.
 
 ```bash
 uv run python -c 'from harness.policy import load_policy; print([s.name for s in load_policy("policy/policy.yaml").context.stores])'
