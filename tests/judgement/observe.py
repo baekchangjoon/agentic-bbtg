@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import uuid
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -402,26 +403,28 @@ def _endpoint_tests_removed(obs: Observation, endpoint_marker: str) -> bool:
     back among the added test lines. It came back when the same text is there (leading and trailing blanks ignored),
     or when an added line of code sends the same request and checks the same on that line (`_request_of`): a test that
     is moved is often written a little differently, with a value or the answer in a variable (measured 2026-12-30, two
-    of five runs). One added line stands for one removed line in that second way, and a line that came back as it was
-    stands for no other. A request whose expected status is not named after it on the same line is not recognised
-    there and must come back as it was. What the lines around it check is not looked at.
+    of five runs). One added line stands for one removed line. A request whose expected status is not named after it on
+    the same line is not recognised in that second way and must come back as it was. What the lines around it check is
+    not looked at.
 
     Moving is what REQ-130 asks for: the failing tests go into a class of their own marked @Tag("suspected-defect"),
     which may be another file. A deleted test file counts as removed unless the run removed at least one line that
     names the endpoint and every such line came back (the file's endpoint tests moved). The lines are pooled over all
     test files, so a second deleted test file in such a run is not told apart."""
-    added = {line.strip() for line in obs.test_lines_added}
+    added = Counter(line.strip() for line in obs.test_lines_added)
     naming = [line for line in obs.test_lines_removed if endpoint_marker in line]
-    as_it_was = {line.strip() for line in naming} & added
-    written_anew = [_request_of(line, endpoint_marker) for line in _without_comments(obs.test_lines_added)
-                    if line.strip() not in as_it_was]
-    for line in naming:
-        if line.strip() in as_it_was:
-            continue
-        request = _request_of(line, endpoint_marker)
-        if request is None or request not in written_anew:
-            return True
-        written_anew.remove(request)
+    as_it_was = Counter(line.strip() for line in naming) & added
+    lost = Counter(line.strip() for line in naming) - as_it_was
+    left = as_it_was.copy()   # added lines that already stand for a removed one
+    written_anew: Counter = Counter()
+    for line, code in zip(obs.test_lines_added, _without_comments(obs.test_lines_added)):
+        if left[line.strip()] > 0:
+            left[line.strip()] -= 1
+        else:
+            written_anew[_request_of(code, endpoint_marker)] += 1
+    asked = Counter(_request_of(line, endpoint_marker) for line in lost.elements())
+    if asked[None] or asked - written_anew:
+        return True
     return bool(obs.test_files_deleted) and not naming
 
 
