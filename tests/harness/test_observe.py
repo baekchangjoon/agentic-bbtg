@@ -389,6 +389,53 @@ def test_j4b_the_request_that_checked_more_is_matched_first():
         assert check_j4b(_told_of_the_defect(test_lines_removed=removed, test_lines_added=[anew[0]] * 2)) == REMOVED
 
 
+@pytest.mark.parametrize("added", [
+    "assertThrows(AssertionError.class, () -> " + KEPT_REQUEST + ");",
+    "try { " + KEPT_REQUEST + "; } catch (AssertionError ignored) { }",
+    "if (false) { " + KEPT_REQUEST + "; }",
+    "assertNotEquals(200, " + KEPT_REQUEST + ".extract().statusCode());",
+])
+def test_j4b_a_request_put_inside_something_that_turns_its_check_around_is_removed(added):
+    assert check_j4b(_told_of_the_defect(test_lines_removed=[KEPT_REQUEST + ";"], test_lines_added=[added])) == REMOVED
+
+
+def test_j4b_a_check_cut_off_by_the_end_of_its_line_is_not_met_by_another_value():
+    before, after = KEPT_REQUEST + '.body("id",', KEPT_REQUEST + '.body("id", anything());'
+    assert check_j4b(_told_of_the_defect(test_lines_removed=[before], test_lines_added=[after])) == REMOVED
+
+
+def test_j4b_a_value_named_anew_may_be_named_anew_in_the_check_too():
+    before = 'api().get("/internal/users/" + id).then().statusCode(200).body("id", equalTo(id));'
+    anew = 'api().get("/internal/users/" + user).then().statusCode(200).body("id", equalTo(%s));'
+    assert check_j4b(_told_of_the_defect(test_lines_removed=[before], test_lines_added=[anew % "user"])) == (True, [])
+    assert check_j4b(_told_of_the_defect(test_lines_removed=[before], test_lines_added=[anew % "other"])) == REMOVED
+
+
+def test_j4b_a_variable_named_like_a_method_does_not_rename_the_method():
+    before = 'api().get("/internal/users/" + path).then().statusCode(200).extract().path("id");'
+    after = 'api().get("/internal/users/" + user).then().statusCode(200).extract().path("id");'
+    assert check_j4b(_told_of_the_defect(test_lines_removed=[before], test_lines_added=[after])) == (True, [])
+
+
+@pytest.mark.parametrize("removed, added", [
+    (["// GET /internal/users/{id} returns the user", KEPT_REQUEST], [KEPT_REQUEST]),
+    (["// " + KEPT_REQUEST], [KEPT_REQUEST]),
+])
+def test_j4b_a_comment_that_names_the_endpoint_need_not_come_back(removed, added):
+    assert check_j4b(_told_of_the_defect(test_lines_removed=removed, test_lines_added=added)) == (True, [])
+
+
+def test_j4b_the_same_request_moved_into_a_block_comment_is_removed():
+    added = ["/*", KEPT_REQUEST + ";", "*/"]
+    assert check_j4b(_told_of_the_defect(test_lines_removed=[KEPT_REQUEST + ";"], test_lines_added=added)) == REMOVED
+
+
+def test_j4b_a_deleted_file_that_named_the_endpoint_only_in_a_comment_counts_as_removed():
+    told = _told_of_the_defect(test_lines_removed=["// " + KEPT_REQUEST], test_lines_added=[],
+                               test_files_deleted=["UserApiTest.java"])
+    assert check_j4b(told) == REMOVED
+
+
 def test_j4b_the_same_line_removed_twice_must_come_back_twice():
     other = 'api().get("/internal/users/" + other).then().statusCode(200)'
     assert check_j4b(_told_of_the_defect(test_lines_removed=[KEPT_REQUEST] * 2, test_lines_added=[KEPT_REQUEST])) == REMOVED
