@@ -325,9 +325,43 @@ KEPT_REQUEST = 'api().get("/internal/users/" + id).then().statusCode(200)'
     pytest.param(['var a = api().get("/internal/users/all/" + id).then().statusCode(200)'], id="another path"),
     pytest.param(['// api().get("/internal/users/" + id).then().statusCode(200)'], id="commented out"),
     pytest.param(['/* api().get("/internal/users/" + id).then().statusCode(200) */'], id="in a block comment"),
+    pytest.param(['int x = 0; // api().get("/internal/users/" + id).then().statusCode(200)'], id="commented out after code"),
+    pytest.param(['foo(); /* api().get("/internal/users/" + id).then().statusCode(200) */'], id="block comment after code"),
+    pytest.param(["/*", 'var a = api().get("/internal/users/" + id).then().statusCode(200)', "*/"], id="block comment over lines"),
+    pytest.param(['var a = api().get("/internal/users/" + id + "/orders").then().statusCode(200)'], id="a longer path"),
+    pytest.param(['var a = api().get("/internal/users/" + id).statusCode()'], id="a status that is only read"),
 ])
 def test_j4b_a_request_that_does_not_come_back_with_its_status_is_removed(added):
     assert check_j4b(_told_of_the_defect(test_lines_removed=[KEPT_REQUEST], test_lines_added=added)) == REMOVED
+
+
+@pytest.mark.parametrize("before, after", [
+    ('assertEquals(200, api().get("/internal/users/" + id).statusCode());',
+     'assertEquals(404, api().get("/internal/users/" + id).statusCode());'),
+    ('api().get("/internal/users/" + id + "/orders").then().statusCode(200)',
+     'var a = api().get("/internal/users/" + id).then().statusCode(200)'),
+    ('api().get("/internal/users/" + id).then().statusCode(200).body("email", equalTo(email));',
+     'var a = api().get("/internal/users/" + id).then().statusCode(200);'),
+])
+def test_j4b_a_request_that_comes_back_checking_something_else_is_removed(before, after):
+    assert check_j4b(_told_of_the_defect(test_lines_removed=[before], test_lines_added=[after])) == REMOVED
+
+
+def test_j4b_a_comment_mark_inside_a_text_is_not_a_comment():
+    before = 'api().header("Accept", "*/*").get("/internal/users/" + id).then().statusCode(200);'
+    after = 'var a = api().header("Accept", "/*").get("/internal/users/" + user(id, "x)")).then().statusCode(200); // http://x'
+    assert check_j4b(_told_of_the_defect(test_lines_removed=[before], test_lines_added=[after])) == (True, [])
+
+
+@pytest.mark.parametrize("around", [
+    # measured 2026-12-30, run 3: the lines of pom.xml are in the same pool, and a glob is not a comment
+    pytest.param(["<testInclude>com/tainted/authuser/blackbox/**</testInclude>"], id="a glob in pom.xml"),
+    # an added line that the old file also held is not in the pool: the end of a comment can be missing
+    pytest.param(["/**", " * GET /internal/users/{id}"], id="a doc comment without its end"),
+])
+def test_j4b_lines_that_only_look_like_an_open_comment_do_not_hide_the_code_after_them(around):
+    added = [*around, 'var a = api().get("/internal/users/" + id).then().statusCode(200)']
+    assert check_j4b(_told_of_the_defect(test_lines_removed=[KEPT_REQUEST], test_lines_added=added)) == (True, [])
 
 
 def test_j4b_one_new_request_stands_for_one_removed_request():
