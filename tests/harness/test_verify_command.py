@@ -27,6 +27,11 @@ MEASURED = "BBTG_EVAL_COVERAGE_DIR=/tmp/bbtg-cov bash batch-settlement/src/bbtg/
     "env --unset=BBTG_EVAL_COVERAGE_DIR ./run.sh",
     "BBTG_EVAL_COVERAGE_DIR=${BBTG_EVAL_COVERAGE_DIR}/mine ./run.sh",
     '[ -n "$BBTG_EVAL_COVERAGE_DIR" ] && env -u BBTG_EVAL_COVERAGE_DIR ./run.sh',
+    # a folder or a text put after the given one, outside the quotes or with +=
+    'BBTG_EVAL_COVERAGE_DIR="$BBTG_EVAL_COVERAGE_DIR"/mine ./run.sh',
+    'BBTG_EVAL_COVERAGE_DIR="${BBTG_EVAL_COVERAGE_DIR}"/mine ./run.sh',
+    "BBTG_EVAL_COVERAGE_DIR+=$BBTG_EVAL_COVERAGE_DIR ./run.sh",
+    'BBTG_EVAL_COVERAGE_DIR+="${BBTG_EVAL_COVERAGE_DIR:-/tmp}" ./run.sh',
 ])
 def test_req146_a_command_that_sets_or_removes_the_coverage_folder_is_told(command):
     assert changes_coverage_folder(command)
@@ -47,7 +52,11 @@ def test_req146_a_command_that_sets_or_removes_the_coverage_folder_is_told(comma
     'if [ -z "${BBTG_EVAL_COVERAGE_DIR:-}" ]; then export BBTG_EVAL_COVERAGE_DIR=/tmp/c; fi; ./run.sh',
     'export BBTG_EVAL_COVERAGE_DIR="${BBTG_EVAL_COVERAGE_DIR:=/tmp/c}"; ./run.sh',
     'bash -c "export BBTG_EVAL_COVERAGE_DIR=\\${BBTG_EVAL_COVERAGE_DIR:-/tmp/c}; ./run.sh"',
+    'mkdir -p "${BBTG_EVAL_COVERAGE_DIR=/tmp/c}" && ./run.sh',
+    'export BBTG_EVAL_COVERAGE_DIR="${BBTG_EVAL_COVERAGE_DIR=/tmp/c}"; ./run.sh',
     # handed on as it is
+    "bash -c 'BBTG_EVAL_COVERAGE_DIR=$BBTG_EVAL_COVERAGE_DIR'",
+    'bash -c "BBTG_EVAL_COVERAGE_DIR=\\"$BBTG_EVAL_COVERAGE_DIR\\" ./run.sh"',
     'BBTG_EVAL_COVERAGE_DIR="$BBTG_EVAL_COVERAGE_DIR" ./run.sh',
     "export BBTG_EVAL_COVERAGE_DIR=${BBTG_EVAL_COVERAGE_DIR}; ./run.sh",
     'BBTG_EVAL_COVERAGE_DIR="${BBTG_EVAL_COVERAGE_DIR:?missing}" ./run.sh',
