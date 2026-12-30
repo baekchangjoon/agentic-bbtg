@@ -10,7 +10,8 @@ whatever the answer; nothing waits for that answer.
 """
 from __future__ import annotations
 
-BASIS_WORDS = ("contract", "code", "convention", "계약", "코드", "관례", "결함 의심")
+# The four values the manifest's format allows for `basis`, and the words a notification says them with.
+BASIS_WORDS = ("contract", "code", "previous_behavior", "convention", "계약", "코드", "관례", "결함 의심")
 # The manifest's list of suspected defects, and the names the list of marked tests had before 2026-12-26 (still read
 # in the records of earlier runs, never written).
 MANIFEST_KEY = "suspected_defects"
