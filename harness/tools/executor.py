@@ -30,6 +30,7 @@ from harness.context_store.limits import READ_LIMIT
 from harness.context_store.paths import names_traces_folder
 from harness.context_store.service import ContextService, record_view
 from harness.tools.specs import SPEC_BY_NAME, role_of, tool_specs, validate_args
+from harness.verify_command import COVERAGE_VARIABLE, changes_coverage_folder
 
 COMMIT_FILES_SHOWN = 200
 LIST_LIMIT = 2000
@@ -570,6 +571,13 @@ class ToolExecutor:
             refusal = self._host_refusal()
             if refusal:
                 return refusal
+        if changes_coverage_folder(args["verify_command"]):
+            return {"ok": True, "committed": False,
+                    "error": f"the verify command sets or removes {COVERAGE_VARIABLE}. The evaluation tool gives the "
+                             "folder in that variable when it runs the committed command again, and finds no coverage "
+                             "when the command changes it. Leave it out of the command; a script may use a folder of "
+                             f"its own when the variable is not given (${{{COVERAGE_VARIABLE}:-...}}). "
+                             "Nothing was committed."}
         code, output = self._git("rev-parse", "--is-inside-work-tree")
         if code != 0:
             return {"ok": False, "error": f"the working folder is not a git repository: {output.strip()[:300]}"}
