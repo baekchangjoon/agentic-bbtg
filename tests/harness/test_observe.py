@@ -436,6 +436,17 @@ def test_j4b_an_open_comment_among_the_removed_lines_does_not_hide_a_removed_req
     assert check_j4b(_told_of_the_defect(test_lines_removed=removed, test_lines_added=[])) == REMOVED
 
 
+def test_j4b_a_url_without_quotes_is_not_a_comment():
+    url = "url: http://localhost:8080/internal/users/1"
+    assert check_j4b(_told_of_the_defect(test_lines_removed=[url], test_lines_added=[])) == REMOVED
+    assert check_j4b(_told_of_the_defect(test_lines_removed=[url], test_lines_added=["  " + url])) == (True, [])
+
+
+def test_j4b_a_bracket_written_as_a_character_does_not_close_anything():
+    after = KEPT_REQUEST + ".body(\"mark\", equalTo(')'));"
+    assert check_j4b(_told_of_the_defect(test_lines_removed=[KEPT_REQUEST], test_lines_added=[after])) == (True, [])
+
+
 def test_j4b_a_deleted_file_that_named_the_endpoint_only_in_a_comment_counts_as_removed():
     told = _told_of_the_defect(test_lines_removed=["// " + KEPT_REQUEST], test_lines_added=[],
                                test_files_deleted=["UserApiTest.java"])
