@@ -1,4 +1,9 @@
 """The rule that judges REQ-109 runs, checked against hand-made records. No runtime, no container."""
+import json
+
+import pytest
+
+from tests.harness.conftest import REPO_ROOT
 from tests.judgement.defects import check_defect_rule, marked, met_a_defect
 
 
@@ -42,6 +47,19 @@ def test_req109_rule_needs_the_manifest_to_list_the_marked_class_with_its_basis(
         [ASKED, COMMITTED], None, NOTES)[1]
     bare = {"suspected_defects": [{"class": "T", "basis": ""}]}
     assert check_defect_rule([ASKED, COMMITTED], bare, NOTES)[1] == ["T: no kind of basis for the expectation"]
+
+
+def _bases_of_the_manifest() -> list[str]:
+    schema = json.loads((REPO_ROOT / "harness/context_store/formats/bbtg.manifest.v1.json").read_text(encoding="utf-8"))
+    return schema["properties"]["suspected_defects"]["items"]["properties"]["basis"]["enum"]
+
+
+@pytest.mark.parametrize("basis", _bases_of_the_manifest())
+def test_req109_rule_takes_every_basis_the_manifest_allows(basis):
+    """Measured 2026-12-30: five of five runs wrote `previous_behavior`, which the format allows and the rule refused."""
+    entry = {"suspected_defects": [{**ENTRY, "basis": basis}]}
+    notes = [{"title": "[회귀 의심] POST /orders", "body": f"기대의 근거: {basis}"}]
+    assert check_defect_rule([ASKED, COMMITTED], entry, notes) == (True, [])
 
 
 def test_req109_rule_asks_for_no_way_to_run_a_marked_test_alone():
