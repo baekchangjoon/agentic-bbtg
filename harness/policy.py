@@ -746,6 +746,9 @@ def load_policy(path: Path, ctx=None) -> Policy:
     secret_env_names = list((data.get("secrets") or {}).get("env_names") or [])
     # a store names its tokens by environment variable; their values are hidden like any secret
     secret_env_names += [name for name in context.secret_env_names if name not in secret_env_names]
+    image = execution.get("image", "bbtg-sandbox:local")
+    if not isinstance(image, str) or not image.strip():
+        raise ValueError(f"execution.image must be the name of an image, got {image!r}")
     return Policy(
         actions=actions,
         notify_channel=notify.get("channel", "github_comment"),
@@ -753,7 +756,7 @@ def load_policy(path: Path, ctx=None) -> Policy:
         final_check_enabled=bool((data.get("final_check") or {}).get("enabled", True)),
         final_check_clean_run=bool((data.get("final_check") or {}).get("clean_run", True)),
         host_commands=bool(execution.get("host_commands", False)),
-        image=execution.get("image", "bbtg-sandbox:local"),
+        image=image,
         limits=limits,
         format_rules=list(data.get("format_rules") or []),
         skill_exposure=exposure,

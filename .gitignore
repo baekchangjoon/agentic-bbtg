@@ -8,3 +8,4 @@ __pycache__/
 tests/judgement/work/
 .run-state/
 docs/
+/my-policy.yaml
