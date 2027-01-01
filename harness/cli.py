@@ -170,8 +170,9 @@ def main(argv: list[str] | None = None) -> int:
         stopped_by = stop
         record = _written_record(ctx)
         if record is None:
-            print(f"bbtg: the run was stopped ({type(stop).__name__}) and left no final record in {ctx.state_dir}",
-                  file=sys.stderr)
+            where = f"left no final record in {ctx.state_dir}" if ctx.state_dir.exists() \
+                else "left no final record: it was stopped before it began"
+            print(f"bbtg: the run was stopped ({type(stop).__name__}) and {where}", file=sys.stderr)
             return 1
     print(json.dumps({"run_id": ctx.run_id, "stop_reason": record["stop_reason"],
                       "usage": record["usage"]}, ensure_ascii=False))

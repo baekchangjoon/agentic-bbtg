@@ -100,15 +100,22 @@ def require_image(image: str) -> None:
     try:
         if _docker("image", "inspect", image).returncode == 0:
             return
-        print(f"bbtg: the sandbox image {image} is not on this machine; trying to pull it", file=sys.stderr, flush=True)
+        daemon = _docker("version")   # fails when the daemon does not answer: then nothing is known of the image
+        if daemon.returncode != 0:
+            raise ValueError(f"Docker is needed to run the agent's commands and does not answer: {_said(daemon)}")
+        print(f"The sandbox image {image} is not on this machine. Trying to pull it.", file=sys.stderr, flush=True)
         pulled = _docker("pull", image)
-    except FileNotFoundError:
-        raise ValueError("Docker is needed to run the agent's commands, and there is no docker command") from None
+    except OSError as failure:
+        raise ValueError("Docker is needed to run the agent's commands, and the docker command could not be started: "
+                         f"{failure}") from None
     if pulled.returncode != 0:
-        said = " ".join(pulled.stderr.split()) or f"docker pull ended with exit code {pulled.returncode}"
         raise ValueError(f"the sandbox image {image} (execution.image of the policy) is not on this machine and could "
-                         f"not be pulled: {said}. Check that Docker is running, and build the image in the folder of "
-                         f"this tool: docker build -f sandbox/Dockerfile -t {image} .")
+                         f"not be pulled: {_said(pulled)}. To build it, run this in the folder of this tool: "
+                         f"docker build -f sandbox/Dockerfile -t {image} .")
+
+
+def _said(done: subprocess.CompletedProcess) -> str:
+    return " ".join(done.stderr.split()) or f"exit code {done.returncode}"
 
 
 # git configuration a repository can carry that makes git run a program. A judging or reading

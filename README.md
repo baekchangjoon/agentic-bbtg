@@ -179,14 +179,14 @@ claude CLI의 비용은 달러로, kiro-cli의 비용은 크레딧으로 기록�
 | 1 | 그 밖의 모든 실행. 상한에 걸렸거나, 중단됐거나, 오류로 끝났거나, 끝까지 갔지만 에이전트가 띄운 프로세스를 다 끝내지 못했거나, 컨테이너나 호스트의 임시 폴더를 다 지우지 못했거나, 정리하는 중에 멈추라는 신호가 왔다. 상한, 중단, 오류는 첫 줄의 종료 사유(`stop_reason`)로 알 수 있다. 오류의 이유는 최종 응답에 나오고, 최종 응답이 비어 있으면 표준 오류의 `bbtg:` 줄에 나온다. 남긴 것과 정리 중의 신호는 표준 오류의 `bbtg:` 줄에 나온다 |
 | 2 | 세션을 띄우기 전에 거절됐다. 비용은 들지 않는다. 없는 폴더나 git 저장소의 루트가 아닌 폴더(기본인 `agent.main_role: judge_only`일 때)를 준 `--workdir`, 틀린 정책, 런타임과 단위가 다른 비용 상한, 모르는 `--runtime`, 빠진 인자, 없고 받을 수도 없는 샌드박스 이미지, 쓸 수 없는 Docker, 형식에 어긋난 스킬이 그렇다. 이유는 표준 오류에 나온다 |
 
-실행을 멈추려면 Ctrl-C를 누르거나 `bbtg run` 프로세스에 SIGTERM이나 SIGHUP을 보낸다. `nohup`으로 띄워 SIGHUP을 무시하게 했으면 SIGHUP으로는 멈추지 않는다. 실행은 중단으로 기록되고, 에이전트가 띄운 프로세스와 실행의 컨테이너가 정리된다. SIGKILL로 죽이면 정리하지 못한다.
+실행을 멈추려면 Ctrl-C를 누르거나 `bbtg run` 프로세스에 SIGTERM이나 SIGHUP을 보낸다. `nohup`으로 띄워 SIGHUP을 무시하게 했으면 SIGHUP으로는 멈추지 않는다. 실행은 중단으로 기록되고(첫 세션을 준비하기 전에 멈췄으면 기록이 없다), 에이전트가 띄운 프로세스와 실행의 컨테이너가 정리된다. SIGKILL로 죽이면 정리하지 못한다.
 
 ### 원하는 행위를 직접 지시하기
 
 요청에 원하는 행위를 적으면 에이전트는 그것을 따른다.
 
 ```bash
-uv run bbtg run --workdir /path/to/copy \
+uv run bbtg run --workdir /path/to/copy --policy my-policy.yaml \
   --request "테스트를 만들지 말고, 어떤 테스트를 만들면 좋을지 계획만 알려 달라."
 ```
 
@@ -197,14 +197,14 @@ uv run bbtg run --workdir /path/to/copy \
 기준 커밋과 대상 커밋을 주면 에이전트가 그 사이의 변경을 본다. PR에 댓글로 알림을 받으려면 PR 번호와 저장소도 준다.
 
 ```bash
-uv run bbtg run --workdir /path/to/copy --request-file request.txt \
+uv run bbtg run --workdir /path/to/copy --policy my-policy.yaml --request-file request.txt \
   --trigger pr --base <기준 커밋> --head <대상 커밋> --pr 12 --repo owner/name
 ```
 
 ### kiro-cli로 실행하기
 
 ```bash
-uv run bbtg run --workdir /path/to/copy --runtime kiro --request "이 저장소의 변경을 봐 달라."
+uv run bbtg run --workdir /path/to/copy --policy my-policy.yaml --runtime kiro --request "이 저장소의 변경을 봐 달라."
 ```
 
 도구, 정책, 기록은 claude CLI로 돌릴 때와 같다. 위임된 세션도 kiro-cli로 뜨고 같은 모델을 쓴다. 다만 정책의 `agent.skill_exposure`가 `native_skill`이면 kiro-cli에서는 `delegate`로 돈다. 비용 상한은 `limits.max_credits`로 건다([비용 상한](#비용-상한)).

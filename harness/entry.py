@@ -71,7 +71,7 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
 
 def _refuse_without_repository(ctx: RunContext, policy: Policy) -> None:
     """With main_role judge_only the working container does not start without a real .git folder (Sandbox.ensure), so
-    every command of the run would fail."""
+    no command of a working session and no commit would succeed."""
     git_folder = ctx.workdir / ".git"
     if policy.main_role == "judge_only" and (git_folder.is_symlink() or not git_folder.is_dir()):
         raise ValueError(f"the working folder ({ctx.workdir}) has no .git folder of its own: give --workdir the root "
