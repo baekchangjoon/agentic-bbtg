@@ -94,6 +94,23 @@ def _docker(*args: str, timeout: float | None = None) -> subprocess.CompletedPro
                           errors="replace")
 
 
+def require_image(image: str) -> None:
+    """Returns when the image the commands run in is on this machine, pulling it if it is not. Otherwise raises
+    ValueError: without it no command of a run could start, so the run is refused before a session is paid for."""
+    try:
+        if _docker("image", "inspect", image).returncode == 0:
+            return
+        print(f"bbtg: the sandbox image {image} is not on this machine; trying to pull it", file=sys.stderr, flush=True)
+        pulled = _docker("pull", image)
+    except FileNotFoundError:
+        raise ValueError("Docker is needed to run the agent's commands, and there is no docker command") from None
+    if pulled.returncode != 0:
+        said = " ".join(pulled.stderr.split()) or f"docker pull ended with exit code {pulled.returncode}"
+        raise ValueError(f"the sandbox image {image} (execution.image of the policy) is not on this machine and could "
+                         f"not be pulled: {said}. Check that Docker is running, and build the image in the folder of "
+                         f"this tool: docker build -f sandbox/Dockerfile -t {image} .")
+
+
 # git configuration a repository can carry that makes git run a program. A judging or reading
 # agent runs git on a repository other sessions wrote to; these are switched off for it.
 _QUIET_GIT = {"core.fsmonitor": "false", "core.hooksPath": "/dev/null", "diff.external": "",

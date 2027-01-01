@@ -33,7 +33,7 @@ def make_runtime(name: str, model: str | None, *, outermost: bool):
         from harness.runtime.kiro_cli import KiroCliRuntime
 
         return KiroCliRuntime(model=model, outermost=outermost)
-    raise SystemExit(f"unknown runtime: {name}")
+    raise ValueError(f"unknown runtime: {name} (--runtime takes claude or kiro)")
 
 
 class stop_signals_raise:
@@ -73,14 +73,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     request = run.add_mutually_exclusive_group(required=True)
     request.add_argument("--request", help="요청 본문")
     request.add_argument("--request-file", type=Path, help="요청 본문이 든 파일")
-    run.add_argument("--trigger", default="manual", choices=["manual", "pr"])
+    run.add_argument("--trigger", default="manual", choices=["manual", "pr"], help="실행을 일으킨 것. 기본은 manual")
     run.add_argument("--base", help="기준 커밋")
     run.add_argument("--head", help="대상 커밋")
     run.add_argument("--pr", type=int, help="PR 번호")
     run.add_argument("--repo", help="저장소 (OWNER/NAME)")
     run.add_argument("--policy", type=Path, help="정책 파일. 기본은 <project-root>/policy/policy.yaml")
-    run.add_argument("--project-root", type=Path, default=DEFAULT_PROJECT_ROOT)
-    run.add_argument("--runtime", default=DEFAULT_RUNTIME)
+    run.add_argument("--project-root", type=Path, default=DEFAULT_PROJECT_ROOT,
+                     help="agent/, skills/, policy/가 있는 폴더. 기본은 이 저장소")
+    run.add_argument("--runtime", default=DEFAULT_RUNTIME, help="런타임 이름. claude(기본) 또는 kiro")
     run.add_argument("--model", help="런타임에 넘길 모델 이름")
     return parser.parse_args(argv)
 
@@ -102,6 +103,8 @@ def build_context(args: argparse.Namespace) -> RunContext:
         request = args.request
     project_root = args.project_root.resolve()
     workdir = args.workdir.resolve()
+    if not workdir.is_dir():
+        raise ValueError(f"the working folder given with --workdir is not a folder: {workdir}")
     policy_path = (args.policy or project_root / "policy" / "policy.yaml").resolve()
     # The agent can write anything inside the working folder. If the policy, the harness code
     # or the run state lay inside it, the agent could rewrite them.

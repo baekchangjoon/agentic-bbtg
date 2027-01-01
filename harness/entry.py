@@ -12,12 +12,12 @@ from harness.context import (MAIN_AGENT, RunContext, build_first_message, build_
                              effective_exposure)
 from harness.skills import check_skills, list_skills
 from harness.placement import record_start
-from harness.policy import (Limits, load_policy, refuse_unsafe_mounts, refuse_unsafe_stores,
+from harness.policy import (Limits, Policy, load_policy, refuse_unsafe_mounts, refuse_unsafe_stores,
                             settle_default_service)
 from harness.records import RecordStore, now_iso
 from harness.runtime.base import Runtime, SessionSpec
 from harness.runtime.proctree import read_survivors
-from harness.sandbox import Sandbox, host_copy_registry, remove_host_copies_for_run
+from harness.sandbox import Sandbox, host_copy_registry, remove_host_copies_for_run, require_image
 from harness.signals import signals_held_back
 
 
@@ -32,6 +32,8 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
     refuse_other_cost_unit(policy, cost_unit)
     check_skills(ctx.project_root)
     check_goal(ctx.project_root)
+    _refuse_without_repository(ctx, policy)
+    require_image(policy.image)   # last: it may pull the image
     records = RecordStore(ctx.state_dir, ctx.run_id, policy.secret_values())
     started_at = now_iso()
     final_text, error, usage, stop_reason, start_record = "", None, None, None, None
@@ -65,6 +67,15 @@ def run(ctx: RunContext, runtime: Runtime) -> dict:
             written = _close(ctx, records, exposure, started_at, stop_reason, final_text, error, usage, start_record,
                              held.arrived, policy.limits, cost_unit)
     return written
+
+
+def _refuse_without_repository(ctx: RunContext, policy: Policy) -> None:
+    """With main_role judge_only the working container does not start without a real .git folder (Sandbox.ensure), so
+    every command of the run would fail."""
+    git_folder = ctx.workdir / ".git"
+    if policy.main_role == "judge_only" and (git_folder.is_symlink() or not git_folder.is_dir()):
+        raise ValueError(f"the working folder ({ctx.workdir}) has no .git folder of its own: give --workdir the root "
+                         "of a copy made with git clone")
 
 
 def _stop_of(failure: BaseException | None) -> tuple[str, str | None]:
