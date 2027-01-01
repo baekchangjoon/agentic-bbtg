@@ -213,10 +213,12 @@ def executor(executor_with_policy):
 
 
 def fake_docker(fake_bin: Path) -> Path:
-    """A `docker` in fake_bin that notes its arguments there and fails. For a harness run as a child process, where
-    no fixture keeps it from starting a container: put fake_bin first on its PATH."""
+    """A `docker` in fake_bin that notes its arguments there and fails, except that it says the sandbox image is there
+    (a run without one is refused). For a harness run as a child process, where no fixture keeps it from starting a
+    container: put fake_bin first on its PATH."""
     docker = fake_bin / "docker"
-    docker.write_text(f'#!/bin/sh\necho "$*" >> "{fake_bin}/docker-calls"\nexit 1\n')
+    docker.write_text(f'#!/bin/sh\necho "$*" >> "{fake_bin}/docker-calls"\n'
+                      '[ "$1 $2" = "image inspect" ] && exit 0\nexit 1\n')
     docker.chmod(0o755)
     return docker
 
@@ -237,6 +239,7 @@ def _no_start_record_without_docker(request):
     with pytest.MonkeyPatch.context() as patch:
         if not request.node.get_closest_marker("docker"):
             patch.setattr("harness.entry.record_start", lambda state_dir, sandbox: None)
+            patch.setattr("harness.entry.require_image", lambda image: None)   # nor does it ask Docker for the image
         yield
 
 

@@ -35,7 +35,7 @@ uv sync
 docker build -f sandbox/Dockerfile -t bbtg-sandbox:local .
 ```
 
-`uv sync`는 Python 3.12 가상 환경을 만들고 의존성을 설치한다. `docker build`는 에이전트의 명령이 실행될 컨테이너 이미지를 만든다. 기준 폴더는 저장소의 뿌리다. 평가 도구(`evaluator/`)를 이미지에 복사하기 때문이다.
+`uv sync`는 Python 3.12 가상 환경을 만들고 의존성을 설치한다. `docker build`는 에이전트의 명령이 실행될 컨테이너 이미지를 만든다. 기준 폴더는 저장소의 뿌리다. 평가 도구(`evaluator/`)를 이미지에 복사하기 때문이다. 이미지에 다른 이름을 붙이면 [정책 파일](#정책-파일)의 `execution.image`에도 그 이름을 적는다.
 
 평가 도구는 `bbtg-eval` 명령으로 시작한다. 평가할 저장소 안에서 `python -m evaluator.cli`로 시작하면 파이썬이 그 폴더의 모듈을 먼저 읽으므로 그렇게 하지 않는다.
 
@@ -70,7 +70,7 @@ docker build -f sandbox/Dockerfile -t bbtg-sandbox:local --build-arg MAVEN_REPO=
 # 형식과 유효성을 함께 본다. 테스트를 두 번 돌려 결과가 같은지도 본다
 uv run --project <이 저장소> bbtg-eval full --base <기준 커밋> --command "bash src/bbtg/run-tests.sh" --repeats 2
 
-# 형식만 본다. 테스트를 돌리지 않는다
+# 형식만 본다. 테스트를 돌리지 않는다. 맞는 파일이 하나도 없으면 종료 코드 2다
 uv run --project <이 저장소> bbtg-eval format --files "src/bbtg/java/**/*.java"
 
 # 규칙의 목록과 지금의 수준을 본다
@@ -122,17 +122,38 @@ uv run --project <이 저장소> bbtg-eval rules
 
 ## 첫 실행
 
-대상 저장소의 사본을 만들고, 그 사본을 작업 폴더로 지정해 요청을 준다. 에이전트는 작업 폴더에 파일을 쓰고 커밋하므로 원본이 아니라 사본을 쓴다.
+**비용 상한을 먼저 정한다.** 실제 모델을 부르므로 실행마다 비용이 들고, 기본 정책에는 상한이 없다. 정책 파일을 복사해 `limits`에 값을 적는다. 아래 숫자는 예시다.
+
+```bash
+cp policy/policy.yaml my-policy.yaml
+```
+
+```yaml
+limits:
+  max_cost: 10           # 달러. claude CLI로 돌릴 때
+  max_credits: 50        # 크레딧. kiro-cli로 돌릴 때
+  max_sessions: null
+  max_delegate_depth: null
+  max_wall_minutes: 60   # 분. 도는 세션도 멈춘다
+```
+
+둘 다 적어 두면 런타임에 맞는 것이 걸린다. 실제 비용은 상한을 넘을 수 있다([비용 상한](#비용-상한)). kiro-cli로 API 하나의 테스트를 만들어 커밋한 실행 한 번은 18.68크레딧, 14.8분이 들었다(2027-01-01에 잼). 대상과 요청에 따라 크게 다를 수 있다.
+
+**대상 저장소의 사본을 만들고, 그 사본을 작업 폴더로 지정해 요청을 준다.** 에이전트는 작업 폴더에 파일을 쓰고 커밋하므로 원본이 아니라 사본을 쓴다. 작업 폴더는 `git clone`으로 만든 저장소의 루트여야 한다.
 
 ```bash
 git clone <대상 저장소 주소> /path/to/copy
 
 # claude CLI로 돌린다
-uv run bbtg run --workdir /path/to/copy --request "이 저장소의 변경을 봐 달라."
+uv run bbtg run --workdir /path/to/copy --policy my-policy.yaml \
+  --request "GET /api/orders/{id}의 블랙박스 테스트를 만들어 달라."
 
 # kiro-cli로 돌린다
-uv run bbtg run --workdir /path/to/copy --runtime kiro --request "이 저장소의 변경을 봐 달라."
+uv run bbtg run --workdir /path/to/copy --policy my-policy.yaml --runtime kiro \
+  --request "GET /api/orders/{id}의 블랙박스 테스트를 만들어 달라."
 ```
+
+요청의 API는 대상에 있는 것으로 바꾼다. 무엇을 할지까지 에이전트에게 맡기려면 "이 저장소의 변경을 봐 달라."처럼 적고, 볼 변경이 정해져 있으면 [기준 커밋과 대상 커밋](#특정-변경을-가리키기)을 함께 준다.
 
 두 `bbtg run` 가운데 설치하고 로그인해 둔 프로그램의 것 하나만 실행한다. 이 문서의 다른 예시는 claude CLI를 쓰므로, kiro-cli로 돌리려면 거기에도 `--runtime kiro`를 더한다.
 
@@ -148,7 +169,7 @@ git -C /path/to/copy log --stat -3
 
 기본 런타임은 claude CLI다. kiro-cli로 돌릴 때 다른 점은 [kiro-cli로 실행하기](#kiro-cli로-실행하기)에 적었다.
 
-실제 런타임을 부르므로 실행마다 비용이 든다. claude CLI의 비용은 달러로, kiro-cli의 비용은 크레딧으로 기록된다. 상한을 걸려면 [정책 파일](#정책-파일)의 `limits`를 쓴다.
+claude CLI의 비용은 달러로, kiro-cli의 비용은 크레딧으로 기록된다.
 
 `bbtg run`의 종료 코드는 셋이다.
 
@@ -156,7 +177,7 @@ git -C /path/to/copy log --stat -3
 |---|---|
 | 0 | 실행이 끝까지 갔고 남긴 것이 없다. 크레딧 상한을 넘은 것을 실행이 끝난 뒤에 알았을 때도 0이고, 그 사실은 표준 오류의 `bbtg:` 줄에 나온다 |
 | 1 | 그 밖의 모든 실행. 상한에 걸렸거나, 중단됐거나, 오류로 끝났거나, 끝까지 갔지만 에이전트가 띄운 프로세스를 다 끝내지 못했거나, 컨테이너나 호스트의 임시 폴더를 다 지우지 못했거나, 정리하는 중에 멈추라는 신호가 왔다. 상한, 중단, 오류는 첫 줄의 종료 사유(`stop_reason`)로 알 수 있다. 오류의 이유는 최종 응답에 나오고, 최종 응답이 비어 있으면 표준 오류의 `bbtg:` 줄에 나온다. 남긴 것과 정리 중의 신호는 표준 오류의 `bbtg:` 줄에 나온다 |
-| 2 | 세션을 띄우기 전에 거절됐다(틀린 `--workdir`, 틀린 정책, 런타임과 단위가 다른 비용 상한, 형식에 어긋난 스킬) |
+| 2 | 세션을 띄우기 전에 거절됐다. 비용은 들지 않는다. 없는 폴더나 git 저장소의 루트가 아닌 폴더(기본인 `agent.main_role: judge_only`일 때)를 준 `--workdir`, 틀린 정책, 런타임과 단위가 다른 비용 상한, 모르는 `--runtime`, 빠진 인자, 없고 받을 수도 없는 샌드박스 이미지, 쓸 수 없는 Docker, 형식에 어긋난 스킬이 그렇다. 이유는 표준 오류에 나온다 |
 
 실행을 멈추려면 Ctrl-C를 누르거나 `bbtg run` 프로세스에 SIGTERM이나 SIGHUP을 보낸다. `nohup`으로 띄워 SIGHUP을 무시하게 했으면 SIGHUP으로는 멈추지 않는다. 실행은 중단으로 기록되고, 에이전트가 띄운 프로세스와 실행의 컨테이너가 정리된다. SIGKILL로 죽이면 정리하지 못한다.
 
@@ -270,6 +291,7 @@ secrets:
 | `agent.main_role` | 기본은 `judge_only`다. 메인 에이전트는 맥락을 보고 이번에 할 일을 정하기만 하고, 개별 작업은 별도 세션에 맡긴다. 메인에게는 작업 폴더를 바꾸는 도구가 없고 명령은 읽기 전용 컨테이너에서 돈다. 커밋 요청과 되돌리기 어려운 행위의 허가 요청은 메인만 한다. `judge_and_work`로 두면 이전처럼 메인이 직접 수행할 수 있다. |
 | `agent.model` | 기본은 `auto`이고 런타임이 모델을 고른다. 명령행의 `--model`이 이긴다. 특정 모델의 이름은 이 저장소의 `policy/policy.yaml`이 아니라 `--model`이나 `--policy`로 주는 자기 정책 파일에 적는다. 모델 이름은 런타임마다 다르고, 이 저장소의 정책은 어느 런타임에나 맞아야 하기 때문이다. kiro-cli가 알려 주는 모델 목록에 없는 이름이면 요청을 보내지 않고 오류로 끝난다. |
 | `execution.host_commands` | 기본은 꺼짐이다. 명령은 컨테이너 안에서만 실행된다. 켜면 `run_command`와 `request_commit`에 `where: host`를 주어 호스트에서 돌릴 수 있다. 호스트 명령(확인용 명령과 그 깨끗한 사본 실행 포함)에는 환경 변수 `BBTG_SANDBOX_IMAGE`가 정책의 `execution.image` 값으로 주어진다. 호스트에서 부른 `bbtg-eval`이 정책과 같은 이미지를 쓰게 하기 위해서다. 맥락 저장소의 토큰과 계정을 담은 환경 변수(`token_env`, `user_env`가 가리키는 것. 꺼 둔 저장소의 것도)는 호스트 명령에 넘기지 않지만, 완전한 차단이 아니다. 호스트 명령은 같은 사용자로 돌아 다른 프로세스를 들여다볼 수 있으므로, 그것이 문제가 되면 이 값을 끈 채로 둔다. 메인이 판단만 하는 기본 역할에서는 맡긴 세션의 `run_command`와 메인의 `request_commit` 확인용 명령이 호스트에서 돈다. 메인의 확인용 명령이 작업 폴더를 바꾸면 그 변경은 되돌려지고 커밋되지 않는다. 메인의 `run_command`는 호스트에서 돌지 않는다. 호스트 명령은 작업 폴더의 `.git`도 쓸 수 있으므로, 이 값을 켜면 메인의 읽기 전용 보호가 그만큼 약해진다. |
+| `execution.image` | 에이전트의 명령이 도는 컨테이너 이미지의 이름이다. 기본은 `bbtg-sandbox:local`이고, [설치](#설치)에서 만든다. 이 컴퓨터에 없으면 `docker pull`로 받아 보고, 받지 못하면 실행을 시작하지 않는다. |
 | `execution.mounts` | 기본은 비어 있다. 항목은 `{host: 호스트의 폴더, container: 컨테이너 안의 위치, read_only: true 또는 false}`이고 다른 키는 받지 않는다. 예: `{host: /var/cache/bbtg/m2, container: /root/.m2}`. 쓰기 가능으로 붙인 폴더에는 에이전트가 돌린 명령이 쓰므로, 다른 일에 쓰는 폴더(개인의 `~/.m2` 등)는 붙이지 않는다. 동시에 도는 실행끼리 쓰기 가능한 폴더 하나를 함께 쓰지 않는다. 거부되는 것: 정책 파일, 이 저장소, harness 코드, 작업 폴더, Docker 소켓과 겹치는 호스트 폴더. 컨테이너 안의 `/work`, `/run`, `/opt/quality-skills`, `/proc`, `/sys`, `/dev`와 겹치는 위치. 서로 겹치는 항목. |
 | `limits` | 비용(달러 `max_cost`, 크레딧 `max_credits`), 세션 수, 위임 깊이, 시간(분)의 상한이다. 닿으면 실행이 멈추고 종료 사유에 기록된다(예: `limit:max_cost`). 모르는 키가 있으면 실행을 시작하지 않는다. 비용 상한은 [아래](#비용-상한)에 따로 적었다. 세션 수 상한은 엄격하지 않다. 에이전트가 동시에 여러 세션을 띄우면 상한을 한두 개 넘을 수 있다. |
 | `format_rules` | 에이전트에게 맥락으로 전달된다. 코드는 검사하지 않는다. |
